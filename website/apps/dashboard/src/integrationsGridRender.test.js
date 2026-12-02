@@ -727,27 +727,52 @@ const DEAD_CONST_NAMES = (() => {
   return names
 })()
 
-// Is this expression STATICALLY FALSY? Folded over the literals, the falsy
-// identifiers, and `&&` itself — a LogicalExpression with a falsy operand on
-// EITHER side is falsy, so `{state && false && (…)}` is dead too (#14960 review P2).
-function isStaticallyFalsy(node) {
-  if (!node) return false
-  if (isFalsyLiteral(node)) return true
-  if (node.type === 'Identifier') {
-    return node.name === 'undefined' || node.name === 'NaN' || DEAD_CONST_NAMES.has(node.name)
+// A THREE-VALUED static fold: `true`, `false`, or `null` for "cannot tell".
+// ⛔ BOTH DIRECTIONS, and past bare literals (#14960 review P2): modelling only a
+// FALSY fold left the MIRROR arm open — a statically-TRUE test puts the mount in the
+// dead arm and nothing looked at it — and it missed `!`, `===` and the rest:
+// `{true ? null : <HarnessStatusCard … />}`, `{(0 === 1) && (<MemorySources … />)}`
+// and `{!LEGACY_WIZARD_ARCHIVED ? null : (<MemorySources … />)}` were all 16/0
+// GREEN with the mount never rendering. Folding to UNKNOWN (never a guess) is what
+// keeps this from refusing a correct edit.
+function staticTruth(node) {
+  if (!node) return null
+  if (isFalsyLiteral(node)) return false
+  switch (node.type) {
+    case 'BooleanLiteral': return node.value
+    case 'NumericLiteral': return node.value !== 0 && !Number.isNaN(node.value)
+    case 'StringLiteral': return node.value !== ''
+    case 'TemplateLiteral': return node.expressions.length > 0 || node.quasis.some((q) => (q.value.cooked ?? '') !== '')
+    case 'Identifier':
+      if (node.name === 'undefined' || node.name === 'NaN') return false
+      return DEAD_CONST_NAMES.has(node.name) ? false : null
+    case 'UnaryExpression':
+      if (node.operator !== '!') return null
+      { const t = staticTruth(node.argument); return t === null ? null : !t }
+    case 'LogicalExpression': {
+      const l = staticTruth(node.left)
+      if (node.operator === '&&') { if (l === false) return false; return l === true ? staticTruth(node.right) : null }
+      if (node.operator === '||') { if (l === true) return true; return l === false ? staticTruth(node.right) : null }
+      return null
+    }
+    case 'BinaryExpression': {
+      const l = staticTruth(node.left)
+      const r = staticTruth(node.right)
+      if (l === null || r === null) return null
+      if (node.operator === '===') return l === r
+      if (node.operator === '!==') return l !== r
+      if (node.operator === '==') return l === r
+      if (node.operator === '!=') return l !== r
+      return null
+    }
+    default: return null
   }
-  if (node.type === 'LogicalExpression' && node.operator === '&&') {
-    return isStaticallyFalsy(node.left) || isStaticallyFalsy(node.right)
-  }
-  return false
 }
 
-// ⛔ BOTH SPELLINGS OF DEATH, since a dead `&&` and a dead `? :` render nothing
-// equally (#14960 review P2): `{false ? <MemorySources … /> : null}` and
-// `{LEGACY_WIZARD_ARCHIVED ? <MemorySources … /> : null}` both left the whole suite
-// GREEN with Settings/the wizard rendering no grid. For a statically-FALSY test the
-// live arm is the ALTERNATE, and containment is by SPAN — the node is dead unless it
-// sits inside the arm that runs.
+// ⛔ EVERY SPELLING OF DEATH, since a dead `&&`, a dead `? :` and a dead 
+// `? :` MIRROR all render nothing equally (#14960 review P2). For a ternary the
+// live arm depends on the test's static truthiness, and containment is by SPAN —
+// dead means "not inside the arm that runs".
 //
 // DECLARED RESIDUAL: a dead `if (…)`/early-return ancestor is NOT refused (a static
 // read cannot tell which statement list executes), and neither is a dead guard
@@ -755,9 +780,11 @@ function isStaticallyFalsy(node) {
 // enclosing function is the executed lanes' job.
 function staticallyDead(node, ancestors) {
   return ancestors.some((a) => {
-    if (a.type === 'LogicalExpression' && a.operator === '&&') return isStaticallyFalsy(a.left)
-    if (a.type === 'ConditionalExpression' && isStaticallyFalsy(a.test)) {
-      const live = a.alternate
+    if (a.type === 'LogicalExpression' && a.operator === '&&') return staticTruth(a.left) === false
+    if (a.type === 'ConditionalExpression') {
+      const t = staticTruth(a.test)
+      if (t === null) return false
+      const live = t ? a.consequent : a.alternate
       return !(live && node.start >= live.start && node.end <= live.end)
     }
     return false
