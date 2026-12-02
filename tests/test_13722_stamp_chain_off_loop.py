@@ -117,11 +117,14 @@ not exist, and the worker raised `AttributeError` inside `_CAPTURE_EXECUTOR` so
 the chain ran nowhere (measured GREEN before `_unresolved_submissions` existed).
 The spelling must therefore RESOLVE to a definition before it counts: an
 attribute to a method of a class THIS module defines, a bare name to a binding
-that is IN PLACE where the submission evaluates it — module level, or a `def` in
-the same or an enclosing function scope that has already executed. The direction is
-deliberately conservative where the walk
-cannot see (a method inherited from another module REDs) — friction on a pin,
-never a silent pass.
+that is IN PLACE where the submission evaluates it — one of the module-level forms
+this walk COLLECTS (a `def`, a `class`, an import, an assignment; all in place by
+the time the module body finishes, so line order cannot matter there), or a `def`
+in the same or an enclosing function scope that has already executed. The direction
+is deliberately conservative where the walk cannot see: a method inherited from
+another module REDs, and so does a module-level binding the collector does not
+recognise — a `for`/`with`/`except` target, a tuple or walrus target, a `del` —
+because refusing a legal spelling is friction on a pin, never a silent pass.
 
 WHAT WOULD RED IT. Reverting the chain to the loop (the pre-#13722 shape, no
 submission at all) reds 1; a submission to a different pool reds 1; dropping the
