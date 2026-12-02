@@ -96,11 +96,11 @@ version: 1
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows, and
 # `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO `durations` row, so the header
 # default applies) is among THEM: it landed on `main`, so it is on BOTH sides of any set difference
-# and is NOT a row this lane adds. ⛔ `main`'s rows include `#8694`'s
+# and is NOT a registration this lane adds. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
-# With `main`'s rows AND this lane's registrations on the tree — `main`'s `#14858` triple
+# With `main`'s entries AND this lane's registrations on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
 # (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py`, its
@@ -132,15 +132,15 @@ version: 1
 # `test_the_fast_shards_header_block_states_the_measured_emission` grades exactly that (the shard sets,
 # the `ceil(...)` minute, the two printed watchdog figures and the ratio).
 # The ONE historical fact about THIS clause that is kept is the movement THIS diff caused, because it
-# is re-measurable on this very tree: revert BOTH rows this diff adds (`core` and `tier1` — deleting
+# is re-measurable on this very tree: revert BOTH additions this diff makes (`core` and `tier1` — deleting
 # only the `core` one moves NOTHING, because `fast_pool()` is the UNION of the surfaces, so the `tier1`
-# registration keeps the file in the pool on its own) and re-run the verb; the worst shard and the
+# membership keeps the file in the pool on its own) and re-run the verb; the worst shard and the
 # partition holding this file both move, while the `27 m` minute and its ratio do not — so this
 # registration is the LAST movement of the partition, which is the only ordering claim made here.
 # ⛔ THE PRE-REGISTRATION FIGURES ARE DELIBERATELY NOT RESTATED, and the reason is the guard itself: a
 # shard-figure sentence the clause reader can parse IS a claim this block makes, and
 # `_emission_block_claims` merges a second one into the graded set, so quoting the reverted emission
-# beside the live one reds the arm that grades the live one. With the rows removed the verb's own
+# beside the live one reds the arm that grades the live one. With the additions removed the verb's own
 # output is the figure; the operation is the durable form.
 # ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS MERGED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
@@ -216,10 +216,12 @@ version: 1
 # COUNTS, and that is not the same claim: each is written in the past tense OF THE FOLD THAT
 # MEASURED IT and names that fold's base, so it is a fact about that fold rather than a claim about
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
-# and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
-# `main`'s at this head — including the three #14858 registrations, which landed on `main` (#14889) and are
-# therefore in BOTH pools, so no set difference can name them — and the only entry this lane adds is
-# `tests/test_13192_consent_bookkeeping.py`: TWO registrations (`core` and `tier1`), ONE pool member,
+# and a reader could grep three counts out of the block). ⛔ Every OTHER registration and row this tree
+# carries is `main`'s at this head — including the three #14858 registrations, which landed on `main`
+# (#14889) and are therefore in BOTH pools, so no set difference can name them — and the only entry
+# this lane adds is
+# `tests/test_13192_consent_bookkeeping.py`: ONE registration (`core`) and ONE `tier1` membership,
+# ONE pool member,
 # and NO `durations` row — it is absent from BOTH maps, so it carries the header default rather than a
 # reading of its own (measured: the `durations` diff head-to-`main` is EMPTY). Reading any of
 # `main`'s rows as this lane's delta would credit the move to a row that did not cause it.
@@ -390,11 +392,10 @@ version: 1
 # `durations` is IDENTICAL to `main`'s, row for row — `tests/test_key_revocation_cascade_8694.py` is
 # on BOTH sides, at the flat default it already packed at, so it is NOT this lane's and moves nothing
 # here — ⛔ THE EMISSION STILL MOVES on this fold, and it moves because of THIS LANE'S OWN
-# REGISTRATIONS:
-# `main`'s partition is exactly what the reverted-rows measurement above emits, so the 13192
-# registration IS the movement; `main`'s `#14860` row and its `#14858` registrations moved the bins
-# on `main`'s own
-# parents, which is not a head-to-`main` difference. ⛔ NO NUMBER IS QUOTED FOR THAT
+# REGISTRATION plus its `tier1` membership:
+# `main`'s partition is exactly what the reverted-additions measurement above emits, so the 13192
+# registration IS the movement; `main`'s `#14860` row and its `#14858` registrations moved the bins on
+# `main`'s own parents, which is not a head-to-`main` difference. ⛔ NO NUMBER IS QUOTED FOR THAT
 # WEIGHT: `_row_claims` and
 # `_carry_row_claims` are both blind to it (measured: the 8694 file is in NEITHER), so a figure
 # there would be GRADED-OR-ABSENT's failing half — stated, and read by nothing — and `surfaces`
