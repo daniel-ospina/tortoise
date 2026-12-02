@@ -709,11 +709,6 @@ class TestTheMcpTagArm:
     @pytest.fixture()
     def tool(self, monkeypatch):
         from tortoise import mcp_server
-        from tortoise.mcp_auth import (
-            _current_org_id,
-            _current_org_limits,
-            _transport_mode,
-        )
 
         # ⛔ A REAL `TortoiseSDK`, not a double that mirrors the arm. Measured by the
         # gate review: while the double answered `search_knowledge` itself, reverting
@@ -721,6 +716,11 @@ class TestTheMcpTagArm:
         # a double that re-implements the code under test cannot detect a change in it,
         # which is the exact false-PASS this batch diagnoses one class over.
         from tortoise import sdk as sdk_mod
+        from tortoise.mcp_auth import (
+            _current_org_id,
+            _current_org_limits,
+            _transport_mode,
+        )
         from tortoise.sdk import TortoiseSDK
 
         sdk = TortoiseSDK.__new__(TortoiseSDK)
