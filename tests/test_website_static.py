@@ -4439,32 +4439,46 @@ class TestProductRootMarkerContract:
         fetch left the whole `-k "ProductRootMarker or preflight"` selection
         green).
 
-        What the bound buys: a stalled transfer holds the REQUIRED `verify-legal`
-        job open for GitHub's 360-minute default until the job timeout kills it,
-        and `|| true` cannot release that — it only runs once curl RETURNS. So
-        the flag is the only thing between a hung socket and a six-hour job.
+        What the bound buys: a stalled transfer holds the post-merge
+        `verify-legal` job open for GitHub's 360-minute default until the job
+        timeout kills it (the job declares no `timeout-minutes`), and `|| true`
+        cannot release that — it only runs once curl RETURNS. So the flag is the
+        only thing between a hung socket and a six-hour run. It does NOT block a
+        merge: `verify-legal` is not a required status check on `main` — it runs
+        post-merge, on `push: branches: [main]` — so what is at stake is a burned
+        runner and a stalled run, not a blocked PR.
 
         Pinned on the `SERVED_DATE` assignment line specifically, not on the step
         or the file: a `--max-time` elsewhere in `deploy-pages.yml` says nothing
         about this fetch, and a bound on a different probe is exactly the
-        adjacent-green reading these pins exist to refuse.
+        adjacent-green reading these pins exist to refuse. The BOUND is checked,
+        not the token — `--max-time=0` disables the timeout and `--max-time 9999`
+        outlives the job, and both leave a `"--max-time" in line` pin green.
         """
         step = _deploy_step("Effective-date comparison (warn-only)")
         body = step.get("run")
         assert isinstance(body, str) and body.strip(), (
             "the `verify-legal` step 'Effective-date comparison (warn-only)' has "
             "no `run:` body — the served-date comparison moved or was removed")
-        lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        # Join `\`-continuations FIRST: a rewrap is formatting, and a pin that
+        # reds on it tells the next author to weaken the pin rather than fix the
+        # step. Same join the preflight body uses.
+        joined = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
+        lines = [ln.strip() for ln in joined.splitlines() if ln.strip()]
         fetch = [ln for ln in lines if ln.startswith("SERVED_DATE=$(curl")]
         assert len(fetch) == 1, (
             "the effective-date step no longer has exactly one "
             f"`SERVED_DATE=$(curl …` assignment (found {len(fetch)}: {fetch}). "
             "More than one is a second answer deciding whether the comparison "
             "runs at all.")
-        assert "--max-time" in fetch[0], (
-            "the served-date `curl` has no `--max-time` bound: "
-            f"{fetch[0]!r}. Without it a stalled transfer holds the REQUIRED "
-            "`verify-legal` job open until GitHub's 360-minute job timeout; "
+        bound = re.search(r"--max-time[= ](\d+)", fetch[0])
+        assert bound and 0 < int(bound.group(1)) <= 60, (
+            "the served-date `curl` has no usable `--max-time` bound: "
+            f"{fetch[0]!r}. It needs one in (0, 60] seconds — absent, "
+            "`--max-time=0` (which DISABLES the timeout) and a value past the "
+            "360-minute job timeout are all unbounded in the sense that "
+            "matters. Without a bound a stalled transfer holds the post-merge "
+            "`verify-legal` job open until GitHub's 360-minute job default; "
             "`|| true` cannot release it, because it only runs once curl "
             "RETURNS. The step is warn-only, so nothing else in this repo "
             "notices the flag is gone.")
