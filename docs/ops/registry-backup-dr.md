@@ -1062,7 +1062,17 @@ silence for a real drop on every healthy label in that sweep (it did, on an
 earlier revision of #12136). What remains is a **one-sweep blind spot on the
 dropped entries only, not a repair**: a dropped label is not compared that sweep,
 and an accepted sweep re-stamps the post-drop census, so that label's drop is
-neither accused nor kept (the #14956 class). The sweep logs a WARNING naming the
+neither accused nor kept (the #14956 class).
+⛔ **The unreadable prior COUNT is not a blind spot at all** (review round 2):
+a present-but-unusable `node_count` is reported as `DATA_LOSS_CANDIDATE` with
+`previous_unreadable: true`, `previous: null` and `drop_pct: null` whenever the
+graph comes up **empty**, instead of being skipped as `steady-0`. `empty_skipped`
+returns before the state write, so reading a corrupt count as steady-0 would skip
+the graph silently on **every** later sweep — a total wipe that files nothing,
+forever, and is invisible to `graph_error_streaks` because `empty_skipped` is not
+`error`. **Absent** is still silent (a new org with no baseline): only a value
+that is PRESENT and unreadable is a possible loss.
+The sweep logs a WARNING naming the
 org/graph, both raw values **and the dropped labels**, so a coerced baseline is
 visible in the app log rather than looking like a clean acceptance — grep it
 (`baseline state for … is not readable`) when a graph's incidents and its state

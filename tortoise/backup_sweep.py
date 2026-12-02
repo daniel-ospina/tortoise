@@ -1394,8 +1394,16 @@ def _backup_graph(
     # compare it, so reporting "the guards do not compare" for it would invert an
     # operator's conclusion — and this very line is what the runbook tells them to
     # grep. Only a value that could NOT be made usable is a blind spot.
+    # ⛔ PRESENT-but-unusable is NOT the same condition as ABSENT (#12136 review
+    # round 2). Absent (`None` on a graph with no baseline at all — every new
+    # org) is legitimately "no prior total": steady-0, silent. PRESENT-but-
+    # unusable is a prior total that EXISTS and cannot be read, i.e. a possible
+    # 100% loss we cannot quantify — and it must not be read as "steady-0", or
+    # the `>0 → 0` guard below is dead for a graph that may have just been
+    # wiped.
+    node_count_unreadable = "node_count" in prior and not node_count_usable
     unusable_fields = (
-        ("node_count" in prior and not node_count_usable)
+        node_count_unreadable
         or ("label_counts" in prior and not census_usable))
     if not unusable_fields and not prior and _state_object_exists(
             storage, org_id, graph_id):
@@ -1424,7 +1432,9 @@ def _backup_graph(
             "an unreadable value on THIS sweep, and the accepted sweep "
             "re-stamps a clean census, so a drop landing in THIS sweep is NOT "
             "accused. A DROPPED label is not compared this sweep — the "
-            "remaining labels still are",
+            "remaining labels still are. An unreadable prior COUNT on a 0-node "
+            "sweep is reported as DATA_LOSS_CANDIDATE, never skipped as "
+            "steady-0",
             org_id, graph_id, prior.get("node_count"),
             raw_census, prev_node_count, len(prev_label_counts),
             ", ".join(dropped_labels) or "none")
@@ -1532,14 +1542,30 @@ def _backup_graph(
     if node_count == 0:
         # An empty archive is never a usable backup — remove it either way.
         _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
-        if prev_node_count > 0:
+        # ⛔ THE TRANSITION TEST IS `> 0`, SO A COERCED COUNT MUST BE ITS OWN ARM
+        # (#12136 review round 2). `_coerce_state_count` reads a present-but-
+        # unreadable prior count as 0, and this branch returns BEFORE the state
+        # write — so treating that as "steady-0" skipped the graph silently on
+        # EVERY later sweep (the corrupt value is never replaced), and
+        # `empty_skipped` is not `error`, so `graph_error_streaks` did not carry
+        # it either. A total wipe of a graph whose baseline cannot be read is
+        # exactly the finding this guard exists for: report it, and say plainly
+        # that the prior total is UNKNOWN rather than fabricating a `0`/`100%`.
+        if prev_node_count > 0 or node_count_unreadable:
+            transition: dict[str, Any] = {
+                "previous": prev_node_count if node_count_usable else None,
+                "now": 0,
+                "drop_pct": 100 if node_count_usable else None,
+            }
+            if node_count_unreadable:
+                transition["previous_unreadable"] = True
             # A >0 → 0 transition is the #101-empty class: incident, not signal.
             incidents.append(
                 {
                     "kind": KIND_DATA_LOSS_CANDIDATE,
                     "org_id": org_id,
                     "graph_id": graph_id,
-                    "detail": {"previous": prev_node_count, "now": 0, "drop_pct": 100},
+                    "detail": transition,
                 }
             )
             return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,

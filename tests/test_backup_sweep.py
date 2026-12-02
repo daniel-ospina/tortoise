@@ -1705,6 +1705,75 @@ def test_sweep_corrupt_node_count_still_accuses_the_census(shared_proj):
                 inc["detail"]["label_breaches"]["Point"]["now"]) == (10, 1)
 
 
+@pytest.mark.parametrize("bad_count", ["abc", None, [1], -3, True])
+def test_sweep_corrupt_node_count_with_a_total_wipe_still_fires(
+        shared_proj, caplog, bad_count):
+    """#12136 (review round 2): an UNREADABLE prior count must not silence a
+    total wipe.
+
+    `_coerce_state_count` reads a present-but-unusable value as
+    `prev_node_count == 0`, and the `>0 → 0` transition guard is gated on
+    `prev_node_count > 0` — so a corrupt count turned a total wipe into the
+    benign `empty_skipped` signal. That branch returns BEFORE the `state.json`
+    write, so the corrupt value is never replaced and the graph is skipped
+    silently on EVERY later sweep: `empty_skipped` is not `error`, so
+    `graph_error_streaks` / `status: degraded` do not carry it either.
+
+    PRESENT-but-unusable is not the same condition as ABSENT (a new org with no
+    baseline at all, which is legitimately steady-0 and stays silent): the first
+    is a possible 100% loss we cannot quantify, the second is a graph that has
+    never held anything.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": bad_count,
+                "label_counts": {"Point": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        # Wipe the graph: this is the 100%-loss shape the guard exists for.
+        proj.db.select_graph(_team_graph("team_x")).query(
+            "MATCH (n) DETACH DELETE n")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["now"] == 0, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        # The prior total is UNKNOWN, so neither a fabricated 0 nor a
+        # fabricated 100% drop may be reported as if it were measured.
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["drop_pct"] is None, inc["detail"]
+
+
+def test_sweep_empty_graph_with_no_baseline_stays_silent(shared_proj):
+    """The ABSENT case must stay `empty_skipped` (the corruption fix must not
+    turn every brand-new org into an incident)."""
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = shared_proj
+        wipe(proj)
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        reg.query("CREATE (t:Team {id:'team_x', tier:'pro'})")
+        proj.db.select_graph(_team_graph("team_x"))  # exists, EMPTY, no state
+        store = MemoryStorage()
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped"
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"])
+
+
 def test_sweep_absent_baseline_does_not_warn_about_corruption(shared_proj, caplog):
     """#12136 (review P3): a graph with NO baseline is not a corrupt one.
 
