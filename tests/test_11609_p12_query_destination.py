@@ -5,14 +5,16 @@ approved 27 is removed, not forwarded). FOUR suites went with it —
 `test_12500_query_args_dropped`, `test_12372_entity_type_dropped`,
 `test_12455_text_filters_dropped`, `test_12582_kind_typeerror` — because each pinned an
 ARGUMENT SURFACE of that one handler (`filters=`, `text=`, `page=`, `entity_type=` on a
-structural read). ⛔ TWO of those surfaces are genuinely gone (`text=`, `page=`: the
-destination speaks `query=`/`offset=`/`limit=` and has no page spelling), but the other
-two are NOT: `search_knowledge` DECLARES `entity_type` and takes `**filters`, so the
-premise this paragraph first shipped with ("`search_knowledge` does not accept those
-arguments") was false, and the defects were expressible again — measured, #12372's
-`total` 15842 served to an `entity_type="operator"` request. Round 2 of this batch's
-review caught it: the #12372 and #12455 refusals were CARRIED into `search_knowledge` in
-the same change, and are pinned at the bottom of this file. Deleting a suite is only
+structural read). ⛔ NONE of those four is "no longer expressible": the MCP handler
+`tortoise_search_knowledge` DECLARES `entity_type` (and neither `filters=`, `text=` nor
+`page=`), while the SDK method behind it declares `entity_type` AND `**filters` — so at
+one layer or the other all four were still accepted, and `text=`/`page=` fell into
+`**filters` as property filters that match nothing (`n.`text` = $text`). The premise
+this paragraph first shipped with ("`search_knowledge` does not accept those
+arguments") was therefore false, and the defects were expressible again — measured,
+#12372's `total` 15842 served to an `entity_type="operator"` request. Rounds 2 and 4
+of this batch's review caught it: all four refusals were CARRIED into `search_knowledge`
+in the same change, and are pinned at the bottom of this file. Deleting a suite is only
 honest with that replacement in the tree.
 ⛔ `test_10602_query_limit_bound` did NOT go: it held three subjects that were never about
 the door (a census doc, the served skills, the retirement map), and those stayed in that
@@ -230,6 +232,21 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
             f"entity_type={bad!r} on mode={mode!r} must be REFUSED before the read — "
             f"a non-Point request that reaches the accessor is served as Points with an "
             f"authoritative total (#12372): {reads!r}")
+
+    @pytest.mark.parametrize("mode", ["full_text", "tag"])
+    @pytest.mark.parametrize("stale", [{"text": "x"}, {"page": 2}])
+    def test_the_archived_doors_text_and_page_spellings_are_refused(
+            self, monkeypatch, mode, stale):
+        """The door's `text=`/`page=` are NOT parameters of the destination — left
+        unrefused they fall into `**filters` and are applied as PROPERTY filters
+        (`n.`text` = $text`), so a migrated caller is served an authoritative empty
+        page instead of the text search / page walk they asked for (#6146)."""
+        probe, reads = self._probe(monkeypatch)
+        with pytest.raises(ValueError, match="cannot be applied on mode="):
+            probe.search_knowledge(mode=mode, tag="t", **stale)
+        assert reads == [], (
+            f"{stale!r} on mode={mode!r} must be REFUSED before the read — it is a "
+            f"property filter here, not the door's spelling: {reads!r}")
 
     @pytest.mark.parametrize("mode", ["full_text", "tag"])
     def test_the_point_spelling_and_absence_stay_served(self, monkeypatch, mode):

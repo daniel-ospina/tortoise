@@ -49,9 +49,10 @@ those are what this file measures:
 
 ⛔ AND THE HALF THAT IS A RECORDED DECISION, NOT A CHOICE THIS FILE MAKES
 -----------------------------------------------------------------------
-Seventeen live names were absent from the approved 27-target after lane P7; **ONE is
+Seventeen live names were absent from the approved 27-target after lane P6; **ONE is
 STILL LIVE at this head** (`tortoise_ingest`), the rest having left in the batch that made
-each recorded reason untrue — and lane P12 retired the LAST of the others, `query`.
+each recorded reason untrue — and lane P12 ARCHIVED the last two (`tortoise_query`,
+`tortoise_org_create`).
 `TestProtectedDoorsStayLive` asserts the reasons hold in the code — if one stops
 holding, that door becomes retirable and this test should be updated IN THE BATCH
 THAT UNBLOCKS IT, not silently:
