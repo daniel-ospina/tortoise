@@ -1228,6 +1228,58 @@ def test_ANY_path_form_override_token_DELEGATES_to_the_builtin(project, tmp_path
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
 
 
+def test_a_PADDED_token_is_NOT_an_override__pi_tests_the_RAW_string(project, tmp_path,
+                                                                   monkeypatch):
+    """`" -builtin:mcp"` is INERT in pi, so it must not disable anything here either.
+
+    ⛔ THE SELECTOR KEPT TRIMMING AFTER THE SUBJECT STOPPED (round 25, P1). pi decides
+    what an override IS with `getOverridePatterns`
+    (`dist/core/package-manager.js`): `entries.filter(p => p.startsWith("!") ||
+    p.startsWith("+") || p.startsWith("-"))` — the RAW string, no trim. A token with a
+    leading space or tab is therefore not an override at all and changes nothing.
+
+    `_pi_override_tokens` read the SUBJECT byte-exact (round 11) but still asked
+    `text.strip()[:1] in _PI_OVERRIDE_PREFIXES`, so a padded token entered the list and
+    `_pi_extension_disabled`'s path-form arm (`token[1:]` = `"-builtin:mcp"`, not
+    `builtin:`-scoped) counted it as "an override exists" — the extension was never
+    credited. Measured consequences on a box whose `mcp-client` IS running:
+    `active_loaders("pi")` = `['pi-builtin']` only, `classify("pi")` DOWN
+    `[loader-ignores-file]` about the `.mcp.json` that running extension reads, and —
+    with the builtin off by name too — `write_config` REFUSING with "enable … or install
+    the `mcp-client` extension", a remedy the user had already satisfied. A false DOWN
+    and a dead end, both from one `.strip()` in a SELECTOR.
+
+    Discriminating power: with the selector's `.strip()` restored this test fails on the
+    first tuple element (measured: `pi_mcp_client_installed` → False).
+    """
+    home = _home_with_extension(tmp_path, monkeypatch)   # extension ON DISK
+    settings = home / ".pi" / "agent" / "settings.json"
+    for padded in (" -builtin:mcp", "\t-builtin:mcp", " !**",
+                   " +extensions/mcp-client", "  -mcp-client"):
+        settings.write_text(json.dumps({"extensions": [padded]}), encoding="utf-8")
+        assert mcp_selfcheck._pi_override_tokens(settings) == [], (
+            f"pi tests the RAW string, so {padded!r} is not an override and belongs in "
+            "no token list")
+        assert mcp_selfcheck.pi_mcp_client_installed(project) is True, (
+            f"{padded!r} is inert in pi, so the installed extension stays credited")
+        assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+            "mcp-client", "pi-builtin"], padded
+    # The unpadded spellings still do what the delegation rule says they do, so the fix
+    # cannot be "stop reading overrides": every PATH-FORM token still delegates, while a
+    # `builtin:`-scoped one (round 12) is collected and still cannot reach an extension.
+    for real in ("-mcp-client", "-mcp/other/index.ts", "+extensions/mcp-client"):
+        settings.write_text(json.dumps({"extensions": [real]}), encoding="utf-8")
+        assert mcp_selfcheck._pi_override_tokens(settings) == [real], real
+        assert mcp_selfcheck.pi_mcp_client_installed(project) is False, (
+            f"{real!r} IS an override in pi, so the extension must not be credited")
+    settings.write_text(json.dumps({"extensions": ["-builtin:mcp"]}), encoding="utf-8")
+    assert mcp_selfcheck._pi_override_tokens(settings) == ["-builtin:mcp"]
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True, (
+        "a `builtin:`-scoped token cannot match an extension's file path (round 12)")
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "mcp-client"], "the built-in IS off here, and the extension is still credited"
+
+
 def test_BUILTIN_tokens_are_read_exactly_and_project_overrides_user(
         project, tmp_path, monkeypatch):
     """`-builtin:mcp` is pi's own documented spelling, so it alone IS modelled."""

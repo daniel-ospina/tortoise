@@ -601,10 +601,21 @@ def _pi_override_tokens(path: Path) -> list[str]:
     # `options.trim` falsy, so `"!builtin:mcp "` and `" -builtin:mcp"` are NOT overrides
     # there — while a stripped copy made the first an exclusion and the second a
     # disable, and `onboard` refused the install on a box whose builtin pi runs.
+    #
+    # ⛔ AND THE SELECTOR MUST NOT TRIM EITHER (round 25, P1). Trimming the SUBJECT
+    # (`token[1:]`, below) while the SELECTOR still asked `text.strip()[:1]` readmitted
+    # exactly the tokens pi ignores: `" -builtin:mcp"` was collected as an override, so
+    # `_pi_extension_disabled`'s path-form arm counted it (`token[1:]` = `"-builtin:mcp"`,
+    # not `builtin:`-scoped) and an INSTALLED, RUNNING `mcp-client` was not credited —
+    # the verdict then printed `loader-ignores-file` about the file that extension reads,
+    # and with the builtin off by name as well `onboard` REFUSED with a remedy the user
+    # had already satisfied. pi's own test is the raw first character
+    # (`getOverridePatterns`: `pattern.startsWith("!") || …("+") || …("-")`), so the
+    # population is decided the same way here and the subject is still read byte-exact.
     out: list[str] = []
     for item in listed:
         text = str(item)
-        if text.strip()[:1] in _PI_OVERRIDE_PREFIXES and text.strip():
+        if text[:1] in _PI_OVERRIDE_PREFIXES:
             out.append(text)
     return out
 
