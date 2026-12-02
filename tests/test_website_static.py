@@ -3175,8 +3175,12 @@ class TestMonospaceStackRendersAsAMonoFace:
 #      or retirement would re-stale the number (#3950); the shape is pinned by
 #      `test_every_marker_read_goes_through_the_raw_body_helper` below.
 #   2. `.github/workflows/deploy-pages.yml` — the post-deploy host preflight
-#      follows the tortoise host's root 301 onto the canonical product URL and
-#      greps THAT target, and only then exports `TORTISE_HOST_CHECK=1`.
+#      fetches the canonical product URL DIRECTLY and FIRST, asserts its `200` +
+#      marker there, and only THEN probes the tortoise host's root 301 and
+#      compares its `Location`. ⛔ It does NOT "follow" the 301 — nothing in the
+#      step passes `-L`, and a `Location`-following shape would restore the
+#      #8605 ordering this change removed. On a clean hop it then exports
+#      `TORTISE_HOST_CHECK=1`.
 #
 # That preflight splits its misses by ANSWER, and the two halves do not share a
 # branch: `000`, a `200` from an older deployment, and a `5xx` are the STALE
@@ -3313,11 +3317,13 @@ def _deploy_preflight_marker() -> str:
 def _deploy_preflight_body() -> str:
     """The `verify-legal` host-preflight step's source, verbatim.
 
-    Sliced out of the committed workflow text rather than parsed as YAML: this
-    pin needs the ORDER of statements inside one `run:` block, which a parsed
-    mapping does not preserve (`yaml` is imported here for the CONFIG-layer pins
-    that read the step's `continue-on-error` / `if:` keys — see
-    `_deploy_preflight_step()`).
+    Sliced out of the committed workflow text rather than parsed as YAML, so
+    that the pins here read the step's source directly — comments included, since
+    the arm rationales live in those comments — and so the comment-strip a pin
+    needs lives in ONE place. (It is not because parsing would lose order: a
+    parsed `run:` block scalar comes back verbatim, order preserved. `yaml` is
+    imported in this module for the CONFIG-layer pins that read the step's
+    `continue-on-error` / `if:` keys — see `_deploy_preflight_step()`.)
     """
     lines = DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8").splitlines()
     start = next(

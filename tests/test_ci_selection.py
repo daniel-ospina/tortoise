@@ -1753,8 +1753,9 @@ def test_product_root_marker_guard_runs_on_a_legal_pages_only_diff():
     `tests/test_website_static.py::TestProductRootMarkerContract` pins three
     surfaces together: `website/product.html`, the `PRODUCT_ROOT_MARKER`
     literal in `tests/e2e/test_legal_pages.py`, and the host-preflight grep in
-    `.github/workflows/deploy-pages.yml` (it follows the tortoise root's 301 onto
-    `premiselabs.co/tortoise` and greps that target). Only the first selected the
+    `.github/workflows/deploy-pages.yml` (it fetches `premiselabs.co/tortoise`
+    DIRECTLY and greps THAT response; it does not follow the tortoise root's 301
+    onto it). Only the first selected the
     guard —
     `tests/e2e/test_legal_pages.py` matched no SOURCE_PATTERNS row and fell
     back to `core`, where `test_website_static.py` (registered `onboarding`

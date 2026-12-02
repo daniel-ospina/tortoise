@@ -170,8 +170,10 @@ TORTISE_HOST_CHECK = os.environ.get("TORTISE_HOST_CHECK") == "1"
 # ⛔ This constant is a CI CONTRACT with TWO other surfaces; move all three or
 # none:
 #   1. `.github/workflows/deploy-pages.yml` — the `verify-legal` host preflight
-#      follows the root 301 onto the canonical product URL and greps THAT target
-#      for this exact string before exporting `TORTISE_HOST_CHECK=1`. Its
+#      fetches the canonical product URL DIRECTLY and FIRST (it does not
+#      "follow" the 301 — nothing in that step passes `-L`), greps THAT response
+#      for this exact string, and only then probes the tortoise host's root 301
+#      and exports `TORTISE_HOST_CHECK=1`. Its
 #      STALE shapes (no answer, a `200` from an older deployment, a `5xx`) only
 #      `::warning::` and skip the host-map comparison. The OTHER shapes are
 #      `::error::` as a CATCH-ALL, not a list of two: a wrong 301 target, and

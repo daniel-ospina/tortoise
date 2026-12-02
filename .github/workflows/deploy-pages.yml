@@ -1478,10 +1478,16 @@ jobs:
       # a whole `gh run view --log` returns 56 for 46777882046 and 55 for
       # 45916527768, because other steps print the word too — so an unscoped
       # count is a number about the RUN, not about this step.
-      # Measured identical on every `Deploy Landing Pages` run since the
-      # inversion, including the two that PRECEDE the ace9ddaf9498 merge
-      # (runs 46777882046 / 46680075818), so the red is the assertion's age, not
-      # that merge.
+      # Measured identical on the runs sampled EITHER SIDE of the ace9ddaf9498
+      # merge: 46777882046 and 46680075818 both PRECEDE it and log the identical
+      # red, so the red is the assertion's age, not that merge. ⛔ SCOPE, the same
+      # way the counts above are scoped: that is a statement about the runs NAMED
+      # here and the 13 named in the shape-set rationale above — NOT about "every
+      # run since the inversion". A universal would be a number nothing measured:
+      # 41 `Deploy Landing Pages` runs exist since #12031 merged
+      # (2026-11-12T05:27Z), 8 were shape-sampled, and at least one of the rest
+      # (44537817282, `cancelled`) carries no `verify-legal` job at all, so
+      # nothing about it could have been "measured identical".
       #
       # ⛔ THE HARD GATE MUST BE SOMETHING ONLY THE DEPLOYED MIDDLEWARE PRODUCES.
       # A 200 on `premiselabs.co/privacy` is NOT that: post-#12031 the company
