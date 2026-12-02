@@ -1197,6 +1197,17 @@ def test_cursor_off_does_not_call_the_read_half_the_recorder(cli, home):
     assert "the recorder itself was already gone here" in combined, (
         "the Pi arm carries the same causal clause — it must follow the same "
         f"derivation; got:\n{combined}")
+    # ⛔ THE PI LEG PINS ALL THREE PROPERTIES, not just the marker (#14935
+    # review round 8, P2): the round-9 Pi sentence this commit replaces ALSO
+    # contained "the recorder itself was already gone here", so that marker alone
+    # let the reverted sentence back in green. The cause and the remedy are
+    # asserted against the PI output, not the Cursor run's.
+    assert "so it went with it" not in combined, (
+        "the recorder extension was NOT on disk, so nothing was 'gone with'; "
+        f"got:\n{combined}")
+    assert "to put both back" in combined, (
+        "`record on --harness pi` reinstalls the capture extension AND "
+        f"tortoise-volunteer.ts, so the remedy is true; got:\n{combined}")
 
 
 # ── The delete gate: PROOF of authorship, never a body sniff ─────────────
