@@ -75,6 +75,7 @@ import json
 import math
 import os
 import re
+import shlex
 import struct
 import sys
 import tempfile
@@ -18275,99 +18276,140 @@ class TestCssDesktopReachAndSpecificity:
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
 
 
-# An `exit`/`break` WORD, however it is spelled inline: bare, `\exit 0`,
-# `{ exit 0; }`, `true; exit 0`, `exec exit 0`, `"exit" 0`. The lookarounds keep
-# `exit_code` and `$exit` out, and the trailing class admits the quoted forms.
-_REACH_DISARM = re.compile(r"(?<![\w$])(?:exit|break)(?=[\s;}\"']|$)")
-# A token that OPENS a bash block. bash does not care about indentation, so
-# nesting is counted, never inferred from a column: a stray space, a tab or a
-# pasted arm line moves a statement sideways without changing what runs.
-_REACH_BLOCK_OPEN = re.compile(r"(?:^|[;\s])(?:then|do)\b|\{|\bcase\b[^\n]*\bin\b")
-_REACH_BLOCK_CLOSE = re.compile(r"(?:^|[;\s])(?:fi|done|esac)\b|\}")
-# Close tokens that LEAD a line, which close the block the line is written in.
-_REACH_LEAD_CLOSE = re.compile(r"^\s*((?:fi|done|esac|\})\b[\s;]*)+")
+# Bash is tokenised, not searched: `ex"it" 0`, `e\xit 0`, `{ exit 0; }` and
+# `"exit" 0` all run an exit, and a `#` inside a QUOTED message does not begin a
+# comment. A substring regex gets each of those wrong in both directions, so the
+# pins below walk shlex tokens instead.
+_REACH_SEGMENT_SEPARATORS = {";", "&&", "||", "&"}
+_REACH_BLOCK_OPENERS = {"then", "do", "{"}
+_REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 
 
-def _run_code_lines(body: str) -> list[tuple[int, int, str]]:
-    """`(first physical line, indent, code)` for a `run:` body's code lines only.
+def _reach_tokens(code: str) -> list[str]:
+    """A bash line as tokens, or its raw words when the line will not tokenise.
 
-    Comments are dropped and backslash continuations are joined, matching what
-    the neighbouring pins do before any structural read — but for a sharper
-    reason here: the ANCHOR is found among these lines, and a comment that
-    QUOTES the anchor would otherwise be found first. A step documenting itself
-    (this workflow's steps do) would then resolve the anchor to a comment and
-    grade its indentation instead of the statement's. Measured: a one-line decoy
-    comment above the body turned both pins green with an `exit 0` inserted
-    directly below the marker check.
+    shlex in POSIX mode resolves `ex"it" 0`, `e\\xit 0` and `{ exit 0; }` the way
+    bash does, keeps a `#` inside a quoted span as text (bash's own rule), and
+    separates `;`/`&&`/`||`/parentheses so statement boundaries are visible.
+    An unbalanced quote raises: there the raw words are returned, which is
+    FAIL-CLOSED for the disarm test below (a literal `exit` word still counts)
+    and plainly visible to a reader as unstructured text.
     """
-    out: list[tuple[int, int, str]] = []
-    pending: tuple[int, int, str] | None = None
+    try:
+        lexer = shlex.shlex(code, posix=True, punctuation_chars=";&|()")
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        return list(lexer)
+    except ValueError:
+        return code.split()
+
+
+def _reach_runs_an_exit(code: str) -> bool:
+    """True when some STATEMENT in `code` starts with `exit`/`break`.
+
+    A statement is one `;`/`&&`/`||`-separated segment, so `true; exit 0` counts
+    and `echo "… #677"; exit 0` counts (the message keeps its `#`). Two shapes
+    deliberately do NOT count because neither can end the step: an exit inside a
+    subshell segment (`( exit 0 )`) and one spelled as a command substitution
+    (`x=$(exit 0)`), both of which only set a variable or a child's status.
+    """
+    segment: list[str] = []
+    segments: list[list[str]] = []
+    for token in _reach_tokens(code):
+        if token in _REACH_SEGMENT_SEPARATORS:
+            segments.append(segment)
+            segment = []
+        else:
+            segment.append(token)
+    segments.append(segment)
+    for tokens in segments:
+        if tokens and tokens[0] == "(":
+            continue
+        i = 0
+        while i < len(tokens) and tokens[i] in {"{", "}", "!", "$"}:
+            i += 1
+        if i < len(tokens) and tokens[i] in ("exit", "break"):
+            return True
+    return False
+
+
+def _run_code_lines(body: str) -> list[tuple[int, str]]:
+    """`(first physical line, code)` for a `run:` body's code lines only.
+
+    Comments are dropped and backslash continuations are joined. Both matter for
+    the ANCHOR: a comment that QUOTES the pinned statement would otherwise be
+    found first, and the pin would then grade that comment's position instead of
+    the statement's. Measured: a one-line decoy comment above the body turned a
+    pin green with an `exit 0` inserted directly below the marker check.
+    """
+    out: list[tuple[int, str]] = []
+    pending: tuple[int, str] | None = None
     for i, ln in enumerate(body.splitlines()):
         stripped = ln.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        code = stripped.split(" #", 1)[0].rstrip()
-        if not code:
-            continue
         if pending is not None:
-            start, indent, text = pending
-            joined = text[:-1].rstrip() + " " + code
-            if code.endswith("\\"):
-                pending = (start, indent, joined)
+            start, text = pending
+            joined = text[:-1].rstrip() + " " + stripped
+            if stripped.endswith("\\"):
+                pending = (start, joined)
             else:
-                out.append((start, indent, joined))
+                out.append((start, joined))
                 pending = None
             continue
-        indent = len(ln) - len(ln.lstrip())
-        if code.endswith("\\"):
-            pending = (i, indent, code)
+        if stripped.endswith("\\"):
+            pending = (i, stripped)
             continue
-        out.append((i, indent, code))
+        out.append((i, stripped))
     if pending is not None:
         out.append(pending)
     return out
 
 
 def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str]]:
-    """Every `exit`/`break` that runs unconditionally before `anchor`, in a `run:` body.
+    """Every statement that runs an `exit`/`break` unconditionally before `anchor`.
 
     `anchor` names the statement the pin needs to stay REACHABLE; `body` must be
     the PARSED step body (`_deploy_step(…)["run"]` or
-    `_deploy_preflight_step()["run"]`). `_deploy_step` also enforces the
-    one-step-with-this-name rule, so a decoy step cannot be graded instead of the
-    real one.
+    `_deploy_preflight_step()["run"]`), whose accessors also enforce a single step
+    of that name, so a decoy copy cannot be graded in place of the real one.
 
-    Graded, each measured to be load-bearing:
+    What is graded, each measured to be load-bearing:
 
     1. **The anchor is resolved on code lines only**, by an ANCHORED match that
-       must be UNIQUE, and the helper FAILS CLOSED otherwise. A comment quoting
-       the anchor used to win the lookup and silently disable the pin.
-    2. **Every statement at block depth 0** — i.e. outside every `if`/`case`/
-       loop — plus **the first body statement of every block that opens above the
-       anchor**, at any depth. Depth is COUNTED from `then`/`do`/`{`/`case … in`
-       against `fi`/`done`/`}`/`esac`, never inferred from indentation: bash
-       ignores leading whitespace, so a column comparison grades a statement by
-       where it happens to be typed. Measured with the column rule: an `exit 0`
-       at 11 spaces, at a tab, or pasted from a neighbouring arm as 14 spaces was
-       invisible (suite green, warn-half dead). All three are red here.
-    3. **Any spelling of the word.** `\\exit 0`, `{ exit 0; }`, `true; exit 0`,
-       `exec exit 0` and `"exit" 0` are all graded; `exit_code` is not.
+       must be UNIQUE; the helper FAILS CLOSED otherwise. A comment quoting the
+       anchor used to win the lookup and silently disable the pin.
+    2. **Every statement at block depth 0**, plus **the first statement of every
+       block opened above the anchor**. Depth is COUNTED from tokens
+       (`then`/`do`/`{`/`case … in` against `fi`/`done`/`}`/`esac`), never
+       inferred from indentation — bash ignores leading whitespace, so a column
+       comparison grades a statement by where it happens to be typed. Measured
+       with the column rule: an `exit 0` at one stray space, at a tab, or pasted
+       from a neighbouring arm at four extra spaces was invisible (suite green,
+       warn-half dead). All three are red here.
+    3. **Any spelling bash resolves to the word**, because the line is tokenised
+       rather than searched: `\\exit 0`, `{ exit 0; }`, `true; exit 0`,
+       `"exit" 0`, `ex"it" 0`, `e\\xit 0`, and a `#` inside a quoted message
+       before a `; exit 0` (`echo "… #677"; exit 0`).
 
-    Out of scope, stated plainly: this is a statement-keyword test, not a shell
-    model. It does not see `return`, a `set -e` abort, an `if false; then … fi`
-    wrapper around a preserved region, an exit spelled as an argument
-    (`x=$(exit 0)`), a block's SECOND-or-later body statement (measured green:
-    `if true; then` / `:` / `exit 0` / `fi`), or a block opened by a construct
-    this token counter does not recognise. The older window scan elsewhere in
-    this file grades a line RANGE — a different question, what is textually
-    inside a slice — so it deliberately keeps its own rule set.
+    Out of scope, stated plainly — a static token walk is not a shell:
+
+    - `return`, a `set -e` abort, and an `if false; then … fi` wrapper around a
+      preserved region;
+    - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
+      green, deliberately);
+    - a block's SECOND-or-later statement (`if true; then` / `:` / `exit 0` /
+      `fi` is measured green) — only a block's first statement is graded;
+    - a construct whose tokens do not mark a block boundary (e.g. `case` arms are
+      not individually tracked beyond the `case … in` / `esac` pair).
+
+    The older window scan elsewhere in this file grades a line RANGE — a
+    different question, what is textually inside a slice — so it deliberately
+    keeps its own rule set.
     """
     lines = _run_code_lines(body)
-    candidates = [
-        k
-        for k, (_i, _indent, code) in enumerate(lines)
-        if re.match(r"\s*" + re.escape(anchor), code)
-    ]
+    anchor_pattern = re.compile(r"\s*" + re.escape(anchor))
+    candidates = [k for k, (_i, code) in enumerate(lines) if anchor_pattern.match(code)]
     assert len(candidates) == 1, (
         f"expected exactly one code line anchored by {anchor!r} in this step's "
         f"`run:` body, found {len(candidates)}. Zero means the statement this pin "
@@ -18379,21 +18421,28 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     depth = 0
     graded: set[int] = set()
     for j in range(k):
-        _i, _indent, code = lines[j]
-        lead = _REACH_LEAD_CLOSE.match(code)
-        depth_before = max(0, depth - (len(lead.group(1).split()) if lead else 0))
+        tokens = _reach_tokens(lines[j][1])
+        leading_closes = 0
+        for token in tokens:
+            if token in _REACH_BLOCK_CLOSERS:
+                leading_closes += 1
+            elif token not in _REACH_SEGMENT_SEPARATORS:
+                break
+        depth_before = max(0, depth - leading_closes)
         if depth_before == 0:
             graded.add(j)
-        opens = len(_REACH_BLOCK_OPEN.findall(code))
-        closes = len(_REACH_BLOCK_CLOSE.findall(code))
+        opens = sum(1 for token in tokens if token in _REACH_BLOCK_OPENERS)
+        if "case" in tokens and "in" in tokens:
+            opens += 1
+        closes = sum(1 for token in tokens if token in _REACH_BLOCK_CLOSERS)
         if opens > closes and j + 1 < k:
-            # The block's first body statement runs on the first pass through it.
+            # A block's first body statement runs on the first pass through it.
             graded.add(j + 1)
         depth = max(0, depth_before + opens - closes)
     return [
-        (lines[j][0], lines[j][2])
+        (lines[j][0], lines[j][1])
         for j in sorted(graded)
-        if _REACH_DISARM.search(lines[j][2])
+        if _reach_runs_an_exit(lines[j][1])
     ]
 
 
@@ -18410,11 +18459,11 @@ class TestGatedStepsAreReachable:
 
     Scope: this asserts reachability of the LAST statement each step needs — the
     poll's acceptance compare, and the host-map half's `TORTISE_HOST_CHECK`
-    export — against an `exit`/`break` written at block depth 0, as the first
-    body statement of any block opened above it, or in any spelling of the word.
-    See `_unconditional_disarms_before` for what it declares out of scope
-    (`return`, `set -e`, `if false; then … fi`, `x=$(exit 0)`, a block's second
-    body statement).
+    export — against a statement that runs `exit`/`break` at block depth 0, as
+    the first statement of a block opened above it, or in any spelling bash
+    resolves to the word. `_unconditional_disarms_before` lists what it declares
+    out of scope (`return`, `set -e`, `if false; then … fi`, `x=$(exit 0)`,
+    `( exit 0 )`, and a block's second statement).
 
     Measured, mutants applied to `.github/workflows/deploy-pages.yml` in scratch
     worktrees of the merge base `origin/main` 2f1a3dd52e3 (259 pins — the branch's
@@ -18423,16 +18472,17 @@ class TestGatedStepsAreReachable:
     step's first statement, each gave **259 passed, zero red** — the gap this
     class closes.
 
-    At this head (261 pins) every mutant shape below reds the pin it targets:
-    those two; the same `exit 0` as the poll loop body's first statement; as the
-    preflight retry loop's first body statement (which also reds the
-    pre-existing ordering pin — `2 failed, 259 passed`); the inline spelling
-    `true; exit 0`; `{ exit 0; }`; `\\exit 0`; `"exit" 0`; and the two shapes
-    that defeated the previous column-based rule — the same `exit 0` at one
-    stray space, at a tab, and pasted from a neighbouring arm at four spaces.
-    Controls that stay green: a format-only backslash continuation wrap
-    (`261 passed`) and a full re-indent of the step's `run:` block (`261
-    passed`) — a false RED on a pure reflow would be its own defect here.
+    At this head (261 pins) each shape below reds the pin it targets: those two;
+    the same `exit 0` as the poll loop body's first statement; as the preflight
+    retry loop's first body statement (which also reds the pre-existing ordering
+    pin — `2 failed, 259 passed`); `true; exit 0`; `{ exit 0; }`; `\\exit 0`;
+    `"exit" 0`; `ex"it" 0`; `e\\xit 0`; `echo "… #677"` followed by `exit 0`; and
+    the two shapes that defeated the earlier column rule — one stray space, a
+    tab, and a four-space paste. Controls that must stay green, and do: a
+    format-only backslash continuation wrap (`261 passed`), a full re-indent of
+    the step's `run:` block, and ordinary prose containing `}` or `do` — a
+    substring rule reds the last one on a CORRECT workflow (measured), which is
+    why the tokens are parsed instead of searched.
     """
 
     def test_the_poll_cannot_be_exited_before_it_polls(self):
