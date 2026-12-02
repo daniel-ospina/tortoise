@@ -56,9 +56,13 @@ STALE_MIN="${BACKUP_STALE_THRESHOLD_MIN:-90}"
 DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
 # The watcher's own staleness bound (minutes): ONE definition, shared by the §2
 # supervision leg that FILES WATCHER_DOWN and the §0-scope gate that decides
-# whether `per_team` is fresh enough to trust (#14981 review F1). One /status
-# payload is read twice in a run, and the same watcher must not be "not
-# reporting" to one leg and "demonstrably alive AND recent" to the other. The
+# whether `per_team` is fresh enough to trust (#14981 review F1). Both legs read
+# ONE DEFINITION of the bound, so the same watcher cannot be "not reporting" to
+# one and "demonstrably alive AND recent" to the other. They do NOT share a
+# payload: the §0a-scope probe below takes its OWN GET, deliberately (section 1
+# `finish`es on an APP_DOWN arm and belongs after this leg, and a cached body
+# would hide an app that died between the two reads) — what is shared is the
+# BOUND, which is what makes the two verdicts comparable. The
 # daemon polls every 600 s (backup_watcher.py:1763, `interval_seconds`), so 30
 # is 3 missed polls —
 # the conventional 2-3x heartbeat "suspect" threshold. Deliberately NOT
@@ -1193,7 +1197,6 @@ else
     # clause), `true` is a classification this run cannot trust.
     SCOPE_REASON="watcher's last eligibility read was DEGRADED (a cached set, not this poll's census)"
   else
-    SCOPE_TRUSTED=1
     # Review P2: these KEYS are app-supplied, and the set is newline-delimited.
     # A key carrying a newline would fabricate TWO ids — one of which can be a
     # real team — and silently un-assert it. The shape filter therefore has to
@@ -1208,11 +1211,23 @@ else
     # eligible, stale id `teamA`, which the leg then measured and did NOT assert:
     # byte-for-byte the outcome this filter exists to prevent (#14981 review F2,
     # measured on jq-1.7).
-    NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_STATUS" | jq -r \
-      'if (.per_team|type)=="object" then (.per_team|to_entries[]
-         |select(.value=="not_eligible")
-         |.key|select(test("\\A[A-Za-z0-9_-]+\\z"))) else empty end' \
-      2>/dev/null || true)"
+    #
+    # #14981 review P3: DERIVE FIRST, THEN TRUST. Assigning SCOPE_TRUSTED=1 before
+    # the extraction let a failed third `jq` (killed, OOM) publish
+    # "CONFIRMED — 0 org(s) outside the sweep's eligible set" — a VERIFIED claim
+    # about a classification the run never read, i.e. the same "unknown reads as
+    # zero" shape case 125b closes one step earlier. The pool is still asserted in
+    # full either way (fail-open), so this arm is disclosure only.
+    if ! NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_STATUS" | jq -r \
+        'if (.per_team|type)=="object" then (.per_team|to_entries[]
+           |select(.value=="not_eligible")
+           |.key|select(test("\\A[A-Za-z0-9_-]+\\z"))) else empty end' \
+        2>/dev/null)"; then
+      NOT_ELIGIBLE_IDS=""
+      SCOPE_REASON="eligibility keys unreadable this run"
+    else
+      SCOPE_TRUSTED=1
+    fi
   fi
 fi
 if [ "$SCOPE_TRUSTED" = "1" ]; then

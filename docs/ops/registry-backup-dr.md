@@ -162,8 +162,13 @@ would otherwise keep republishing a frozen classification for ever, and a frozen
 `not_eligible` would silently un-assert a paying org on the one leg built to
 survive an app fault. The gate is `watcher.running == true` **and** a numeric
 `watcher.age_minutes` at or under the driver's own watcher-staleness bound
-(`BACKUP_WATCHER_STALE_MIN`, default 30 — the SAME bound §2 uses to file
-`WATCHER_DOWN`, so one `/status` payload cannot produce two opposite verdicts;
+(`BACKUP_WATCHER_STALE_MIN`, a repository **Variable** — Settings → Secrets and
+variables → Actions → Variables, not a Secret, because a Secret resolves to the
+empty string that the driver's `:-30` default swallows; a non-numeric value falls
+back to 30 with a logged warning — the shipped bound is 30, the SAME one §2 uses
+to file `WATCHER_DOWN`, so the two legs read ONE DEFINITION of the bound and
+cannot produce two opposite verdicts for the same watcher; they take separate
+`/status` reads on purpose, so it is the BOUND that is shared, not the payload;
 240 is not used here: that window answers "has a sweep landed", not "is this
 classification live"). `watcher.eligible_degraded != true` is a third clause: a
 DEGRADED eligibility poll classifies from the producer's last-known-good set
