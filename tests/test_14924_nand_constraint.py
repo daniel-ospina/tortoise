@@ -411,6 +411,32 @@ class TestDeclaredCardinalityIsTheSlotAnswer:
             "the veto must refuse a pair the triage held — otherwise the keep-path above "
             f"is vacuous; kept={held_kept} refused={held_refused}")
 
+    def test_a_two_entity_pair_resolves_even_when_the_scope_names_one(self) -> None:
+        """⛔ The scope of a `shared_entity` generator is keyed on ONE entity, so the
+        other end of a declared relation lives only on the two sides. Reading the
+        SCOPE's kinds alone resolved nothing for an ownership pair, so the pack's
+        `ownedBy: many_to_one` never applied where it most obviously should."""
+        batch = {"points": [
+            {"content": "Priya owns the payments goal.",
+             "about_entities": ["Payments Goal", "Priya"]},
+            {"content": "Marcus owns the payments goal.",
+             "about_entities": ["Payments Goal", "Marcus"]},
+        ], "events": [], "entities": [
+            {"name": "Payments Goal", "kind": "core:goal"},
+            {"name": "Priya", "kind": "Subject"},
+            {"name": "Marcus", "kind": "Subject"},
+        ]}
+
+        def decider(items):
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]),
+                                   decider=decider)
+        # the pack declares `ownedBy core:goal -> Subject many_to_one`
+        assert verdicts[0]["cardinality"] == "one", verdicts[0]
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION
+        assert writes_nand(verdicts[0]) is True
+
     def test_a_self_referencing_declaration_does_not_answer_for_one_instance(self) -> None:
         """⛔ `blocks pm:card -> pm:card many_to_many` says how two CARDS relate. Reading
         it as "a card's slot is many-valued" silences every contradiction about a card —
