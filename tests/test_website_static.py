@@ -3339,8 +3339,16 @@ def _deploy_preflight_body() -> str:
     return body
 
 
-def _deploy_preflight_step() -> dict:
-    """The `verify-legal` `Host preflight` step as a PARSED mapping.
+def _deploy_workflow() -> dict:
+    """`deploy-pages.yml` as a PARSED mapping (one load, shared by the pins)."""
+    workflow = yaml.safe_load(DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(workflow, dict), (
+        ".github/workflows/deploy-pages.yml no longer parses as a YAML mapping")
+    return workflow
+
+
+def _deploy_step(name_prefix: str) -> dict:
+    """The FIRST step whose `name` starts with `name_prefix`, as a mapping.
 
     `_deploy_preflight_body` is a text slice, and a slice can only see what is
     written in one order: a `continue-on-error:` or `if:` written AFTER the
@@ -3351,19 +3359,60 @@ def _deploy_preflight_step() -> dict:
     `split("run:", 1)[0]` cannot see it. Parsing removes placement from the
     question, so a defuser cannot be hidden by where it is typed.
     """
-    workflow = yaml.safe_load(DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8"))
-    assert isinstance(workflow, dict), (
-        ".github/workflows/deploy-pages.yml no longer parses as a YAML mapping")
-    for job in (workflow.get("jobs") or {}).values():
+    for job in (_deploy_workflow().get("jobs") or {}).values():
         for step in (job or {}).get("steps") or []:
-            if str((step or {}).get("name", "")).startswith("Host preflight"):
+            if str((step or {}).get("name", "")).startswith(name_prefix):
                 assert isinstance(step, dict), (
-                    "the `Host preflight` step does not parse as a YAML mapping")
+                    f"the `{name_prefix}` step does not parse as a YAML mapping")
                 return step
     raise AssertionError(
-        ".github/workflows/deploy-pages.yml has no `- name: Host preflight` "
+        f".github/workflows/deploy-pages.yml has no `- name: {name_prefix}` "
         "step — the post-deploy gate this contract pairs with moved or was "
         "removed")
+
+
+def _deploy_preflight_step() -> dict:
+    """The `verify-legal` `Host preflight` step as a PARSED mapping."""
+    return _deploy_step("Host preflight")
+
+
+def _verify_legal_job() -> dict:
+    """The `verify-legal` JOB as a parsed mapping.
+
+    The `Host preflight` step is not the outermost place this deploy's own
+    assertion can be disarmed. A JOB-level truthy `continue-on-error` is a
+    sibling of `runs-on:` — one line, no step touched — and GitHub then reports
+    the job as a warning: every step still runs and still exits 1, the `if:
+    always()` still holds, and the RUN does not fail. Measured on the committed
+    workflow by appending `continue-on-error: true` to this job: `pytest
+    -k "ProductRootMarker or preflight"` was **7 passed**, i.e. every assertion
+    that reads the step was satisfied while the job could no longer fail.
+    Nothing else in the repo reads this job, so without this pin one line puts
+    back the #8605 false PASS at the outermost layer.
+    """
+    job = (_deploy_workflow().get("jobs") or {}).get("verify-legal")
+    assert isinstance(job, dict), (
+        ".github/workflows/deploy-pages.yml has no `verify-legal` job — the "
+        "post-deploy gate this whole contract pairs with moved or was removed")
+    return job
+
+
+def _coe_truthy(value: object) -> bool:
+    """Would Actions read this `continue-on-error` value as TRUE?
+
+    `True`, `"true"` (any case, any padding) and any other expression are all
+    truthy; `None`, `False`, `"false"` and `"${{ false }}"` are inert.
+    Deliberately NOT a membership test against a list of allowed spellings: an
+    unlisted truthy spelling would silently pass, and the whole point of the pin
+    is that the defuser cannot be spelled around.
+    """
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        text = re.sub(r"\s+", " ", value.strip()).lower()
+        return text not in {"false", "${{ false }}"}
+    return True
+
 
 
 def _root_element(html: str, where: str = "website/product.html") -> str:
@@ -3777,6 +3826,64 @@ class TestProductRootMarkerContract:
                 "TORTISE_HOST_CHECK=1 is never written, the tortoise-host half "
                 "skips green and nothing else fetches the product URL — the "
                 "#8605 false PASS on that arm.")
+
+        # (6) The step is not the OUTERMOST layer either. `verify-legal` carries
+        # no job-level `continue-on-error` today; a truthy one is a SIBLING of
+        # `runs-on:` that keeps every assertion above true while making the job
+        # unable to fail — measured: appending it to the committed job left the
+        # whole pin 7 passed. Scoped to THIS job on purpose: `verify-blog`
+        # legitimately declares `continue-on-error: true` (warn-only, #1800), so
+        # a blanket rule would red an intended setting.
+        job = _verify_legal_job()
+        assert not _coe_truthy(job.get("continue-on-error")), (
+            "the `verify-legal` JOB carries `continue-on-error: "
+            f"{job.get('continue-on-error')!r}`. GitHub then reports the job as a "
+            "warning: every step still runs and still exits 1, `if: always()` "
+            "still holds, and the RUN does not fail — so the preflight's "
+            "`::error::`/`exit 1` arms, the marker check, the product-URL check "
+            "and `TORTISE_HOST_CHECK=1` are all irrelevant, the tortoise-host "
+            "half skips green and no other leg fetches the product URL: the "
+            "#8605 false PASS at the outermost layer. (`continue-on-error: "
+            "false` is inert and allowed.)")
+
+        # (7) The POLL step this change rewrote is pinned by nothing else: a
+        # grep for its name or for MAX_ATTEMPTS finds no test, so a
+        # step-level `continue-on-error`, an `if:` narrower than the job's, or a
+        # fail-closed arm neutered to `exit 0` would leave every suite green
+        # while `verify-legal` stopped being able to red on an incomplete
+        # deploy. The same three shapes as the preflight, same reasons.
+        poll = _deploy_step("Poll deploy completion")
+        assert not _coe_truthy(poll.get("continue-on-error")), (
+            "the `Poll deploy completion` step carries `continue-on-error: "
+            f"{poll.get('continue-on-error')!r}` — an incomplete deploy would "
+            "then annotate an error that cannot fail the job, and `verify-legal` "
+            "would report green over a generation that never reached the host "
+            "contract this poll exists to certify.")
+        poll_if = poll.get("if")
+        poll_if = None if poll_if is None else re.sub(
+            r"\s+#.*$", "", str(poll_if)).strip()
+        assert poll_if in (None, "always()", "${{ always() }}"), (
+            "the `Poll deploy completion` step carries an `if:` narrower than "
+            f"`always()` ({poll_if!r}); a condition that can skip the poll "
+            "certifies nothing and skips the rest of the job with it.")
+        poll_code = "\n".join(
+            ln for ln in str(poll.get("run") or "").splitlines()
+            if not ln.lstrip().startswith("#"))
+        poll_error_at = [
+            i for i, ln in enumerate(poll_code.splitlines()) if "::error::" in ln]
+        assert poll_error_at, (
+            "the `Poll deploy completion` step emits no `::error::` — the "
+            "deploy-completion gate was removed or downgraded to a warning, so "
+            "`verify-legal` can no longer red on a deploy that never completed.")
+        poll_lines = poll_code.splitlines()
+        for i in poll_error_at:
+            assert any(
+                re.fullmatch(r"exit\s+[1-9]\d*", poll_lines[j].strip())
+                for j in range(i, min(i + 3, len(poll_lines)))), (
+                "an `::error::` arm in `Poll deploy completion` does not exit "
+                f"non-zero:\n{poll_lines[i]}\n"
+                "GitHub annotates the error and the step continues, so this "
+                "leg certifies a deploy it never confirmed.")
 
         # The hop probe still exists and still names the tortoise host, and the
         # target it is compared against is the URL whose body was fetched.
