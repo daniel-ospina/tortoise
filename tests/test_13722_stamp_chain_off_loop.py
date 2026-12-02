@@ -462,10 +462,16 @@ def _unresolved_submissions(
       plain function has no statically known type); the `self`/`cls` leg is the one
       that CAN be decided, so it is.
     * a bare `ast.Name` resolves only if the name is bound where the submission
-      EVALUATES it: at MODULE level (a `def`, an import, an assignment), or by a
-      `def` in the SAME lexical scope that appears BEFORE the submission, or by a
-      `def` in an ENCLOSING FUNCTION scope (a closure cell, reachable at call time
-      regardless of line order). ⛔ A CLASS SCOPE IS NOT ONE OF THOSE (round-7
+      EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
+      all bound by the time the module body finishes, so line order cannot matter
+      there), or by a `def` in the SAME lexical scope OR IN AN ENCLOSING FUNCTION
+      scope that appears BEFORE the submission. ⛔ THE ORDER RULE APPLIES IN BOTH
+      SCOPES (round-11 finding 1, P2, measured): a closure CELL is created with the
+      inner function but stays EMPTY until the enclosing `def` statement executes,
+      so a submission that runs first raises `NameError` inside the worker — the
+      arm reported PASS over that until the clause was applied to the prefix case
+      too. "Reachable at call time regardless of line order" was false and is gone.
+      ⛔ A CLASS SCOPE IS NOT ONE OF THOSE (round-7
       finding, measured): a `def` nested inside ANOTHER method binds in that
       METHOD's local scope, and a `def` in a CLASS body binds only in that CLASS's
       namespace — a bare name at a submission elsewhere sees neither, so both are
@@ -484,6 +490,15 @@ def _unresolved_submissions(
     submission) can still be unbound when the branch is not taken, and deciding it
     needs the dataflow this file deliberately avoids. The line rule does not claim
     to cover it.
+
+    ⛔ DECLARED FRICTION, in the same direction (round-11 finding 1): a closure
+    RETURNED from its enclosing function and called AFTER that function returns,
+    with the `def` textually AFTER the submission, genuinely resolves at run time —
+    the enclosing body has finished, so the cell is full when the closure runs. The
+    line rule cannot see the call site, so it REDs that shape. Friction on a pin
+    (the author hoists the `def`), never a silent pass — which is the direction
+    this resolver takes everywhere it cannot see, and it is recorded here so the
+    over-block is not re-derived as a bug.
 
     ⛔ THE POPULATION IS THE OWNERS, NOT EVERY CAPTURE-POOL SUBMISSION IN THE
     MODULE (measured on `hosted_api.py` when this arm was first written): the
@@ -534,14 +549,15 @@ def _unresolved_submissions(
     module_level: set[str] = set()
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            # ⛔ `ClassDef` IS HERE DELIBERATELY AND NO ROW CAN RED IT (round-10 P3-1). The
-            # leg's contract is "is this name BOUND at module level", not "is it a function",
-            # and a module-level `class` is a binding. A reddening row would need a
-            # module-level SUBMISSION naming the class, and a module-level `await` is not
-            # parseable, so the shape cannot be expressed — at run time every submission in
-            # `hosted_api.py` is inside a function or method (measured: all four
-            # `_CAPTURE_EXECUTOR` submissions). Deleting it would therefore be an untestable
-            # edit that makes the leg wrong about names, so it stays and this is why.
+            # ⛔ `ClassDef` IS HERE DELIBERATELY (round-10 P3-1, corrected in round 11): the
+            # leg's contract is "is this name BOUND at module level", not "is it a
+            # function", and a module-level `class` is a binding — so a bare-name
+            # submission of one resolves, exactly as a `def`'s does. Round-10 recorded that
+            # "no row can red it" because it reasoned about a module-level SUBMISSION (whose
+            # `await` does not parse); the expressible shape is a submission inside a
+            # function, which row (20) uses. All three arms of this leg are reddened now:
+            # `def`/`async def` by (19), imports by (14), assignments by (18), `class` by
+            # (20).
             module_level.add(stmt.name)
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
             # ⛔ `.add` in a loop, NOT `set.update(…)`: the SDK privatisation sweep
@@ -636,10 +652,18 @@ def _unresolved_submissions(
             # (round-6 F1, P2, measured): the def's own `in_class_body` flag refuses the
             # former, and the ordered, node-keyed path prefix admits the latter without
             # letting `A.handler`'s def resolve `B.handler`'s submission.
+            # ⛔ THE ORDER CLAUSE APPLIES TO THE ENCLOSING-SCOPE CASE TOO (round-11
+            # finding 1, P2, measured): it used to be gated on `sub_path == path`, so a `def`
+            # in an ENCLOSING function was accepted regardless of line order — and the
+            # closure cell is EMPTY until that `def` statement runs, so
+            # `run(inner)` above the `def` raised `NameError` inside the worker while the
+            # arm stayed silent (the same silent-loss state as row (6), one scope out).
+            # `module_level` still short-circuits, because a module-level binding is in place
+            # by the time ANY function is called — that is row (19).
             resolves = name in module_level or any(
                 not in_class_body and sub_path is not None
                 and sub_path[:len(path)] == path
-                and (sub_path != path or line < node.lineno)
+                and line < node.lineno
                 for (path, line, in_class_body) in def_scopes.get(name, set()))
         if not resolves:
             unresolved[node.lineno] = ast.unparse(node)
@@ -2396,22 +2420,6 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(imported_chain, {"_stamp_chain"}) == {}
 
-    # (16) THE `Assign` ARM (round-10 P3-1). A module-level assignment binds the name the
-    #      submission uses; dropping that branch from `module_level` turns this row RED. The
-    #      shape is real: `sdk = _build_sdk()` at module scope is how several seams take their
-    #      receiver, which is exactly what row (13) then grades further.
-    module_assign = _tree([
-        "class Holder:",
-        "    def _stamp_chain(self, point):",
-        f"        {_STAMP_DOOR}(point)",
-        "",
-        "holder = Holder()",
-        "",
-        "async def handler(point):",
-        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
-    ])
-    assert _unresolved_submissions(module_assign, {"_stamp_chain"}) == {}
-
     # (15) THE MODULE-WIDE ATTRIBUTE LEG HAS A REDDENING MUTANT (round-8 finding, P3, fail-open
     #      direction). Every fixture that reached this branch was the row-(2) GREEN control, so
     #      `resolves = True` there left the whole suite green. A non-`self` receiver whose name
@@ -2428,6 +2436,96 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     with pytest.raises(AssertionError, match="resolves to NO definition"):
         _check_stamp_chain_off_loop(
             receiver_unbacked, ast.unparse(receiver_unbacked), "receiver-unbacked")
+
+    # (16) A MODULE-LEVEL ASSIGNMENT BINDS THE RECEIVER'S NAME (round-10 P3-1's SHAPE, but
+    #      this is the ATTRIBUTE leg, not the `Assign` arm — corrected round 11). `holder` is a
+    #      module-level assignment, so `holder._stamp_chain` resolves through
+    #      `class_attrs`; the reddening mutant is `:634` → `False`, which reds this row and
+    #      row (2). The shape is real: `sdk = _build_sdk()` at module scope is how several
+    #      seams take their receiver, which is exactly what row (13) then grades further.
+    module_assign_receiver = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "holder = Holder()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_assign_receiver, {"_stamp_chain"}) == {}
+
+    # (17) A `def` IN AN ENCLOSING FUNCTION SCOPE, TEXTUALLY AFTER THE SUBMISSION, REDs
+    #      (round-11 finding 1, P2, fail-open — measured GREEN before the order clause was
+    #      applied to the prefix case). The closure cell exists from the moment `inner` is
+    #      created but is EMPTY until `def _stamp_chain` executes, so `run(inner)` above it
+    #      raises `NameError` inside the worker and the chain runs nowhere — the same
+    #      silent-loss state row (6) closes one scope in. Row (8) is the GREEN control that
+    #      keeps this from being "reject every closure".
+    closure_captured_after_call = _tree([
+        "def outer(point, run):",
+        "    async def inner():",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "    run(inner)",
+        "",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        "",
+        "    return inner",
+    ])
+    assert _unresolved_submissions(
+        closure_captured_after_call, {"_stamp_chain"}) == {3: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            closure_captured_after_call,
+            ast.unparse(closure_captured_after_call),
+            "closure-captured-after-call")
+
+    # (18) THE `Assign` ARM OF `module_level` HAS A REDDENING MUTANT (round-11 finding 2, P3 —
+    #      round 10 claimed this arm was pinned by row (16), and that measurement was not
+    #      taken). A module-level assignment binding a BARE name the submission uses: dropping
+    #      `:557-560` turns this row RED (`{}` → `{4: '_stamp_chain'}`).
+    module_assign_bare = _tree([
+        "_stamp_chain = _build_chain()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_assign_bare, {"_stamp_chain"}) == {}
+
+    # (19) …AND A MODULE-LEVEL `def` IS BOUND BY THE TIME ANY FUNCTION IS CALLED, so it
+    #      resolves even when it is textually AFTER the submitting function — which is why
+    #      `module_level` must keep its `def`/`async def` arm (round-11 finding 2, P3: round 10
+    #      asserted this arm was reddened by rows (5)/(8)/(11), which it is not). Dropping
+    #      `:535-545` turns this row RED, because the enclosing-scope prefix now consults the
+    #      order clause and this `def` is behind the submission in the file. The row is
+    #      TRUE at run time: the module body finishes before `handler` can run.
+    module_def_after_the_submitter = _tree([
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "def _stamp_chain(p):",
+        f"    {_STAMP_DOOR}(p)",
+    ])
+    assert _unresolved_submissions(
+        module_def_after_the_submitter, {"_stamp_chain"}) == {}
+
+    # (20) …AND SO IS A MODULE-LEVEL `class` (round-10 P3-1's stated reason was that no row
+    #      could red the `ClassDef` arm; it is expressible — the submission lives in a
+    #      function, which is where every submission actually lives). The arm's contract is
+    #      "is this name BOUND at module level", and a `class` is a binding; dropping it from
+    #      `:535-545` turns this row RED. The class is given `__call__` so the shape is the
+    #      one the leg claims (a callable name bound at module level), not nonsense code.
+    module_class_bound = _tree([
+        "class _stamp_chain:",
+        "    def __call__(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_class_bound, {"_stamp_chain"}) == {}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
