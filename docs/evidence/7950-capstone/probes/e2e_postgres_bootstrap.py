@@ -156,6 +156,13 @@ MIGRATIONS = [
     # caught it ("At index 18 diff").
     "20261109000001_record_embedding_vector.sql",
     "20261117000001_record_object_subject_embedding.sql",
+    # #13094 — the change feed's RECORD HOME (`public.graph_event`, the mirror's
+    # destination). Listed for the reason this file's header states: the list is
+    # pinned to `record_projection.RECORD_MIGRATIONS` in EQUALITY (#9550), so a
+    # probe that omits it would apply a schema one migration behind the projection
+    # it drives — and the capstone probe reds on exactly that (`#13094`'s own
+    # `test_every_probe_applies_the_record_migrations_the_shipped_read_uses`).
+    "20261201000001_record_graph_event.sql",
 ]
 DSN = "postgresql://postgres:cap@127.0.0.1:15499/capstone"
 

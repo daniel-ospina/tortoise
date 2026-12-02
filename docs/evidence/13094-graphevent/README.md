@@ -41,20 +41,20 @@ naming it (that scan's text occurs four times in `hosted_backup.py`; the two row
 
 | # | reader | `file:line` (this head) | what it needs | class |
 |---|---|---|---|---|
-| 1 | `read_after` — the ONLY row-producing read | `tortoise/event_store.py:992` | ordered range scan on `seq`, optional type filter, `LIMIT`, app-side dedupe | **serving** |
-| 2 | `append_event` dedupe pre-check | `event_store.py:801` | key existence on `event_id` | maintenance |
-| 3 | `append_event` — the write | `event_store.py:816` | an insert | maintenance |
+| 1 | `read_after` — the ONLY row-producing read | `tortoise/event_store.py:1066` | ordered range scan on `seq`, optional type filter, `LIMIT`, app-side dedupe | **serving** |
+| 2 | `append_event` dedupe pre-check | `event_store.py:813` | key existence on `event_id` | maintenance |
+| 3 | `append_event` — the write | `event_store.py:828` | an insert | maintenance |
 | 4 | `ensure_event_schema` — `event_id` index | `event_store.py:410` | DDL: an exact-match index | maintenance |
 | 5 | `ensure_event_schema` — unique constraint | `event_store.py:415` | DDL: uniqueness on `event_id` | maintenance |
 | 6 | `ensure_event_schema` — `seq` index | `event_store.py:421` | DDL: a range index | maintenance |
-| 7 | `_event_row_exists` (`#9208` loss discriminator) | `event_store.py:879` | key existence | maintenance |
-| 8 | `purge_expired` | `event_store.py:1117` | predicate delete | maintenance |
-| 9 | `purge_overflow` (count) | `event_store.py:1131` | whole-label count | maintenance |
-| 10 | `purge_overflow` (delete) | `event_store.py:1141` | ordered, limited delete | maintenance |
-| 11 | `capture_watermark` | `event_store.py:645` | aggregate `max, min` | maintenance |
-| 12 | `_refresh_first_seq` | `event_store.py:1192` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
-| 13 | `webhook_delivery._head_seq` fallback | `webhook_delivery.py:1049` | aggregate `max` | maintenance |
-| 14 | backup footprint | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
+| 7 | `_event_row_exists` (`#9208` loss discriminator) | `event_store.py:953` | key existence | maintenance |
+| 8 | `purge_expired` | `event_store.py:1191` | predicate delete | maintenance |
+| 9 | `purge_overflow` (count) | `event_store.py:1205` | whole-label count | maintenance |
+| 10 | `purge_overflow` (delete) | `event_store.py:1215` | ordered, limited delete | maintenance |
+| 11 | `reestablish_watermark` (the POST-wipe re-establishment; the pre-wipe capture reads `:GraphEventMeta`) | `event_store.py:645` | aggregate `max, min` | maintenance |
+| 12 | `_refresh_first_seq` | `event_store.py:1266` | aggregate `min` inside an RMW on the **sibling** label | maintenance |
+| 13 | `webhook_delivery._events_head` | `webhook_delivery.py:1049` | aggregate `max` | maintenance |
+| 14 | `_restore_event_meta` | `hosted_backup.py:892` | aggregate `max, min` | maintenance |
 | 15 | whole-graph scan (restore's dirty-target pre-check) | `hosted_backup.py:1382` | a label-agnostic read of the target graph | maintenance |
 | 16 | whole-graph scan (restore's node-count verification) | `hosted_backup.py:1583` | a label-agnostic read of the graph | maintenance |
 
@@ -359,16 +359,30 @@ Both suites are re-run after this PR's last push; counts are in `WORKTREE-REPORT
 | `docs/evidence/13094-graphevent/measure_graphevent_residency.py` + 2 JSON outputs | the residency measurement above, reproducible; it refuses any graph name outside the `probe_13094` prefix with **exit 2**, and exits **2** again when a run's schema statement did not install (`schema_complete: false` — a population measured without the schema it claims must not be quoted as one); `1` is reserved for a produced verdict, so a refusal never shares it |
 | `docs/evidence/13094-graphevent/readers.json` | the census table, as the verb emits it |
 
-**#13094 changed no product code. No graph write changed. No record read changed. Nothing deleted.**
+**PR #14164 changed no product code for `#13094`. No graph write changed. No record read changed.
+Nothing deleted.** ⛔ SCOPE IT, IT IS NO LONGER AN ABSOLUTE: this sentence is about `#14164`, and §9 records
+that steps 1–2 of `#13094` have since LANDED on this branch — a new module, a new migration, and a mirror
+call on `append_event`'s success path. Read §9 before quoting this line about the issue.
 That is MEASURED, not restated, because the line counts move with every rebase. ⛔ THERE IS NO
 TREE-LEVEL FIGURE HERE, and typing one is the rot the D5 rule in
 `docs/epics/2026-11-04-7949-extractor-v4-capstone/04-plan.md` forbids (a citation set must name the head
 it was read at): this branch is a
-SHARED VESSEL and now also carries another PR's product work — `#8694`'s rotate/revoke cascade in
-`tortoise/hosted_api.py`, `tortoise/sdk.py`, `tortoise/supabase_control.py` and `tortoise/auth.py` —
-so the count over `tortoise/*.py` is that PR's behavioural work, not a drift in this record, and it
-is whatever the command prints at the head you merge. `#13094`'s OWN claim is scoped to its own
-paths and is read the same way, at the head you merge:
+SHARED VESSEL: `git diff origin/main -- 'tortoise/*.py'` MIXES this record's four files with `main`'s own
+later commits — `backup_sweep.py` **862+13** (all of it `#14950`), `hosted_api.py` **16+6** (spread over
+THREE commits: `#14950` 10+0, `#14964` 5+5, `#14962` 1+1), and `activation_scorecard.py` **3+3** (`#14962`)
+— because this branch's base predates them. So a raw `tortoise/*.py` count is neither this PR's delta nor a
+drift in this record; read this PR's own change with the three-dot form, `git diff origin/main...HEAD`,
+which is the one that excludes the base's later work. ⛔ `#8694`'s rotate/revoke cascade is in the MERGE BASE
+now (`87e0f4fa4e`, an ancestor of both this head and `main`), so it contributes NOTHING to either diff — an
+earlier cut of this paragraph blamed it for that count (round-2 review of head `919a666c6d`, P2). ⛔ AND SO
+IS `tortoise/sdk.py`: `main` does not touch it (`git log 75bcb97b1a..origin/main -- tortoise/sdk.py` is
+empty), so it belongs to THIS record's delta (`origin/main...HEAD` shows the one-line `mirror_tenant` carrier,
+`#13094`), not to `main`'s — an earlier cut of this very sentence listed it as `main`'s because the commit's
+SUBJECT mentions sdk.py cites while its diff is `hosted_api.py` (round-3 review, P2). ⛔ AND `hosted_api.py`'s
+figure is NOT one PR's: the tree-wide number was once labelled `#14964` alone, whose own diff is **5+5** of
+that **16+6** (round-4 review, P2) — the per-commit figures are given above so a reader checking a label finds
+the label's number. `#13094`'s OWN claim is scoped to its own paths and is read the same way, at the head you
+merge:
 `git diff origin/main -- 'tools/graphevent_home.py' 'tests/test_13094_graphevent_home.py' 'docs/evidence/13094-graphevent/'`
 no longer carries a typed count or a typed file list, which is why the earlier revision's figure
 (a tree-level count and the two PRs it was attributed to) is DELETED rather than re-cut: both halves
@@ -413,7 +427,7 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
    delete a row unless the census proves coverage in the same process (the `#13610`/`#13796` pattern
    already used for vectors: a gate that is **measured, never asserted**).
 4. **Re-point the four maintenance readers** that reach the label directly rather than through
-   `read_after`: `_head_seq`'s fallback (`webhook_delivery.py:1049`), the backup footprint
+   `read_after`: `_events_head` (`webhook_delivery.py:1049`), `_restore_event_meta`
    (`hosted_backup.py:892`), and the two restore-side scans (`:1382`/`:1583`). ⚠️ Neither is an
    export scan — both are in `restore_graph`, and the export side is NOT censused at all
    (`hosted_backup.py:454` and `hosted_api.py:37677`, #14204), so a re-point driven by this census
@@ -440,3 +454,30 @@ remaining scope** (its comment 7065026251), in the order the constraints force:
   and no `psycopg2` in the venv. Its logic, its deficit classes, its paging and its exit codes are
   pinned; the tenant run is the operator step, and the verb exits 2 (no verdict) without a DSN rather
   than guessing.
+
+---
+
+## 9. What has since LANDED — steps 1 and 2 (PR #14937)
+
+§7's route is now partially shipped, and the split is stated here so the next lane
+does not have to re-measure it:
+
+| step | state | where |
+|---|---|---|
+| 1. a record home that is NOT a projection | **landed** | `supabase/migrations/20261201000001_record_graph_event.sql` — `public.graph_event`, the node's five properties + the two tenancy columns, PK on the STORE's identity `(org_id, graph_id, event_id)`, plain indexes on `seq` (a UNIQUE `seq` would refuse a row the graph accepted, i.e. invent a coverage hole) |
+| 2. mirror the writes first, reads stay on the graph | **landed** | `tortoise/event_record.py` (`mirror_event`, armed by `TORTOISE_RECORD_GRAPH_EVENT_MIRROR`, default OFF) called from `event_store.append_event`'s success path — after the graph row lands and outside the `#9208` handler |
+| 3. backfill + cutover + strip, gated on a measured census | **the census half landed; the verb has not** | `event_record.compare()` — `covered` / `short` / `no_verdict`, with the empty-side, empty-graph and short-walk cases refused rather than reported as a shortfall. Nothing flips a read yet. |
+| 4. re-point the four maintenance readers | **open** | they must move TOGETHER, so the authority changes in one change and not in four places at different times |
+| 5. prove it on a scratch tenant | **open** | needs step 3's verb |
+| 6. the falsifiers | **(a) landed in the census; (b) and (c) still owed** | (a) a short record REFUSES and names both counts; (b) a payload-only emit after a cutover must still reach `poll_events`; (c) a post-cutover rebuild must still leave the store empty and carry the watermark (`#4664` unchanged) |
+
+⛔ **The measured RAM drop — the reason this issue exists — is NOT in this half.**
+The graph still holds every `:GraphEvent` row. What changed is that the copy now
+exists and can be measured, which is the precondition the rest of the route was
+missing.
+
+⚠️ Two defects the LIVE legs caught while building steps 1–2, recorded because
+each would have been a silent hole: a grant **without** the app-role RLS policy
+refuses the insert (`InsufficientPrivilege: new row violates row-level security
+policy`), and a mirror that does not install the tenant GUC before the INSERT
+reads it back as `''` and is refused by the same policy. Both are pinned.
