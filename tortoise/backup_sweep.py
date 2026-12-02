@@ -586,9 +586,18 @@ def _coerce_state_label_counts(value: Any) -> dict[str, int]:
     counts: dict[str, int] = {}
     for label, count in value.items():
         try:
-            counts[str(label)] = int(count)
+            coerced = int(count)
         except (TypeError, ValueError, OverflowError):
             return {}
+        if coerced <= 0:
+            # `query_label_counts` only ever emits counts > 0, so a
+            # non-positive entry is CORRUPT, not a real baseline: keeping it
+            # would let `_check_per_label_drift` skip it (`if prev_n <= 0:
+            # continue`) with no warning — the invisible variant of the blind
+            # spot this whole normalisation exists to make visible (#12136
+            # review P3).
+            return {}
+        counts[str(label)] = coerced
     return counts
 
 
@@ -1292,8 +1301,16 @@ def _backup_graph(
     # nothing to compare, which is the conservative reading of a value the code
     # cannot interpret, and the next accepted sweep re-stamps a clean one.
     prev_label_counts = _coerce_state_label_counts(prior.get("label_counts"))
-    if (prev_node_count != prior.get("node_count")
-            or prev_label_counts != prior.get("label_counts")):
+    # ⛔ Only a PRESENT-and-unusable field warns: `prior.get("node_count")` is
+    # `None` for a graph with no baseline at all (every new org), and `None != 0`
+    # would log the corruption warning on EVERY sweep of every chronic-empty org
+    # forever — `empty_skipped` returns before the state write, so such a graph
+    # never acquires a baseline to stop warning about. That is log noise on clean
+    # runs, and it dilutes the very grep the runbook tells operators to trust
+    # (#12136 review P3).
+    if (("node_count" in prior and prev_node_count != prior["node_count"])
+            or ("label_counts" in prior
+                and prev_label_counts != prior["label_counts"])):
         # ⚠️ LOUD, because the coercion is a one-sweep BLIND SPOT, not a repair:
         # with `prev_label_counts` dropped the per-label guard does not run at
         # all, and an accepted sweep re-stamps the post-drop census — so a drop
@@ -1520,8 +1537,11 @@ def _backup_graph(
                 # be 0 on a baseline whose COUNT was unreadable while its CENSUS
                 # was not, so the division below must be total — would destroy
                 # this run's archive AND swallow the finding, on every sweep,
-                # forever. Building the detail first means a failure there leaves
-                # the archive and the incident intact.
+                # forever. Building the detail first means the ARCHIVE survives a
+                # failure here. ⛔ It does NOT preserve the incident:
+                # `incidents.append` is below, so a raise in this dict propagates
+                # to the per-graph isolation as `status: error` with the finding
+                # lost — which is why every expression here must stay non-raising.
                 detail: dict[str, Any] = {
                     "previous": prev_node_count,
                     "now": node_count,

@@ -1008,7 +1008,11 @@ drop **or** the #661 per-label drift guard (any drop on a label below
 at or above it) — so a detail carrying both `overall_drop_pct` and a
 `label_breaches` entry is still this kind at a **low headline**: the four open
 incidents read 6.2 / 12.5 / 12.5 / 7.1% overall, yet each carries a
-`floor=10 (any drop)` breach — read the breach, not the headline percentage. An audited onboarding repair is attributed **before** any of this (#8660): a `OnboardingStep` drop a completed #3912 repair accounts for is **explained** — no incident, the archive kept, the baseline advanced — so it never reaches this judgement.
+`floor=10 (any drop)` breach — read the breach, not the headline percentage.
+⚠️ `overall_drop_pct` is **`null`** (not `0`) when the baseline's `node_count`
+was unreadable and had to be coerced: there is no prior total to divide by, and a
+`0` there would read as "no drop" when the file is simply corrupt. The
+`label_breaches` entry is still the finding. An audited onboarding repair is attributed **before** any of this (#8660): a `OnboardingStep` drop a completed #3912 repair accounts for is **explained** — no incident, the archive kept, the baseline advanced — so it never reaches this judgement.
 (The overall trigger carries `drop_pct` and
 no `label_breaches` key, so the field to read follows the trigger.)
 ✅ **The label-wide bookkeeping labels are migrated** (#12136): a breach on
@@ -1057,7 +1061,10 @@ post-drop census, so a drop landing in that sweep is neither accused nor kept
 (the #14956 class). The sweep logs a WARNING naming the org/graph and both raw
 values, so a coerced baseline is visible in the app log rather than looking like
 a clean acceptance — grep it (`baseline state for … is not readable`) when a
-graph's incidents and its state disagree.
+graph's incidents and its state disagree. It fires only when the field is
+**present and unusable**: a graph with no baseline at all (a new org, or one
+whose every sweep has fired so far) is normal and stays silent, so a match
+always means a corrupt `state.json`.
 `SIZE_GUARD_ABORT` closes through
 **re-baseline** (`POST /v1/internal/backups/re-baseline` resolves it together with
 `DATA_LOSS_CANDIDATE`). Any kind added here must name the verification the

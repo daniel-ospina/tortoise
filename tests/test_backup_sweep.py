@@ -1705,6 +1705,64 @@ def test_sweep_corrupt_node_count_still_accuses_the_census(shared_proj):
                 inc["detail"]["label_breaches"]["Point"]["now"]) == (10, 1)
 
 
+def test_sweep_absent_baseline_does_not_warn_about_corruption(shared_proj, caplog):
+    """#12136 (review P3): a graph with NO baseline is not a corrupt one.
+
+    `prior.get("node_count")` is `None` when there is no `state.json` at all
+    (every new org, and every graph whose sweeps have all fired so far), so a
+    bare `coerced != raw` test logged the corruption warning on every sweep of
+    every such graph — forever, since `empty_skipped` returns before the state
+    write. The runbook tells operators to grep that line as THE corruption
+    signal, so noise on clean runs is a real diagnostic failure.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        assert not [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
+def test_sweep_negative_census_entry_is_dropped_loudly(shared_proj, caplog):
+    """#12136 (review P3): a NEGATIVE census entry is corrupt, not a baseline.
+
+    `query_label_counts` only ever emits counts > 0, so a negative entry cannot
+    be real — and keeping it made `_check_per_label_drift` skip that label
+    silently (`if prev_n <= 0: continue`), the invisible variant of the blind
+    spot the coercion exists to make visible. Dropping the whole census routes it
+    through the same WARNING as any other unusable baseline, and the accepted
+    sweep re-stamps a clean one.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": -1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        assert [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            "a corrupt census must be reported, not silently un-compared"
+        assert read_graph_state(store, "team_x", "default")["label_counts"] == \
+            {"Point": 1}
+
+
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
     """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
     must not be read as data loss — and the reprieve is exactly ONE sweep.
