@@ -1762,6 +1762,39 @@ def test_sweep_corrupt_node_count_with_a_total_wipe_still_fires(
         assert inc["detail"]["drop_pct"] is None, inc["detail"]
 
 
+def test_sweep_census_only_baseline_counts_as_present(shared_proj):
+    """#12136 (review round 4): a census WITHOUT a `node_count` key is a baseline.
+
+    No writer in the tree omits `node_count` (sweep and re-baseline both write
+    it), so this is the out-of-band shape the coercion exists for — and it was
+    the one silent total wipe left: the count key is absent, so the
+    present-but-unreadable arm did not fire, the unparsable-state warning needs
+    `not prior`, and `empty_skipped` returns before the state write. Nothing at
+    all was reported for a graph whose baseline demonstrably recorded content.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "label_counts": {"Point": 10},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        assert inc["detail"]["previous"] is None, inc["detail"]
+
+
 def test_sweep_empty_graph_with_no_baseline_stays_silent(shared_proj):
     """The ABSENT case must stay `empty_skipped` (the corruption fix must not
     turn every brand-new org into an incident)."""
