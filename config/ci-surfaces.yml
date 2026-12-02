@@ -132,21 +132,11 @@ version: 1
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
 # (1620 / 791.0 = 2.0480) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins, and RE-DERIVED AGAIN when this PR's own
-# `tests/test_record_verb.py` registration (dual `core`+`api`) added a pool member; the previous
-# spellings of this sentence
-# were the pre-registration `two at 790.7 / ten at 790.8`, this branch's
-# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
-# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins; the previous spellings of this sentence
-# `tests/test_14911_layered_eval.py` (`core`) — the verb packs ten shards at 790.1 s
-# (b, c, d, e, f, g, h, j, k, l) and two at 790.0 s (a, i), so `ceil(790.1/60 x 2)` = 27 m
-# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
-# `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 790.1 = 2.05037) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree after
-# `#11609` lane P12 ARCHIVED `tortoise_query` and moved four suite FILES out of the pool
-# (`test_12372_entity_type_dropped`, `test_12455_text_filters_dropped`,
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree, which folds
+# `main`'s rows — `#14858`'s triple, `#14790`'s `tests/test_relation_orientation_14304.py`, `#8694`'s
+# `tests/test_key_revocation_cascade_8694.py`, and `#14938`'s `tests/test_record_verb.py` (dual
+# `core`+`api`, ONE pool member) — with this PR's own `#11609` lane P12 delta: four suite FILES left
+# the pool (`test_12372_entity_type_dropped`, `test_12455_text_filters_dropped`,
 # `test_12500_query_args_dropped`, `test_12582_kind_typeerror`) beside the one it ADDS
 # (`tests/test_11609_p12_query_destination.py`); the previous spellings of this sentence
 # were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
@@ -170,6 +160,12 @@ version: 1
 # the splice `test_the_fast_shards_header_block_states_no_span_twice` reds rather than the
 # arithmetic. ⚠️ The previous spellings of this sentence, kept as a record and none of which
 # describes this tree: the pre-`#14938` registration `two at 790.7 / ten at 790.8`, this branch's
+# (`tests/test_11609_p12_query_destination.py`). ⛔ THE SPAN IS STATED ONCE — above, in the sentence
+# the guard reads — because the fold of the two parents printed BOTH re-derivations, each with
+# figures that described neither this tree nor the other, which is the #5373 splice
+# `test_the_fast_shards_header_block_states_no_span_twice` reds rather than the arithmetic.
+# ⚠️ The previous spellings of this sentence, kept as a record and none of which describes this
+# tree: the pre-`#14938` registration `two at 790.7 / ten at 790.8`, this branch's
 # `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's pre-fold
 # `six at 789.5 / six at 789.4`, the pre-`#14858` fold's `six at 789.8 / two at 789.7`, and
 # `main`'s pre-`#14911` `six at 789.9 / six at 790.0`. A carried figure is the class
