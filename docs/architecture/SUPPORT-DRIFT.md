@@ -338,6 +338,33 @@ What is missing is exactly two things, and neither is a new mechanism:
 2. **Nobody compares "what it rests on now" against "what it rested on when we committed".** That comparison is
    the whole product.
 
+#### 2.5.1 ⛔ The three preconditions for the chain to propagate at all — **measured, not assumed**
+
+*"The confidence falls automatically"* is true **only** when all three of these hold. They are stated because each
+one can silently defeat the chain, and a silently-defeated chain is this feature's worst failure mode: the reading
+says *"nothing moved"* while the business changed.
+
+1. **Neither end may be an ENDED node.** A node whose status is in the terminal vocabulary (`superseded`,
+   `retracted`, …), or whose `outdated` is set, or `isClosed`, or whose `pipelineSlot` is terminal, is **dead for
+   EP** — and the mechanism is worse than exclusion: `ep.py`'s own comment says *"a flag-dead input shows status
+   'live' but is **EP-dead**"*, the operator goes **degenerate**, the factor is **DROPPED**, and the only trace is
+   `_last_skipped_factors`. So the propagation does not merely stop — **it stops silently, and the node keeps
+   reporting a plausible status**. ⛔ **This bites the case that matters most:** the commitment-state family this
+   model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is exactly the family whose nodes **go EP-dead once
+   ended** — so a superseded goal in the middle of a chain **freezes the fall silently**. A reader must therefore
+   treat *"an ended node sits in this chain"* as a **finding** (`basis: "unknown-chain"`), never as *"nothing
+   moved"*.
+2. **The arrow must be wired as the SOURCE, and exactly one.** An `IMPL` is operator-mediated and **directional**:
+   `(source)-[:INPUT]->(op:Point {is_operator:true})-[:IMPL]->(target)`, where `input_ids[0]` is the source. A
+   segment wired at index ≠ 0 is refused by the renumbering guard, and a **direct** `:Object`→`:Object` `IMPL` edge
+   additionally requires `op_type IS NULL` on both endpoints. So *"I linked them"* is not sufficient — **the link
+   must be the first input of an operator**.
+3. **Level-matching cuts both ways.** `phi_impl = exp(-w·(c_a − c_b)²)` pulls the target toward the source's
+   **level** — which §3.5 already uses to explain why a `Beta(1,1)` source drags a 0.9 target *down*. The same
+   arithmetic pushes a **strong downstream node back up onto a weakened upstream one**: the fall is not guaranteed
+   to be visible at the far end, because the strong end is also evidence *for* the weak one. So *"the feature's
+   confidence fell"* is a **measurement**, not a deduction — which is why §7 must measure it rather than infer it.
+
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
 leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
 requirements, not only to choices between named alternatives.
@@ -658,7 +685,17 @@ not anybody subscribed to anything** — it is a property of the answer, not a m
 
 **Cost, stated honestly.** It is a read-time computation over the commit's chain. That is **not** free, and it is
 why the numbers are carried in the read rather than recomputed per node: the chain is walked once per
-sweep, and the field is a lookup. ⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
+sweep, and the field is a lookup.
+  **`since_basis` is not a compromise — it is the only honest form of the field, and the requirement decides it.**
+  The value asked for is *"agents don't build on the consequences of assumptions no longer true"*. That is
+  impossible without a reading at the moment the commitment was made, so **we capture one at commit time** where
+  the write path allows it (`since_basis: "commitment"`), and where we cannot — every commitment that predates this
+  reader — we say **`"first-observation"`** and label the window. ⛔ **Never label the observation window
+  "commitment":** reporting movement that happened *before we ever looked* as movement *since the commitment* is
+  the false sentence this whole reframe exists to remove, and it is invisible to a reader. **This is decided here,
+  not escalated:** it is a technical consequence of the requirement, it is additive, it contradicts no recorded
+  ruling, and the fallback is honest rather than silent.
+  ⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
 degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
 reads as *"support is fine"*, which is the one inference this must never license.
 
