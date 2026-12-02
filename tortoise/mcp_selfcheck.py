@@ -595,8 +595,17 @@ def _pi_override_tokens(path: Path) -> list[str]:
     listed = data.get("extensions") if isinstance(data, dict) else None
     if not isinstance(listed, list):
         return []
-    return [str(item).strip() for item in listed
-            if str(item).strip()[:1] in _PI_OVERRIDE_PREFIXES]
+    # ⛔ NO TRIMMING (round 11, P2). pi reads the token with
+    # `pattern.startsWith("-")` and applies it through `normalizePath(pattern)` with
+    # `options.trim` falsy, so `"!builtin:mcp "` and `" -builtin:mcp"` are NOT overrides
+    # there — while a stripped copy made the first an exclusion and the second a
+    # disable, and `onboard` refused the install on a box whose builtin pi runs.
+    out: list[str] = []
+    for item in listed:
+        text = str(item)
+        if text.strip()[:1] in _PI_OVERRIDE_PREFIXES and text.strip():
+            out.append(text)
+    return out
 
 
 #: A token NAMES this resource in a spelling this module does not model.
@@ -615,16 +624,21 @@ def _expand_braces(pattern: str) -> list[str]:
     return out
 
 
-def _glob_matches(subject: str, pattern: str) -> bool:
-    """Does ONE minimatch pattern match a slash-free resource name?
+def _glob_to_regex(pattern: str) -> str | object:
+    """Translate ONE minimatch pattern into a regex body, or `_UNDECIDED`.
 
-    ⛔ NOT `fnmatch` (round 9, P1 fix, second cut). `fnmatch`'s `*` crosses `/` while
-    minimatch's does not, and it has no `**/`, braces or extglob — so `**/*`,
-    `**/builtin:mcp`, `{builtin,other}:mcp` and `builtin:@(mcp)` all matched under pi
-    and NOT here, which would have credited a builtin pi had excluded (the #14904
-    direction this module must never open). This translator implements the pieces pi's
-    own settings examples use, and every pattern it cannot translate answers "no
-    match", so the caller's conservative branch still decides DISABLED.
+    ⛔ THE `@(…)` ALTERNATIVES ARE TRANSLATED, NOT ESCAPED (round 11, P1). Escaping them
+    made `builtin:@(mc*)` an exact string that cannot match `builtin:mcp`, so a `!`
+    pattern pi's `isEnabledByOverrides` DOES apply answered `False` — "no answer" — and
+    the builtin stayed CREDITED: `{"extensions": ["!builtin:@(mc*)"]}` wrote and greened
+    `~/.pi/agent/mcp.json` on a box where pi had no MCP loader at all. The same bug hit
+    minimatch NEGATION: a token beginning `!` makes the WHOLE pattern a negation there
+    (`!!**/*.test.ts` disables the builtin), and escaping the second `!` turned it into a
+    literal that matched nothing.
+
+    So: an alternative is translated recursively, a bare `!` is UNDECIDED (never `False`),
+    and an unterminated `@(` is UNDECIDED too. UNDECIDED DISABLES at the caller, which is
+    the only safe direction.
     """
     out: list[str] = []
     index, length = 0, len(pattern)
@@ -645,22 +659,42 @@ def _glob_matches(subject: str, pattern: str) -> bool:
         elif char == "@" and index + 1 < length and pattern[index + 1] == "(":
             close = pattern.find(")", index)
             if close < 0:
-                return False
-            alternatives = pattern[index + 2:close].split("|")
-            out.append("(?:" + "|".join(re.escape(a) for a in alternatives) + ")")
-            index = close
-        elif char in "+*?!(" and index + 1 < length and (
-                pattern[index + 1] == "(" or char == "("):
-            # An extglob this translator does not implement (`+(…)`, `*(…)`, `?(…)`,
-            # `!(…)`, or a stray `(`). UNDECIDED — never "no match".
-            return _UNDECIDED
-        elif char in "[\\":
-            # A character class or an escape. UNDECIDED, same reason.
+                return _UNDECIDED
+            pieces: list[str] = []
+            for alternative in pattern[index + 2:close].split("|"):
+                translated = _glob_to_regex(alternative)
+                if translated is _UNDECIDED:
+                    return _UNDECIDED
+                pieces.append(translated)
+            out.append("(?:" + "|".join(pieces) + ")")
+            index = close + 1
+            continue
+        elif char == "!" or char == "(" or char in "[\\":
+            # Minimatch negation, an extglob this translator does not implement
+            # (`+(…)`, `*(…)`, `?(…)`, `!(…)`, a stray `(`), a character class or an
+            # escape. UNDECIDED — never "no match", because "no match" CREDITS.
             return _UNDECIDED
         else:
             out.append(re.escape(char))
         index += 1
-    return re.fullmatch("".join(out), subject) is not None
+    return "".join(out)
+
+
+def _glob_matches(subject: str, pattern: str) -> bool | object:
+    """Does ONE minimatch pattern match a slash-free resource name?
+
+    ⛔ NOT `fnmatch` (round 9, P1 fix, second cut). `fnmatch`'s `*` crosses `/` while
+    minimatch's does not, and it has no `**/`, braces or extglob — so `**/*`,
+    `**/builtin:mcp`, `{builtin,other}:mcp` and `builtin:@(mcp)` all matched under pi and
+    NOT here, which would have credited a builtin pi had excluded (the #14904 direction
+    this module must never open).
+
+    Returns `True`/`False`/`_UNDECIDED`; UNDECIDED DISABLES at the caller.
+    """
+    body = _glob_to_regex(pattern)
+    if body is _UNDECIDED:
+        return _UNDECIDED
+    return re.fullmatch(body, subject) is not None
 
 
 def _pi_override_matches(pattern: str, subject: str) -> bool | object:
@@ -705,7 +739,7 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
     plus = False
     minus = False
     for token in tokens:
-        subject = token[1:].strip()
+        subject = token[1:]            # byte-exact, as pi matches it
         if token.startswith("!"):
             # ⛔ A `!` TOKEN ANSWERS ONLY WHEN IT CAN MATCH THIS BUILTIN (round 9, P1).
             # Any non-empty `!` used to decide DISABLED, so a benign glob exclusion —
@@ -765,7 +799,7 @@ def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
     """
     answer: object = None
     for token in tokens:
-        subject = token[1:].strip()
+        subject = token[1:]            # byte-exact, as pi matches it
         if token.startswith("!"):
             if subject:
                 verdict = _pi_override_matches(subject, name)

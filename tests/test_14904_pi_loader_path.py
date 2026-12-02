@@ -1111,9 +1111,15 @@ def test_ANY_exclusion_GLOB_leaves_NO_loader_and_refuses(
     # implementation is WRONG. `!builtin:[a-z]cp` is the shape that exposed it — pi's
     # minimatch applies it and the translator cannot represent `[a-z]`, so it must
     # answer UNDECIDED and DISABLE, not "no answer" and credit.
+    # ⛔ ROUND 11 added the `@(…)` and negation rows: escaping an extglob's alternatives
+    # made `builtin:@(mc*)` an exact string that cannot match `builtin:mcp`, so a `!`
+    # pattern pi APPLIES answered "no answer" and the builtin stayed CREDITED —
+    # `{"extensions": ["!builtin:@(mc*)"]}` wrote and greened `~/.pi/agent/mcp.json` on a
+    # box with no MCP loader. `!!**` is minimatch NEGATION of `!**`, which pi applies.
     for glob in ("!**", "!**/*", "!**/builtin:mcp", "!{builtin,other}:mcp",
                  "!builtin:@(mcp)", "!builtin:[a-z]cp", "!builtin:+(mcp)",
-                 "!m([!x])", "!builtin:*"):
+                 "!m([!x])", "!builtin:*", "!builtin:@(mc*)", "!builtin:@(*)",
+                 "!builtin:@(m*)", "!!**/*.test.ts"):
         (home / ".pi" / "agent" / "settings.json").write_text(
             json.dumps({"extensions": [glob]}), encoding="utf-8")
         assert mcp_selfcheck.active_loaders("pi", project) == (), glob
@@ -2188,8 +2194,12 @@ def test_a_BENIGN_extension_exclusion_does_not_disable_the_BUILTIN(
     home = _home_without_extension(tmp_path, monkeypatch)
     settings = home / ".pi" / "agent" / "settings.json"
 
-    # Patterns that cannot name the builtin contribute NO answer.
-    for benign in (["!**/*.test.ts"], ["!extensions/**"], ["!old-*"]):
+    # Patterns that cannot name the builtin contribute NO answer — INCLUDING ones that
+    # are not override tokens to pi at all (round 11, P2: pi never trims, so a padded
+    # token is not an override there, while a stripped copy made it a disable and
+    # `onboard` refused an install pi would load).
+    for benign in (["!**/*.test.ts"], ["!extensions/**"], ["!old-*"],
+                   ["!builtin:mcp "], [" -builtin:mcp"], ["!builtin: mc"]):
         settings.write_text(json.dumps({"extensions": benign}), encoding="utf-8")
         assert mcp_selfcheck._pi_builtin_state(
             mcp_selfcheck._pi_override_tokens(settings), "builtin:mcp") is None, benign
