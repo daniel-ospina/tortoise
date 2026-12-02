@@ -142,21 +142,51 @@ def _plain(s: str) -> str:
 _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::endgroup::",
                     "::add-mask::", "::stop-commands::", "::resume-commands::")
 
-#: ⛔ THE LEGACY PARSER'S ACCEPTANCE RULE, NOT AN APPROXIMATION OF IT
-#: (#14969 review round 24, P2). `ActionCommand.TryParse` accepts `##[` at any offset
-#: (`ActionCommand.cs:132`), takes the command name as the text up to the FIRST SPACE
-#: (`:146-156`), and requires a closing `]` (`:139`, `rbIndex < 0` → false). So the name
-#: must be followed by `]` OR by ` <properties>]` — and ONLY by a space. Each of these
-#: is REJECTED by the runner and must therefore NOT red a correct fix:
-#:   `##[ error]`       -> name is `" error"`, `spaceIndex == 0` -> name `""` -> unregistered
-#:   `##[\terror]`      -> a tab is not the name/property separator either
+#: The runner's V2 command set, verbatim (`ActionCommandManager.cs:34-46`: `stop-commands`
+#: plus every registered extension's `Command`). ⛔ `resume-commands` is NOT in it —
+#: `grep -rn 'resume-commands' src --include=*.cs` over `actions/runner` returns nothing —
+#: which is why a `::` prefix is NOT evidence that V2 parsed the line (#14969 review round
+#: 25, P2). A `::resume-commands:: …` line therefore falls through to the LEGACY parser and
+#: its `##[error]` really does annotate.
+_V2_REGISTERED = frozenset({
+    "add-mask", "add-matcher", "add-path", "debug", "echo", "endgroup", "error",
+    "group", "internal-set-repo-path", "notice", "remove-matcher", "save-state",
+    "set-env", "set-output", "warning", "stop-commands",
+})
+
+#: ⛔ THE LEGACY PARSER'S ACCEPTANCE RULE, NOT AN APPROXIMATION OF IT (#14969 review
+#: rounds 24 and 25, P2). `ActionCommand.TryParse` takes ONE lookup at the FIRST `##[`
+#: (`ActionCommand.cs:132`, `IndexOf(Prefix)` — no rescan), reads the name as the text up to
+#: the first SPACE (`:146-156`), and requires a closing `]` (`:139`). So only the FIRST
+#: prefix can ever be acted on, and only with an exact (case-insensitive) registered name.
+#: REJECTED by the runner, so they must NOT red a correct fix:
+#:   `##[ error]`       -> name `" error"`, spaceIndex==0 -> `""` -> unregistered
+#:   `##[\terror]`      -> a tab is not the name/property separator
 #:   `##[error boom`    -> no `]` -> `rbIndex < 0` -> false
-#:   `##[error,file=x]` -> no space, so the NAME is `error,file=x`; legacy splits
-#:                         properties on `;`, not `,`
+#:   `##[error,file=x]` -> name is `error,file=x`; legacy splits properties on `;`, not `,`
+#:   `##[bogus] then ##[error] x` -> the FIRST prefix is `bogus`; the runner never rescans
 #: `erroring`/`errors` are excluded because that name would not match.
-#: (A V2-parseable line never reaches this parser at all — that exclusion lives in
-#: `_reddening_annotations`, not here, because it needs the `::` heading test.)
-_LEGACY_ERROR_RE = re.compile(r"##\[error(?: [^\]]*)?\]", re.I)
+_LEGACY_PREFIX_RE = re.compile(r"##\[([^\] ]*)(?: [^\]]*)?\]")
+
+
+def _v2_command_name(line: str) -> str:
+    """The V2 command name `TryParseV2` would read, or `""` if the line is not V2-shaped."""
+    s = line.lstrip()
+    if not s.startswith("::"):
+        return ""
+    rest = s[2:]
+    cut = len(rest)
+    for sep in (" ", ":"):
+        i = rest.find(sep)
+        if i != -1:
+            cut = min(cut, i)
+    return rest[:cut].lower()
+
+
+def _legacy_error_at_first_prefix(line: str) -> bool:
+    """True iff the FIRST `##[` carries the `error` command, as `TryParse` decides."""
+    m = _LEGACY_PREFIX_RE.search(line)
+    return bool(m) and m.group(1).lower() == "error"
 
 
 #: ⛔ ONE IMPLEMENTATION OF "DOES THIS TEXT CLAIM THE ISSUE IS IN A STATE". Three
@@ -271,6 +301,16 @@ _CLAUSE_BREAK = re.compile(
 #: `but`/`so` did: each introduces a new assertion.
 #: ⛔ A RETRY PROMISE, AND THE TWO WAYS A CLAUSE LIES ABOUT ONE. Module level so the AT,
 #: BEFORE and AFTER arms all read ONE definition (#14969 review round 21).
+#: ⛔ ONE LABEL, ONE DEFINITION — because THREE copies with THREE semantics is how
+#: this went wrong (#14969 review round 25, P1). The literal `"a close whose"` was
+#: split in two places while a THIRD copy was a `\s+` regex, so a whitespace-only
+#: reflow of that ~1,200-char `echo` made the regex still match while both literals
+#: missed: one pin then FAILED on a correct artifact, and the other degraded its
+#: subject to `""`, turning `assert not _promises_a_retry("")` into a pin that
+#: CANNOT FAIL — an inert enforcer, not a red one. `:889-897` already records this
+#: exact lesson for `_BEFORE_LABEL` (round 23); it was never applied here.
+_AT_LABEL = re.compile(r"a\s+close\s+whose", re.I)
+
 _RETRY_PROMISE = re.compile(
     r"(?:next|following|subsequent|later|another)\s+(?:\w+\s+){0,2}"
     r"(?:tick|run|sweep|pass)|wait\s+(?:for|on)\s+the\s+next", re.I)
@@ -354,33 +394,34 @@ def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
     """
     offenders: list[str] = []
     for ln in _streams(done).splitlines():
-        stripped = ln.lstrip()
-        if stripped.startswith("::") and not stripped.startswith(_benign_headings):
-            offenders.append(ln)
-        elif not stripped.startswith("::") and _LEGACY_ERROR_RE.search(ln):
+        # ⛔ THE GATE IS V2 *REGISTRATION*, NOT A `::` PREFIX (#14969 review round 25, P2).
+        # `TryProcessCommand` consults the legacy parser only when `TryParseV2` returns
+        # FALSE (`ActionCommandManager.cs:70-71`), and `TryParseV2` returns false for an
+        # UNREGISTERED name — so `::resume-commands:: ##[error] boom` DOES reach the legacy
+        # parser and DOES annotate, while `::notice::see ##[error] usage` does not (one
+        # `notice`, `:44`). A `startswith("::")` test conflates those two.
+        name = _v2_command_name(ln)
+        if name in _V2_REGISTERED:
+            # V2 accepted the line, so the legacy parser is never consulted. Only a V2
+            # `error` command annotates as an error (`warning`/`notice` do not).
+            if name == "error":
+                offenders.append(ln)
+        elif _legacy_error_at_first_prefix(ln):
             # ⛔ GRADE THE GRAMMAR, NOT A SPELLING (#14969 review round 23, P2).
             # `"##[error]" in ln` matched ONE literal spelling, so narrowing the
             # workflow's substitution to `##[error]` alone left every pin green while a
             # captured `##[ERROR]` — or `##[error file=x;line=3]` — still annotated the
-            # green run. The legacy parser matches `##[` + a REGISTERED COMMAND NAME at
-            # any offset, and registration is case-insensitive:
-            # `src/Runner.Worker/ActionCommandManager.cs:25` `_registeredCommands =
-            # new(StringComparer.OrdinalIgnoreCase)`, and `ActionCommand.TryParse` takes
-            # the name as the raw text up to the first space (so properties are allowed
-            # and the name is matched case-insensitively). The detector must move with
-            # that rule or it protects only the mutants its author happened to imagine.
+            # green run. The name is matched case-insensitively
+            # (`src/Runner.Worker/ActionCommandManager.cs:25`) and may carry properties
+            # after a space (`ActionCommand.cs:146-156`), so a substring test is the
+            # wrong shape entirely.
             #
             # ⛔ AND IT MUST NOT OVER-RED — THE FALSE-RED DIRECTION IS THE
             # UNACCEPTABLE ONE (#14969 review round 24, P2). Every caller is
             # `assert not _reddening_annotations(…)`, so a shape the runner REJECTS that
-            # this helper flags is a pin failing on a CORRECT fix. `_LEGACY_ERROR_RE`
-            # therefore models `TryParse`'s acceptance rule rather than an approximation
-            # of it, and the `not stripped.startswith("::")` guard is load-bearing: a
-            # V2-PARSEABLE line never reaches the legacy parser at all, so
-            # `::notice::see ##[error] usage` is one `notice`
-            # (`ActionCommandManager.cs:44` registers it) and NOT an error — the old
-            # `elif` flagged it, because the benign-heading `if` arm and this one were
-            # not exclusive of the V2 set.
+            # this helper flags is a pin failing on a CORRECT fix. That is why the
+            # legacy test reads only the FIRST prefix (the runner never rescans) and why
+            # the V2 arm is gated on `/registration/` rather than on the `::` prefix.
             offenders.append(ln)
     return offenders
 
@@ -712,7 +753,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # CLOSED …)` passes every AT pin (measured). Negation-aware, so the correct
         # `no later tick writes the record` form stays green.
         _at_pre = _plain(after[0])[:_am.start()]
-        _at_segment = _at_pre.split("a close whose", 1)[1] if "a close whose" in _at_pre else ""
+        _at_m = _AT_LABEL.search(_at_pre)
+        assert _at_m, (
+            "the AT-the-close clause is no longer identifiable — a missing delimiter "
+            f"must RED, never degrade to an empty subject that cannot fail: {_at_pre!r}")
+        _at_segment = _at_pre[_at_m.end():]
         assert not _promises_a_retry(_at_segment), (
             "the AT-the-close arm promises a RETRY — the retry applies only when the close "
             f"did NOT land, and this arm is the unconfirmed one: {_at_segment!r}")
@@ -893,7 +938,6 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # text made these pins depend on the ORDER of the three buckets, so a
         # content-identical reorder was refused (measured) — an ordering requirement no
         # comment declared. Each arm is located by its own label.
-        _AT_LABEL = re.compile(r"a\s+close\s+whose", re.I)
         _bm = _BEFORE_LABEL.search(low_all)
         _cm = _AT_LABEL.search(low_all)
         start = _bm.start() if _bm else -1
@@ -1059,9 +1103,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and the AFTER clause — so "unverified" was supplied by the AFTER arm's
         # "only its AUTHOR is unverified", and rewording this clause to "OPEN" stayed
         # green (both measured). Segment slicing cannot be cross-satisfied.
-        head = text.split("a close whose", 1)
-        assert len(head) == 2, (
+        _at_m = _AT_LABEL.search(text)
+        assert _at_m, (
             f"the AT-the-close clause is no longer identifiable in the warning: {text!r}")
+        head = [text[:_at_m.start()], text[_at_m.end():]]
         # ⛔ THE DELIMITER IS THE WORDS, NOT THE PUNCTUATION (#14969 review round 21,
         # P1): the literal `", and a failure after"` refused a correct em-dash join of the
         # same two clauses, and the message blamed the artifact for a comma.
@@ -1875,6 +1920,8 @@ class TestTheAnnotationDetectorModelsTheRunnersGrammar:
         "text before ##[error]boom",      # TryParse: IndexOf(Prefix), ANY offset
         "::error::boom",                  # the V2 form
         "::error file=x::boom",           # V2 with properties
+        "::resume-commands:: ##[error] boom",   # NOT a V2 command -> legacy runs (round 25)
+        "::bogus-not-registered:: ##[error] boom",
     ])
     def test_the_runner_accepts_this_and_a_green_run_would_be_annotated(self, line):
         assert self._flagged(line), (
@@ -1891,6 +1938,7 @@ class TestTheAnnotationDetectorModelsTheRunnersGrammar:
         "##[errors]boom",          # likewise
         "::notice::see ##[error] usage",   # V2 parses as ONE notice; legacy never runs
         "::warning::##[error] usage",      # same, as a warning
+        "##[bogus] then ##[error] x",      # TryParse takes ONLY the FIRST `##[` (no rescan)
         "plain text, no command at all",
     ])
     def test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix(self, line):
