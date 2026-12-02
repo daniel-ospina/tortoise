@@ -16897,41 +16897,19 @@ durations:
   # figures quoted here were the emission WITHOUT the `core` registration, `six at 790.9 / six at
   # 791.0`, which no tree this branch produces emits — the row's own tree packed 791.1/791.2).
   # ⛔ THAT MEASUREMENT IS SCOPED TO ITS OWN TREE AND IS NOT A CLAIM ABOUT THIS HEAD (#14969 review
-  # round 28, P2). It said "on this tree", and it is not: the partition this head packs is stated
-  # ONCE, above, in the `fast_shards` header clause — the authority for it, re-derived with
-  # `--emit-push-matrix` and graded by
-  # round 28, P2; re-stated round 29, P2, which found this sentence SPLICED — two halves of the same
-  # note, duplicated in sequence). It said "on this tree", and it is not: the partition this head
-  # packs is stated ONCE, above, in the `fast_shards` header clause — which is the
-  # authority for the current partition, re-derived with `--emit-push-matrix`, and it is graded by
+  # round 28, P2; re-stated rounds 29-30, P2, each of which found this note SPLICED in two — two
+  # halves of the same sentence duplicated in sequence, each carrying a DIFFERENT scope: the first
+  # said "not a claim about this head", the second said "measured both ways on this tree", so a
+  # reader had no way to tell which copy was authoritative). It said "on this tree", and it is not:
+  # the partition this head packs is stated ONCE, above, in the `fast_shards` header clause — the
+  # authority for it, re-derived with `--emit-push-matrix` and graded by
   # `test_the_fast_shards_header_block_states_the_measured_emission`. ⛔ NO replacement figures are
   # spelled HERE: a second parseable shard-figure sentence is a second claim, and the header block
   # records why this map's prose refuses to carry one (`_emission_block_claims` merges a repeat at
   # the same `est` into a claim larger than either sentence makes). The claim this row must make is
   # the WEIGHT, and that is above — plus that the row moves NO shard: MEASURED by deleting the row's
-  # weight while keeping its registration, the partition is IDENTICAL (measured both ways on this
-  # tree), so the `core` registration is what puts the file in the pool.
-  # the WEIGHT, and that is above. `tools/ci_timing.py --refresh-durations`
-  # default, adding this row moves no shard: `push_legs` packed the same partition ⛔ SUPERSEDED
-  # — with no figures quoted here, see the RE-STATED note below — with
-  # the row, with the row deleted but the registration kept, and is unchanged in both
-  # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
-  # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
-  # produces emits — the row's own tree then packed 791.1/791.2). ⛔ RE-STATED after this PR folded
-  # the WEIGHT, and that is above. ⛔ THE SECOND COPY OF THAT SENTENCE IS DELETED HERE (#14969
-  # review round 30, P2): this note carried the same shard-measurement claim twice, ~14 lines apart,
-  # with a different scope attached to each copy (the first says "not a claim about this head", the
-  # second said "measured both ways on this tree") — and because the duplicate was spliced in
-  # mid-sentence, the `tools/ci_timing.py --refresh-durations` line below had lost its subject.
-  # ONE claim, stated ONCE, which is this block's own rule (see the "second parseable shard-figure
-  # sentence" note above). ⛔ RE-STATED after this PR folded
-  # `main` in — and NOT with figures, per the rule above: the partition this tree packs is the
-  # `fast_shards` header clause's, and that clause is the single GRADED statement of it. What this
-  # row's note claims is only that the row moves NO shard: MEASURED by deleting the row's weight while
-  # keeping its registration, the partition is IDENTICAL, so the `core` registration is what puts it in
-  # the pool. The 791.1/791.2 figures are the pre-fold tree's reading, kept as history rather than
-  # rewritten (#14937 conflict resolution, P3: the fold
-  # re-derived the header block and left this contradicting figure 16k lines below it).
+  # weight while keeping its registration, the partition is IDENTICAL (measured both ways on its own
+  # tree), so the `core` registration is what puts the file in the pool. ⛔ One claim, stated ONCE.
   # `tools/ci_timing.py --refresh-durations`
   # replaces it from the first push-to-main junit sweep that includes the file. What the weight
   # covers,
