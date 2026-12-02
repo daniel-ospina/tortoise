@@ -51093,18 +51093,14 @@ class TortoiseSDK:
             centrality_weight=centrality_weight,
         )
 
-        # 1. Candidate pool (Points + Objects), hybrid retrieval per entity.
-        #    State filter applied INSIDE retrieval (exclude_status is enforced
-        #    before pool truncation, so live claims ranked behind superseded
-        #    ones are not dropped — #898 review P1). retracted is already
-        #    hard-excluded at the retrieval layer (#689).
+        # 1. Candidate pool (Points + Objects), hybrid retrieval per entity. The
+        #    state filter is applied INSIDE retrieval (before pool truncation, so
+        #    live claims ranked behind superseded ones are not dropped — #898 P1).
         pool = max(limit * 3, 30)
-        # retracted stays hard-excluded at the retrieval layer (#689);
-        # superseded/deprecated are excluded here unless include_superseded.
+        # retracted stays hard-excluded at the retrieval layer (#689).
         exclude_status = None if include_superseded else sorted(
             self.STATE_EXCLUDED_STATUS - {"retracted"})
-        # B6 (#3892): per-leg status sinks, combined into one after both reads.
-        # None when no status was requested, so the calls stay byte-identical.
+        # B6 (#3892): per-leg status sinks, combined after both reads.
         _point_status: dict | None = None
         _object_status: dict | None = None
         if read_status_out is not None:
@@ -51607,26 +51603,31 @@ class TortoiseSDK:
             } if pool_ids else set()
             pool_results = [dict(r, entity_type="point") for r in results
                             if r["id"] not in op_ids]
-            # #1391: retracted stays hard-excluded even when include_superseded
-            # brings the other terminal statuses back (#689 leak guard).
+            # #1391: retracted stays hard-excluded under include_superseded.
             if include_superseded:
                 pool_results = [p for p in pool_results
                                 if p.get("status") != "retracted"]
         else:
-            # Population scan: raw claim nodes (self.query already excludes
-            # operators + terminal statuses; include_retracted surfaces
-            # superseded/deprecated for the opt-in — retracted is then
-            # re-filtered below by excluded_set).
+            # Population scan: raw claim nodes (self.query excludes operators +
+            # terminal statuses; include_retracted surfaces the opt-in).
             nodes = self._query(kind=kind,
                                include_retracted=include_superseded,
                                _record_reads=False)  # #7983: a population scan
             pool_results = []
             for n in nodes:
-                if (n.get("status") or "") in excluded_set:
+                # #13450: BOTH axes. `_query` already returns `properties(n)`,
+                # so a claim the POSITION axis ended (`isClosed`, or a stage in
+                # the `terminal` slot) — or one carrying the legacy `outdated`
+                # flag — is not a live GAP candidate. The word half is not
+                # widened: `_query` already excludes it unless the audit opt-in
+                # `include_superseded` is set, which is the gate below.
+                if excluded_set and is_terminal_status(
+                        n.get("status") or "", bool(n.get("outdated")),
+                        is_closed=n.get("isClosed"),
+                        stage_slot=n.get("pipelineSlot")):
                     continue
                 if (n.get("status") or "") == "retracted":
-                    # #689 leak guard: retracted is never a gap candidate,
-                    # even when include_superseded surfaces the others.
+                    # #689: never a gap candidate, even with include_superseded.
                     continue
                 pool_results.append({
                     "id": n["id"],
@@ -51636,8 +51637,7 @@ class TortoiseSDK:
                     "entity_type": "point",
                 })
 
-        # Mitigation bookkeeping points are surfaced attached to results, not
-        # as standalone claims — same convention as recall_state.
+        # Mitigation bookkeeping points are attached to results, not standalone.
         claims = [r for r in pool_results
                   if not (r.get("content") or "").startswith("[MITIGATION]")]
 

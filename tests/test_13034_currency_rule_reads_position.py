@@ -1196,11 +1196,11 @@ _MEMBERSHIP_EXCEPTIONS: dict[tuple[str, str], tuple[str, int]] = {
 
 #: Comprehension nodes and the symtable block name CPython gives them WHEN it
 #: gives them one. MEASURED on this repo's interpreter (3.12): PEP 709 inlines
-#: list/set/dict comprehensions, so those have NO child block and their target
-#: LEAKS into the enclosing block's identifier table, while a generator
-#: expression is still a function and DOES get a `genexpr` block. The map is a
-#: PREFERENCE, never an assumption: the walk uses the block when one exists and
-#: synthesises a shadowing scope when it does not.
+#: list/set/dict comprehensions, so those have NO child block (their target is
+#: then modelled by a SYNTHETIC shadowing scope), while a generator expression
+#: is still a function and DOES get a `genexpr` block. The map is a PREFERENCE,
+#: never an assumption: the walk uses the block when one exists and synthesises
+#: a shadowing scope when it does not.
 _COMPREHENSION_BLOCKS: dict[type, str] = {
     ast.ListComp: "listcomp",
     ast.SetComp: "setcomp",
@@ -1210,18 +1210,17 @@ _COMPREHENSION_BLOCKS: dict[type, str] = {
 
 
 class _Scope:
-    """One lexical scope: the AST node that opens it, and its symtable block.
+    """One lexical scope: its symtable block, its parent, and its bindings.
 
     ``synthetic`` marks a comprehension CPython INLINED (PEP 709): it has no
     block of its own, so it keeps the enclosing block for outward lookups and
     carries its own ``bindings`` for the names its targets shadow.
     """
 
-    __slots__ = ("node", "block", "parent", "bindings", "synthetic")
+    __slots__ = ("bindings", "block", "parent", "synthetic")
 
-    def __init__(self, node: ast.AST, block: symtable.SymbolTable,
-                 parent: _Scope | None, synthetic: bool = False) -> None:
-        self.node = node
+    def __init__(self, block: symtable.SymbolTable, parent: _Scope | None,
+                 synthetic: bool = False) -> None:
         self.block = block
         self.parent = parent
         self.synthetic = synthetic
@@ -1234,9 +1233,9 @@ class _Scope:
         return scope
 
 
-def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
-        _Scope, dict[int, _Scope]]:
-    """Build the lexical scope tree, AST in lockstep with ``symtable``.
+def _scope_tree(tree: ast.AST, source: str,
+                filename: str) -> dict[int, _Scope]:
+    """``id(ast scope node) -> _Scope``, AST in lockstep with ``symtable``.
 
     ⛔ WHY A SCOPE TREE AND NOT A QUALNAME-KEYED ALIAS SET (review cycle 3,
     issue 1 — this is the fix for it). Earlier cuts keyed bindings on the
@@ -1256,6 +1255,15 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
     local name. Deriving it here instead of in the stdlib is what produced four
     rounds of shape-chasing.
 
+    ⛔ AND THE WALK MUST MIRROR WHERE A CHILD IS EVALUATED, not merely where it
+    appears in the tree (review round 1 of this fix, P1): a decorator, a default
+    argument value, an annotation, a base class or a comprehension's FIRST
+    iterable all run in the ENCLOSING scope, so they are visited with the
+    enclosing scope. Visiting them with the new one mapped the scope node they
+    contain onto a block that is not its own — MEASURED as a REGRESSION,
+    `[T for T in sorted(items, key=lambda x: status in T)]` reporting nothing
+    where the qualname-keyed cut reported the membership.
+
     RESIDUALS, stated rather than promised away:
 
     * POSITION-BLIND WITHIN A BLOCK — ``bindings`` keeps the LAST binding of a
@@ -1263,14 +1271,21 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
       the later one regardless of which line the membership sits on. ``global``
       is modelled as a binding of the MODULE scope (which is what it is at
       runtime), so a function that rebinds a module alias is seen.
-    * PEP 709's TARGET LEAK — an inlined comprehension's target appears in the
-      ENCLOSING block's symtable identifiers, so a later membership on that name
-      in the same block reads as a local with no recorded value ("not the
-      vocabulary") rather than as the outer alias. That source shape is already
-      a NameError at runtime, so it is not a way round the census.
+    * PEP 709's INLINED COMPREHENSIONS have no block, so their target is
+      modelled by a SYNTHETIC shadowing scope. MEASURED: the target is NOT a
+      binding of the enclosing block there (`is_local()` is False), so a later
+      read of that name is a global read and resolves to any outer alias — and
+      the FIRST iterable is visited in the enclosing scope because it runs
+      before the target binds.
+    * A VALUE THIS FILE DOES NOT MODEL is "not the vocabulary": an accumulation
+      through a method (`T = set(); T.update(VOCAB)`), a TUPLE `Assign` target
+      (`TT, _x = VOCAB, 1` — recorded as a shadow, so the name is not the
+      vocabulary either) and a value returned by an unmodelled call all read as
+      NOT the alias. Chasing that family is what produced four rounds of
+      shape-chasing, so it is stated instead.
     """
     root = symtable.symtable(source, filename, "exec")
-    module = _Scope(tree, root, None)
+    module = _Scope(root, None)
     scopes: dict[int, _Scope] = {id(tree): module}
     taken: dict[int, set[int]] = {}
 
@@ -1297,6 +1312,10 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
 
     def _record(target: ast.AST, value: ast.AST, scope: _Scope) -> None:
         if not isinstance(target, ast.Name):
+            # A tuple/list target: its ELEMENTS are not paired with values here,
+            # so each name is recorded as a shadow (a stated residual) rather
+            # than left holding an earlier alias at module scope.
+            _record_shadow(target, scope)
             return
         owner = scope
         try:
@@ -1311,6 +1330,20 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
             owner = module
         owner.bindings[target.id] = value
 
+    def _record_shadow(target: ast.AST, scope: _Scope) -> None:
+        """Record a binding whose VALUE this file does not model.
+
+        A `for`/`with`/`except`/`import`/`def` name (or a tuple-unpacking target)
+        shadows whatever the name meant outside, and none of those forms can bind
+        the vocabulary — except a tuple `Assign`, whose ELEMENTS are not paired
+        with values here (stated as a residual). Recording the shadow is what
+        makes "last binding wins" true at MODULE scope too, where an earlier cut
+        kept returning the stale alias (review round 1 of this fix, P2).
+        """
+        for name in ast.walk(target):
+            if isinstance(name, ast.Name):
+                _record(name, ast.Constant(value=None), scope)
+
     def _binding_scope(scope: _Scope) -> _Scope:
         """Where a walrus binds: the nearest scope that is not an inlined
         comprehension (PEP 572 — a walrus inside a comprehension binds in the
@@ -1322,23 +1355,40 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
     def _visit(node: ast.AST, scope: _Scope) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                              ast.ClassDef)):
+            # The NAME is bound in the enclosing scope, before the block exists.
+            _record_shadow(ast.Name(id=node.name, ctx=ast.Store()), scope)
             block = _child_block(scope.block, node, node.name) or scope.block
-            inner = _Scope(node, block, scope)
+            inner = _Scope(block, scope)
             scopes[id(node)] = inner
-            for child in ast.iter_child_nodes(node):
+            # ⛔ Evaluated in the ENCLOSING scope, never in the body's: decorators,
+            # base classes, keywords, defaults, annotations and `type_params`.
+            enclosing: list[ast.AST] = [
+                *node.decorator_list,
+                *getattr(node, "type_params", ()),
+            ]
+            if isinstance(node, ast.ClassDef):
+                enclosing.extend(node.bases)
+                enclosing.extend(node.keywords)
+            else:
+                enclosing.append(node.args)
+                if node.returns is not None:
+                    enclosing.append(node.returns)
+            for child in enclosing:
+                _visit(child, scope)
+            for child in node.body:
                 _visit(child, inner)
             return
         if isinstance(node, ast.Lambda):
             block = _child_block(scope.block, node, "lambda") or scope.block
-            inner = _Scope(node, block, scope)
+            inner = _Scope(block, scope)
             scopes[id(node)] = inner
-            for child in ast.iter_child_nodes(node):
-                _visit(child, inner)
+            _visit(node.args, scope)   # defaults/annotations: enclosing scope
+            _visit(node.body, inner)
             return
         if type(node) in _COMPREHENSION_BLOCKS:
             block = _child_block(scope.block, node,
                                  _COMPREHENSION_BLOCKS[type(node)])
-            inner = _Scope(node, block or scope.block, scope,
+            inner = _Scope(block or scope.block, scope,
                            synthetic=block is None)
             scopes[id(node)] = inner
             for generator in node.generators:
@@ -1347,23 +1397,42 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
                         # A comprehension target shadows whatever the name
                         # meant outside, and a target is never the vocabulary.
                         inner.bindings[target.id] = ast.Constant(value=None)
-            for child in ast.iter_child_nodes(node):
+            # ⛔ The FIRST iterable is evaluated in the ENCLOSING scope, BEFORE
+            # the target binds — a lambda there sees the outer name, not the
+            # target. Visiting the whole subtree in `inner` made that a measured
+            # REGRESSION (review round 1 of this fix, P1).
+            inner_children: list[ast.AST] = []
+            for index, generator in enumerate(node.generators):
+                if index == 0:
+                    _visit(generator.iter, scope)
+                else:
+                    inner_children.append(generator.iter)
+                inner_children.append(generator.target)
+                inner_children.extend(generator.ifs)
+            if isinstance(node, ast.DictComp):
+                inner_children.extend((node.key, node.value))
+            else:
+                inner_children.append(node.elt)
+            for child in inner_children:
                 _visit(child, inner)
             return
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 _record(target, node.value, scope)
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            _record(node.target, node.value, scope)
+        elif isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                _record(node.target, node.value, scope)
+            else:
+                _record_shadow(node.target, scope)
         elif isinstance(node, ast.AugAssign):
-            # `T |= VOCAB` keeps whatever T already was AND adds the vocabulary,
-            # so the recorded value is the UNION of the previous binding and
-            # this operand. `Constant(None)` stands in for "no previous binding"
-            # and resolves to false, which is the correct answer for
-            # `T = set(); T |= VOCAB` only when VOCAB is not on the right — and
-            # it is checked, so that shape IS seen.
-            owner = _binding_scope(scope)
-            previous = owner.bindings.get(getattr(node.target, "id", ""))
+            # `T |= VOCAB` adds the vocabulary to whatever T already was, so the
+            # recorded value is the union of the previous binding and this
+            # operand. ⛔ EVERY OTHER operator REMOVES or keeps apart (`-=`, `&=`,
+            # `^=`), so the result is not the vocabulary and no operand may be
+            # consulted: recording the union for `-=` made an EMPTIED set read as
+            # a membership (review round 1 of this fix, P2).
+            previous = _binding_scope(scope).bindings.get(
+                getattr(node.target, "id", ""))
             _record(
                 node.target,
                 ast.BinOp(
@@ -1371,7 +1440,8 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
                     else ast.Constant(value=None),
                     op=node.op,
                     right=node.value,
-                ),
+                ) if isinstance(node.op, ast.BitOr)
+                else ast.Constant(value=None),
                 scope,
             )
         elif isinstance(node, ast.NamedExpr):
@@ -1382,11 +1452,28 @@ def _scope_tree(tree: ast.AST, source: str, filename: str) -> tuple[
                     _record(ast.Name(id=alias.asname, ctx=ast.Store()),
                             ast.Name(id=alias.name, ctx=ast.Load()),
                             scope)
+                elif alias.name != "*":
+                    _record_shadow(
+                        ast.Name(id=alias.asname or alias.name,
+                                 ctx=ast.Store()), scope)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            _record_shadow(node.target, scope)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    _record_shadow(item.optional_vars, scope)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                _record_shadow(
+                    ast.Name(id=alias.asname or alias.name.split(".")[0],
+                             ctx=ast.Store()), scope)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            _record_shadow(ast.Name(id=node.name, ctx=ast.Store()), scope)
         for child in ast.iter_child_nodes(node):
             _visit(child, scope)
 
     _visit(tree, module)
-    return module, scopes
+    return scopes
 
 
 def _resolves_to_vocabulary(node: ast.AST, scope: _Scope,
@@ -1436,8 +1523,20 @@ def _resolves_to_vocabulary(node: ast.AST, scope: _Scope,
     if isinstance(node, ast.BinOp):
         return (_resolves_to_vocabulary(node.left, scope, scopes, seen)
                 or _resolves_to_vocabulary(node.right, scope, scopes, seen))
+    if isinstance(node, ast.BoolOp):
+        return any(_resolves_to_vocabulary(value, scope, scopes, seen)
+                   for value in node.values)
+    if isinstance(node, ast.IfExp):
+        return (_resolves_to_vocabulary(node.body, scope, scopes, seen)
+                or _resolves_to_vocabulary(node.orelse, scope, scopes, seen))
     if isinstance(node, ast.Starred):
         return _resolves_to_vocabulary(node.value, scope, scopes, seen)
+    if isinstance(node, ast.Dict):
+        # `{**dict.fromkeys(VOCAB)}` puts the vocabulary in the VALUES, and a
+        # plain dict literal puts a key against it — check both (over-report).
+        return any(_resolves_to_vocabulary(candidate, scope, scopes, seen)
+                   for candidate in (*[k for k in node.keys if k is not None],
+                                     *node.values))
     if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
         return any(_resolves_to_vocabulary(elt, scope, scopes, seen)
                    for elt in node.elts)
@@ -1553,7 +1652,7 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     """
     source = Path(path).read_text(encoding="utf-8")
     tree = ast.parse(source)
-    _module, scopes = _scope_tree(tree, source, path)
+    scopes = _scope_tree(tree, source, path)
     found: list[tuple[str, int, str]] = []
     stack: list[str] = []
 
@@ -1566,10 +1665,25 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
                 _visit(child, inner)
             stack.pop()
             return
+        if isinstance(node, ast.Lambda):
+            # ⛔ A lambda IS a scope `_scope_tree` builds (`scopes[id(node)]`),
+            # and the grader must enter it or every binding inside one is looked
+            # up in the block outside — MEASURED both ways before this arm: a
+            # walrus in a lambda body was missed, and a lambda PARAMETER was
+            # reported as the module alias it shadows (review round 1, P1). A
+            # lambda has no name, so the qualname stack is unchanged.
+            inner = scopes[id(node)]
+            _visit(node.args, scope)
+            _visit(node.body, inner)
+            return
         if type(node) in _COMPREHENSION_BLOCKS:
             inner = scopes.get(id(node), scope)
             for child in ast.iter_child_nodes(node):
-                _visit(child, inner)
+                if node.generators and child is node.generators[0].iter:
+                    # The first iterable runs in the ENCLOSING scope.
+                    _visit(child, scope)
+                else:
+                    _visit(child, inner)
             return
         if isinstance(node, ast.Compare):
             for op, comp in zip(node.ops, node.comparators, strict=True):
@@ -1794,14 +1908,16 @@ class TestNoModuleSpellsAVocabularyMembership:
                 f"a {label} derivation of an alias defeated the census: "
                 f"{assignment!r}")
 
-        # ⛔ THE BINDING FORMS that are not an `Assign` at all, all MEASURED as
-        # `[]` against the qualname-keyed resolver (review cycle 3, issue 1):
-        # `NamedExpr` (a walrus never enters an alias set built from `Assign`)
-        # and `AugAssign` (an accumulated alias starts as `set()` and is only the
-        # vocabulary after the `|=`). Each is a one-line way round a census that
-        # advertises fail-closed, and both spellings are pinned — the walrus as
-        # the comparator itself, and as a condition that binds it for a later
-        # membership.
+        # ⛔ THE BINDING FORMS that are not an `Assign` at all: `NamedExpr` (a
+        # walrus never enters an alias set built from `Assign`) and `AugAssign`
+        # (an accumulated alias starts as `set()` and is only the vocabulary
+        # after the `|=`). Each is a one-line way round a census that advertises
+        # fail-closed, and both spellings are pinned — the walrus as the
+        # comparator itself, and as a condition that binds it for a later
+        # membership. THREE of these four MEASURED as `[]` against the
+        # qualname-keyed resolver; `augassign onto an existing alias` already
+        # resolved through its `Assign`, and is kept because it pins the OTHER
+        # direction of the augmentation (a union must not LOSE what it had).
         for label, source, statement in (
             ("walrus as the comparator",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
@@ -1841,6 +1957,54 @@ class TestNoModuleSpellsAVocabularyMembership:
                 f"a {label} binding defeated the census — a name bound through "
                 "a form other than `Assign` must still resolve to the "
                 "vocabulary it was bound to")
+
+        # ⛔ AND THE SHAPES A FIRST CUT OF THIS FIX REGRESSED OR STILL MISSED
+        # (review round 1 of the fix: 1 P1 lockstep regression, 1 P1 unused
+        # lambda scope, 3 P2 unmodelled expressions). Each is MEASURED here, so a
+        # later simplification cannot drop the arm silently:
+        #
+        #   * a lambda in a comprehension's FIRST ITERABLE — that iterable runs in
+        #     the ENCLOSING scope, before the target binds, so the name is the
+        #     module alias and not the comprehension target (visiting the whole
+        #     subtree in the synthetic scope lost this, a REGRESSION);
+        #   * a walrus inside a LAMBDA body — a lambda is a scope, and the grader
+        #     must enter it or the binding is invisible;
+        #   * `IfExp`, `BoolOp` and a `**`-splat dict — three derived shapes the
+        #     docstring promises are seen because each is a one-line way round.
+        for label, source, fragment in (
+            ("lambda in a comprehension's first iterable",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "def decide(status, items):\n"
+             "    return [T for T in sorted(items, key=lambda x: status in T)]\n",
+             "status in T"),
+            ("walrus in a lambda body",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "decide = lambda status: (\n"
+             "    (W := TERMINAL_EXCLUDED_STATUSES) and (status in W))\n",
+             "status in W"),
+            ("conditional expression",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "def decide(status, flag):\n"
+             "    return status in (T if flag else ())\n",
+             "status in ("),
+            ("boolean expression",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "EMPTY = set()\n"
+             "def decide(status):\n"
+             "    return status in (T or EMPTY)\n",
+             "status in ("),
+            ("dict splat",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "def decide(status):\n"
+             "    return status in {**dict.fromkeys(T)}\n",
+             "status in {"),
+        ):
+            shape = tmp_path / f"scratch_shape_{abs(hash(label))}.py"
+            shape.write_text(source, encoding="utf-8")
+            hits = _vocabulary_memberships(str(shape))
+            assert len(hits) == 1 and fragment in hits[0][2], (
+                f"a {label} defeated the census — got {hits!r}; expected one "
+                f"membership containing {fragment!r}")
 
     def test_a_REBOUND_alias_is_not_the_vocabulary(self, tmp_path):
         """The OTHER direction: a name resolves the way Python binds it.
@@ -1936,6 +2100,59 @@ class TestNoModuleSpellsAVocabularyMembership:
                 "the membership is not against the vocabulary, and the only "
                 "escape from this false block is a register entry with a "
                 "reason that is not true")
+
+        # ⛔ AND THE SAME DEFECT IN ITS OTHER CLOTHES (review round 1 of the
+        # fix, all MEASURED as false hits): a LAMBDA parameter; a MODULE-SCOPE
+        # `for`/`with`/import target, where a later binding this resolver does not
+        # model used to leave the earlier alias in place; and an `AugAssign`
+        # whose operator REMOVES the vocabulary (`-=`, `&=`), which recorded the
+        # union anyway and so reported an emptied set as a membership.
+        for label, source in (
+            ("lambda parameter",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "decide = lambda status, TERMS: status in TERMS\n"),
+            ("module-level for target",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "for T in ({'live'},):\n"
+             "    pass\n"
+             "\n"
+             "def decide(status):\n"
+             "    return status in T\n"),
+            ("module-level with target",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "import contextlib\n"
+             "with contextlib.nullcontext({'live'}) as T:\n"
+             "    pass\n"
+             "\n"
+             "def decide(status):\n"
+             "    return status in T\n"),
+            ("second import of the same name",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
+             "from os import sep as T\n"
+             "\n"
+             "def decide(status):\n"
+             "    return status in T\n"),
+            ("augassign that removes the vocabulary",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as VOCAB\n"
+             "T = set(VOCAB)\n"
+             "T -= VOCAB\n"
+             "\n"
+             "def decide(status):\n"
+             "    return status in T\n"),
+            ("augassign that intersects the vocabulary",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as VOCAB\n"
+             "T = set(VOCAB)\n"
+             "T &= {'live'}\n"
+             "\n"
+             "def decide(status):\n"
+             "    return status in T\n"),
+        ):
+            shadow = tmp_path / f"scratch_shadow2_{abs(hash(label))}.py"
+            shadow.write_text(source, encoding="utf-8")
+            assert _vocabulary_memberships(str(shadow)) == [], (
+                f"a {label} was reported as a vocabulary membership — {label} "
+                "is not the vocabulary, and the only escape from this false "
+                "block is a register entry with a reason that is not true")
 
     def test_a_vocabulary_PASSED_as_an_argument_is_not_this_census(self, tmp_path):
         """The declared boundary, asserted rather than described.

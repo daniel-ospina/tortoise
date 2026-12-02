@@ -1068,3 +1068,67 @@ def test_a_position_ended_dirty_row_is_not_hydrated():
             fresh.close()
     finally:
         sdk.close()
+
+
+@_needs_db
+class TestAGapCandidateReadsBothAxes:
+    """`_recall_gaps`' population scan filtered on the lifecycle WORD alone.
+
+    #13450's census widening (`ast.BoolOp` — `(n.get('status') or '') in
+    excluded_set`) found this row AFTER the S0/S1/S2 conversions, because the
+    comparator is a boolean expression rather than a bare name. `_query` returns
+    `properties(n)`, so the position markers were already in hand: a claim the
+    POSITION axis ended was served as a live GAP candidate, which is the same
+    defect this issue fixed in the other consumers.
+    """
+
+    def test_a_position_ended_claim_is_not_a_gap_candidate(self):
+        sdk = _fresh_sdk()
+        try:
+            live = sdk._create_point(
+                "statement", f"gap-live-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            via_marker = sdk._create_point(
+                "statement", f"gap-closed-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            via_slot = sdk._create_point(
+                "statement", f"gap-slot-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.isClosed = true",
+               {"id": via_marker})
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.pipelineSlot = $slot",
+               {"id": via_slot, "slot": TERMINAL_STAGE_SLOT})
+            legacy = sdk._create_point(
+                "statement", f"gap-outdated-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.outdated = true",
+               {"id": legacy})
+
+            # ⛔ A PASS-THROUGH RANKER isolates the POOL FILTER under test from
+            # the ranking CRITERIA: `_recall_gaps` drops rows whose computed
+            # load/support miss `min_load`/`max_support`, and a fresh claim with
+            # no edges misses them — so the live CONTROL would be absent for a
+            # reason that has nothing to do with the axis, and the test would
+            # pass without the filter being read at all.
+            class _PassThrough:
+                def rerank(self, claims):
+                    return [dict(claim, gaps_ranking={"load": 1, "support": 0})
+                            for claim in claims]
+
+            found = {row["id"] for row in sdk._recall_gaps(
+                kind="statement", limit=500, gaps_ranker=_PassThrough())}
+            assert via_marker not in found, (
+                "a claim ended by `isClosed` was served as a GAP candidate — "
+                "the population scan answered from the status WORD alone")
+            assert via_slot not in found, (
+                "a claim ended by a stage in the terminal slot was served as a "
+                "GAP candidate — the position axis is not read here")
+            assert legacy not in found, (
+                "a claim carrying the legacy `outdated` flag was served as a "
+                "GAP candidate — `is_terminal_status` reads that arm too, and "
+                "this row used to answer from the status word alone")
+            assert live in found, (
+                "the live CONTROL was not a gap candidate — a filter that keeps "
+                "nothing proves nothing about the axis")
+        finally:
+            sdk.close()
