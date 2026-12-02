@@ -1485,12 +1485,12 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # `21272`/`21715`/`22157` are `21289`/`21732`/`22174` here. Still re-derived
     # per row on the live file with `grep -nF`, never by adding to a previous
     # number — the SYMBOLS are unchanged, only the lines.
-    ("tortoise/projection/__init__.py", 21289, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21289`"),
-    ("tortoise/projection/__init__.py", 21732, "def _create_fulltext_index(",
-     "`:21732`"),
-    ("tortoise/projection/__init__.py", 22174,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22174`"),
+    ("tortoise/projection/__init__.py", 21292, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21292`"),
+    ("tortoise/projection/__init__.py", 21735, "def _create_fulltext_index(",
+     "`:21735`"),
+    ("tortoise/projection/__init__.py", 22177,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22177`"),
 )
 
 
