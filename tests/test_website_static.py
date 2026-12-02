@@ -37,8 +37,9 @@ Repo-local, zero network, stdlib only (the test_waitlist_form.py pattern):
    drift independently — `PRODUCT_ROOT_MARKER` in
    `tests/e2e/test_legal_pages.py` (exercised by the pre-merge `legal-e2e` job
    and by post-deploy `verify-legal`) and the `grep -qF` in the post-deploy host
-   preflight (`.github/workflows/deploy-pages.yml`), which NO pre-merge leg
-   reads. Both must be structural (not hero prose) and must agree; see
+   preflight (`.github/workflows/deploy-pages.yml`), which no pre-merge leg
+   ever EXERCISES against a served page — only the literal, from here. Both must
+   be structural (not hero prose) and must agree; see
    `TestProductRootMarkerContract`.
 
 8. Company-root marker contract (PR #9813 review, P1): the SAME contract one
@@ -3187,8 +3188,9 @@ class TestMonospaceStackRendersAsAMonoFace:
 # workflow's grep, so it cannot see the preflight half drift; and until this PR
 # fixed the constant's ordering, its local-emulation canary was dead and the
 # tortoise-host tests skipped there too. Post-deploy, the preflight's marker is
-# read by no pre-merge leg at all. The two legs' miss branches therefore differ,
-# and only the pre-merge one is fail-open: a drifted marker SKIPS the
+# EXERCISED against a served page by no pre-merge leg at all — the pin here
+# compares the literal, never the page. The two legs' miss branches therefore
+# differ, and only the pre-merge one is fail-open: a drifted marker SKIPS the
 # tortoise-host half green in `legal-e2e` (the local canary cannot tell a stale
 # constant from a real one), while post-deploy a marker miss AFTER the canonical
 # 301 is an `::error::` — the deploy's own artifact, not propagation. That gap
