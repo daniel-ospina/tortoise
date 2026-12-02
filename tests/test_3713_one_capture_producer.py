@@ -3203,3 +3203,50 @@ def test_verify_refuses_a_destination_the_restore_cannot_write_to(tmp_path):
     # is not a blanket refusal of the destination axis.
     assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
     assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
+
+
+def test_verify_refuses_a_stamp_whose_day_file_cannot_be_created(tmp_path):
+    """Review cycle 6, P3 — the CREATION axis, one arm over from the write axis.
+
+    `probe_restore_destination` answers "can I append into this EXISTING file", and
+    the absent destination was answered "fine" on the grounds that `restore`
+    creates it. It creates it through `O_CREAT`, whose failure mode is the PARENT
+    directory, so the two sides disagreed again:
+
+        destination removed, root 0755 -> --verify --stamp S rc 0, --restore S rc 0
+        destination removed, root 0500 -> --verify --stamp S rc 0, --restore S rc 2
+                                          cannot open …: [Errno 13] Permission denied
+
+    It needs two independent drifts (the day file gone since the purge, and the
+    root not writable by whoever runs `--verify`), which is why it is a P3 — but
+    the rc 0 is still the licence to delete the quarantine. The absent case now
+    asks `O_TMPFILE` in the parent (an unnamed inode, no name left behind), falling
+    back to `os.access(parent, W_OK|X_OK)` only on a filesystem that cannot answer.
+
+    Mutation: `except FileNotFoundError: return None` again and the verify
+    assertion below reds (rc 0 where it must be rc 3) while `restore` still
+    refuses.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+
+    day.unlink()
+    root.chmod(0o500)
+    try:
+        assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+            dedupe.EXIT_VERIFY_FAILED), (
+            "verify certified a purge as reversible while the destination does "
+            "not exist and cannot be created — `restore` then cannot put a single "
+            "record back into it")
+        assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR
+    finally:
+        root.chmod(0o700)
+
+    # Control: a writable parent restores agreement — verify greens, and the undo
+    # creates the day file and puts the record back.
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
+    assert day.exists()

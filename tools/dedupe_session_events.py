@@ -947,19 +947,58 @@ def probe_restore_destination(destination: Path) -> str | None:
     `O_NONBLOCK` is what stops a FIFO destination from BLOCKING here — with no
     reader it fails `ENXIO` at once instead of waiting, which is why the flag is
     not optional (the same lesson as `open_regular`). A MISSING destination is not
-    a refusal: `restore` creates it.
+    a refusal — `restore` CREATES it — but that is not the same as "fine": the
+    creation can still fail, so the absent case falls through to
+    `_refuse_if_parent_unwritable` rather than answering None outright.
     """
     try:
         fd = os.open(destination,
                      os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return None
+        return _refuse_if_parent_unwritable(destination)
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             return (f"{destination} is a symlink — refusing to append through it; "
                     f"a restore must not publish captured records to a path this "
                     f"substrate does not own")
         return f"cannot write into {destination}: {exc}"
+    os.close(fd)
+    return None
+
+
+def _refuse_if_parent_unwritable(destination: Path) -> str | None:
+    """Refuse when a MISSING destination could not be created, else ``None``.
+
+    ⛔ THE CREATION AXIS IS A SEPARATE QUESTION (review cycle 6, P3). The probe
+    above answers "can I append into this existing file"; an absent day file is
+    created by the append through `O_CREAT`, and the one component that can fail
+    there is the PARENT directory. Answering "fine" for every absent destination
+    left the same restore/verify disagreement this module keeps closing, one arm
+    over: measured on a real stamp with the purged day file removed,
+
+      root 0755  --verify --stamp S rc 0   --restore S rc 0
+      root 0500  --verify --stamp S rc 0   --restore S rc 2  EACCES
+
+    — and that rc 0 is still the operator's licence to delete the quarantine.
+
+    The question is asked the way the creation asks it: `O_TMPFILE` creates an
+    UNNAMED inode in the parent and nothing else, so a writable directory answers
+    yes and no name is ever left behind. A filesystem that cannot do `O_TMPFILE`
+    (`EOPNOTSUPP`/`EINVAL`) is asked the weaker question instead —
+    `os.access(parent, W_OK|X_OK)` — rather than being passed silently; the
+    residual is stated rather than hidden: `os.access` does not detect a
+    read-only MOUNT (`EROFS`), which `O_TMPFILE` does.
+    """
+    parent = destination.parent
+    try:
+        fd = os.open(parent, os.O_TMPFILE | os.O_WRONLY, PRIVATE_FILE_MODE)
+    except OSError as exc:
+        if exc.errno in (errno.EOPNOTSUPP, errno.EINVAL):
+            if os.access(parent, os.W_OK | os.X_OK, effective_ids=True):
+                return None
+            return (f"cannot create {destination}: {parent} is not writable, so "
+                    f"a restore could not put this row's records back")
+        return (f"cannot create {destination}: {exc}")
     os.close(fd)
     return None
 
@@ -2079,7 +2118,7 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
                         f"{destination} is not a regular file, so `--restore` "
                         f"cannot put this row's records back into it — the purge "
                         f"is not proven reversible")
-                elif dst is not None:
+                else:
                     # ⛔ AND IT MUST BE WRITABLE (review cycle 5, P2). The arm
                     # above closes the NON-REGULAR axis; a regular destination
                     # with no write permission on it stayed green here while the
@@ -2087,8 +2126,10 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
                     # disagreement one axis over — and the worse half of it,
                     # because this rc 0 is what authorises discarding the
                     # quarantine those records can no longer be restored from.
-                    # ONE probe, shared with `restore`, so the two cannot answer
-                    # differently.
+                    # ⛔ NOT GATED ON `dst is not None` (review cycle 6, P3): an
+                    # ABSENT destination is created by the append, and creation
+                    # can fail on an unwritable parent, so the missing case is
+                    # asked too — the probe answers both.
                     refusal = probe_restore_destination(destination)
                     if refusal is not None:
                         problems.append(
