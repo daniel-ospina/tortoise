@@ -2201,8 +2201,18 @@ def _sweep_org(
     try:
         graphs = _sweep_graph_list(registry, org_id)
     except Exception as e:
-        return {"status": "error", "org_id": org_id, "error": str(e),
-                "resolution": True}
+        # #6977, one level up from the per-graph arm: a graph-list read that
+        # dies on a torn-down connection is a TRANSPORT failure, not a finding
+        # about the org's data — and this is the path where the class matters
+        # most, because NOTHING of the org was even attempted. Classified HERE
+        # rather than at the consumer: `run_backup_sweep`'s org arm carries
+        # `error_kind` through, and a consumer-side branch that no producer
+        # ever feeds is dead code that reads as coverage (#14981, round-3).
+        failure: dict[str, Any] = {"status": "error", "org_id": org_id,
+                                   "error": str(e), "resolution": True}
+        if is_instance_unavailable(e):
+            failure["error_kind"] = "transport"
+        return failure
 
     graph_results: dict[str, Any] = {}
     any_backed_up = False
@@ -2601,6 +2611,11 @@ def run_backup_sweep(
                 # aborts the sweep for the others (review P3-2)
                 logger.exception("sweep of %s failed: %s", org_id, e)
                 res = {"status": "error", "org_id": org_id, "error": str(e)}
+                # #6977, the same rule as `_sweep_org`'s graph-list arm: a
+                # raised teardown IS the transport class, and the org arm's
+                # `error_kind` pass-through exists to publish it (#14981).
+                if is_instance_unavailable(e):
+                    res["error_kind"] = "transport"
             results[org_id] = res
             if res.get("resolution"):
                 # Graph-list resolution failure (vanished org, missing

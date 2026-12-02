@@ -3221,6 +3221,61 @@ def test_clean_sweep_rollup_shape_is_unchanged(shared_proj):
                                       "errors": 0}, rolled["graph_totals"]
 
 
+def test_org_level_transport_teardowns_keep_their_cause_class(shared_proj,
+                                                             monkeypatch):
+    """#14981 (round-3 review): the org arm's `error_kind` pass-through must
+    have a PRODUCER, or it is dead code that reads as coverage.
+
+    #6977's rule is that a torn-down connection is a TRANSPORT failure, never a
+    finding about the data. The per-graph arm has classified itself since that
+    issue (`_graph_read_error`); the ORG arm — where nothing of the org was even
+    attempted — did not, so the roll-up's `error_kind` branch could never fire
+    and a teardown persisted as an unclassified org error. Both org producers
+    now classify:
+
+      * `_sweep_org`'s graph-list `except` (the read that resolves an org's
+        graphs — a network read, the likeliest teardown of all);
+      * the raised-per-org-sweep handler in `run_backup_sweep`.
+
+    Both are exercised here and asserted on the PERSISTED copy, because that is
+    what `/status` publishes and what an operator triages from.
+    """
+    if shared_proj is None:
+        pytest.skip("shared_proj unavailable — no URI and no embedded backend")
+    proj = _make_env(None, shared_proj)
+    store = MemoryStorage()
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    for team in ("team_w", "team_y"):
+        reg.query("CREATE (t:Team {id:$id, tier:'pro'})", params={"id": team})
+    real_sweep_graph_list = backup_sweep._sweep_graph_list
+    real_sweep_org = backup_sweep._sweep_org
+
+    def torn_down_sweep_graph_list(registry, org_id):
+        if org_id == "team_w":
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return real_sweep_graph_list(registry, org_id)
+
+    def torn_down_sweep_org(*args, **kwargs):
+        if kwargs.get("org_id") == "team_y":
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return real_sweep_org(*args, **kwargs)
+
+    monkeypatch.setattr(backup_sweep, "_sweep_graph_list",
+                        torn_down_sweep_graph_list)
+    monkeypatch.setattr(backup_sweep, "_sweep_org", torn_down_sweep_org)
+    res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                           config=_config())
+    assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
+                                   "errors": 2, "org_errors": 2,
+                                   "orgs_attempted": 3}, res
+    org_entries = [f for f in res["graph_failures"] if f.get("scope") == "org"]
+    assert [(e["org_id"], e.get("error_kind"), e.get("resolution"))
+            for e in org_entries] == [("team_w", "transport", True),
+                                      ("team_y", "transport", None)], org_entries
+    rolled = json.loads(store.download(OPS_STATE_KEY))
+    assert rolled["graph_failures"] == org_entries, rolled["graph_failures"]
+
+
 def test_sweep_wrong_dialect_is_loud_not_no_teams(shared_proj, monkeypatch):
     """#2823 (P0 regression): a Supabase-lane run handed a registry-dialect
     source fails LOUD — `enum_failed`, never the benign `no_teams` that let the
