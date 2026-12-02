@@ -463,8 +463,10 @@ unmeasured pool) is loud. Coverage is read from `graph_totals.backed_up`, not
 whose default graph is legitimately empty while a custom graph archived is not
 a coverage gap. Neither `graph_totals.errors` nor `teams_backed_up` is a rate
 (#12136): `errors` counts failed units of BOTH scopes while `attempted` counts
-resolved GRAPHS only, so `errors > attempted` is a legitimate shape (the
-measured one: `attempted 47, errors 68`) — `orgs_attempted` is the org-side
+resolved GRAPHS only, so `errors > attempted` is a legitimate shape — this
+PR's incident measured `attempted 47` with 68 org-level failures, which the
+fixed summation publishes as `errors: 68` (no persisted roll-up has ever
+carried it: the pre-fix one read `errors: 0`) — `orgs_attempted` is the org-side
 denominator — and only `backed_up` answers "did this run cover the pool". The
 sweep's own `status` stays a GRAPH-level verdict: an org-level failure is
 counted in `graph_totals`/`graph_failures[]` but does NOT turn `status` into
