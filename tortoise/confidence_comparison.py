@@ -430,14 +430,20 @@ def _estimate(
         # its own bottom-end test.
         if direct >= 1.0 - tol and why_complement != "resolution":
             # \u26d4 THE TRADE, and the CLASS it costs — stated rather than implied. The refused
-            # set is EXACTLY {direct saturated at 1.0} \u2227 {the complement's grid is unusable},
-            # i.e. every pair with a lopsided baseline whose alpha+beta passes ~1035, since that
-            # is what makes the complement's weights overflow. So the cost is not a sample of
-            # odd pairs, it is a REGIME: every legitimate certainty against a lopsided baseline
-            # is refused here, and `leader_credible` returns None where the truth is True.
+            # set is EXACTLY {direct saturated at 1.0} \u2227 {the complement's grid is unusable}.
+            # The unusable branch is the RAW Gauss-Jacobi weight sum `2**(alpha+beta-2)*B(a,b)`
+            # leaving the double range \u2014 for the `Beta(1,B)` / `Beta(A,1)` families measured
+            # here that is `alpha+beta` past ~1035, but a SKEWED belief crosses earlier:
+            # `Beta(0.05, 1030)` is already unusable at `alpha+beta = 1030.05`. So the cost is not a sample of
+            # odd pairs, it is a REGIME \u2014 and the exact refused set is {direct saturated at 1.0
+            # WITHIN tol} \u2227 {complement unusable}, which is narrower than "every certainty in
+            # the regime": measured, `(5,5)` against `Beta(1,1036)` sits `1.2e-11` below the top
+            # (below `1 - tol`), so the guard does not fire and it is answered `0.999999999987750`
+            # with the correct label. Every certainty that DOES saturate is refused, and
+            # `leader_credible` returns None where the truth is True.
             # Measured on 200 near-certain pairs (candidate alpha,beta in {0.05,0.5,1,2,5} x
             # {0.5,1,2,5}; baselines Beta(1,B) with B in {1e3..3e6} and Beta(A,1) with A in
-            # {50..1e4}): 25 answers removed that were WRONG by up to 4.6e-01, and 27 removed
+            # {50..1e4}): 25 answers removed that were WRONG by up to 5.116e-01, and 27 removed
             # that were right to 1e-9 — every one of the 27 in the unusable-complement regime.
             # A broader sweep of that regime finds more, and none of them is recoverable by
             # asking the complement for a cheaper value: its GRID is what overflows, so

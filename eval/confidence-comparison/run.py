@@ -870,7 +870,7 @@ SCENARIOS: list[Scenario] = [
             "The 968-pair grid cannot see this class: its baselines are Beta(A,1), the mirror "
             "family whose plateau lands near 0. \u26d4 THE GUARD IS NOT FREE and this row records "
             "the price: over 200 near-certain pairs it removes 25 answers that were WRONG by up "
-            "to 4.6e-01 and also 27 that were right to 1e-9, and that second half is NOT "
+            "to 5.116e-01 and also 27 that were right to 1e-9, and that second half is NOT "
             "avoidable by asking the complement for a cheaper value \u2014 in exactly those cases "
             "the complement's GRID is what overflows. A refusal is visible and a caller records "
             "the absence of a label; a 1.0 that may be 0.567 is the defect class this lane "
