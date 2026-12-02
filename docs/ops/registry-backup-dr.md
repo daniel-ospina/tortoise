@@ -614,7 +614,8 @@ entirely — so the published incident may not name the org at all, and the
 identity is not recoverable from the harness-side body: `results`
 is NOT in the persisted roll-up, and the only published copy of the sweep
 *response* is a 300-character redacted truncation, far short of it. Triage starts
-from what the body does say — `graph_totals.org_errors` / `errors` (orgs failed)
+from what the body does say — `graph_totals.org_errors` (failed orgs) and
+`errors` (failed UNITS, graph + org — subtract `org_errors` for the graph half)
 and the `scope: "org"` entry count — and the identity is read on the APP side:
 from the sweep response's `results`, or the app log for the one shape that logs
 (a raised per-org sweep; the busy-lock and resolution-failure arms log nothing);

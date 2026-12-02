@@ -3252,7 +3252,17 @@ def test_org_level_transport_teardowns_keep_their_cause_class(shared_proj,
 
     def torn_down_sweep_graph_list(registry, org_id):
         if org_id == "team_w":
-            raise ConnectionResetError(104, "Connection reset by peer")
+            # FIXTURE FIDELITY (#14996 review round 3): the REAL
+            # `_sweep_graph_list` cannot raise a bare transport error — every
+            # read it makes (`org_graph_name`, `enumerate_org_graphs`) wraps the
+            # failure in `RuntimeError(...) from e`. So this arm's classifier is
+            # reached only through `is_instance_unavailable`'s `__cause__` walk;
+            # raising the bare exception here would keep the test green even if
+            # that walk regressed, i.e. even after the failure it exists to
+            # catch. Model the real raise.
+            raise RuntimeError(
+                f"team-graph enumeration failed for {org_id}: reset"
+            ) from ConnectionResetError(104, "Connection reset by peer")
         return real_sweep_graph_list(registry, org_id)
 
     def torn_down_sweep_org(*args, **kwargs):
