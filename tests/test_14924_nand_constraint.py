@@ -1,0 +1,2423 @@
+"""#14924 — incompatibility UNDER CONSTRAINTS, and why a mitigation is never a NAND.
+
+Each test pins one row of the issue's decision table, and each one fails on the tree
+before this change for a stated reason. The arithmetic leg is tested as arithmetic
+(the sum is computed, never judged); the write gate is tested as the single place
+that decides what may land; and the pack seam is tested as a DECLARATION that a new
+pack can extend with no code change.
+"""
+from __future__ import annotations
+
+from fractions import Fraction
+from types import SimpleNamespace
+
+import pytest
+
+from tortoise.connection_dispatch import (
+    NLI_CONSTRAINT,
+    NLI_CONTRADICTION,
+    NLI_NEUTRAL,
+    dispatch_connections,
+    held_pairs,
+    nand_candidates,
+    question_scope,
+    triage_pairs,
+    veto_held_operators,
+    writes_nand,
+)
+from tortoise.constraint_incompatibility import (
+    SHARE_OF_ONE_WHOLE,
+    check_pair,
+    extract_quantities,
+    period_tokens,
+)
+from tortoise.declared_constraints import (
+    ConstraintSpec,
+    _row_on,
+    declared_constraints,
+    slot_cardinality,
+    validate_constraint_rows,
+)
+
+CAPACITY = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                          bound=20, unit="seat",
+                          # ⛔ KEY = capacity unit, VALUE = demand unit that counts
+                          # against it — the direction `packs/_template/manifest.yaml`
+                          # and `declared_constraints.validate_constraint_rows` both
+                          # declare. #14924 review F4: this fixture used the INVERTED
+                          # `{"person": "seat"}`, which pinned the bug in place — the
+                          # documented shape never fired and no assertion could say so.
+                          capacity_by_unit={"seat": "person"})
+SUMBOUND = ConstraintSpec(id="allocation-targets", kind="sumBound",
+                          on="portfolio:allocationTarget", bound=100, unit="pct",
+                          comparator="<=", scope=("period",))
+PICK = ConstraintSpec(id="one-pick", kind="singleOwner", on="decision:pick")
+
+
+def _batch(a: str, b: str, *, entities=(("acme",), ("acme",))) -> dict:
+    return {
+        "points": [
+            {"content": a, "about_entities": list(entities[0])},
+            {"content": b, "about_entities": list(entities[1])},
+        ],
+        "events": [],
+        "entities": [{"name": n, "kind": ""} for pair in entities for n in pair],
+        "operators": [],
+        "relations": [],
+    }
+
+
+# ── T-NAND-2: the quantitative class is COMPUTED, and names its constraint ──
+class TestTheNumbersDecide:
+    def test_two_shares_of_one_budget_cannot_both_be_spent(self) -> None:
+        """T-NAND-2 — the owner's example. The two sentences share no disagreement in
+        wording; 130 % of one budget is the whole evidence."""
+        verdict = check_pair("Fund A takes 60% of the 2027 budget.",
+                             "Fund B takes 70% of the 2027 budget.")
+        assert verdict is not None
+        assert verdict.constraint_id == SHARE_OF_ONE_WHOLE
+        assert "130%" in verdict.expression, verdict.expression
+        # the arithmetic is in the string, so a reader can check it without the code
+        assert "60" in verdict.expression and "70" in verdict.expression
+
+    def test_a_declared_capacity_is_exceeded_by_demand_in_another_unit(self) -> None:
+        """The licence case: 20 seats, 25 people, no shared wording and no sentence
+        that says so. The unit mapping is DECLARED, never inferred."""
+        verdict = check_pair("The vendor licence is 20 seats.",
+                             "Twenty-five people need access to the tool.",
+                             constraints=[CAPACITY])
+        assert verdict is not None
+        assert verdict.kind == "capacity"
+        assert "25" in verdict.expression and "20" in verdict.expression
+
+    def test_a_declared_bound_applies_when_the_text_states_no_number(self) -> None:
+        """The pack supplies the ceiling, the text supplies the demand — which is why
+        the bound belongs to the declaration and not to the sentence."""
+        assert check_pair("The licence.", "Twenty-five people need access.",
+                          constraints=[CAPACITY]) is not None
+
+    def test_a_side_is_a_POOL_of_quantities_not_a_choice(self) -> None:
+        """Rounds 13-16, the same mistake made twice in opposite directions.
+
+        Capacities and demands ADD — they are distinct grants and distinct demands, which
+        is why `capacityByUnit` describes a pool. Two wrong cuts picked ONE number out of
+        that pool:
+
+        - `cap_a[0]` / `dem_b[0]` compared *"the base licence is 20 seats, and the
+          contractor licence adds 5 seats"* as `25 > 20` — MINTED, though 20 + 5 seats
+          covers 25 people — and read *"10 people in London and 15 people in Berlin"* as
+          `10 > 20`, losing a real 25 > 20 conflict.
+        - "abstain whenever a side carries more than one quantity" then lost *"the team
+          needs 25 people, and the auditors need 3 people"* beside *"we hold 20 seats"*,
+          where 25 ALONE exceeds 20 and the extra 3 can only make it worse.
+
+        Both assertions below fail on either cut, which is what makes them pins.
+        """
+        # Compatible: the grants TOGETHER are exactly the demand.
+        assert check_pair(
+            "The base licence is 20 seats, and the contractor licence adds 5 seats.",
+            "Twenty-five people need access to the tool.",
+            constraints=[CAPACITY]) is None
+        # A real conflict: the demands pool past the capacity.
+        assert check_pair(
+            "Ten people in London and fifteen people in Berlin need access.",
+            "The licence is 20 seats.",
+            constraints=[CAPACITY]) is not None
+        # A real conflict no single-quantity reading of the demand side would find.
+        assert check_pair(
+            "The team needs 25 people, and the auditors need 3 people.",
+            "We hold 20 seats.",
+            constraints=[CAPACITY]) is not None
+
+    def test_every_capacity_branch_sums_each_side(self) -> None:
+        """Round 16, finding 6 — two of the three branches were unpinned.
+
+        Reverting branch 1's demand side to `dem_b[0]`, or branch 3's to `max(...)`,
+        left 145 tests green while changing the answer. Each pair below fails on the
+        wrong cut, which is what makes them pins.
+        """
+        # branch 1: capacity on A, demand on B, TWO demand quantities.
+        assert check_pair(
+            "We hold 20 seats.",
+            "The auditors need 3 people and the team needs 25 people.",
+            constraints=[CAPACITY]) is not None
+        # branch 3: no capacity stated, two demand quantities on ONE side.
+        assert check_pair(
+            "Ten people in London and fifteen people in Berlin need access.",
+            "The programme is approved.",
+            constraints=[CAPACITY]) is not None
+        # …and that branch's compatible control.
+        assert check_pair(
+            "Ten people in London and five people in Berlin need access.",
+            "The programme is approved.",
+            constraints=[CAPACITY]) is None
+
+    def test_the_documented_capacity_direction_fires(self) -> None:
+        """#14924 review F4 — the FAIL-OPEN this fixture used to lock in.
+
+        `capacityByUnit` is documented everywhere as CAPACITY unit -> DEMAND unit
+        (`packs/_template/manifest.yaml`, this package's docstring, and
+        `validate_constraint_rows`'s own error text). The comprehension read the
+        opposite way, so a pack author who followed the shipped template got a rule
+        that validated, loaded, and never fired — silently. Both directions are
+        asserted here: the documented one must DECIDE, and the inverted one must not,
+        so neither can drift back into agreement with the other.
+        """
+        documented = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"seat": "person"})
+        assert check_pair("The vendor licence is 20 seats.",
+                          "Twenty-five people need access to the tool.",
+                          constraints=[documented]) is not None, (
+            "the shape the shipped template declares must fire — a declared rule "
+            "that never fires is the failure `declared_constraints`'s docstring "
+            "forbids")
+        inverted = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"person": "seat"})
+        assert check_pair("The vendor licence is 20 seats.",
+                          "Twenty-five people need access to the tool.",
+                          constraints=[inverted]) is None
+
+    def test_a_whole_draw_is_an_exact_share(self) -> None:
+        """"consumes the whole X" is all of X. Two whole draws of one pool collide."""
+        verdict = check_pair("The onboarding programme consumes the whole L&D budget.",
+                             "The certification drive consumes the whole L&D budget.")
+        assert verdict is not None and "200%" in verdict.expression
+
+    def test_a_hedge_is_not_read_as_the_month(self) -> None:
+        """#14924 review F10 — the modal `may` is not a period.
+
+        Bare `may` (and `mar`/`sep`/`jan`) was in the period vocabulary with
+        `IGNORECASE` and no context guard, so "we may take 60 %" carried a period,
+        `_period_ok`'s one-sided branch abstained, and the pair was held — a recall
+        loss in the exact direction this leg exists to fix. A month still counts when
+        something only a DATE supplies it.
+        """
+        assert period_tokens("We may allocate 60% of the budget") == frozenset()
+        assert check_pair("We may take 60% of the budget.",
+                          "Fund B takes 70% of the budget.") is not None, (
+            "a modal hedge must not become a period mismatch — that abstention is "
+            "the `94 held / 0 written` failure this change exists to remove")
+        # …and the real month is still a period, by either accepted context.
+        assert "may" in period_tokens("We take 60% of the budget in May.")
+        assert "may" in period_tokens("We take 60% of the budget in May 2027.")
+
+    # ── T-NAND-2b / 2c: the leg's own defect families, pinned ──────────────
+    def test_two_different_periods_never_add(self) -> None:
+        """T-NAND-2b — Q1 and Q2 share a year and nothing else. A year is not a
+        reconciliation, which is the bug the first draft of this leg had."""
+        assert check_pair("Fund A takes 60% of the 2027 budget in Q1.",
+                          "Fund B takes 70% of the 2027 budget in Q2.") is None
+
+    def test_a_scoped_claim_against_an_unscoped_one_abstains(self) -> None:
+        """We do not know the unscoped claim is about that period, and reading it as
+        if it were is how a share is added to one it was never measured against."""
+        assert check_pair("Fund A takes 60% of the budget.",
+                          "Fund B takes 70% of the 2027 budget in Q2.") is None
+
+    def test_only_percentages_are_added_to_each_other(self) -> None:
+        """T-NAND-2c — the implicit leg adds PERCENTAGES, and nothing else.
+
+        ⛔ THE EARLIER FIXTURE COULD NOT FAIL FOR THIS PROPERTY (#14978 review round 5,
+        finding 8): its non-percentage side was a MONEY amount, which
+        `extract_quantities` never produces at all, so `is None` held because one side
+        had no quantity — not because a non-percentage is filtered. A COUNT is the
+        discriminating fixture: it extracts, and it still must not be added to a share.
+        """
+        assert [q.unit for q in extract_quantities("Fund A takes 60 seats.")] == ["seat"], (
+            "the fixture must carry a real, extracted non-percentage quantity")
+        assert check_pair("Fund A takes 60 seats.", "Fund B takes 70% of the budget.") is None
+
+    def test_two_different_pools_abstain(self) -> None:
+        assert check_pair("Fund A takes 60% of the budget.",
+                          "Fund B takes 70% of the headcount.") is None
+
+    def test_a_sum_under_the_bound_is_not_a_conflict(self) -> None:
+        assert check_pair("Fund A takes 40% of the budget.",
+                          "Fund B takes 50% of the budget.") is None
+
+    def test_quantities_are_exact_and_typed(self) -> None:
+        """No floats: ``Fraction`` in, or the leg abstains. A float sum is how a
+        resource check becomes a coin flip."""
+        found = extract_quantities("There are 20 seats and 60% of the budget.")
+        units = {q.unit for q in found}
+        assert "seat" in units and "pct:budget" in units
+        assert all(q.value.denominator == 1 for q in found)
+
+    def test_a_period_is_read_as_a_set(self) -> None:
+        assert period_tokens("revenue in Q1 2026") == frozenset({"q1", "2026"})
+
+    def test_number_words_are_digitised_and_vague_amounts_are_not(self) -> None:
+        assert extract_quantities("twenty-five people")[0].value == 25
+        # ⛔ "a couple of dozen" is not a number this module may invent
+        assert extract_quantities("a couple of dozen people") == []
+
+
+class TestDeclaredCardinalityIsTheSlotAnswer:
+    """`cardinality` has been declared on relations since the manifest format was
+    written and was read by nothing. It is the pack's answer to the question the
+    decision otherwise asks a model per pair, so the declaration wins."""
+
+    def test_the_reader_sees_the_declarations_the_packs_already_ship(self) -> None:
+        from tortoise.declared_relations import declared_relations
+
+        rows = declared_relations()
+        assert isinstance(rows, list) and rows, "the relation catalog could not be read"
+        assert any(r.slot for r in rows), "no declared relation carries a cardinality"
+
+    def test_a_single_owned_slot_is_declared_one_and_a_whole_is_declared_many(self) -> None:
+        from tortoise.declared_relations import (
+            cardinality_for_predicate,
+            declared_relations,
+        )
+
+        rows = declared_relations()
+        assert cardinality_for_predicate("ownedBy", rows) == "one"
+        assert cardinality_for_predicate("hasPart", rows) == "many"
+        # a predicate no pack declares is NOT "many" and NOT "one" — it is unanswered
+        assert cardinality_for_predicate("noSuchPredicate", rows) is None
+
+    def test_the_declared_cardinality_reaches_the_scopes_this_function_returns(self) -> None:
+        """⛔ THE INTEGRATION PIN. The first version of this hint wrote the value onto
+        the scopes the dedupe loop had already COPIED, and returned the copies — so the
+        reader answered, nothing carried the answer, and the overrule could never fire
+        through the real path. Every other test set the field by hand and could not see
+        it. This one goes through `nand_candidates`."""
+        from tortoise.declared_relations import (
+            cardinality_for_entities,
+            declared_relations,
+        )
+
+        # ⛔ THE NAMES ARE DELIBERATELY NOT THEIR OWN FOLD. A scope's `subject` is
+        # folded ("payments goal"), while `batch_entities` carries the extractor's
+        # original spelling ("Payments Goal") — so a raw-name lookup misses, the reader
+        # answers `None`, and the hint is inert for every realistic batch. Using
+        # "epic"/"goal" here is exactly how the second version of this defect passed.
+        batch = {"points": [
+            {"content": "The epic serves the payments goal.",
+             "about_entities": ["Epic", "Payments Goal"]},
+            {"content": "The epic serves the reports goal.",
+             "about_entities": ["Epic", "Payments Goal"]},
+        ], "events": [], "entities": [
+            {"name": "Epic", "kind": "dev:epic"},
+            {"name": "Payments Goal", "kind": "core:goal"},
+        ]}
+        entities = [{"name": "Epic", "kind": "dev:epic"},
+                    {"name": "Payments Goal", "kind": "core:goal"}]
+        # the pack declares `addresses dev:epic -> core:goal many_to_many`
+        assert cardinality_for_entities(["epic", "payments goal"],
+                                        {"epic": "dev:epic",
+                                         "payments goal": "core:goal"},
+                                        declared_relations()) == "many"
+
+        scopes = nand_candidates(batch, entities)
+        assert scopes, "no candidate was produced"
+        assert all("cardinality" in s for s in scopes), (
+            "the declared cardinality did not reach the scopes this function returns")
+
+        def decider(items):
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        # ⛔ THE RESOLVED VALUE IS RECORDED, NOT DECIDED ON (#14978 review round 4,
+        # finding 2). This assertion used to read `band == "declared-many"` and
+        # `writes_nand is False` — i.e. it pinned the downgrade. That downgrade was a
+        # CATEGORY ERROR measured to silence real conflicts: `addresses epic -> goal
+        # many_to_many` describes the EDGE, and it fired for every pair whose two rows
+        # happened to be about those two kinds. See
+        # `test_a_related_edge_arity_does_not_overrule_a_slot_conflict` for the
+        # counterexample that replaces it.
+        assert verdicts[0]["cardinality_hint"] == "many", (
+            "the resolved cardinality must still be recorded for a reader/eval to grade")
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION, (
+            "an edge's arity must not overrule what the triage heard")
+        assert writes_nand(verdicts[0]) is True
+
+    def test_a_related_edge_arity_does_not_overrule_a_slot_conflict(self) -> None:
+        """⛔ MEASURED COUNTEREXAMPLE — this is why the downgrade is a recorded hint.
+
+        A pack declares `decomposesInto dev:epic -> dev:issue one_to_many`: ONE EPIC
+        decomposes into MANY ISSUES. That is an edge's arity. It says nothing about
+        whether an epic's `deliveryDate` slot can hold two values, so a Q3-vs-Q4
+        delivery conflict is a real disagreement.
+
+        Before this arm, the reader resolved `many` from those two entity KINDS, the
+        model's `contradiction` was downgraded to `neutral / declared-many`, and —
+        because `held_pairs` includes neutrals — `veto_held_operators` then REFUSED the
+        extraction arm's NAND for that pair. The conflict was recorded NOWHERE, with no
+        failing check and the record's own evidence asserting the packs declared "this
+        slot" many-valued. Silent, and in the direction this issue exists to fix.
+        """
+        a = "The Checkout Epic delivers Checkout Issue in Q3 2027."
+        b = "The Checkout Epic delivers Checkout Issue in Q4 2027."
+        batch = {"points": [
+            {"content": a, "about_entities": ["Checkout Epic", "Checkout Issue"]},
+            {"content": b, "about_entities": ["Checkout Epic", "Checkout Issue"]},
+        ], "events": []}
+        entities = [{"name": "Checkout Epic", "kind": "dev:epic"},
+                    {"name": "Checkout Issue", "kind": "dev:issue"}]
+        scopes = nand_candidates(batch, entities)
+        assert scopes, "no candidate was produced"
+        # The declaration DOES resolve — that is what made the bug invisible.
+        assert scopes[0].get("cardinality") == "many"
+
+        def decider(items):
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        verdicts, _stats = triage_pairs(scopes, decider=decider)
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION, (
+            "two different delivery quarters is a real disagreement; an edge's arity "
+            "must not neutralise it")
+        assert writes_nand(verdicts[0]) is True
+        # …and the cross-arm veto must not refuse the extraction arm's NAND either.
+        assert held_pairs(verdicts) == set(), (
+            "the pair was not HELD, so it must not be in the veto's held set")
+        # ⛔ `contents` IS A MAPPING, NOT A LIST (#14978 review round 18, finding 6).
+        # This arm passed `[a, b]`, and `veto_held_operators` reaches `contents.get()`
+        # only when the declined set is NON-EMPTY — so the empty-held set here returned
+        # early and the veto's keep-path (endpoint → content resolution, folded-pair
+        # matching) was NEVER executed. `refused == []` was true by construction, and had
+        # `held_pairs` ever regained the pair the test would have died with an
+        # `AttributeError` about a list instead of its own message. Both directions are
+        # now driven with a real mapping, so the keep-path runs at least once.
+        contents = {a: a, b: b}
+        kept, refused = veto_held_operators(
+            [{"src": a, "dst": b, "op_type": "NAND"}], held_pairs(verdicts), contents)
+        assert len(kept) == 1 and refused == [], (
+            f"a real conflict must survive the veto; kept={len(kept)} refused={refused}")
+        # …and the contrast that makes the assertion above discriminate: the SAME rows
+        # are refused when the triage did decline the pair.
+        held_kept, held_refused = veto_held_operators(
+            [{"src": a, "dst": b, "op_type": "NAND"}],
+            {frozenset((a, b))}, contents)
+        assert held_kept == [] and len(held_refused) == 1, (
+            "the veto must refuse a pair the triage held — otherwise the keep-path above "
+            f"is vacuous; kept={held_kept} refused={held_refused}")
+
+    def test_a_self_referencing_declaration_does_not_answer_for_one_instance(self) -> None:
+        """⛔ `blocks pm:card -> pm:card many_to_many` says how two CARDS relate. Reading
+        it as "a card's slot is many-valued" silences every contradiction about a card —
+        a recall loss in the direction this issue exists to fix. Both ends must be two
+        DIFFERENT kinds for a declaration to answer for a pair."""
+        from tortoise.declared_relations import (
+            cardinality_for_entities,
+            declared_relations,
+        )
+
+        rows = declared_relations()
+        assert cardinality_for_entities(
+            ["vendor card"], {"vendor card": "pm:card"}, rows) is None, (
+            "a self-referencing declaration answered for a one-kind scope")
+
+        batch = {"points": [
+            {"content": "The Vendor Card is approved by legal.",
+             "about_entities": ["Vendor Card"]},
+            {"content": "The Vendor Card was rejected by legal.",
+             "about_entities": ["Vendor Card"]},
+        ], "events": [], "entities": [{"name": "Vendor Card", "kind": "pm:card"}]}
+
+        def decider(items):
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, [{"name": "Vendor Card", "kind": "pm:card"}]),
+            decider=decider)
+        # ⛔ THE COUNTER IS GONE, AND THE ASSERTION MUST SAY SO (#14978 review round 18,
+        # finding 5). `stats["declared_many"]` was initialised and NEVER incremented, so
+        # `stats.get("declared_many", 0) == 0` was true whether the arm existed, was
+        # broken, or was deleted — a false PASS of exactly the shape this file refuses
+        # elsewhere ("a field no writer consumes … sitting in a payload other lanes
+        # audit"). The absence is now the assertion.
+        assert "declared_many" not in stats
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION
+        assert writes_nand(verdicts[0]) is True
+
+    def test_a_recorded_many_hint_does_not_change_the_verdict(self) -> None:
+        """A `many` hint is a SIGNAL on the record, never a decision.
+
+        ⛔ This replaces an arm that asserted the opposite (#14978 review round 4,
+        finding 2). The overrule it pinned was measured to silence a real conflict; the
+        value is still resolved and still recorded, so a reader or an eval can grade it
+        — it just no longer overrules what the evidence said.
+        """
+        batch = {"points": [
+            {"content": "The epic has a payments module.", "about_entities": ["epic"]},
+            {"content": "The epic has a reports module.", "about_entities": ["epic"]},
+        ], "events": [], "entities": [{"name": "epic", "kind": "dev:epic"}]}
+        scope = question_scope(batch, [{"name": "epic", "kind": "dev:epic"}])
+
+        def decider(items):
+            return {items[0][0]: NLI_CONTRADICTION}, {}
+
+        scope[0]["cardinality"] = "many"
+        verdicts, stats = triage_pairs(scope, decider=decider)
+        assert verdicts[0]["cardinality_hint"] == "many"
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION
+        assert verdicts[0]["band"] != "declared-many"
+        assert "declared_many" not in stats
+
+        scope[0]["cardinality"] = "one"
+        one, _ = triage_pairs(scope, decider=decider)
+        assert one[0]["verdict"] == NLI_CONTRADICTION
+
+    def test_a_stated_denial_still_writes_on_a_many_slot(self) -> None:
+        """A declaration overrules an OPINION, never evidence: a stated A / not-A is
+        the band's own answer and the arithmetic is computed, so neither is silenced
+        by a many-valued declaration."""
+        batch = {"points": [
+            {"content": "The battery is replaceable.", "about_entities": ["battery"]},
+            {"content": "The battery is not replaceable.", "about_entities": ["battery"]},
+        ], "events": [], "entities": [{"name": "battery", "kind": "dev:module"}]}
+        scope = question_scope(batch, [{"name": "battery", "kind": "dev:module"}])
+        scope[0]["cardinality"] = "many"
+        verdicts, _ = triage_pairs(scope)
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION
+        assert writes_nand(verdicts[0]) is True
+
+
+# ── the ONE write gate (decision-table rows 1, 2 and 5) ────────────────────
+class TestTheWriteGate:
+    def test_a_stated_contradiction_may_write(self) -> None:
+        assert writes_nand({"verdict": NLI_CONTRADICTION}) is True
+
+    def test_a_constraint_verdict_must_name_its_constraint(self) -> None:
+        """Class (d) is defined as *"valid when the constraint set makes both
+        unsatisfiable; must record WHICH constraint"* — an unnamed one is not class
+        (d) and must not be written as if it were."""
+        assert writes_nand({"verdict": NLI_CONSTRAINT}) is False
+        assert writes_nand({"verdict": NLI_CONSTRAINT,
+                            "constraint": {"constraint": ""}}) is False
+        assert writes_nand({"verdict": NLI_CONSTRAINT,
+                            "constraint": {"constraint": SHARE_OF_ONE_WHOLE}}) is True
+
+    @pytest.mark.parametrize("verdict", ["held", "neutral", "entailment", ""])
+    def test_nothing_else_may_write(self, verdict: str) -> None:
+        """Row 5: a `held` verdict is not a gate on the write — it IS the gate."""
+        assert writes_nand({"verdict": verdict}) is False
+
+    def test_held_pairs_names_the_pairs_the_triage_declined(self) -> None:
+        pairs = held_pairs([{"verdict": "held", "a": "A", "b": "B"},
+                            {"verdict": NLI_CONTRADICTION, "a": "C", "b": "D"}])
+        assert frozenset(("A", "B")) in pairs
+        assert frozenset(("C", "D")) not in pairs
+
+
+# ── the cross-arm veto (#14983) ───────────────────────────────────────────
+# `writes_nand` gates only the verdicts `dispatch_connections` writes. `#14928`
+# measured FOUR operators on pairs the triage had HELD, every one `source:
+# graph_only`, because the extraction arm writes `op_type: "NAND"` of its own. The
+# veto is the second arm's gate; each test below fails if it is not wired.
+class TestTheCrossArmVeto:
+    def test_a_declared_nand_on_a_held_pair_is_refused(self) -> None:
+        """The refusal, and its two boundaries: an IMPL on the same pair and an
+        unrelated NAND are different claims and must survive."""
+        held = frozenset((frozenset(("Fund A takes 60% of the budget.",
+                                     "Fund B takes 70% of the budget.")),))
+        ops = [
+            {"src": "Fund A takes 60% of the budget.",
+             "dst": "Fund B takes 70% of the budget.", "op_type": "NAND"},
+            {"src": "Fund A takes 60% of the budget.",
+             "dst": "Fund B takes 70% of the budget.", "op_type": "IMPL"},
+            {"src": "The sign is red.", "dst": "Dogs are mammals.",
+             "op_type": "NAND"},
+        ]
+        kept, refused = veto_held_operators(ops, held)
+        assert refused == [ops[0]]
+        assert kept == [ops[1], ops[2]]
+
+    def test_an_endpoint_id_is_matched_through_its_content(self) -> None:
+        """The extraction arm names endpoints by point id; the triage names content.
+        Resolving id -> content is what makes the veto reach that arm at all."""
+        held = frozenset((frozenset(("The licence is 20 seats.",
+                                     "Twenty-five people need access.")),))
+        contents = {"pt_a": "The licence is 20 seats.",
+                    "pt_b": "Twenty-five people need access."}
+        ops = [{"src": "pt_a", "dst": "pt_b", "op_type": "NAND"}]
+        kept, refused = veto_held_operators(ops, held, contents)
+        assert refused == ops, "an id-keyed pair must be matched through its content"
+        assert kept == []
+
+    def test_an_unmatched_pair_is_kept(self) -> None:
+        """A veto refutes what it can PROVE the triage saw. An endpoint that resolves
+        to no held content is not evidence, and dropping it would be a silent recall
+        loss — the failure mode #14928 exists to stop."""
+        held = frozenset((frozenset(("Fund A takes 60% of the budget.",
+                                     "Fund B takes 70% of the budget.")),))
+        ops = [{"src": "pt_unknown_1", "dst": "pt_unknown_2", "op_type": "NAND"},
+               {"src": "Fund A takes 60% of the budget.",
+                "dst": "An entirely different claim.", "op_type": "NAND"}]
+        kept, refused = veto_held_operators(ops, held)
+        assert refused == []
+        assert kept == ops
+
+    def test_nothing_is_refused_when_the_triage_held_nothing(self) -> None:
+        """An empty declined set is not a licence to rewrite the batch."""
+        ops = [{"src": "A", "dst": "B", "op_type": "NAND"}]
+        assert veto_held_operators(ops, frozenset()) == (ops, [])
+
+
+class TestTheExtractionArmConsultsTheVeto:
+    """#14983 — the veto is only a gate if the arm that writes NANDs CALLS it.
+
+    Each test drives `_veto_declared_nand_rows`, the helper `extract_session_v2`
+    calls on its own batch. A mutant that stops calling it, or that turns the filter
+    into a no-op, reds here (and the second is the shape the review measured: the
+    function existed, was correct, and no product path used it).
+    """
+
+    @staticmethod
+    def _batch() -> dict:
+        return {
+            "points": [
+                {"id": "pt_a", "content": "Fund A takes 60% of the budget."},
+                {"id": "pt_b", "content": "Fund B takes 70% of the budget."},
+                {"id": "pt_c", "content": "The sign is red."},
+            ],
+            "operators": [
+                {"src": "pt_a", "dst": "pt_b", "op_type": "NAND"},
+                {"src": "pt_a", "dst": "pt_b", "op_type": "IMPL"},
+                {"src": "pt_c", "dst": "pt_a", "op_type": "NAND"},
+            ],
+        }
+
+    def test_a_nand_the_triage_held_is_removed_and_named(self) -> None:
+        from tortoise.extractor_v2 import _veto_declared_nand_rows
+
+        batch = self._batch()
+        warned: list[str] = []
+        n = _veto_declared_nand_rows(
+            batch,
+            [{"verdict": "held", "a": "Fund A takes 60% of the budget.",
+              "b": "Fund B takes 70% of the budget."}],
+            warned.append)
+        assert n == 1
+        assert [op["op_type"] for op in batch["operators"]] == ["IMPL", "NAND"]
+        assert warned and "cross-arm veto" in warned[0]
+        assert "pt_a" in warned[0] and "pt_b" in warned[0], (
+            "a refusal must NAME the row it dropped, never skip it silently")
+
+    def test_an_operator_whose_endpoints_are_unmapped_is_kept(self) -> None:
+        from tortoise.extractor_v2 import _veto_declared_nand_rows
+
+        batch = {"operators": [{"src": "pt_x", "dst": "pt_y",
+                                 "op_type": "NAND"}]}
+        assert _veto_declared_nand_rows(
+            batch,
+            [{"verdict": "held", "a": "A", "b": "B"}],
+            lambda _m: None) == 0
+        assert len(batch["operators"]) == 1
+
+    def test_a_malformed_verdict_does_not_block_the_capture(self) -> None:
+        """`dispatch_connections`' never-raises contract holds here too: a veto that
+        cannot run REPORTS itself instead of losing the capture."""
+        from tortoise.extractor_v2 import _veto_declared_nand_rows
+
+        batch = self._batch()
+        warned: list[str] = []
+        assert _veto_declared_nand_rows(batch, [None], warned.append) == 0  # type: ignore[list-item]
+        assert len(batch["operators"]) == 3
+        assert warned and "could not run" in warned[0]
+
+    def test_extract_session_v2_actually_calls_the_veto(self) -> None:
+        """#14983's own test: the finding was not a wrong filter, it was NO CALLER.
+
+        `git grep held_pairs` returned only the definition and the comment citing
+        it. The three tests above drive the helper directly, so they stay green if
+        `extract_session_v2` stops calling it — this is the assertion that pins the
+        CALL, which is the property the review measured as missing.
+        """
+        import inspect
+
+        from tortoise import extractor_v2
+
+        src = inspect.getsource(extractor_v2.extract_session_v2)
+        assert "_veto_declared_nand_rows(" in src, (
+            "extract_session_v2 must apply the cross-arm veto to its own batch — "
+            "without this call the extraction arm writes NANDs on held pairs "
+            "again (#14983, #14978 review round 7 finding 4)")
+
+
+# ── candidate generation: identity, never vocabulary ──────────────────────
+class TestCandidatesAreAnchoredOnIdentity:
+    def test_a_pair_with_no_shared_word_is_still_a_candidate(self) -> None:
+        """The serendipity property: two facts from different sources, about the same
+        licence, sharing no vocabulary. A wording filter would drop exactly this."""
+        batch = _batch("The vendor licence is 20 seats.",
+                       "Twenty-five people need access to the tool.",
+                       entities=(("vendor licence",), ("vendor licence",)))
+        scopes = nand_candidates(batch, [{"name": "vendor licence", "kind": ""}],
+                                 constraints=None)
+        contents = {(a["content"], b["content"])
+                    for scope in scopes
+                    for i, a in enumerate(scope["assertions"])
+                    for b in scope["assertions"][i + 1:]}
+        assert ("The vendor licence is 20 seats.",
+                "Twenty-five people need access to the tool.") in contents
+
+    def test_assertions_that_share_no_entity_are_not_paired(self) -> None:
+        batch = _batch("The sign is red.", "Dogs are mammals.",
+                       entities=(("sign",), ("dog",)))
+        assert nand_candidates(batch, [{"name": "sign", "kind": ""},
+                                       {"name": "dog", "kind": ""}]) == []
+
+    def test_a_pair_found_twice_is_asked_once(self) -> None:
+        batch = _batch("The office is in Lisbon.", "The office is in Porto.")
+        scopes = nand_candidates(batch, [{"name": "office", "kind": ""}])
+        pairs = [(a["content"], b["content"])
+                 for scope in scopes
+                 for i, a in enumerate(scope["assertions"])
+                 for b in scope["assertions"][i + 1:]]
+        assert len(pairs) == len(set(pairs))
+
+    def test_a_declared_constraints_unit_anchors_a_scope(self) -> None:
+        """#14924 review F2 — generator 1 was DEAD CODE and nothing noticed.
+
+        It filtered `kind == "sum_le"`, a spelling absent from
+        `declared_constraints.CONSTRAINT_KINDS`, so `units` was always empty and the
+        generator emitted nothing while the PR body counted three live generators.
+        This arm drives it with a REAL `sumBound` declaration, so the mutant
+        `"sumBound" -> "sum_le"` reds here instead of sailing through.
+        """
+        bound = ConstraintSpec(id="allocation-targets", kind="sumBound",
+                               on="portfolio:allocationTarget", bound=100,
+                               unit="pct", comparator="<=", scope=("period",))
+        batch = _batch("Fund A takes 60% of the 2027 budget.",
+                       "Fund B takes 70% of the 2027 budget.",
+                       entities=(("growth fund",), ("income fund",)))
+        scopes = nand_candidates(batch, [{"name": "growth fund", "kind": ""},
+                                        {"name": "income fund", "kind": ""}],
+                                 constraints=[bound])
+        generators = {scope.get("generator") for scope in scopes}
+        assert "shared_constraint" in generators, (
+            "a declared sumBound's unit must anchor a candidate scope — without "
+            f"this generator the third candidate source does not exist: {generators}")
+
+    def test_an_unrelated_demand_count_is_not_paired_with_a_capacity(self) -> None:
+        """⛔ A CAPACITY'S DEMAND UNIT IS NOT AN ALIAS FOR "ANY COUNT OF THAT UNIT"
+        (#14978 review round 19, finding 2 — a round-18 fix that was WRONG).
+
+        Round 18 aliased the demand unit onto the capacity unit so a capacity and its
+        demand, stated about two different rows, could be paired. It could pair them —
+        and it paired everything else too, with no shared-entity requirement left:
+        *"The vendor licence is 20 seats."* beside *"We interviewed forty people last
+        quarter."* paired, and the arithmetic FIRED (`incompatible_under_constraint`,
+        `writes_nand: True`) — a NAND between two statements that do not conflict, which
+        is the audit's class (a) fabrication and strictly worse than the recall gap it
+        was meant to close. The counterfactual pinned the attribution: with
+        `constraints=[]` the same rows produced no candidate at all.
+
+        The alias is reverted. A capacity still pairs with its demand through generators
+        2 and 3, which require a shared RESOLVED ENTITY — the licence and its demand are
+        two statements about one thing — so this arm asserts BOTH halves.
+        """
+        batch = _batch("The vendor licence is 20 seats.",
+                       "We interviewed forty people last quarter.",
+                       entities=(("vendor licence",), ("hiring",)))
+        scopes = nand_candidates(
+            batch,
+            [{"name": "vendor licence", "kind": "dev:licence"},
+             {"name": "hiring", "kind": "org:team"}],
+            constraints=[CAPACITY])
+        assert scopes == [], (
+            "a demand-unit count about an UNRELATED entity must not be paired with the "
+            f"licence: {[(s.get('generator'), s.get('a')) for s in scopes]}")
+
+        # …and the pairing that IS correct still happens: same entity, both statements.
+        same = _batch("The vendor licence is 20 seats.",
+                      "Twenty-five people need access to the licence.",
+                      entities=(("vendor licence",), ("vendor licence",)))
+        ents = [{"name": "vendor licence", "kind": "dev:licence"}]
+        paired = {frozenset((a["content"], b["content"]))
+                  for scope in nand_candidates(same, ents, constraints=[CAPACITY])
+                  for i, a in enumerate(scope["assertions"])
+                  for b in scope["assertions"][i + 1:]}
+        assert frozenset(("The vendor licence is 20 seats.",
+                          "Twenty-five people need access to the licence.")) in paired, (
+            f"a capacity and its demand about ONE entity must still pair: {paired}")
+
+    def test_a_capacity_rows_unit_anchors_a_scope(self) -> None:
+        """`capacity` is one of the two kinds this engine COMPUTES, so its unit must
+        anchor generator 1 (#14978 review round 18, finding 2). It was omitted, so a pack
+        declaring a licence ceiling contributed no units at all."""
+        batch = _batch("The vendor licence is 20 seats.",
+                       "The acme licence is 25 seats.",
+                       entities=(("vendor licence",), ("acme licence",)))
+        scopes = nand_candidates(
+            batch,
+            [{"name": "vendor licence", "kind": ""}, {"name": "acme licence", "kind": ""}],
+            constraints=[CAPACITY])
+        assert "shared_constraint" in {s.get("generator") for s in scopes}, (
+            "a declared capacity's unit must anchor a candidate scope; generators="
+            f"{[s.get('generator') for s in scopes]}")
+
+    def test_question_scope_and_the_shared_row_builder_agree(self) -> None:
+        """#14924 review F12 — the docstring claimed a factoring that had not happened.
+
+        `question_scope` kept its own copy of `_assertion_rows`' filter while the
+        helper's docstring said they could not drift. Two copies of the filter that
+        decides which assertions exist IS the drift. This compares them directly, so
+        re-introducing a second copy that diverges reds.
+        """
+        from tortoise.connection_dispatch import _assertion_rows
+
+        batch = _batch("The office is in Lisbon.", "The office is in Porto.")
+        built = _assertion_rows(batch)
+        scoped = [(a["section"], a["index"], a["content"], a["tokens"])
+                  for scope in question_scope(batch, [{"name": "office", "kind": ""}])
+                  for a in scope["assertions"]]
+        expected = [(r["section"], r["index"], r["content"], r["tokens"])
+                    for r in built]
+        assert scoped == expected, (
+            "question_scope sees different assertions than the shared row builder — "
+            "the two filters that decide which assertions exist have drifted apart")
+
+
+# ── the triage: arithmetic first, then the token band, then the rung ───────
+class TestTheTriageOrder:
+    def test_the_arithmetic_leg_runs_before_the_token_band(self) -> None:
+        """Both sides of a budget pair are nearly the same words, so a lexical arm
+        reads a restatement. The numbers have to be consulted first."""
+        batch = _batch("Fund A takes 60% of the 2027 budget.",
+                       "Fund B takes 70% of the 2027 budget.")
+        verdicts, stats = triage_pairs(question_scope(batch, []))
+        assert verdicts[0]["verdict"] == NLI_CONSTRAINT
+        assert verdicts[0]["constraint"]["constraint"] == SHARE_OF_ONE_WHOLE
+        assert stats["constraint"] == 1
+
+    def test_holding_is_reported_and_writes_nothing(self) -> None:
+        batch = _batch("The office is in Lisbon.", "The office is in Porto.")
+        verdicts, _ = triage_pairs(question_scope(batch, []))
+        assert [v for v in verdicts if writes_nand(v)] == []
+
+    def test_a_truncated_search_is_reported(self) -> None:
+        """A cap that is not reported reads exactly like a complete search."""
+        rows = [{"content": f"claim {i} about acme", "about_entities": ["acme"]}
+                for i in range(12)]
+        _verdicts, stats = triage_pairs([{
+            "subject": ["acme"], "generator": "shared_question",
+            "assertions": [{"index": i, "section": "points", "content": r["content"],
+                            "tokens": frozenset(r["content"].split()),
+                            "token_seq": tuple(r["content"].split()),
+                            "answer": frozenset(r["content"].split()) - {"acme", "about"}}
+                           for i, r in enumerate(rows)]}])
+        assert stats["pairs"] <= 24
+        assert stats["pairs_truncated"] > 0
+        # ⛔ The count is the TRUE unexamined number, not a re-count (#14924 review
+        # F8). The old counter added `len - i - 1` at every remaining outer index,
+        # reporting 45 here where 42 pairs were genuinely skipped.
+        total = 12 * 11 // 2
+        assert stats["pairs_truncated"] == total - stats["pairs"], (
+            f"pairs_truncated={stats['pairs_truncated']} but {total} pairs exist and "
+            f"{stats['pairs']} were examined — the number must be the pairs NOT "
+            "reached, or the receipt's honesty figure is arithmetic that over-reports")
+
+
+# ── the modular seam: a pack DECLARES, code computes ──────────────────────
+class TestPacksDeclareTheBusinessRules:
+    def test_a_capacity_constraint_validates(self) -> None:
+        """The DOCUMENTED direction: key = capacity unit, value = demand unit.
+
+        ⛔ THIS ARM USED TO PIN THE INVERTED SHAPE AS VALID (#14978 review round 9,
+        finding F4b). `_declared_verdict` reads only entries KEYED BY the capacity
+        unit, so `{person: seat}` contributed nothing and the rule could never fire —
+        while validation said the manifest was clean. A test that asserts the broken
+        shape is acceptable is a fixture that protects the defect, so it is inverted
+        here and the refusal is pinned beside it.
+        """
+        assert validate_constraint_rows([{
+            "id": "licence-seats", "type": "capacity", "on": "dev:licence",
+            "bound": 20, "unit": "seat",
+            "capacityByUnit": {"seat": "person"}}], "dev") == []
+
+    def test_an_inverted_capacity_mapping_is_refused_as_inert(self) -> None:
+        """A mapping no entry of which is keyed by the capacity unit cannot fire.
+
+        The load must say so, because the alternative is the failure this module's own
+        docstring forbids: a rule that validated, loaded, and never fired.
+        """
+        errors = validate_constraint_rows([{
+            "id": "licence-seats", "type": "capacity", "on": "dev:licence",
+            "bound": 20, "unit": "seat",
+            "capacityByUnit": {"person": "seat"}}], "dev")
+        assert errors and "inert" in errors[0]
+        # A mapping keyed by nothing recognisable is refused for the same reason.
+        assert validate_constraint_rows([{
+            "id": "x", "type": "capacity", "on": "dev:licence", "bound": 20,
+            "unit": "seat", "capacityByUnit": {"wibble": "wibble"}}], "dev")
+
+    def test_a_non_finite_bound_is_refused_at_load(self) -> None:
+        """`.inf`/`.nan` passed the first cut's `float(bound)` check.
+
+        ⛔ THE ARITHMETIC CANNOT HOLD EITHER (#14978 review round 9, finding F4).
+        `_declared_verdict` converts with `Fraction(str(bound))`, and
+        `Fraction('inf')` raises `ValueError` outside every `except` — one pack typo
+        would lose the NAND stage for the whole capture, and the cross-arm veto would
+        then read an EMPTY held set and pass the extraction arm's NANDs unvetted.
+        Measured at `cfe05183`: all three spellings validated with `errors=[]`.
+        """
+        for bound in (float("inf"), float("-inf"), float("nan"), "inf", "nan", "-inf"):
+            errors = validate_constraint_rows([{
+                "id": "c", "type": "sumBound", "on": "a:b",
+                "unit": "pct", "bound": bound}], "dev")
+            assert errors and "FINITE" in errors[0], (bound, errors)
+        # …and a finite bound is still accepted, so the refusal is not a blanket one.
+        assert validate_constraint_rows([{"id": "c", "type": "sumBound",
+                                          "on": "a:b", "unit": "pct",
+                                          "bound": 100}], "dev") == []
+
+    def test_a_yaml_manifest_reads_the_on_key_in_both_spellings(self) -> None:
+        """⛔ PyYAML PARSES AN UNQUOTED `on:` AS THE BOOLEAN `True` (#14978 review
+        round 9, finding 1). Nothing in this suite exercised the YAML path — every
+        constraint here is a Python dict, where `"on"` is a string — so the template's
+        own documented example was rejected by `pack validate` with "missing `on`",
+        naming a key that was present in the file.
+        """
+        import yaml
+
+        quoted = yaml.safe_load(
+            'id: c\nkind: sumBound\n"on": dev:licence\nunit: pct\nbound: 100\n')
+        bare = yaml.safe_load(
+            'id: c\nkind: sumBound\non: dev:licence\nunit: pct\nbound: 100\n')
+        # The trap, asserted rather than assumed: the unquoted key really is boolean.
+        assert quoted["on"] == "dev:licence"
+        assert bare[True] == "dev:licence" and "on" not in bare
+        # …and BOTH spellings load, so an existing manifest keeps working.
+        for row in (quoted, bare):
+            assert validate_constraint_rows([row], "dev") == [], row
+        assert _row_on(bare) == "dev:licence"
+
+    def test_the_shipped_template_example_validates_as_a_real_pack(self) -> None:
+        """The template is the artefact a pack author copies, so it must load.
+
+        ⛔ MEASURED FAILURE AT `cfe05183` (#14978 review round 9, finding 1): scaffold
+        a pack, paste the template's own `constraints:` example verbatim, and
+        `tortoise pack validate` refused it with "missing `on`". The template is not
+        itself compiled ( `PackRegistry` skips `_`-prefixed directories), so no gate
+        saw it.
+        """
+        from pathlib import Path
+
+        import yaml
+
+        template = Path(__file__).resolve().parent.parent / "packs/_template/manifest.yaml"
+        text = template.read_text(encoding="utf-8")
+        # The example lives in a comment block; uncomment exactly its `constraints:`
+        # body and load it the way a pack author's file would be loaded.
+        block: list[str] = []
+        capture = False
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#   constraints:"):
+                capture = True
+                block.append("constraints:")
+                continue
+            if capture and stripped.startswith("#     "):
+                # `#     - id: …` → `  - id: …` (a sequence item under the key)
+                block.append("  " + stripped[1:])
+                continue
+            if capture and stripped.startswith("#"):
+                break
+            if capture and stripped:
+                break
+        assert len(block) > 5, "the template's constraints example was not found"
+        parsed = yaml.safe_load("\n".join(block))
+        assert parsed["constraints"], "the example block parsed to no constraints"
+        assert validate_constraint_rows(parsed["constraints"], "template") == []
+
+    def test_an_unknown_kind_is_refused_at_load(self) -> None:
+        """A kind accepted but not computed is worse than a refused one: the pack's
+        author would believe the engine enforces a rule it never checks."""
+        errors = validate_constraint_rows([{"id": "x", "type": "incompatible",
+                                            "on": "a:b"}], "dev")
+        assert errors and "unknown type" in errors[0]
+
+    def test_a_sum_bound_without_a_bound_is_refused(self) -> None:
+        errors = validate_constraint_rows([{"id": "x", "type": "sumBound",
+                                            "on": "a:b", "unit": "pct"}], "dev")
+        assert errors and "needs `bound`" in errors[0]
+
+    def test_an_unknown_scope_is_refused(self) -> None:
+        errors = validate_constraint_rows([{"id": "x", "type": "singleOwner",
+                                            "on": "a:b", "scope": ["astrology"]}],
+                                          "dev")
+        assert errors and "unknown scope" in errors[0]
+
+    def test_a_declared_single_owner_answers_the_one_value_question(self) -> None:
+        """The modular replacement for asking a model "one value or many?" — the pack
+        answered it once, for every pair about that kind."""
+        assert slot_cardinality("decision:pick", [PICK]) == "one"
+        assert slot_cardinality("something:else", [PICK]) is None
+
+    def test_no_declaration_is_not_a_claim_that_constraints_are_off(self) -> None:
+        """``None`` means the catalog could not be read; ``[]`` means it declares
+        none. A caller must be able to tell those apart.
+
+        #14924 review F11: this assertion used to be `in ([], None)`, which accepts
+        BOTH — so deleting the `None` contract entirely left it green, and it DID
+        hide a total failure: the loader imported `load_all` from `pack_registry`,
+        where no such module-level function exists, so every call raised and answered
+        `None`. Both arms are driven here, against the real loading path.
+        """
+        import tortoise.pack_registry as pack_registry
+
+        original = pack_registry.PackRegistry.load_all
+
+        def _raise(self, *_a, **_k):
+            raise RuntimeError("catalog unreadable")
+
+        try:
+            pack_registry.PackRegistry.load_all = _raise
+            assert declared_constraints(None) is None, (
+                "an unreadable catalog must answer None, never an empty list — "
+                "the caller turns that into a warning rather than into 'no constraints'")
+        finally:
+            pack_registry.PackRegistry.load_all = original
+        # …and a catalog that loaded but declares nothing is [], not None.
+        assert declared_constraints(SimpleNamespace(packs={})) == [], (
+            "a catalog that declares none must answer [], so the two states "
+            "stay distinguishable")
+
+    def test_the_real_catalog_loader_is_not_a_missing_symbol(self) -> None:
+        """#14978 self-review — the pack seam was DEAD and reported as degraded.
+
+        `declared_constraints` reached for a module-level `load_all` in
+        `tortoise.pack_registry`; that symbol does not exist (it is a METHOD on
+        `PackRegistry`), so the import raised on every call and the `except
+        Exception` returned `None` — "catalog could not be read". Production loaded
+        zero declared constraints, and the only test asserted `in ([], None)`, so
+        both values passed and nothing could see it.
+
+        This arm does not stub anything: it calls the real loader and requires it to
+        produce a LIST. `None` here means the shipped product cannot read its own
+        pack catalog, which is the failure above, not a degraded environment.
+        """
+        loaded = declared_constraints(None)
+        assert loaded is not None, (
+            "declared_constraints(None) answered None — the documented meaning is "
+            "'the catalog could not be read'. Either the pack tree is unreadable in "
+            "this checkout or the loader symbol regressed; a silent None here turns "
+            "every declared business rule off while every gate stays green")
+        assert isinstance(loaded, list), type(loaded)
+
+
+# ── the second review's findings: the defects the fix rounds had to carry ──
+class TestTheSecondReviewFindings:
+    """Each arm below re-tests a defect measured at `f4f76e7372`, with the pre-fix
+    reading quoted so a regression is recognisable rather than merely red."""
+
+    def test_a_declared_bound_never_fires_on_two_unrelated_bare_percentages(self) -> None:
+        """F1 HIGH — the fabricated-conflict class, reintroduced by the DECLARED leg.
+
+        Pre-fix: ``check_pair("Revenue grew 60%.", "Costs fell 50%", [SUMBOUND])``
+        returned ``sumBound 60 + 50 = 110 pct``. The declared leg matched `q.unit ==
+        "pct"`, and a percentage with a STATED pool carries `pct:<pool>` — so it could
+        only ever see the unstated-pool percentages the implicit leg refuses, and two
+        bare percentages are shares of different wholes. Reachable from the product
+        write path, so it wrote a NAND between unrelated statements and moved EP.
+        """
+        assert check_pair("Revenue grew 60%.", "Costs fell 50%.",
+                          constraints=[SUMBOUND]) is None
+
+    def test_the_pool_rule_is_what_stops_a_bare_percentage_not_the_role_guard(self) -> None:
+        """⛔ THIS ARM IS WHY THE POOL RULE IS PINNED SEPARATELY (#14978 review round 9,
+        finding 2).
+
+        The fixture above (`"Revenue grew 60%"` / `"Costs fell 50%"`) is refused by the
+        ROLE guard — `grew`/`fell` are attainments — so deleting `_sum_term`'s
+        "a bare percentage names no pool" rule left all 98 tests green while the
+        declared leg minted `60 + 70 = 130 pct` from two bare allocation shares.
+        Here the role guard PASSES (both sides are allocations) and the only thing
+        left that can refuse the pair is the pool rule.
+        """
+        assert check_pair("We spend 60%.", "We spend 70%.",
+                          constraints=[SUMBOUND],
+                          subjects=["portfolio:allocationTarget"]) is None
+
+    def test_the_less_than_comparator_decides_at_the_bound(self) -> None:
+        """⛔ `<` IS A LEGAL COMPARATOR WITH NO COVERAGE (#14978 review round 9,
+        finding 7).
+
+        `declared_constraints._COMPARATORS` is `("<=", "<")` and the template
+        documents both ("100 % is a ceiling, < is a limit"), but every arm used the
+        default `<=`. Forcing `<=` behaviour onto both kept the suite green, so a pack
+        declaring `<` could silently become `<=` — 40 + 60 = 100 flipping from "no
+        verdict" to "verdict" — and nothing red.
+        """
+        def _spec(comparator: str) -> ConstraintSpec:
+            return ConstraintSpec(id="cap", kind="sumBound", on="team:budget",
+                                  bound=100, unit="pct", comparator=comparator)
+
+        a, b = "We spend 40% of the budget.", "We spend 60% of the budget."
+        under = "We spend 59% of the budget."
+        # `<` is a limit: exactly at the bound is over it.
+        lt = check_pair(a, b, constraints=[_spec("<")], subjects=["team:budget"])
+        assert lt is not None and lt.bound == 100
+        # `<=` is a ceiling: exactly at the bound is NOT over it.
+        assert check_pair(a, b, constraints=[_spec("<=")], subjects=["team:budget"]) is None
+        # …and `<` still abstains under the bound, so the arm above is not vacuous.
+        assert check_pair(a, under, constraints=[_spec("<")], subjects=["team:budget"]) is None
+
+    def test_a_declared_bound_fires_on_a_stated_pool_and_names_its_own_rule(self) -> None:
+        """F1, the other direction — the same unit-match inversion left the declared
+        rule UNREACHABLE on a stated pool, so a pack's own bound could never decide.
+
+        ⛔ The fixture bound is BELOW 100 on purpose. The implicit share rule is a
+        tautology of the unit and runs first, so a declared bound can only be
+        observed where the tautology abstains (70 % of one pool is not over 100) and
+        the declaration is what makes the pair impossible. A pack cannot relax the
+        tautology — 130 % of one whole is impossible whatever a pack says — so the
+        declared leg's observable job is the TIGHTER bound.
+        """
+        tight = ConstraintSpec(id="allocation-targets", kind="sumBound",
+                               on="portfolio:allocationTarget", bound=50, unit="pct",
+                               comparator="<=", scope=("period",))
+        verdict = check_pair("Fund A takes 40% of the 2027 budget.",
+                             "Fund B takes 30% of the 2027 budget.",
+                             constraints=[tight])
+        assert verdict is not None, (
+            "a declared bound below the implicit 100 must decide — otherwise a pack "
+            "can declare a rule that never fires")
+        assert verdict.constraint_id == "allocation-targets", verdict
+
+    def test_a_thousands_separator_is_not_a_decimal_point(self) -> None:
+        """F2 — pre-fix ``_num`` replaced every ``,`` with ``.``, so
+        ``"1,234 people need access"`` read as **1.234 people**."""
+        assert extract_quantities("1,234 people need access")[0].value == 1234
+        assert extract_quantities("2,500 people")[0].value == 2500
+        # a decimal comma is still the European spelling it looks like
+        assert extract_quantities("60,5 % of the budget")[0].value == Fraction(121, 2)
+        # …and a shape where both readings are defensible REFUSES to decide
+        assert extract_quantities("1,2345 people") == []
+
+    def test_a_thousands_separated_demand_exceeds_a_declared_capacity(self) -> None:
+        """F2's product consequence: pre-fix ``2,500 people`` read as 2.5, so a
+        1,000-seat licence ABSTAINED where it should fire."""
+        verdict = check_pair("The vendor licence is 1,000 seats.",
+                             "2,500 people need access.",
+                             constraints=[CAPACITY])
+        assert verdict is not None, (
+            "a thousands-separated demand must not be read as a fraction — that "
+            "turns a decidable over-capacity claim into a silent abstention")
+        assert "2500" in verdict.expression.replace(",", ""), verdict.expression
+
+    def test_a_currency_scope_is_refused_because_nothing_can_honour_it(self) -> None:
+        """F3 — the guard was UNSATISFIABLE: `unit in units_a and unit in units_b`
+        makes `units_a & units_b` non-empty, so `not (...)` was always False, and it
+        could not be repaired because money is `value_normalizer`'s contract and this
+        module extracts no currency-bearing quantity. Refused at load, with the
+        reason, in the same way `status` was."""
+        errors = validate_constraint_rows([{
+            "id": "x", "type": "sumBound", "on": "a:b", "unit": "pct",
+            "bound": 100, "scope": ["currency"]}], "dev")
+        assert errors and "refused" in errors[0], errors
+        assert "value_normalizer" in errors[0], errors
+        # ⛔ and it still reads as an UNKNOWN SCOPE, the class `status` was refused
+        # with — a refused-with-reason scope must not read as a different failure.
+        assert "unknown scope" in errors[0], errors
+
+    def test_an_identical_sentence_is_never_a_contradiction(self) -> None:
+        """F4 — pre-fix, two rows carrying ONE sentence produced
+        ``60% + 60% = 120% of one budget`` and `writes_nand` accepted it: a node
+        NAND-ed with itself, the shape `ranking.py` records as pathological.
+        Duplicate ingestion is exactly how that pair arrives."""
+        sentence = "Fund A takes 60% of the budget."
+        assert check_pair(sentence, sentence) is None
+
+    def test_a_duplicate_row_is_not_even_a_candidate(self) -> None:
+        """F4 at the source: the pair is skipped before it can consume a slot in the
+        truncation budget, so a duplicate cannot crowd out a real candidate."""
+        sentence = "Fund A takes 60% of the budget."
+        batch = _batch(sentence, sentence)
+        pairs = [(a["content"], b["content"])
+                 for scope in nand_candidates(batch, [{"name": "acme", "kind": ""}])
+                 for i, a in enumerate(scope["assertions"])
+                 for b in scope["assertions"][i + 1:]]
+        assert (sentence, sentence) not in pairs
+
+    def test_a_non_numeric_bound_is_a_load_error_and_never_a_raise(self) -> None:
+        """F5 — pre-fix ``bound: "abc"`` passed validation, then
+        ``float("abc")`` raised inside `_specs_from_rows`, which sits outside
+        `declared_constraints()`'s try — and `dispatch_connections` promises it never
+        raises, so one pack typo lost the dispatch for every capture."""
+        rows = [{"id": "x", "type": "sumBound", "on": "budget", "unit": "pct",
+                 "bound": "abc"}]
+        errors = validate_constraint_rows(rows, "tpl")
+        assert errors and "must be a number" in errors[0], errors
+        # a registry that reached the leg WITHOUT validation skips the row instead
+        catalog = SimpleNamespace(packs={"p": SimpleNamespace(
+            namespace="tpl", constraints=rows)})
+        assert declared_constraints(catalog) == [], (
+            "a malformed row must be SKIPPED, never raised — the caller is a "
+            "capture path whose contract is 'never raises'")
+
+    def test_a_malformed_pack_cannot_take_the_dispatch_down(self) -> None:
+        """F5's product half: the loader call itself is guarded, not only its import.
+
+        Pre-fix, `_declared_rules()` sat outside every `try` in
+        `dispatch_connections`, so a raise propagated to the caller — the opposite of
+        the docstring's \"never raises: a dispatch failure must not lose a capture\".
+        """
+        import tortoise.connection_dispatch as dispatch
+        import tortoise.declared_constraints as dc
+
+        original = dc.declared_constraints
+        try:
+            dc.declared_constraints = lambda *_a, **_k: (_ for _ in ()).throw(
+                RuntimeError("pack catalog exploded"))
+            result = dispatch.dispatch_connections(_batch(
+                "The battery is replaceable.", "The battery is not replaceable."))
+        finally:
+            dc.declared_constraints = original
+        assert isinstance(result, dict), (
+            "a malformed pack must degrade the arithmetic leg, not lose the capture")
+        assert any("declared business constraints" in w
+                   for w in result.get("warnings", [])), result.get("warnings")
+
+
+# ── second review round: the leg's own fail-opens, pinned ─────────────────
+class TestSecondReviewRound:
+    """Each arm here reds on the defect the second fresh-context review measured.
+
+    Verified before fixing, and each assertion was run against the pre-fix code
+    where it failed for the stated reason.
+    """
+
+    def test_a_pair_found_in_two_scopes_writes_one_nand(self) -> None:
+        """NEW-1 — the dedupe kept ASSERTIONS, and `triage_pairs` re-enumerates pairs.
+
+        Measured on the pre-fix module: a plain 3-point batch with no constraints and
+        no model produced TWO NAND operator rows for ONE distinct pair and counted
+        `stats.pairs` 4 for 3 distinct pairs. The rows go to the write payload, so the
+        duplicate reached the writer and the receipt counted one contradiction twice.
+        `main` could not do this (question_scope partitions by exact entity set), so it
+        was a regression this PR introduced.
+        """
+        batch = _batch("The battery is replaceable.",
+                       "The battery is not replaceable.",
+                       entities=(("battery policy", "firmware"),
+                                 ("battery policy", "firmware")))
+        batch["points"].append({"content": "Firmware ships on Fridays.",
+                                "about_entities": ["battery policy"]})
+        ents = [{"name": "battery policy", "kind": ""},
+                {"name": "firmware", "kind": ""}]
+        scopes = nand_candidates(batch, ents, constraints=None)
+        verdicts, stats = triage_pairs(scopes, constraints=None)
+        ours = [v for v in verdicts if writes_nand(v)]
+        distinct = {frozenset((v["a"], v["b"])) for v in ours}
+        assert len(ours) == len(distinct), (
+            f"{len(ours)} NAND rows for {len(distinct)} distinct pairs — the same pair "
+            "is written more than once, and the rows go to the operator payload")
+        # …and no pair is COUNTED more than once either. Three distinct content pairs
+        # exist in this batch (battery×2 members of both scopes, plus firmware); the
+        # pre-fix module counted 4, because the battery pair was asked in both scopes.
+        expected = {frozenset((a["content"], b["content"]))
+                    for scope in scopes
+                    for i, a in enumerate(scope["assertions"])
+                    for b in scope["assertions"][i + 1:]}
+        assert stats["pairs"] == len(expected), (
+            f"stats.pairs={stats['pairs']} but only {len(expected)} distinct pairs "
+            "exist — a pair found by two generators is asked, and counted, once")
+        assert len(expected) == 3, expected
+
+    def test_a_declared_constraint_gates_on_its_declared_kind(self) -> None:
+        """NEW-2 — `spec.on` was never read: the rule applied to ANY pair carrying its unit.
+
+        Measured on the pre-fix module: a `sumBound` on `allocationTarget` with
+        `unit: pct` fired on *"we spend 30 % on marketing"* + *"growth was 71 % last
+        year"* and `writes_nand` let it land as a NAND — the fabricated-contradiction
+        class #14924 exists to remove, re-created by the seam that fixes it.
+        """
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        marketing = "We spend 30% on 2027 marketing."
+        growth = "Growth was 71% in 2027."
+        assert check_pair(marketing, growth, constraints=[allocation],
+                          subjects=["acme"]) is None, (
+            "neither statement is an `allocationTarget`; a declared rule must not "
+            "apply to a pair that is not about the kind it ranges over")
+        # ⛔ AND A MATCHING KIND IS NOT A LICENCE TO WAIVE THE POOL GUARD (#14978
+        # review round 4, finding 3). The earlier assertion here required a verdict
+        # for this pair when the subjects matched the declared kind — but 30 % and
+        # 71 % are GROWTH RATES, not shares of one whole, and the waiver that made
+        # them fire minted `sumBound 30 + 71 = 101 pct`. A kind label says the pair is
+        # ABOUT that kind; it says nothing about whether a percentage is a share of
+        # it. With the waiver gone, this pair abstains on that one ground, and a pair
+        # of real shares of one stated pool is what makes the declared rule fire.
+        assert check_pair(marketing, growth, constraints=[allocation],
+                          subjects=["myapp:allocationTarget"]) is None, (
+            "a growth rate is not a share of a pool, whatever kind the pair carries")
+        shares = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=50, unit="pct", scope=("period",))
+        assert check_pair("We spend 40% of the 2027 marketing budget.",
+                          "We spend 30% of the 2027 marketing budget.",
+                          constraints=[shares],
+                          subjects=["myapp:allocationTarget"]) is not None, (
+            "…and the declared rule MUST fire on real shares of one stated pool")
+
+    def test_a_period_scope_applies_to_a_capacity_too(self) -> None:
+        """NEW-3 — the period guard lived in the `sumBound` branch only.
+
+        `validate_constraint_rows` accepts `scope` on any kind, so a pack declaring
+        "comparable only in the same period" on a capacity got Q1 compared against Q2
+        and a NAND written across them.
+        """
+        scoped = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"seat": "person"}, scope=("period",))
+        assert check_pair("The vendor licence is 20 seats in Q1 2027.",
+                          "Twenty-five people need access in Q2 2027.",
+                          constraints=[scoped]) is None, (
+            "two different quarters never compete — the declared period scope must be "
+            "honoured by every kind that accepts it")
+
+    def test_an_unknown_comparator_is_refused_for_a_capacity(self) -> None:
+        """NEW-6 — `comparator` was validated for `sumBound` only, and `capacity` reads it.
+
+        Measured on the pre-fix module: `comparator: banana` (and `>`, and `==`) passed
+        validation and silently meant `<`, turning a pair of EQUAL values from "no
+        verdict" into "verdict" — a malformed declaration changing the rule instead of
+        being a load error.
+        """
+        for bad in ("banana", ">", "=="):
+            errors = validate_constraint_rows([{
+                "id": "l", "type": "capacity", "on": "dev:licence", "bound": 20,
+                "unit": "seat", "comparator": bad}], "dev")
+            assert errors and "comparator" in errors[0], (
+                f"comparator {bad!r} must be a LOAD error on a capacity too — "
+                "otherwise it silently decides the comparison")
+
+    def test_the_scopes_are_closed_to_what_is_read(self) -> None:
+        """NEW-4 / F5 — a scope no evaluator consults is not a constraint.
+
+        `currency`'s branch was DEAD (its first two conjuncts made the third
+        impossible) and `extract_quantities` never produces a money quantity, so the
+        token had no domain at all. Both it and `status` are refused at load.
+        """
+        for scope in ("currency", "status"):
+            errors = validate_constraint_rows([{
+                "id": "x", "type": "sumBound", "on": "a:b", "bound": 100,
+                "unit": "pct", "scope": [scope]}], "dev")
+            assert errors and "unknown scope" in errors[0], scope
+
+    def test_a_packs_description_rides_the_decision_record(self) -> None:
+        """NEW-7 — the shipped template promises this; `as_record()` had no such key."""
+        described = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"seat": "person"},
+            description="a seat licence admits one person")
+        verdict = check_pair("The vendor licence is 20 seats.",
+                             "Twenty-five people need access to the tool.",
+                             constraints=[described])
+        assert verdict is not None
+        assert verdict.as_record()["description"] == "a seat licence admits one person"
+
+
+class TestTheDeclaredGateReachesTheProductPath:
+    """Round-3 findings 1-2: the gate must be the PAIR's entities, in either spelling.
+
+    The first cut of the `on` gate took the enclosing scope's `subject` label — which
+    for generator 1 is the synthetic `constraint:<unit>` and for generator 3 is one
+    entity chosen alphabetically. Because a pair is now asked exactly ONCE (the
+    cross-scope dedupe), gating on that label silently suppressed TRUE declared rules:
+    measured `held` with 0 NAND rows for a pair both points state as an
+    `allocationTarget`. A fail-closed recall loss in exactly the direction #14924
+    exists to fix, hitting 100 % of generator-1 pairs by construction.
+    """
+
+    def test_a_true_declared_rule_fires_through_the_candidate_generators(self) -> None:
+        # ⛔ A BOUND BELOW 100 ON PURPOSE (#14978 review round 6, finding 5). With
+        # 60 % + 70 % the IMPLICIT share rule decides the pair (>100 of one pool), so
+        # suppressing the declared rule entirely left this arm green — the assertion
+        # read as covering the `on` gate and covered only the arithmetic. 40 + 30 is
+        # UNDER 100, so only the pack's 50 % ceiling can make the pair impossible.
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=50, unit="pct", scope=("period",))
+        # ⛔ The POOL is stated in both sides' text on purpose (#14978 review round
+        # 5, finding 1): a bare percentage is refused by the pool rule, which has its
+        # own arms.
+        batch = _batch("Marketing takes 40% of the mandate in 2027.",
+                       "Engineering takes 30% of the mandate in 2027.",
+                       entities=(("allocationTarget", "mandate"),
+                                 ("allocationTarget", "mandate")))
+        ents = [{"name": "allocationTarget", "kind": ""}, {"name": "mandate", "kind": ""}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert len(written) == 1, (
+            "a pair BOTH points state as an `allocationTarget` must fire the declared "
+            f"rule through the generators; got {len(written)} NAND rows and "
+            f"constraint={stats['constraint']}")
+        assert written[0]["constraint"]["constraint"] == "allocation-targets", (
+            "the DECLARED rule must be what decides — the implicit share rule is "
+            "out of reach at 70 % of one pool, so anything else is another leg")
+        assert stats["constraint"] == 1
+
+    def test_a_capacity_rule_fires_when_both_statements_share_one_entity(self) -> None:
+        """⛔ THE KINDS WERE DROPPED ON THE MOST COMMON PAIR SHAPE (#14978 review round
+        9, finding 3).
+
+        `nand_candidates` attached `kinds` to ITS rows; `question_scope` rebuilt its
+        rows from `_assertion_rows` with no `kinds` at all — and generator 2 is inserted
+        BEFORE generator 3, while the content-pair dedupe keeps the FIRST copy. So when
+        both assertions were about the SAME entity, the kinds-less generator-2 copy won
+        and `_triage_one` computed `pair_subjects` with no kind in it: the declared
+        rule's `on` gate could never match a KIND.
+
+        ⛔ THE ENTITY IS NAMED SO IT DOES NOT SPELL THE KIND (#14978 review round 10,
+        finding 3). The first cut of this arm used `"acme licence"` — and `_on_matches`
+        also matches the entity NAME, so the rule fired at the OLD head too and the
+        verdict assertion discriminated nothing. `"acme enterprise plan"` is a
+        `licence` whose name contains no `licence`, so only the KIND can carry the gate.
+        Measured at `cfe05183`: `kinds=[]` and NO NAND; at `dd9eec08`: the NAND below.
+        """
+        licence = ConstraintSpec(id="licence-seats", kind="capacity",
+                                 on="dev:licence", bound=20, unit="seat",
+                                 capacity_by_unit={"seat": "person"})
+        name = "acme enterprise plan"
+        # ⛔ BOTH sides name the SAME entity — that is the whole point of the arm.
+        batch = _batch("The acme enterprise plan is 20 seats.",
+                       "Twenty-five people need access.",
+                       entities=((name,), (name,)))
+        ents = [{"name": name, "kind": "licence"}]
+        scopes = nand_candidates(batch, ents, constraints=[licence])
+        assert scopes, "the pair produced no candidate scope"
+        kinds = [sorted(a.get("kinds") or ()) for a in scopes[0]["assertions"]]
+        assert kinds == [["licence"], ["licence"]], (
+            "the pair's declared KINDS must survive the generator dedupe — without "
+            f"them the `on` gate cannot match; got {kinds}")
+        verdicts, stats = triage_pairs(scopes, constraints=[licence])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert len(written) == 1, (
+            "20 seats against 25 people is impossible under the declared capacity "
+            f"rule; got {len(written)} NAND rows, stats={stats}")
+        assert written[0]["constraint"]["constraint"] == "licence-seats"
+
+    def test_two_demand_statements_do_not_become_a_capacity_verdict(self) -> None:
+        """⛔ ENABLING THE KIND GATE MADE A FABRICATION REACHABLE (#14978 review round
+        10, finding 2).
+
+        The `neither side states a capacity` branch supplies the pack's bound and takes
+        `max(dem_a + dem_b)`, so with kinds now reaching the gate, *"the plan covers 25
+        people"* beside *"the plan covers 30 people"* became `30 > 20` — a NAND between
+        two compatible statements (a plan covering 30 covers 25). With demand on BOTH
+        sides there is no capacity in the pair to compare against, so the branch
+        abstains; the case it exists for is one side stating demand and the other
+        stating nothing numeric.
+        """
+        licence = ConstraintSpec(id="licence-seats", kind="capacity",
+                                 on="dev:licence", bound=20, unit="seat",
+                                 capacity_by_unit={"seat": "person"})
+        name = "acme enterprise plan"
+        batch = _batch("The plan covers 25 people.", "The plan covers 30 people.",
+                       entities=((name,), (name,)))
+        scopes = nand_candidates(batch, [{"name": name, "kind": "licence"}],
+                                 constraints=[licence])
+        verdicts, _stats = triage_pairs(scopes, constraints=[licence])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert not written, (
+            "two demand statements are compatible and must not become a capacity "
+            f"verdict; got {[w.get('constraint', {}).get('expression') for w in written]}")
+
+    def test_a_camelcase_kind_matches_a_spaced_entity_name(self) -> None:
+        """Round-3 finding 2 — `allocationTarget` vs "allocation target", both ways."""
+        from tortoise.constraint_incompatibility import _on_matches
+
+        assert _on_matches("myapp:allocationTarget", ["allocation target"])
+        assert _on_matches("myapp:allocationTarget", ["allocationTarget"])
+        assert _on_matches("dev:licence", ["vendor licence"])
+        assert not _on_matches("myapp:allocationTarget", ["acme"]), (
+            "the gate must still refuse a pair that is not about the declared kind")
+
+    def test_two_distinct_instances_of_the_declared_kind_fire(self) -> None:
+        """Round-4 finding 1 — `on` names a KIND, and the kind is on `entity["kind"]`.
+
+        The documented case is *"the kind whose instances are the terms"*: two
+        different instances of the declared kind share NO entity, so a gate built from
+        `about_entities` names alone held them and wrote nothing — the class #14924
+        exists to remove, one level deeper than round 3. `nand_candidates` receives
+        `entities` with their kinds, so the rows carry them.
+        """
+        # A bound below 100, for the reason stated in the generator arm above: at
+        # 60 + 70 the implicit rule pre-empts the declared one (#14978 review round 6,
+        # finding 5).
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=50, unit="pct", scope=("period",))
+        batch = {
+            "points": [
+                {"content": "Marketing allocation takes 40% of the mandate in 2027.",
+                 "about_entities": ["Marketing allocation"]},
+                {"content": "Engineering allocation takes 30% of the mandate in 2027.",
+                 "about_entities": ["Engineering allocation"]},
+            ], "events": [], "entities": [], "operators": [], "relations": [],
+        }
+        ents = [{"name": "Marketing allocation", "kind": "myapp:allocationTarget"},
+                {"name": "Engineering allocation", "kind": "myapp:allocationTarget"}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        assert len([v for v in verdicts if writes_nand(v)]) == 1, (
+            "two instances of the DECLARED KIND must fire its rule even though they "
+            "share no entity — `on` names a kind, not a name")
+        assert stats["constraint"] == 1
+        fired = [v for v in verdicts if writes_nand(v)]
+        assert fired[0]["constraint"]["constraint"] == "allocation-targets", (
+            "the declared rule must be the decider, not the implicit share rule")
+
+    def test_an_unrelated_entity_kind_still_refuses_the_rule(self) -> None:
+        """…and the fabrication stays refused THROUGH THE PRODUCT PATH, not just
+        `check_pair`: the pair's entities carry a kind, it is simply not the declared
+        one."""
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        batch = {
+            "points": [
+                {"content": "We spend 30% on 2027 marketing.",
+                 "about_entities": ["acme"]},
+                {"content": "Growth was 71% in 2027.", "about_entities": ["acme"]},
+            ], "events": [], "entities": [], "operators": [], "relations": [],
+        }
+        ents = [{"name": "acme", "kind": "organisation"}]
+        verdicts, _stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        assert not [v for v in verdicts if writes_nand(v)]
+
+
+# ── the fourth review round: what the arithmetic leg must NOT decide ──────
+class TestWhatTheImplicitLegMustNotDecide:
+    """Each arm re-tests a false assertion measured at `26a13b7e4`, with the pre-fix
+    reading quoted. The implicit share rule is a tautology of a SHARE — these are the
+    three ways a pair can look like two shares and not be two allocations."""
+
+    def test_two_options_are_not_two_shares(self) -> None:
+        """⛔ OPTIONS NEVER CONFLICT (#14978 review round 18, finding 1).
+
+        Measured before the fix, with the decider forced NEUTRAL so any write can only
+        come from this leg: *"We could take 60 % of the budget for marketing"* beside
+        *"We could take 70 % for sales"* summed to `60 + 70 = 130 % of one budget — more
+        than there is`, and `dispatch_connections` WROTE the NAND. Both are options;
+        neither side asserts a draw, so nothing is over-allocated. That is the audit's
+        class (b) "legitimate options, one decision" — a fabricated conflict on a
+        decision nobody contested, which is the defect `#14924` exists to remove.
+
+        The issue's own design record states the rule this pins, verbatim: "Options
+        never conflict. Two possibilities ('we could go with A' / 'we could go with B')
+        are not a conflict. A pick-one restriction must be *stated*; it is never
+        inferred from 'could'."
+
+        ⛔ THE GUARD MUST BE PAIR-LEVEL, and the control below is why: ONE hedge against
+        one ASSERTION still decides. `test_a_hedge_is_not_read_as_the_month` pins that
+        direction because refusing it was the measured `94 held / 0 written` recall
+        loss, so a quantity-level modal refusal would have traded this fabrication for
+        that recall loss.
+        """
+        hedged = [
+            ("We could take 60% of the budget for marketing.",
+             "We could take 70% of the budget for sales."),
+            ("We might take 60% of the budget for marketing.",
+             "We might take 70% of the budget for sales."),
+            ("Under the base case we take 60% of the budget for marketing.",
+             "Under the base case we take 70% of the budget for sales."),
+        ]
+        for a, b in hedged:
+            assert check_pair(a, b) is None, (
+                f"two options are not two draws on one pool: {a!r} + {b!r}")
+
+        # …through the PRODUCT path, where the operator row is what moves EP.
+        batch = _batch(hedged[0][0], hedged[0][1], entities=(("budget",), ("budget",)))
+
+        def decider(items):
+            return {items[0][0]: NLI_NEUTRAL}, {}
+
+        out = dispatch_connections(batch, decider=decider)
+        assert out["operators"] == [], (
+            "two hedged options must write no operator row: "
+            f"{out['operators']}")
+
+        # Control 1: the same two shares ASSERTED still fire.
+        assert check_pair("We take 60% of the budget for marketing.",
+                          "We take 70% of the budget for sales.") is not None
+        # Control 2: one hedge against one assertion still decides (the F10 pin).
+        assert check_pair("We may take 60% of the budget.",
+                          "Fund B takes 70% of the budget.") is not None
+
+        # ⛔ A DATED MONTH IS NOT A MODAL (#14978 review round 19, finding 1). The guard
+        # above is `IGNORECASE` over the sentence, so `May` — the MONTH — made a pair look
+        # like two options and `check_pair` returned `None` before the arithmetic: *"In May
+        # marketing takes 60 %"* beside *"In May sales takes 70 %"* reads as ONE period and
+        # must fire. That was round 18's guard undoing the F10 fix above from the opposite
+        # direction — F10 stopped a modal being read as a month, and this read a month as a
+        # modal. `_CONTEXTUAL_MONTH` is the module's one definition of "this month is a
+        # date", and it is what blanks the span.
+        assert check_pair("In May marketing takes 60% of the budget.",
+                          "In May sales takes 70% of the budget.") is not None, (
+            "a dated month must not be read as a hedge")
+
+        # ⛔ AND A TRUNCATED `at the very` IS `at the very LEAST` OFTEN ENOUGH TO MATTER
+        # (#14978 review round 19, finding 3). `_SHARE`'s greedy pool capture ends the
+        # match at `"… at the very"`, so the trailing-cap table's bare `at the very`
+        # alternative matched the FLOOR spelling and dropped the quantity: a certain
+        # 130 % became silence. A floor is not a cap.
+        assert check_pair("Marketing takes 60% of the budget at the very least.",
+                          "Sales takes 70% of the budget at the very least.") is not None, (
+            "a lower bound's total is at least the sum — it must decide")
+        assert check_pair("Marketing takes 60% of the budget at the very most.",
+                          "Sales takes 70% of the budget at the very most.") is None, (
+            "two CAPS are compatible — 55 + 60 satisfies both")
+        # ⛔ AND THE FLOOR TEST MUST READ ITS WINDOW THE SAME WAY THE CAP TEST DOES
+        # (#14978 review round 20). Round 19 tested a RAW 16-character tail while the cap
+        # path tests a lstripped one, so ONE comma between the share and the phrase pushed
+        # `least` out of the window, the floor test missed, and the truncated `at the very`
+        # was then read as a CAP — the same silence, for the punctuation spelling.
+        for joiner in (" ", ", ", "; "):
+            assert check_pair(
+                f"Marketing takes 60% of the budget{joiner}at the very least.",
+                f"Sales takes 70% of the budget{joiner}at the very least.") is not None, (
+                f"a floor joined by {joiner!r} must still decide")
+        assert check_pair("Marketing takes 60% of the budget at the very minimum.",
+                          "Sales takes 70% of the budget at the very minimum.") is not None
+        # ⛔ AND A TRUNCATED `at the very` THAT IS FOLLOWED BY SOMETHING OTHER THAN A BOUND
+        # IS NOT A CAP AT ALL: `at the very outset of the year` says nothing about the
+        # share, and dropping the quantity turned a certain 130 % into silence.
+        assert check_pair(
+            "Marketing takes 60% of the budget at the very outset of the year.",
+            "Sales takes 70% of the budget at the very outset of the year.") is not None, (
+            "`at the very outset` bounds nothing about the share")
+
+        # ⛔ AND AN ASSUMPTION-FRAMER IS NOT AN OPTION-FRAMER (#14978 review round 20).
+        # `assuming`/`suppose` were in the table for one commit while `consider`/`if` were
+        # deliberately excluded, which gave ONE construct two outcomes depending on the
+        # synonym: *"Assuming the forecast holds, marketing takes 60%"* beside the same
+        # about sales asserts two draws under ONE shared assumption — at least 130 % — and
+        # must decide. The table now excludes every pure conditional, consistently.
+        assert check_pair(
+            "Assuming the forecast holds, marketing takes 60% of the budget.",
+            "Assuming the forecast holds, sales takes 70% of the budget.") is not None
+
+    def test_a_restatement_is_not_two_shares(self) -> None:
+        """Pre-fix: `60% + 60% = 120% of one budget`. Byte-identical sides were
+        refused (F4) but one wording change — an attribution wrapped around the same
+        sentence — walked straight past that guard. The module's own decision model
+        says a REPORT of a fact does not deny it."""
+        assert check_pair(
+            "Marketing takes 60% of the budget.",
+            "According to the CFO, marketing takes 60% of the budget.") is None
+
+    def test_a_restatement_with_a_comma_of_attribution_is_not_two_shares(self) -> None:
+        """⛔ ONE COMMA DEFEATED THE GUARD (#14978 review round 9, finding 1).
+
+        Round 5 normalised the NUMBER spellings but left the test on CHARACTER
+        containment, and `_comparable` kept the punctuation — so the same fact with a
+        trailing attribution walked past it:
+
+        *"Marketing takes 60% of the budget."* beside *"Marketing takes 60% of the
+        budget, according to the CFO."* summed to `60 + 60 = 120% of one budget` and
+        wrote a NAND between one fact and itself. Measured at `cfe05183`; the guard now
+        compares folded WORDS, so no punctuation can survive it.
+        """
+        assert check_pair(
+            "Marketing takes 60% of the budget.",
+            "Marketing takes 60% of the budget, according to the CFO.") is None
+
+    def test_a_restatement_with_an_inserted_verb_is_not_two_shares(self) -> None:
+        """The same guard, one inflection over (#14978 review round 9, finding 1).
+
+        `"Fund A takes 60% of the budget."` beside `"Fund A will take 60% of the
+        budget."` summed to 120 % before the fix: character containment cannot see
+        through `will take` / `takes`, and neither can token identity. The key is now
+        the SET of folded words, which is why this arm exists — and the control below
+        proves the fold did not simply disarm the leg.
+        """
+        assert check_pair(
+            "Fund A takes 60% of the budget.",
+            "Fund A will take 60% of the budget.") is None
+
+    def test_the_inflection_fold_does_not_disarm_a_real_conflict(self) -> None:
+        """Control for the two arms above: different VALUES are still a conflict.
+
+        Without this, a guard widened into `always True` would satisfy both restatement
+        arms while silently losing every genuine share conflict.
+        """
+        verdict = check_pair("Marketing takes 60% of the budget.",
+                             "Marketing takes 70% of the budget.")
+        assert verdict is not None and verdict.constraint_id == SHARE_OF_ONE_WHOLE
+
+    def test_the_fold_does_not_collapse_two_distinct_nouns(self) -> None:
+        """⛔ A SUFFIX REWRITE IS NOT A LEMMATISER (#14978 review round 10, finding 1).
+
+        The first cut of the fold also stripped `-ing`/`-ed`, which collided REAL words:
+        `building`→`build`, `marketing`→`market`, `staffing`→`staff`. Two claimants of
+        one whole at identical values then compared EQUAL and the conflict was
+        suppressed — the mirror of the fabrication the guard exists to stop, and the
+        worse direction. Both pairs below were `held` under that fold.
+        """
+        for a, b in (("The building takes 60% of the budget.",
+                      "The build takes 60% of the budget."),
+                     ("Marketing takes 60% of the budget.",
+                      "Market takes 60% of the budget.")):
+            verdict = check_pair(a, b)
+            assert verdict is not None, (
+                f"{a!r} / {b!r} are two claimants of one whole and must conflict; the "
+                "fold collapsed one into the other")
+            assert verdict.constraint_id == SHARE_OF_ONE_WHOLE
+
+    def test_a_whole_spelling_and_a_percentage_are_one_fact(self) -> None:
+        """⛔ ONE FACT, TWO SPELLINGS THE MODULE ITSELF SUPPORTS (#14978 review round 3,
+        finding 1 — P1).
+
+        `extract_quantities` reads *"the whole budget"* and *"100 % of the budget"* as
+        the same `100 pct:budget`, but `_comparable` folded number words, percent
+        spellings, numeric tokens and punctuation and NEVER this speller. So the
+        restatement key differed and one fact reported twice summed to
+        `100 + 100 = 200 % of one budget` and wrote a NAND — the same duplicate-ingest
+        class the earlier rounds closed, one speller over.
+        """
+        for other in ("100% of the budget", "the full budget", "the entire budget"):
+            assert check_pair(
+                "The onboarding programme consumes the whole budget.",
+                f"The onboarding programme consumes {other}.") is None, other
+
+    def test_a_compound_sentence_is_not_swallowed_by_the_shorter_claim(self) -> None:
+        """⛔ TOKEN CONTAINMENT ALONE SUPPRESSED A REAL CONFLICT (#14978 review round 3,
+        finding 2).
+
+        *"Fund A takes 60 % of the budget."* is a token-subset of *"Fund A takes 60 % of
+        the budget AND Fund B takes 60 % of the budget."*, so a compound sentence naming
+        a second claimant compared as a restatement and a real 120 % vanished —
+        invisible, because the same two claims split across two rows fire correctly. A
+        restatement adds ATTRIBUTION, not CLAIMS, so the two sides must also carry the
+        same number of percentage mentions.
+        """
+        verdict = check_pair(
+            "Fund A takes 60% of the budget.",
+            "Fund A takes 60% of the budget and Fund B takes 60% of the budget.")
+        assert verdict is not None, (
+            "the compound names a SECOND claimant, so it is a conflict, not a "
+            "restatement of the shorter sentence")
+        assert verdict.constraint_id == SHARE_OF_ONE_WHOLE
+        # …and the plain attribution, which adds no claim, is still a restatement.
+        assert check_pair(
+            "Fund A takes 60% of the budget.",
+            "According to the CFO, Fund A takes 60% of the budget.") is None
+
+    def test_a_breakdown_is_not_a_second_claimant(self) -> None:
+        """⛔ A COUNT OF CLAIMS CANNOT SEPARATE THESE TWO SHAPES (#14978 review round 5).
+
+        *"Fund A takes 60% of the budget and Fund B takes 60%"* adds a second claimant
+        that makes the sentence impossible (120 %). *"Sales takes 80%, and the remaining
+        20% is allocated to marketing"* adds a claim that makes it WHOLE (100 %) — a
+        breakdown, and one of the most ordinary document pairs there is. Both add one
+        same-pool claim, so a count calls them the same thing and one of them is always
+        wrong.
+
+        The distinguishing fact is arithmetic: under containment the longer side asserts
+        everything the shorter one does, so the pair can only conflict if the LONGER SIDE
+        IS ITSELF IMPOSSIBLE. That needs no verb list and no inflection fold, which is
+        why it is the test that is left.
+        """
+        assert check_pair(
+            "Sales takes 80% of the budget.",
+            "Sales takes 80% of the budget, and the remaining 20% of the budget is "
+            "allocated to marketing.") is None, (
+            "80 + 20 completes one whole — a breakdown, not a second claimant")
+        # …and an attribution that adds a share of ANOTHER pool is still one fact.
+        assert check_pair(
+            "Marketing takes 60% of the budget.",
+            "Marketing takes 60% of the budget and will spend 45% of the headcount on "
+            "contractors.") is None
+
+    def test_the_compound_claimant_still_conflicts_under_the_arithmetic_test(self) -> None:
+        """Control for the arm above: 60 + 60 in ONE sentence is itself impossible."""
+        verdict = check_pair(
+            "Fund A takes 60% of the budget.",
+            "Fund A takes 60% of the budget and Fund B takes 60% of the budget.")
+        assert verdict is not None and verdict.constraint_id == SHARE_OF_ONE_WHOLE
+
+    def test_two_different_claimants_of_one_whole_do_conflict(self) -> None:
+        """The other half of the same distinction, so the restatement guard cannot be
+        widened into silence: equal values are NOT the test. Two programmes each
+        claiming the WHOLE budget are 200 % of one pool — a conflict."""
+        verdict = check_pair(
+            "The onboarding programme consumes the whole L&D budget.",
+            "The certification drive consumes the whole L&D budget.")
+        assert verdict is not None and verdict.constraint_id == SHARE_OF_ONE_WHOLE
+
+    def test_a_measurement_base_is_not_an_allocation(self) -> None:
+        """Pre-fix: *"gross margin was 70 % of revenue"* + *"operating margin was 60 %
+        of revenue"* → `70% + 60% = 130% of one revenue`. Two coherent statements,
+        and revenue is a BASE: percentages of it are independent, not exhaustive.
+        An allocation pool is a closed vocabulary for exactly this reason."""
+        assert check_pair("Gross margin was 70% of revenue.",
+                          "Operating margin was 60% of revenue.") is None
+
+    def test_full_time_is_not_a_hundred_percent_of_a_pool(self) -> None:
+        """`_WHOLE`'s `full` is determiner-bound now. Pre-fix *"works full time"*
+        matched as an exact 100 % share of a pool called `time` — an adverb of effort
+        read as a claim on a pool, which is the misparse class the module refuses."""
+        assert extract_quantities("Sam works full time.") == []
+        assert check_pair("Sam works full time.", "Sam also works full time.") is None
+
+    def test_a_matching_kind_is_not_a_licence_to_add_growth_rates(self) -> None:
+        """Pre-fix, with a MATCHING declared kind: *"Marketing will grow 30%"* +
+        *"Sales will grow 71%"* → `sumBound 30 + 71 = 101 pct`. A kind label says the
+        pair is about that kind; it says nothing about whether a percentage is a share
+        of it rather than a rate. The declared leg now requires the same pool evidence
+        the implicit leg does."""
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        assert check_pair("Marketing will grow 30%.", "Sales will grow 71%.",
+                          constraints=[allocation],
+                          subjects=["myapp:allocationTarget"]) is None
+
+
+class TestThePackBlockShape:
+    def test_a_non_list_constraints_block_is_named_not_raised(self) -> None:
+        """#14978 review round 4, finding 7 — `constraints: 5` raised
+        `'int' object is not iterable` inside `enumerate`, `load_all`'s bare
+        `except Exception` contained it, and the pack was isolated with that message.
+        A named error is what the author can act on."""
+        from tortoise.pack_registry import PackRegistry
+
+        errors = PackRegistry("/tmp/nonexistent")._validate(
+            {"namespace": "dev", "name": "Dev",
+             "ontology": {"extends": "core", "constraints": 5}})
+        assert errors and any("constraints must be a list" in e for e in errors), errors
+
+
+# ── the fifth review round: the ROLE of a number, not the noun near it ─────
+class TestTheRoleOfTheNumber:
+    """The pool noun is not the test; the SENTENCE's role is. Each arm re-tests a
+    measured defect at `05957d874`, with the pre-fix reading quoted."""
+
+    def test_a_kind_spelled_like_an_allocation_does_not_unlock_the_waiver(self) -> None:
+        """Round 5, finding 1 (HIGH). `_triage_one` puts the pair's KINDS in its
+        subject set, so a kind spelled `team:budget` satisfied a subject-based waiver
+        and two bare GROWTH RATES minted `sumBound 30 + 71 = 101 pct` through the
+        capture path — the very pair the round-4 fix claimed to close."""
+        allocation = ConstraintSpec(
+            id="budget-100", kind="sumBound", on="team:budget", bound=100,
+            unit="pct", scope=("period",))
+        assert check_pair("Marketing will grow 30%.", "Sales will grow 71%.",
+                          constraints=[allocation], subjects=["team:budget"]) is None
+        # …and a bare percentage is not made a share by the kind either.
+        assert check_pair("Marketing gets 60% here.", "Engineering gets 70% here.",
+                          constraints=[allocation], subjects=["team:budget"]) is None
+
+    def test_the_whole_time_is_duration_not_a_pool(self) -> None:
+        """Round 5, finding 2. `whole`/`entire` are NOT unambiguous — `the whole time`
+        and `the entire day` are adverbs of duration, so the whole-claim exemption
+        that skipped the allocation vocabulary was itself the bug."""
+        assert check_pair("Sam worked the whole time.", "Priya worked the whole time.") is None
+        assert check_pair("The team waited the whole day.",
+                          "The vendor waited the whole day.") is None
+        # …while a real exhaustion claim still fires.
+        assert check_pair("The onboarding programme consumes the whole L&D budget.",
+                          "The certification drive consumes the whole L&D budget.") is not None
+
+    @pytest.mark.parametrize("spelling", [
+        "60 percent", "60 per cent", "60 %", "sixty percent",
+    ])
+    def test_a_restatement_in_another_number_spelling_is_still_a_restatement(
+            self, spelling: str) -> None:
+        """Round 5, finding 3. The guard compared RAW text while the extractor
+        normalises these to one value, so one fact written twice summed to 120 %."""
+        assert check_pair("Marketing takes 60% of the budget.",
+                          f"According to the CFO, marketing takes {spelling} of the budget."
+                          ) is None
+
+    @pytest.mark.parametrize("pool", ["headcount", "hours", "licence seats"])
+    def test_the_owner_s_class_two_resources_still_fire(self, pool: str) -> None:
+        """Round 5, finding 4 — OVER-correction. The owner ruling on #14924 names
+        budget, HEADCOUNT, HOURS and LICENCE SEATS as the class-2 resources; an
+        allocation vocabulary that omitted three of them made the leg blind to three
+        fifths of the class it was written for."""
+        assert check_pair(f"Team A takes 60% of the {pool}.",
+                          f"Team B takes 70% of the {pool}.") is not None
+
+    def test_an_attainment_figure_is_not_an_allocation_of_its_base(self) -> None:
+        """Round 5, finding 5 — the vocabulary was a NOUN test, so a measurement could
+        name an allocation noun. Revenue at 60 % of budget beside costs at 70 % is a
+        coherent (bad) business situation, not 130 % of one whole."""
+        assert check_pair("Revenue is running at 60% of the budget.",
+                          "Costs are running at 70% of the budget.") is None
+        assert check_pair("Forecast is 60% of the budget.",
+                          "Actuals are 70% of the budget.") is None
+
+
+# ── the sixth review round: the pool, the role, and who decides ───────────
+class TestThePoolAndTheRole:
+    """Both halves of the guard are required, and a round-6 fix that kept only one of
+    them reintroduced the other's family. Each arm re-tests a measured defect at
+    `5d29445e7dc`."""
+
+    @pytest.mark.parametrize("pool", ["time", "calls", "revenue", "agenda"])
+    def test_a_pool_outside_the_closed_table_abstains(self, pool: str) -> None:
+        """Round 6, finding 2 — dropping the pool vocabulary made EVERY noun a share
+        pool: *"the build takes 60 % of the time"* beside *"testing takes 70 % of the
+        time"* minted `130 % of one time` with no declaration at all."""
+        assert check_pair(f"The build takes 60% of the {pool}.",
+                          f"Testing takes 70% of the {pool}.") is None
+
+    @pytest.mark.parametrize("verb", ["reached", "hit", "totalled", "equals"])
+    def test_an_unlisted_attainment_verb_is_not_an_allocation(self, verb: str) -> None:
+        """Round 6, finding 3 — the noun test was satisfied by the measurement's own
+        base, so a DENY-list of cues could not close the family; the verb allow-list
+        can, because a sentence it does not know abstains."""
+        assert check_pair(f"Costs {verb} 60% of the budget.",
+                          f"Revenue {verb} 70% of the budget.") is None
+
+    def test_the_declared_leg_reads_the_same_role_evidence(self) -> None:
+        """Round 6, finding 1 (HIGH) — the declared leg applied no role test, so two
+        ATTAINMENTS were written as `sumBound 60 + 70 = 130 pct` whenever the pack's
+        `on` named the pair's kind."""
+        allocation = ConstraintSpec(
+            id="budget-100", kind="sumBound", on="team:budget", bound=100,
+            unit="pct", scope=("period",))
+        assert check_pair("Revenue is running at 60% of the budget.",
+                          "Costs are running at 70% of the budget.",
+                          constraints=[allocation], subjects=["team:budget"]) is None
+
+    def test_a_passive_allocation_still_fires(self) -> None:
+        """Round 6, finding 7 — the pool capture ran on into the verb
+        (`budget is taken`), so a TRUE 130 % abstained on a voice business prose uses."""
+        assert check_pair("60% of the budget is taken by marketing.",
+                          "Product takes 70% of the budget.") is not None
+
+    @pytest.mark.parametrize("spelling", ["60.0%", "060%", "60,0%"])
+    def test_a_numerically_equal_restatement_is_still_a_restatement(
+            self, spelling: str) -> None:
+        """Round 6, finding 6 — folding words and percent signs was not enough: the
+        same value spelled `60.0`, `060` or `60,0` summed to 120 %."""
+        assert check_pair("Marketing takes 60% of the budget.",
+                          f"According to the CFO, marketing takes {spelling} of the budget."
+                          ) is None
+
+
+# ── the seventh review round: a third guard, and the role's SCOPE ─────────
+class TestTheThirdGuardAndTheRolesScope:
+    """The restatement test and the role test were each applied to one leg only (and
+    the role to the whole sentence), so a measured defect stayed open one leg over."""
+
+    def test_a_restatement_is_refused_even_when_a_declaration_applies(self) -> None:
+        """Round 7, finding 1 (HIGH). `_is_restatement` was implicit-leg-only, so ONE
+        fact reported twice — the round-4 reproduction — was written as
+        `sumBound 60 + 60 = 120 pct` the moment a declared rule applied. No arm
+        exercised a restatement WITH a declaration, which is why nothing redded."""
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="portfolio:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        assert check_pair("Marketing takes 60% of the mandate.",
+                          "According to the CFO, marketing takes 60% of the mandate.",
+                          constraints=[allocation]) is None
+        assert check_pair("Marketing takes 60% of the mandate.",
+                          "Marketing takes 60.0% of the mandate.",
+                          constraints=[allocation]) is None
+
+    @pytest.mark.parametrize("verb", ["got to", "gets to", "reached", "hit"])
+    def test_an_attainment_verb_is_not_in_the_allocation_allow_list(self, verb: str) -> None:
+        """Round 7, finding 2. `get/gets/got` were in the allow-list, so *"revenue got
+        to 60 % of the budget"* — an attainment the module's own docstring names as
+        excluded — wrote 130 % of one budget with no declaration at all."""
+        assert check_pair(f"Revenue {verb} 60% of the budget.",
+                          f"Costs {verb} 70% of the budget.") is None
+
+    def test_an_allocation_verb_does_not_lend_its_role_to_another_clause(self) -> None:
+        """Round 7, finding 3. The role was computed for the whole SENTENCE, so an
+        allocation verb in one clause promoted an ATTAINMENT in another: the real
+        allocations (20 % / 30 %) are compatible, and 60 + 70 was fabricated."""
+        assert check_pair(
+            "Marketing takes 20% of the budget, while revenue hit 60% of the budget.",
+            "Sales takes 30% of the budget, while costs hit 70% of the budget.") is None
+        # …and the real share in a multi-clause sentence still fires.
+        assert check_pair(
+            "Marketing takes 60% of the budget, while revenue hit 5% of the budget.",
+            "Sales takes 70% of the budget.") is not None
+
+
+# ── the eighth review round: the role must GOVERN the number ──────────────
+class TestTheRoleGovernsTheNumber:
+    """A list of connectives cannot be completed, and a token cannot be given a
+    grammatical role. The role is positional now: the verb must sit within a few
+    words of the percentage, before it (active) or inside the phrase (passive)."""
+
+    @pytest.mark.parametrize("a,b", [
+        # the pool noun was itself an allow-listed verb (`spend`/`spending`)
+        ("Revenue hit 60% of the spend in 2027.", "Costs hit 70% of the spend in 2027."),
+        # an allow-listed token in a NON-share role: an adjective…
+        ("Revenue hit 90% of the allocated budget.", "Costs hit 30% of the allocated budget."),
+        # …and a participle in another thought
+        ("Using last year figures, revenue hit 90% of the budget.",
+         "Using this year figures, costs hit 30% of the budget."),
+        # connectives `_CLAUSE_SPLIT` did not know
+        ("Marketing takes 20% of the budget yet costs reached 90% of the budget.",
+         "Sales takes 30% of the budget."),
+        ("Marketing takes 20% of the budget though costs reached 90% of the budget.",
+         "Sales takes 30% of the budget."),
+        ("Marketing takes 20% of the budget, costs reached 90% of the budget.",
+         "Sales takes 30% of the budget."),
+    ])
+    def test_two_coherent_statements_are_not_a_contradiction(self, a: str, b: str) -> None:
+        """Rounds 8 findings 1 and 2 (both HIGH) — six shapes that each wrote a NAND
+        between statements that do not conflict."""
+        assert check_pair(a, b) is None
+
+    def test_a_pool_joined_by_and_keeps_its_head_noun(self) -> None:
+        """Round 8, finding 4 — at a three-word capture, *"the sales and marketing
+        budget"* became `sales and marketing` and the only recognisable word fell out,
+        so a TRUE 130 % abstained."""
+        assert check_pair("Marketing takes 60% of the sales and marketing budget.",
+                          "Brand takes 70% of the sales and marketing budget.") is not None
+
+    def test_the_passive_voice_still_fires(self) -> None:
+        """The positional window must not lose the passive: *"60 % of the budget IS
+        TAKEN by marketing"* carries its verb INSIDE the share phrase."""
+        assert check_pair("60% of the budget is taken by marketing.",
+                          "Product takes 70% of the budget.") is not None
+
+    def test_the_on_gate_is_the_only_thing_that_can_refuse_a_wrong_kind(self) -> None:
+        """Round 8, finding 3 — the two arms that claim to pin the `on` gate cannot red
+        when its CALL SITE is removed, because the pool and role guards refuse those
+        pairs anyway (measured: 98 passed under that mutation). This pair satisfies
+        every other guard, so ONLY `_on_matches` can refuse it — and the control proves
+        the pair is otherwise decidable."""
+        rule = ConstraintSpec(
+            id="licence", kind="sumBound", on="dev:licence", bound=50, unit="pct",
+            scope=("period",))
+        assert check_pair("Marketing takes 40% of the mandate.",
+                          "Sales takes 30% of the mandate.",
+                          constraints=[rule], subjects=["allocationTarget"]) is None, (
+            "a rule declared on dev:licence must not decide a pair about allocationTarget")
+        assert check_pair("Marketing takes 40% of the mandate.",
+                          "Sales takes 30% of the mandate.",
+                          constraints=[rule], subjects=["dev:licence"]) is not None, (
+            "the same pair MUST decide when the declared kind is present — without this "
+            "control the arm would pass with the whole declared leg suppressed")
+
+
+# ── the ninth review round: the verb must OWN the number ──────────────────
+class TestTheVerbMustOwnTheNumber:
+    """A window that looks both ways, or a cue no window can contain, still lets the
+    wrong token decide. Each arm re-tests a measured defect at `cfe0518322a`."""
+
+    @pytest.mark.parametrize("a,b", [
+        # a relative clause after the pool: an attainment with a verb bolted on
+        ("Revenue hit 60% of the budget that we have allocated to marketing.",
+         "Costs hit 70% of the budget that we have allocated to sales."),
+        ("Revenue is 60% of the budget under the plan we allocated.",
+         "Costs are 70% of the budget under the plan we allocated."),
+        ("Revenue is 60% of the budget and we have allocated it to marketing.",
+         "Costs are 70% of the budget and we have allocated it to sales."),
+    ])
+    def test_a_verb_after_the_pool_cannot_lend_the_role(self, a: str, b: str) -> None:
+        """Round 9, finding 1 (HIGH) — the two-sided window counted the verb in the
+        RELATIVE CLAUSE after the pool, so six of ten attainment shapes were written as
+        a NAND. Nothing after the share phrase may lend a role."""
+        assert check_pair(a, b) is None
+
+    def test_a_share_spelled_in_number_words_still_fires(self) -> None:
+        """Round 9, finding 3 (HIGH) — `verbatim` comes from `_digitise(text)` and the
+        lookup searched the RAW text, so every share spelled in words abstained — a
+        silent recall loss on the class this issue was filed for."""
+        assert check_pair("Marketing takes sixty percent of the budget.",
+                          "Sales takes fifty percent of the budget.") is not None
+
+    def test_a_pool_followed_by_and_keeps_its_boundary(self) -> None:
+        """Round 9, finding 4 — dropping `and` outright let the capture run into the
+        next clause (`budget plan`), so a true 110 % abstained; the boundary rule keeps
+        both this and `the sales and marketing budget`.
+
+        ⛔ ONE-SIDED ON PURPOSE (#14978 review round 13, finding 3). As first written
+        the trailing clause sat on BOTH sides, so both pools folded to the same string
+        and the assertion held on an implementation with NO boundary rule at all — the
+        "and" branch was in fact dead code inside an `if word in _POOL_STOP` that `and`
+        never satisfies. A boundary test must put the clause on ONE side.
+        """
+        assert check_pair("Marketing takes 60% of the budget and the plan.",
+                          "Sales takes 50% of the budget.") is not None, (
+            "60 + 50 is 110 % of one budget whatever follows it")
+        # …and the ``and`` that joins two NOUNS must not be a boundary.
+        assert check_pair("Marketing takes 60% of the sales and marketing budget.",
+                          "Sales takes 50% of the sales and marketing budget.") is not None
+
+    def test_a_range_is_not_an_exact_share(self) -> None:
+        """Round 13, finding 1 (P1) — a range end was read as the number.
+
+        `40-70%` yields ONE quantity (the tail; the head has no `%` after it), so
+        *"takes 40-70% of the budget"* beside *"sales takes 50%"* was minted as
+        `70 + 50 = 120` while `40 + 50 = 90` is a consistent reading of the pair. The
+        module's doctrine is exact-in / exact-out, silence otherwise, so a range
+        contributes nothing and the leg abstains.
+        """
+        assert check_pair("The programme takes 40-70% of the budget.",
+                          "Sales takes 50% of the budget.") is None
+        assert check_pair("The programme takes 40% to 70% of the budget.",
+                          "Sales takes 50% of the budget.") is None
+        assert check_pair("Between 15 and 25 people need access.",
+                          "Twenty people need access.") is None
+
+    def test_a_cap_is_not_an_allocation(self) -> None:
+        """Round 13, finding 2 — two UPPER BOUNDS are compatible and were summed.
+
+        *"may take up to 60%"* beside *"may take up to 70%"* was written as 130 %,
+        but 55 % + 60 % satisfies both caps. Reachable through the product path
+        (measured: `nand_candidates` → `triage_pairs` emitted a NAND row). `"no more
+        than 60%"` abstained only by accident, because the role table rejected the
+        verb — which is why the rule had to be explicit.
+        """
+        assert check_pair("The fund may take up to 60% of the budget.",
+                          "The co-investor may take up to 70% of the budget.") is None
+        assert check_pair("The fund may take at most 60% of the budget.",
+                          "The co-investor may take at most 70% of the budget.") is None
+        assert check_pair("Up to 25 people need access.",
+                          "Twenty people need access.") is None
+        # Control: the same sentence WITHOUT the cap still fires.
+        assert check_pair("The fund takes 60% of the budget.",
+                          "The co-investor takes 70% of the budget.") is not None
+
+    def test_a_cap_spelled_AFTER_the_phrase_is_refused_too(self) -> None:
+        """Round 15, finding 1 (P1) — the postfix spelling was invisible.
+
+        `_BOUND_TRAILING` was matched against `text[match.end():]` where `match` was the
+        `_SHARE` match — and `_SHARE`'s greedy four-word pool capture had already eaten
+        the modifier, so `"60% of the budget at most"` matched WHOLE and the tail was
+        `"."`. The check therefore only ever fired for a bare percentage, i.e. exactly the
+        shape where a cap cannot matter, and the postfix spelling wrote `60 + 70 = 130%`
+        through `nand_candidates` while the prefix spelling abstained.
+        """
+        assert check_pair("Marketing takes 60% of the budget at most.",
+                          "Sales takes 70% of the budget at most.") is None
+        assert check_pair("Marketing takes 60% of the budget, at most.",
+                          "Sales takes 70% of the budget, at most.") is None
+
+    def test_a_cap_is_refused_whichever_glyph_states_it(self) -> None:
+        """Round 17, finding 1 (P1) — `\b` before a SYMBOL alternative can never hold.
+
+        `≤` and `<` are non-word characters, so there is no boundary between the space
+        and them, and the whole symbol arm of the table was dead: *"takes ≤ 60% of the
+        budget"* beside *"≤ 70%"* was summed to `60 + 70 = 130%` while the same sentence
+        in words abstained. Measured end-to-end: `nand_candidates` → `triage_pairs` wrote
+        the NAND and the cross-arm veto did not catch it.
+        """
+        assert check_pair("Marketing takes \u2264 60% of the budget.",
+                          "Sales takes \u2264 70% of the budget.") is None
+        assert check_pair("Marketing takes < 60% of the budget.",
+                          "Sales takes < 70% of the budget.") is None
+        assert check_pair("Marketing takes below 60% of the budget.",
+                          "Sales takes below 70% of the budget.") is None
+        assert check_pair("Marketing takes capped at 60% of the budget.",
+                          "Sales takes capped at 70% of the budget.") is None
+
+    def test_every_trailing_cap_spelling_is_refused(self) -> None:
+        """Round 18, finding 1 (P1) — `_BOUND_TRAILING` was consulted only OUTSIDE the match.
+
+        The comment says a postfix modifier must be looked for INSIDE the match because
+        `_SHARE`'s greedy pool capture eats it — but only `_is_cap_window` ran there, and
+        that holds `_BOUND_WORD`/`_BOUND_SYMBOL`, none of `or so` / `or less` / `or
+        thereabouts` / `at the very most`. Measured: `"60% of the budget or so"` beside
+        `"70% of the budget or so"` wrote `130%` through `nand_candidates`. And the
+        16-character tail window could never contain `at the very most` (16 characters)
+        after a leading space, so that alternative was unreachable at EVERY input.
+        """
+        for a, b in [
+            ("Marketing takes 60% of the budget or so.",
+             "Sales takes 70% of the budget or so."),
+            ("Marketing takes 60% of the budget or less.",
+             "Sales takes 70% of the budget or less."),
+            ("Marketing takes 60% of the budget or thereabouts.",
+             "Sales takes 70% of the budget or thereabouts."),
+            ("Marketing takes 60% of the budget at the very most.",
+             "Sales takes 70% of the budget."),
+        ]:
+            assert check_pair(a, b) is None, a
+
+    def test_a_disjunction_of_SHARES_is_not_two_draws(self) -> None:
+        """Round 20, finding 1 (P1) — the capacity leg's guard had no counterpart here.
+
+        *"Marketing takes 60% of the budget, OR sales takes 70%"* beside *"sales takes 70%"*
+        is SATISFIED by its second branch, and the `either … or` spelling summed the SAME
+        70 % with itself (`140% of one budget`) because `_SHARE`'s pool capture ate
+        `budget or sales takes` and dropped the 60. Measured through `dispatch_connections`
+        → `writes_nand`: a NAND operator row was written for both spellings.
+        """
+        assert check_pair(
+            "Marketing takes 60% of the budget, or sales takes 70% of the budget.",
+            "Sales takes 70% of the budget.") is None
+        assert check_pair(
+            "Either marketing takes 60% of the budget or sales takes 70% of the budget.",
+            "Sales takes 70% of the budget.") is None
+        # Control: two ASSERTED draws of one pool still conflict.
+        assert check_pair("Marketing takes 60% of the budget.",
+                          "Sales takes 70% of the budget.") is not None
+
+    def test_a_cap_survives_PUNCTUATION_before_the_number(self) -> None:
+        """Round 20, finding 2 (P1) — the prefix window allowed only whitespace.
+
+        The POSTFIX path lstripped `" \t,;"`; the prefix path did not, so *"takes, at
+        most, 60%"* and *"the max. 60%"* escaped the refusal on all THREE legs — implicit,
+        declared `sumBound` and `capacity` — and two compatible caps were summed.
+        """
+        assert check_pair("Marketing takes, at most, 60% of the budget",
+                          "Sales takes, at most, 70% of the budget") is None
+        assert check_pair("The team needs, at most, 25 people",
+                          "We hold a 20 seat licence",
+                          constraints=[CAPACITY]) is None
+
+    def test_a_counted_prose_sub_period_is_a_period(self) -> None:
+        """Round 20, finding 3 (P1) — `first two quarters` matched no token.
+
+        `_ORDINAL_PERIOD` required `quarter|half` immediately after the ordinal, so the
+        counted form matched nothing and both sides collapsed to the year: *"…in the first
+        two quarters"* + *"…in the second two quarters"* → NAND, while the `H1`/`H2`
+        spelling of the SAME fact abstained.
+        """
+        assert check_pair(
+            "Marketing takes 60% of the budget in the first two quarters",
+            "Sales takes 70% of the budget in the second two quarters") is None
+        assert check_pair(
+            "Marketing takes 60% of the budget in the first six months",
+            "Sales takes 70% of the budget in the second six months") is None
+
+    def test_a_multi_year_span_is_a_different_denominator(self) -> None:
+        """Round 20, finding 4 — `2025-2026` collapsed to the single token `2025`.
+
+        It therefore INTERSECTED a plain `2025` and summed a one-year share with a
+        two-year share. This is the same rule round 18 applied to `{2025}` vs
+        `{q1, 2025}`: a different denominator means the pair is undecidable.
+        """
+        assert check_pair("Marketing takes 60% of the budget in 2025",
+                          "Sales takes 70% of the budget in 2025-2026") is None
+        # Control: two shares of the SAME year still add.
+        assert check_pair("Marketing takes 60% of the budget in 2025",
+                          "Sales takes 70% of the budget in 2025") is not None
+
+    def test_the_sub_year_spellings_are_periods_too(self) -> None:
+        """Round 19, finding 1 (P1) — `H1`/`H2` were read and `1H`/`2H` were not.
+
+        *"60% of the budget in 1H 2025"* beside *"70% in 2H 2025"* matched no period token,
+        so both sides collapsed to the shared YEAR and summed to 130 % — while the
+        `H1`/`H2` spelling abstained. Two halves of a year are different periods for the
+        same reason `{2025}` beside `{q1, 2025}` is: a finer unit means a different
+        denominator. The prose ordinals (`first quarter`, `second half`) had the same gap.
+        """
+        assert check_pair("Marketing takes 60% of the budget in 1H 2025.",
+                          "Sales takes 70% of the budget in 2H 2025.") is None
+        assert check_pair(
+            "Marketing takes 60% of the budget in the first quarter of 2025.",
+            "Sales takes 70% of the budget in the second quarter of 2025.") is None
+        assert check_pair(
+            "Marketing takes 60% of the budget in the first half of 2025.",
+            "Sales takes 70% of the budget in the second half of 2025.") is None
+        # Controls: the SAME sub-period on both sides still adds.
+        assert check_pair("Marketing takes 60% of the budget in 1H 2025.",
+                          "Sales takes 70% of the budget in 1H 2025.") is not None
+
+    def test_a_cap_survives_a_following_prepositional_phrase(self) -> None:
+        """Round 19, finding 2 (P1) — the trailing table was anchored at the END.
+
+        With `$` a cap counted only when it was the last thing in the tail, so
+        *"60% of the budget at most for the first year"* was summed with the same sentence
+        to 130 %, and *"25 people at most for the new office"* wrote a capacity NAND. The
+        narrowing that keeps *"…, and the plan allows a maximum of three tranches"*
+        unmatched is preserved by requiring the modifier immediately after the share.
+        """
+        assert check_pair(
+            "Marketing takes 60% of the budget at most for the first year.",
+            "Sales takes 70% of the budget at most for the first year.") is None
+        assert check_pair("The licence is 20 seats.",
+                          "We need 25 people at most for the new office.",
+                          constraints=[CAPACITY]) is None
+        assert check_pair("The licence is 20 seats.",
+                          "We need 25 people max for the new office.",
+                          constraints=[CAPACITY]) is None
+
+    def test_a_range_that_repeats_its_unit_is_still_a_range(self) -> None:
+        """Round 19, finding 3 (P1) — the connector had to touch the NUMBER.
+
+        *"between 10 people and 25 people"* — and *"from 10 people to 25 people"* — was
+        not recognised as a range, so both ends were summed to 35 against a 20-seat
+        licence. The spelling `_RANGE_BEFORE`'s docstring names (`between 10 and 25
+        people`) did abstain, which is exactly why the gap survived.
+        """
+        assert check_pair(
+            "The licence is 20 seats.",
+            "We need between 10 people and 25 people to have access.",
+            constraints=[CAPACITY]) is None
+        assert check_pair(
+            "The licence is 20 seats.",
+            "We need from 10 people to 25 people to have access.",
+            constraints=[CAPACITY]) is None
+
+    def test_a_share_measured_against_a_SUB_period_does_not_add(self) -> None:
+        """Round 18, finding 2 (P1) — `{2025}` beside `{q1, 2025}` was one period.
+
+        The two shares have DIFFERENT DENOMINATORS (a year and a quarter), so no 130 % of
+        one whole is implied: a $100M annual budget with a $25M Q1 gives marketing 60 % of
+        the year and sales 70 % of the quarter, and both are true. The granularity loop
+        only fired when BOTH sides named the same unit and disagreed, so a mismatch fell
+        through to "same period" — the same relation round 15 fixed from the other side.
+        `_FINE_PERIOD`'s own comment states the rule.
+        """
+        assert check_pair("Marketing takes 60% of the budget in 2025.",
+                          "Sales takes 70% of the budget in Q1 2025.") is None
+        assert check_pair("Marketing takes 60% of the budget in 2025.",
+                          "Sales takes 70% of the budget in May 2025.") is None
+        # Controls: the same granularity on both sides still adds.
+        assert check_pair("Marketing takes 60% of the budget in 2025.",
+                          "Sales takes 70% of the budget in 2025.") is not None
+        assert check_pair("Marketing takes 60% of the budget in Q1 2025.",
+                          "Sales takes 70% of the budget in Q1 2025.") is not None
+
+    def test_a_decimal_share_with_a_postfix_cap_is_refused(self) -> None:
+        """Round 16, finding 2 — the clause split cut the number at its own point.
+
+        `re.split(r"[.;!?]", "60.5% of the budget, at most.")` yields `["60"]`, so the
+        window ended inside the number and the postfix cap stayed invisible for every
+        DECIMAL share while the integer spelling was pinned and green.
+        """
+        assert check_pair("Marketing takes 60.5% of the budget, at most.",
+                          "Sales takes 45.5% of the budget, at most.") is None
+
+    def test_a_modifier_bounding_ANOTHER_object_is_not_this_cap(self) -> None:
+        """Round 16, finding 5 — a clause-wide trailer search silenced a real conflict.
+
+        *"60% of the budget, and the plan allows a maximum of three tranches"* beside
+        *"70% of the budget"* is 130 % of one budget and impossible; the modifier bounds
+        TRANCHES. The trailer window is now the share phrase plus a short tail.
+        """
+        assert check_pair(
+            "Marketing takes 60% of the budget, and the plan allows a maximum of "
+            "three tranches.",
+            "Sales takes 70% of the budget.") is not None
+        assert check_pair(
+            "Marketing takes 60% of the budget, subject at most to board review.",
+            "Sales takes 70% of the budget.") is not None
+
+    def test_a_disjunction_is_not_a_pool(self) -> None:
+        """Round 16, finding 3 — an either/or side was summed as if it were a list.
+
+        *"Ten people in London OR fifteen in Berlin need access"* beside a 20-seat
+        licence fits: the sentence offers alternatives. Summing to 25 wrote a NAND. The
+        dash spelling of the same fact was already refused, so this was the
+        one-fact-two-spellings class again.
+        """
+        assert check_pair("Ten people in London or fifteen people in Berlin need "
+                          "access.", "The licence is 20 seats.",
+                          constraints=[CAPACITY]) is None
+        # ⛔ BOTH ORDERS (#14978 review round 18, finding 3): only one direction was
+        # tested, so deleting the mirrored guard left the suite green while making the
+        # answer depend on argument order.
+        assert check_pair("The licence is 20 seats.",
+                          "Ten people in London or fifteen people in Berlin need access.",
+                          constraints=[CAPACITY]) is None
+        # Control: the same two demands joined conjunctively still pool.
+        assert check_pair("Ten people in London and fifteen people in Berlin need "
+                          "access.", "The licence is 20 seats.",
+                          constraints=[CAPACITY]) is not None
+
+    def test_a_cap_in_WORDS_is_refused_like_the_same_cap_in_digits(self) -> None:
+        """Round 15, finding 3 (P1) — `_WHOLE` never passed through `_imprecise`.
+
+        One fact behaved two ways depending on its spelling: *"up to 100% of the
+        budget"* contributed nothing while *"up to THE ENTIRE budget"* contributed
+        `100 pct:budget` and formed `100 + 25 = 125%` with a 25 % share — measured as a
+        written NAND. Round 4 fixed the opposite asymmetry (the same number counted twice
+        by both patterns); this is the same one-fact-two-spellings class.
+        """
+        assert check_pair("The fund may take up to the entire budget.",
+                          "The co-investor takes 25% of the budget.") is None
+        assert check_pair("The fund may take up to 100% of the budget.",
+                          "The co-investor takes 25% of the budget.") is None
+        # Control: an EXACT whole claim still sums.
+        assert check_pair("The fund takes the entire budget.",
+                          "The co-investor takes 25% of the budget.") is not None
+
+    def test_the_no_less_than_spelling_fires_too(self) -> None:
+        """Round 18, finding 3 — `_LOWER_BOUND`'s protection was unpinned.
+
+        Deleting it left the suite green while `"No less than 25 people need access"`
+        turned from a verdict into `None`, because `less than` matches INSIDE the phrase.
+        The docstring claims that spelling is "protected here, by name"; this is the test
+        that makes the claim true.
+        """
+        assert check_pair("The licence is 20 seats.",
+                          "No less than 25 people need access.",
+                          constraints=[CAPACITY]) is not None
+        assert check_pair("The licence is 20 seats.",
+                          "No fewer than 25 people need access.",
+                          constraints=[CAPACITY]) is not None
+
+    def test_a_lower_bound_still_decides(self) -> None:
+        """Round 15, finding 4 — lower bounds were refused although the bound is CERTAIN.
+
+        The cap rationale is about UPPER bounds (two caps are compatible). For a LOWER
+        bound the total is at least the sum, so `>= 60%` plus `70%` is `>= 130%` of one
+        budget — impossible, and the answer must fire. Refusing these turned a decidable
+        conflict into silence.
+        """
+        assert check_pair("Fund A takes at least 60% of the budget.",
+                          "Fund B takes 70% of the budget.") is not None
+        assert check_pair("Fund A takes more than 60% of the budget.",
+                          "Fund B takes 70% of the budget.") is not None
+
+    def test_a_shared_quarter_does_not_reconcile_two_years(self) -> None:
+        """Round 15, finding 2 (P1) — the period rule stopped at the finest granularity.
+
+        `{q1, 2025}` and `{q1, 2026}` share a quarter and were read as ONE period, so two
+        different quarters of two different years summed to `60 + 70 = 130%`. That is the
+        Q1/Q2 defect class one granularity over: a shared quarter reconciles two years
+        exactly as little as a shared year reconciles two quarters.
+        """
+        assert check_pair("Marketing takes 60% of the budget in Q1 2025.",
+                          "Sales takes 70% of the budget in Q1 2026.") is None
+        assert check_pair("Marketing takes 60% of the budget in Q1 last year.",
+                          "Sales takes 70% of the budget in Q1 this year.") is None
+        assert check_pair("Marketing takes 60% of the budget in January 2025.",
+                          "Sales takes 70% of the budget in January 2026.") is None
+        # Control: the same quarter of the SAME year still adds.
+        assert check_pair("Marketing takes 60% of the budget in Q1 2025.",
+                          "Sales takes 70% of the budget in Q1 2025.") is not None
+
+    def test_on_is_a_pool_boundary(self) -> None:
+        """The merge's `on` rule, pinned (#14978 review round 15, finding 7).
+
+        `on` is the complement of `spend`, so *"we spend 60% of the budget ON marketing"*
+        folded to two different pools (`budget on marketing` vs `budget on sales`) and the
+        headline quantitative class abstained on the most natural English phrasing of it.
+        It was added to `_POOL_STOP` with no regression test, so it could be reverted
+        silently — this is that test.
+        """
+        assert check_pair("Marketing spends 60% of the budget on ads.",
+                          "Sales spends 50% of the budget on travel.") is not None
+
+    def test_a_relative_period_dates_a_statement(self) -> None:
+        """Round 13, finding 6 — `_RELATIVE_PERIOD` was defined and never referenced.
+
+        *"…, having spent 45% of the budget last year"* therefore named NO period, so
+        the one-sided rule in `_period_ok` could not see it and one fact was summed with
+        its own prior year (`60 + 45 = 105`). Every dated spelling already reached
+        `_period_ok`; leaving the relative ones out made the period rule depend on how
+        the author spelled the date.
+        """
+        assert check_pair("Marketing takes 60% of the budget.",
+                          "Marketing takes 60% of the budget, having spent 45% of the "
+                          "budget last year.") is None
+        assert check_pair("Marketing takes 60% of the budget last year.",
+                          "Sales takes 50% of the budget.") is None
+        # Control: two shares in the SAME stated period still add.
+        assert check_pair("Marketing takes 60% of the budget in Q1.",
+                          "Sales takes 70% of the budget in Q1.") is not None
+
+    def test_a_pool_followed_by_and_keeps_its_boundary_legacy(self) -> None:
+        """Kept as the ORIGINAL both-sides shape, so the regression it was meant to
+        catch is still expressed — but the boundary test above is the one that can
+        fail."""
+        assert check_pair("Marketing takes 60% of the budget and the plan.",
+                          "Sales takes 50% of the budget and the plan.") is not None

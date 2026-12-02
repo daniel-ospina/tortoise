@@ -88,7 +88,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -172,6 +172,32 @@ NLI_ENTAILMENT = "entailment"
 NLI_CONTRADICTION = "contradiction"
 NLI_NEUTRAL = "neutral"
 NLI_LABELS: tuple[str, ...] = (NLI_ENTAILMENT, NLI_CONTRADICTION, NLI_NEUTRAL)
+
+#: The verdict the ARITHMETIC leg returns — a contradiction, but one the numbers
+#: decided rather than a model, and one that must NAME the constraint that makes it
+#: true (#14924): *"a correct constraint-derived incompatibility must record WHICH
+#: constraint"*. ⛔ It is deliberately NOT a member of :data:`NLI_LABELS`: that tuple
+#: is the closed set the choice rung OFFERS a model, and adding a fourth option there
+#: would change what every existing rung may answer. This is a verdict the module can
+#: produce, never an answer it asks for.
+NLI_CONSTRAINT = "incompatible_under_constraint"
+
+#: The verdicts that may WRITE a NAND — one predicate, one place (#14924 row 5:
+#: "abstention must not write"). ``held`` is absent by construction: an inconclusive
+#: check writes nothing.
+#: ⛔ **THIS IS THE GATE FOR THE VERDICTS THIS MODULE WRITES, AND THE EXTRACTION
+#: WRITER IS NOW HELD TO IT BY THE CROSS-ARM VETO** (#14978 review round 7, finding 4;
+#: `#14983`). `dispatch_connections` skips the extraction arm's ``FAMILY_NAND``
+#: decisions, which is true of THAT loop and says nothing about the rest of the tree:
+#: `tortoise/extractor_v2.py` writes `op_type == "NAND"` operators of its own, and
+#: `tortoise/relation_write.py` carries them as a `_DIRECT_MECHANISM`. `#14928`'s
+#: audit records **four** operators on pairs the triage HELD, every one
+#: `source: graph_only` — a held pair must never be written by a model-declared verb.
+#: :func:`veto_held_operators` is that veto, and `extractor_v2` calls it on the batch's
+#: own operator rows before they are emitted (see its warnings for each refusal).
+#: ⚠️ The residual is `relation_write`'s DIRECT-edge space, which builds its rows from
+#: stated relations rather than from operator rows and so is not covered here.
+NAND_WRITING_VERDICTS: frozenset[str] = frozenset({NLI_CONTRADICTION, NLI_CONSTRAINT})
 
 #: The COSINE BASELINE's threshold — reported, never decisive.
 #:
@@ -429,9 +455,16 @@ def containment_declarations(
         for h in declared_hierarchy():
             add(h.from_kind, h.to_kind, h.predicate or "hasPart",
                 CONTAINER_FIRST, f"hierarchy:{h.pack}:{h.path}")
-    except Exception:  # noqa: BLE001, RUF100 — a dispatch must not raise
-        logger.debug("connection_dispatch: hierarchy declarations unreadable",
-                     exc_info=True)
+    except Exception as exc:  # noqa: BLE001, RUF100 — a dispatch must not raise
+        # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 5, finding 3). This was
+        # `logger.debug`, so the `part_of` hierarchy leg could contribute ZERO
+        # candidates with nothing in the log at the default level — the same silence
+        # removed from two sibling legs in this PR. Direction is fail-safe (fewer
+        # containment links), which is why it is a warning rather than a raise.
+        logger.warning(
+            "connection_dispatch: hierarchy declarations unreadable (%s: %s) — the "
+            "part_of containment candidates are NOT being generated for this dispatch",
+            type(exc).__name__, exc)
     return rows
 
 
@@ -1308,6 +1341,357 @@ IMPL_MIN_SIMILARITY = 0.30
 # ── 5. NAND — question-scoped, NLI triage, cosine baseline reported ────────
 
 
+def _assertion_rows(embed_list: Mapping) -> list[dict]:
+    """The batch's assertions in ONE shape, with the entity set each references.
+
+    Factored out of :func:`question_scope` so the candidate generators cannot drift:
+    every generator must see the same content, the same tokens and the same ORDERED
+    view (:func:`_refutation_cues_in` needs adjacency, which a set cannot see).
+    Rows without content, without tokens or without an entity are dropped here, once.
+    """
+    rows: list[dict] = []
+    for section in ("points", "events"):
+        for i, item in enumerate(embed_list.get(section) or ()):
+            if not isinstance(item, Mapping):
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            names = frozenset(
+                _fold(n) for n in _iter_names(item.get("about_entities"))
+                if _fold(n))
+            if not names:
+                continue
+            tokens = _content_set(content)
+            if not tokens:
+                continue
+            rows.append({
+                "index": i, "section": section, "content": content,
+                "tokens": tokens, "names": names,
+                "token_seq": tuple(_content_tokens(content))})
+    return rows
+
+
+def _kind_by_name(entities: Sequence[Mapping]) -> dict[str, str]:
+    """Every entity's declared KIND, keyed by its folded name.
+
+    The datum a pack's `on:` gates on lives on `entities[*]["kind"]`, not on the
+    `about_entities` NAMES an assertion carries — so every row builder needs it.
+    """
+    kind_by_name: dict[str, str] = {}
+    for entity in entities or ():
+        if not isinstance(entity, Mapping):
+            continue
+        name = _fold(entity.get("name"))
+        kind = str(entity.get("kind") or "").strip()
+        if name and kind:
+            kind_by_name[name] = kind
+    return kind_by_name
+
+
+def _rows_with_kinds(embed_list: Mapping,
+                     entities: Sequence[Mapping]) -> list[dict]:
+    """The batch's assertion rows, each carrying the kinds its entities declare.
+
+    ⛔ ONE BUILDER, BECAUSE TWO OF THEM SILENTLY DISAGREED (#14978 review round 9,
+    finding 3). `nand_candidates` attached `kinds` to ITS rows; `question_scope` built
+    its own rows from `_assertion_rows` with no `kinds` at all. `nand_candidates`
+    inserts `question_scope`'s scopes (generator 2) BEFORE its any-shared-entity
+    scopes (generator 3), and the dedupe keeps the FIRST copy of a content pair — so
+    when two assertions shared an identical entity set, the kinds-less generator-2
+    copy won and the declared rule's `on` gate could never match.
+
+    Measured at `cfe05183`: a licence declared `on: licence` with
+    `capacityByUnit: {seat: person}` returned `kinds=[[], []]` and verdict `None`
+    for *"The acme licence is 20 seats."* beside *"Twenty-five people need access."*
+    — both statements about the same entity, so the declaration loaded, validated and
+    NEVER FIRED. That is the exact failure `declared_constraints`'s own docstring
+    forbids, on the most common pair shape there is.
+    """
+    rows = _assertion_rows(embed_list)
+    kind_by_name = _kind_by_name(entities)
+    if kind_by_name:
+        for row in rows:
+            row["kinds"] = frozenset(
+                kind_by_name[n] for n in row["names"] if n in kind_by_name)
+    return rows
+
+
+def _scopes_from_groups(groups: Mapping[Any, Sequence[dict]],
+                        *, generator: str) -> list[dict]:
+    """Turn grouped assertions into the scope shape :func:`triage_pairs` consumes.
+
+    ``answer`` is each side's content MINUS the group's shared vocabulary — the same
+    construction :func:`question_scope` uses, so the deterministic band reads a
+    broader generator's group exactly as it reads an exact-entity-set scope. The
+    ``subject`` is the group KEY, which for a broad generator is one entity rather
+    than a full set: that is the point of the generator, and it is recorded so a
+    reader can tell which generator produced the pair.
+    """
+    scopes: list[dict] = []
+    for key, assertions in groups.items():
+        members = list(assertions)
+        if len(members) < 2:
+            continue
+        common = frozenset.intersection(*(a["tokens"] for a in members))
+        key_tokens: frozenset[str] = frozenset()
+        for part in (key if isinstance(key, (tuple, list, set, frozenset)) else (key,)):
+            key_tokens |= _content_set(str(part))
+        subject_vocab = key_tokens | common
+        # Copy on the way out: the caller's rows are shared with other groups (an
+        # assertion appears under every entity it references) and a broad generator
+        # must not rewrite another group's ``answer``.
+        built: list[dict] = []
+        for a in members:
+            row = dict(a)
+            row["answer"] = frozenset(row["tokens"] - subject_vocab - ANSWER_FILLER)
+            # ⛔ `names` is KEPT (#14978 review round 3, finding 1). It used to be
+            # popped here, so a broad generator's assertions carried no entity set at
+            # all and the only thing left to gate a declared constraint on was the
+            # group KEY — which for generator 1 is the synthetic `constraint:<unit>`
+            # and for generator 3 is a single entity picked alphabetically. With
+            # `_triage_one` gating on that label, a TRUE declared rule was silently
+            # suppressed (`held`, 0 NAND rows) for 100 % of generator-1 pairs. The
+            # pair's own shared `names` is the evidence; the key is only a grouping.
+            built.append(row)
+        built.sort(key=lambda a: (a["section"], a["index"]))
+        scopes.append({
+            "subject": sorted(str(p) for p in
+                              (key if isinstance(key, (tuple, list, set, frozenset)) else (key,))),
+            "generator": generator,
+            "assertions": built,
+        })
+    scopes.sort(key=lambda s: (s.get("generator") or "", s["subject"]))
+    return scopes
+
+
+def _constraint_units(content: str, declared_units: set[str],
+                      quantities: Callable[[str], Sequence[Any]] | None = None) -> set[str]:
+    """The declared units this row's quantities carry, for the candidate generator.
+
+    ⛔ THE UNIT IS THE ANCHOR HERE, DELIBERATELY (#14978 review F1 vs NEW-2). The
+    generator groups CANDIDATES, and recalling too little is the failure this module
+    exists to avoid; whether the arithmetic may then FIRE is `_sum_term`'s decision,
+    which requires a stated pool OR a declaration naming the pair's own kind. An
+    earlier cut of this function narrowed the grouping to `pct:<pool>` and lost a
+    pair whose declaration named its kind — measured red on
+    `test_a_true_declared_rule_fires_through_the_candidate_generators`.
+    """
+    if quantities is None:
+        return set()
+    found: set[str] = set()
+    for quantity in quantities(content):
+        base = quantity.unit.split(":", 1)[0]
+        if base in declared_units:
+            found.add(base)
+    return found
+
+
+def nand_candidates(embed_list: Mapping,
+                    entities: Sequence[Mapping],
+                    *, constraints: Sequence[Any] | None = None) -> list[dict]:
+    """Every pair of assertions that could be INCOMPATIBLE — recall-first (#14924).
+
+    ⛔ **No vocabulary gate.** The owner ruling is explicit: *"any candidate filter
+    that requires shared vocabulary structurally cannot find class 2 or 3"*, and the
+    product's value is the pair that was never textually connected — two facts from
+    different sources that only conflict because they are about the same thing. So the
+    generators below are anchored on an IDENTITY the graph already resolved, never on
+    a shared word:
+
+    1. ``shared_constraint`` — assertions carrying a quantity in a declared
+       constraint's unit. Narrow, and first, because a declared business rule is the
+       strongest evidence a pair is comparable at all.
+    2. ``shared_question`` — today's exact-entity-set scope (:func:`question_scope`),
+       kept verbatim: it is free and it is the shape a stated argument has.
+    3. ``shared_entity`` — any two assertions referencing at least ONE common entity,
+       with no requirement that the entity SETS match. This is the generator that
+       reaches dissimilar wording, and the one the shipped exact-set rule cannot.
+
+    Pairs are deduped on the unordered CONTENT pair, so a pair found by two
+    generators is asked once. Order matters: :func:`triage_pairs` bounds its work
+    globally, so the strongest generator's pairs are reached first and a truncation
+    falls on the weakest — and the truncation is REPORTED (``pairs_truncated``),
+    never silent.
+    """
+    rows = _rows_with_kinds(embed_list, entities)
+    if len(rows) < 2:
+        return []
+    scopes: list[dict] = []
+
+    # ── generator 1: a declared constraint's unit ──────────────────────────
+    try:
+        from .constraint_incompatibility import extract_quantities as _quantities
+    except ImportError as _exc:  # pragma: no cover — a broken install, not a data case
+        # ⛔ A LEG THAT VANISHES MUST SAY SO — THE SAME DEFECT ONE FUNCTION OVER
+        # (#14978 review round 4, finding 3). This arm caught `Exception` and left
+        # `_quantities` None with NO log, NO stat and NO record, so generator 1 would
+        # emit ZERO scopes and the receipt would report a clean run over a candidate
+        # source that never ran. Narrowed to `ImportError` so a real defect in the
+        # module surfaces, and the failure is now named in the log rather than inferred.
+        _quantities = None  # type: ignore[assignment]
+        logger.warning(
+            "nand candidates: generator 1 (%s) is UNAVAILABLE — extract_quantities "
+            "could not be imported (%s: %s); declared-constraint candidates are not "
+            "being generated for this batch",
+            "shared_constraint", type(_exc).__name__, _exc)
+    if _quantities is not None:
+        # ⛔ `sumBound`, the kind `declared_constraints.CONSTRAINT_KINDS` actually
+        # declares (#14924 review F2). This filtered `sum_le`, a spelling that exists
+        # nowhere in the closed vocabulary — `_specs_from_rows` drops any row whose
+        # kind is not in it, so `units` was ALWAYS empty and this generator never
+        # emitted a scope. The PR body counted three generators; two were live.
+        # ⛔ AND `capacity` IS A COMPUTED KIND TOO (#14978 review round 18, finding 2).
+        # It was missed here, so a pack declaring a licence ceiling contributed NO
+        # units at all, and a row whose quantities are all in the demand unit never
+        # reached this generator.
+        #
+        # ⛔ BUT THE DEMAND UNIT IS NOT ALIASED ONTO THE CAPACITY UNIT (#14978 review
+        # round 19, finding 2 — a fix that was WRONG and is reverted here). Round 18 did
+        # alias it, on the reasoning that a capacity's two sides are in different units
+        # so grouping by the unit could never pair them. It could pair them — and it
+        # paired EVERYTHING ELSE TOO, because the alias unions every row carrying a
+        # quantity in the demand unit into the capacity's group with no shared-entity
+        # requirement left: measured, *"The vendor licence is 20 seats."* beside *"We
+        # interviewed forty people last quarter."* paired, and the arithmetic FIRED —
+        # `incompatible_under_constraint`, `writes_nand: True`, a NAND between two
+        # statements that do not conflict. That is the audit's class (a) fabrication,
+        # strictly worse than the recall gap it was meant to close, and the
+        # counterfactual pins the attribution: with `constraints=[]` the same rows
+        # produce no candidate at all.
+        #
+        # So the capacity/demand pairing stays where it is CORRECT — generators 2 and 3,
+        # which pair only rows that share a RESOLVED ENTITY (the licence and its demand
+        # are two statements about one thing) — and the remaining recall gap is measured
+        # and recorded rather than bought with a fabrication: a capacity and a demand
+        # stated about two DIFFERENT entities are not paired by this generator.
+        units: set[str] = set()
+        for constraint in (constraints or ()):
+            kind = str(getattr(constraint, "kind", ""))
+            unit = getattr(constraint, "unit", None)
+            if not unit:
+                continue
+            # `sumBound` and `capacity` are the two kinds this module computes;
+            # `exclusive`/`singleOwner` carry no unit and no arithmetic, so they add
+            # nothing here by construction.
+            if kind in ("sumBound", "capacity"):
+                units.add(str(unit))
+        groups: dict[str, list[dict]] = {}
+        for row in rows:
+            for unit in sorted(_constraint_units(row["content"], units, _quantities)):
+                groups.setdefault(f"constraint:{unit}", []).append(row)
+        scopes.extend(_scopes_from_groups(groups, generator="shared_constraint"))
+
+    # ── generator 2: today's exact-entity-set scope ────────────────────────
+    for scope in question_scope(embed_list, entities):
+        scope = dict(scope)
+        scope["generator"] = "shared_question"
+        scopes.append(scope)
+
+    # ── generator 3: any shared entity at all ──────────────────────────────
+    by_entity: dict[str, list[dict]] = {}
+    for row in rows:
+        for name in sorted(row["names"]):
+            by_entity.setdefault(name, []).append(row)
+    # A group of one cannot produce a pair; drop it before the dedupe below so the
+    # entity index does not look like a candidate source when it produced nothing.
+    entity_groups = {name: members for name, members in by_entity.items()
+                     if len(members) > 1}
+    scopes.extend(_scopes_from_groups(entity_groups, generator="shared_entity"))
+
+    # ── dedupe on the unordered CONTENT pair ───────────────────────────────
+    seen: set[frozenset[str]] = set()
+    kept: list[dict] = []
+    for scope in scopes:
+        assertions = list(scope.get("assertions") or ())
+        fresh: list[dict] = []
+        for i, a in enumerate(assertions):
+            for b in assertions[i + 1:]:
+                if a["section"] == b["section"] and a["index"] == b["index"]:
+                    continue
+                # ⛔ TWO ROWS CARRYING ONE SENTENCE ARE NOT A PAIR (#14978 review F4).
+                # Duplicate ingestion is exactly how that shape arrives, and the
+                # arithmetic leg read it as two shares (`60% + 60% = 120%`) and wrote
+                # a node NAND-ed with itself. `check_pair` refuses it too, at the
+                # authority; skipping it here keeps it out of the truncation budget
+                # as well, so a duplicate cannot crowd out a real candidate.
+                if str(a.get("content")) == str(b.get("content")):
+                    continue
+                key = frozenset((str(a.get("content")), str(b.get("content"))))
+                if key in seen:
+                    continue
+                seen.add(key)
+                for side in (a, b):
+                    if side not in fresh:
+                        fresh.append(side)
+        if len(fresh) > 1:
+            scope = dict(scope)
+            scope["assertions"] = sorted(fresh, key=lambda a: (a["section"], a["index"]))
+            kept.append(scope)
+    # ⛔ The pack's own answer to "one value or many", resolved once per scope from the
+    # entities' KINDS. Asked of a model per pair, the same question is a guess; declared
+    # per relation, it is a business rule — and a wrong "many" silences a real
+    # disagreement while a wrong "one" fabricates one.
+    #
+    # ⚠️ TWO ways this hint was inert before it worked, both pinned by
+    # `test_the_declared_cardinality_reaches_the_scopes_this_function_returns`:
+    #   1. it wrote onto `scopes` while the function returns the dedupe loop's COPIES
+    #      (`kept`) — so the answer was discarded one line later;
+    #   2. `_kinds` was keyed by the RAW entity name while a scope's `subject` is
+    #      FOLDED, so a name like "Payments Goal" never matched its own kind and the
+    #      reader answered `None` for every realistic batch.
+    # ⛔ COVERAGE, stated rather than implied: `cardinality_for_entities` resolves only
+    # when the scope's kinds contain BOTH ends of some declaration AND those ends are
+    # two DIFFERENT kinds. So the exact-entity-set generator can resolve it, the
+    # synthetic `shared_constraint` label never can, and a single-entity
+    # `shared_entity` scope can only if a declaration's ends are the same kind — which
+    # is refused, because a self-relation says how two instances relate, not whether
+    # one instance's slot is single-valued.
+    try:
+        from .declared_relations import (
+            cardinality_for_entities as _cardinality_for_entities,
+        )
+        from .declared_relations import declared_relations as _declared_relations
+
+        _decls = _declared_relations()
+        # ⛔ FOLDED, because every scope's `subject` is: `_assertion_rows` folds the
+        # names it stores, so a raw-name key can only ever match a name that is already
+        # its own fold ("epic", "goal") — and production batches carry the extractor's
+        # original spelling ("Payments Goal").
+        _kinds = {_fold(str(row.get("name"))): str(row.get("kind") or "")
+                  for row in (entities or ())
+                  if isinstance(row, Mapping) and row.get("name")}
+    except Exception as _exc:
+        # ⛔ `None` (unreadable) and `[]` (declares none) are the reader's own
+        # distinction, and collapsing them here with no signal made a broken catalog
+        # look like a deployment that simply declares nothing (#14978 review round 4,
+        # finding 6). The direction is fail-safe — it can only STOP a downgrade — but a
+        # receipt that says nothing about a leg that did not load is the same silence
+        # this PR exists to remove, so it is logged.
+        logger.warning(
+            "nand candidates: the packs' declared relation cardinality could not be "
+            "read (%s: %s) — no cardinality hint is recorded for this batch",
+            type(_exc).__name__, _exc)
+        _decls, _kinds = None, {}
+    # ⛔ THE READER RETURNS `None` WITHOUT RAISING, so the `except` above is NOT the
+    # only way to lose the leg (#14978 review round 13, finding 5).
+    # `declared_relations.declared_relations()` swallows its own failure and returns
+    # `None`, which reaches the `if _decls is not None:` below as a plain value and
+    # simply drops the hint — measured with a monkeypatched registry: `None`, no
+    # cardinality key, NO log line and no warning entry, while the comment just above
+    # promises it "is logged". Keeping `None` != `[]` is right; saying nothing about
+    # it is the silence this PR exists to remove, so it is said here.
+    if _decls is None and _kinds:
+        logger.warning(
+            "nand candidates: the packs' declared relation catalog is unreadable — "
+            "no cardinality hint is recorded for this batch")
+    if _decls is not None:
+        for _scope in kept:
+            _scope["cardinality"] = _cardinality_for_entities(
+                _scope.get("subject") or (), _kinds, _decls)
+    return kept
+
+
 def question_scope(embed_list: Mapping,
                    entities: Sequence[Mapping]) -> list[dict]:
     """Group the batch's assertions into QUESTION SCOPES.
@@ -1336,33 +1720,26 @@ def question_scope(embed_list: Mapping,
     (its subject tokens and the connectives in :data:`ANSWER_FILLER`) — i.e. what
     each side says ABOUT the subject, which is what two sides can disagree about.
 
-    Returns ``[{subject, assertions: [{index, content, answer, tokens}]}]`` with
-    only scopes holding at least TWO assertions (a one-assertion scope cannot
-    contradict anything). Sorted, so the plan is reproducible.
+    Returns ``[{subject, assertions: [{index, section, content, tokens, token_seq,
+    names, answer}]}]`` with only scopes holding at least TWO assertions (a one-
+    assertion scope cannot contradict anything). Sorted, so the plan is reproducible.
+
+    ⛔ ``names`` AND ``token_seq`` ARE PART OF THE SHAPE, not extras (#14978 review
+    round 4, finding 2). An earlier spelling of this line listed four keys and omitted
+    both; a caller that built scopes to that description handed
+    :func:`_triage_one` no ``names``, so the declared-constraint gate fell back to
+    ``scope["subject"]`` — the label suppression review round 3 removed. ``token_seq``
+    is what :func:`_refutation_cues_in` reads, because whether a cue is a refutation
+    depends on the token AFTER it and a set cannot see adjacency.
     """
     by_subject: dict[frozenset[str], list[dict]] = {}
-    for section in ("points", "events"):
-        for i, item in enumerate(embed_list.get(section) or ()):
-            if not isinstance(item, Mapping):
-                continue
-            content = str(item.get("content") or "").strip()
-            if not content:
-                continue
-            names = frozenset(
-                _fold(n) for n in _iter_names(item.get("about_entities"))
-                if _fold(n))
-            if not names:
-                continue
-            tokens = _content_set(content)
-            if not tokens:
-                continue
-            by_subject.setdefault(names, []).append({
-                "index": i, "section": section, "content": content,
-                "tokens": tokens,
-                # The ORDERED view, which `_refutation_cues_in` needs: whether a
-                # cue is a refutation depends on the token that follows it
-                # (`rather than`, `not only`), and a set cannot see adjacency.
-                "token_seq": tuple(_content_tokens(content))})
+    # ⛔ THE SHARED ROW BUILDER, not a second copy of it (#14924 review F12). This
+    # function used to re-implement `_assertion_rows`' loop verbatim while the
+    # helper's docstring claimed they could not drift — the drift the factoring
+    # existed to prevent was already present, in the two copies of the filter that
+    # decides which assertions exist.
+    for row in _rows_with_kinds(embed_list, entities):
+        by_subject.setdefault(row["names"], []).append(row)
     scopes: list[dict] = []
     for names, assertions in by_subject.items():
         if len(assertions) < 2:
@@ -1385,6 +1762,7 @@ def triage_pairs(
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
+    constraints: Sequence[Any] | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
@@ -1413,23 +1791,65 @@ def triage_pairs(
     baseline's number is read by NOTHING in the verdict path — that is the whole
     point of keeping it.
     """
-    stats: dict = {"pairs": 0, "scope": 0, "jev": 0, "escalated": 0,
-                   "held": 0, "contradiction": 0, "baseline_flags": 0,
-                   "baseline_misses": 0, "cost_usd": 0.0}
+    stats: dict = {"pairs": 0, "scope": 0, "constraint": 0, "jev": 0,
+                   "escalated": 0, "held": 0, "contradiction": 0,
+                   "baseline_flags": 0, "baseline_misses": 0,
+                   "pairs_truncated": 0, "cost_usd": 0.0}
     verdicts: list[dict] = []
+    # Content pairs already asked, across EVERY scope (#14978 review NEW-1).
+    asked: set[frozenset[str]] = set()
+    # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
+    # unexamined count even though a duplicate pair is no longer counted twice.
     for scope in scopes:
         assertions = list(scope.get("assertions") or ())
+        # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
+        # `len(assertions) - i - 1` at EVERY remaining outer index and break only the
+        # INNER loop, so it re-counted pairs already examined and re-counted across
+        # each subsequent `i` — measured 45 reported against 42 truly skipped at
+        # n=12, and 780 against 756 at n=40. A cap whose report is wrong is the same
+        # class as a cap that is not reported: `pairs_truncated` is the number the
+        # PR leans on for honesty, so it is computed from the pairs NOT reached.
+        total_pairs = len(assertions) * (len(assertions) - 1) // 2
+        reached = 0
+        capped = False
         for i, a in enumerate(assertions):
+            if capped:
+                break
             for b in assertions[i + 1:]:
                 if stats["pairs"] >= MAX_PAIRS_PER_FAMILY:
+                    capped = True
                     break
+                reached += 1
                 if a["section"] == b["section"] and a["index"] == b["index"]:
                     continue
+                # ⛔ DEDUPE ON THE PAIR, not on the scope's assertion list (#14978
+                # review NEW-1). `nand_candidates` removes already-seen ASSERTIONS
+                # from a scope, but this loop re-enumerates every pair among the ones
+                # kept — so a pair the earlier scope already asked came back as soon
+                # as a later scope kept both members for other pairs' sake. Measured
+                # on a plain 3-point batch with no constraints and no model: two NAND
+                # operator ROWS for one distinct pair, and `stats.pairs` 4 for 3.
+                # `main` could not do this (question_scope partitions by exact entity
+                # set), so it is a regression this PR introduced.
+                pair_key = frozenset((str(a["content"]), str(b["content"])))
+                if pair_key in asked:
+                    continue
+                asked.add(pair_key)
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
-                    stats=stats))
+                    stats=stats, constraints=constraints))
+        # Pairs this scope NEVER REACHED — counted once, from the total. `capped`
+        # covers every scope after the one that hit the cap too, because the guard
+        # above sets it on the first pair it sees.
+        stats["pairs_truncated"] += total_pairs - reached
     return verdicts, stats
+
+
+def _slot_source(scope: Mapping) -> str:
+    """Which entities the declared slot was resolved from — for the record."""
+    subject = ", ".join(str(n) for n in (scope.get("subject") or ())) or "the pair"
+    return f"cardinality on {subject}"
 
 
 def _refutation_cues_in(tokens: Sequence[str]) -> frozenset[str]:
@@ -1513,8 +1933,17 @@ def _triage_one(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    constraints: Sequence[Any] | None = None,
 ) -> dict:
-    """One pair's NLI verdict + the cosine baseline it is reported against."""
+    """One pair's NLI verdict + the cosine baseline it is reported against.
+
+    ⛔ The ARITHMETIC leg runs FIRST, before any token comparison (#14924): when the
+    numbers make two claims impossible together there is nothing left to judge, and
+    the token band cannot see it anyway — *"60 % of the budget"* and *"70 % of the
+    budget"* share almost every word they contain, so a lexical arm reports a
+    restatement. The leg returns a verdict that NAMES the constraint, which is the
+    record class (d) needs.
+    """
     answer_a = frozenset(a.get("answer") or ())
     answer_b = frozenset(b.get("answer") or ())
     base = cosine(frozenset(a.get("tokens") or ()),
@@ -1532,8 +1961,74 @@ def _triage_one(
         "baseline_tau": BASELINE_COSINE_TAU,
         "baseline_would_flag": base >= BASELINE_COSINE_TAU,
         "verdict": None, "label": None, "band": "scope", "rung": "scope",
+        "cardinality": scope.get("cardinality"),
         "evidence": "",
     }
+    # ⛔ The arithmetic leg ALWAYS runs, including when the caller declared nothing:
+    # the implicit share rule (two percentages of one pool) is a tautology of the
+    # unit, not a business rule, so it needs no declaration. The import is defensive
+    # because this leg is additive and must never be able to lose a capture.
+    constraint_verdict = None
+    try:
+        from .constraint_incompatibility import check_pair
+    except ImportError:
+        # ⛔ A LEG THAT VANISHES MUST SAY SO (#14978 review round 3, finding 4). This
+        # arm used to catch `Exception` and set `check_pair = None` with NO warning, NO
+        # stat and NO record field — so if the import ever broke, every pair reported
+        # `held` and the loss was indistinguishable from "the leg ran and could not
+        # decide". That is precisely the `94 held / 0 written` invisibility this PR
+        # exists to remove, and the same shape as the F11 bug fixed in
+        # `declared_constraints` (an ImportError swallowed into `None`). Narrowed to
+        # `ImportError` so a genuine defect in the module surfaces, and the record now
+        # carries a field a reader can grep.
+        check_pair = None  # type: ignore[assignment]
+        stats["arithmetic_leg_unavailable"] = (
+            stats.get("arithmetic_leg_unavailable", 0) + 1)
+        # ⛔ NO `evidence` WRITE HERE (#14978 review round 4, finding 5). Every band
+        # below overwrites `evidence` with its own sentence, so this one was dead text
+        # that made the record look self-explaining when it was not. The greppable
+        # datum is the boolean; the log line below is where a human reads the reason.
+        record |= {"arithmetic_leg_unavailable": True}
+        logger.warning(
+            "pair %s:%s-%s:%s was decided WITHOUT the arithmetic leg: "
+            "tortoise.constraint_incompatibility could not be imported",
+            a.get("section"), a.get("index"), b.get("section"), b.get("index"))
+    if check_pair is not None:
+        # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review NEW-2),
+        # and it is THE PAIR'S OWN EVIDENCE — its shared entity NAMES plus the KINDS
+        # either side declares — never the enclosing scope's `subject` label. Review
+        # round 3: two of three generators mint a label that is not an entity
+        # (generator 1 uses the synthetic `constraint:<unit>`), and NEW-1's cross-scope
+        # dedupe means a pair is asked exactly ONCE, so gating on that label silently
+        # suppressed TRUE declared rules. Review round 4: `on` names a KIND, so names
+        # alone still missed the documented case (two distinct instances of the
+        # declared kind share no entity) — the kinds are attached to each row in
+        # `nand_candidates`, where `entities` is in hand.
+        names_a = a.get("names") or frozenset()
+        names_b = b.get("names") or frozenset()
+        kinds = (a.get("kinds") or frozenset()) | (b.get("kinds") or frozenset())
+        pair_subjects = set(names_a & names_b) | set(kinds)
+        constraint_verdict = check_pair(
+            str(a.get("content") or ""), str(b.get("content") or ""),
+            constraints=constraints or (),
+            subjects=pair_subjects or scope.get("subject") or ())
+    if constraint_verdict is not None:
+        record |= {
+            "verdict": NLI_CONSTRAINT, "label": NLI_CONSTRAINT,
+            "band": "constraint", "rung": "constraint",
+            "constraint": constraint_verdict.as_record(),
+            "evidence": (f"the declared constraint "
+                         f"{constraint_verdict.constraint_id!r} makes both "
+                         f"impossible together: {constraint_verdict.expression} "
+                         f"— computed, not judged"),
+        }
+        stats["constraint"] += 1
+        stats["contradiction"] += 1
+        if record["baseline_would_flag"]:
+            stats["baseline_flags"] += 1
+        else:
+            stats["baseline_misses"] += 1
+        return record
     # ⛔ The cue is read through `_refutation_cues_in`, never as a bare set
     # intersection: a cue inside a non-refuting collocation (`rather than`,
     # `not only`) is PRESENT but does not refute, `no longer` is ONE cue rather
@@ -1584,6 +2079,46 @@ def _triage_one(
                              "triage returned no label — reported as "
                              "unresolved, never as a clean negative")}
             stats["held"] += 1
+        elif answer == NLI_CONTRADICTION and record.get("cardinality") == "many":
+            # ⛔ A RELATION'S `cardinality` IS NOT A SLOT'S CARDINALITY — RECORDED, NOT
+            # DECIDED ON (#14978 review round 4, finding 2 — P1).
+            #
+            # The declaration this reads (`decomposesInto dev:epic -> dev:issue
+            # one_to_many`) describes an EDGE's arity: one epic decomposes into many
+            # issues. It says nothing about whether an epic's `deliveryDate` slot can
+            # hold two values. The bridge here is the pair's entity KINDS, so the
+            # downdgrade fired for EVERY pair whose two rows happened to be about those
+            # two kinds. Measured: a genuine Q3-vs-Q4 delivery conflict on epic+issue
+            # became `neutral / declared-many`, and because `held_pairs` includes
+            # neutrals the extraction arm's NAND was then VETOED — the conflict was
+            # recorded NOWHERE, silently.
+            #
+            # The repo already draws this line in the sibling module: `slot_cardinality`
+            # in `declared_constraints` answers the SLOT question from the CONSTRAINT
+            # side, and its docstring says so in these words — *"`cardinality` on a
+            # **relation** is a different declaration … This function reads the
+            # CONSTRAINT side, which is the one that decides whether two values of a
+            # slot can coexist."* Reading the relation side as the decision contradicts
+            # that, and the measurement above shows the contradiction is not academic.
+            #
+            # So the resolved value stays on the record as a MEASURED SIGNAL a reader
+            # and an eval can grade, and the verdict keeps what the evidence said. A
+            # model answer is not overruled on a category error.
+            # ⚠️ THIS DOES NOT CLOSE THE SLOT QUESTION, and an earlier cut of this
+            # comment wrongly implied it did (#14978 review round 5):
+            # `slot_cardinality` (the CONSTRAINT-side reader) has NO product caller —
+            # `rg` finds it only in `evals/claim-relations` — so a pack declaring a slot
+            # `singleOwner`/`exclusive` still does not suppress anything on the capture
+            # path. That gap is recorded as remaining work, not claimed as done.
+            record |= {
+                "verdict": answer, "label": answer, "band": "choice",
+                "cardinality_hint": "many",
+                "evidence": (f"triage answered {answer} at the {rung} rung; the pack "
+                             f"declares the RELATED EDGE many-valued "
+                             f"({_slot_source(scope)}), which is recorded as a hint "
+                             "and does NOT overrule the answer — an edge's arity is "
+                             "not this slot's arity")}
+            stats[rung if rung in ("jev", "escalated") else "jev"] += 1
         else:
             record |= {
                 "verdict": answer, "label": answer, "band": "choice",
@@ -1601,6 +2136,120 @@ def _triage_one(
 
 
 # ── the dispatch over a batch ──────────────────────────────────────────────
+
+
+def writes_nand(verdict: Mapping) -> bool:
+    """Whether a triage verdict may become a NAND — the ONE gate (#14924).
+
+    Two verdicts may write: a stated contradiction, and an incompatibility the
+    numbers proved. ⛔ A constraint verdict with no named constraint is REFUSED here
+    even though the leg cannot currently produce one: the audit's class (d) is
+    defined as *"valid when the constraint set makes both unsatisfiable; must record
+    WHICH constraint"*, so an unnamed one is not class (d) and must not be written as
+    if it were.
+    """
+    got = str(verdict.get("verdict") or "")
+    if got not in NAND_WRITING_VERDICTS:
+        return False
+    if got == NLI_CONSTRAINT:
+        constraint = verdict.get("constraint") or {}
+        return bool(isinstance(constraint, Mapping) and constraint.get("constraint"))
+    return True
+
+
+def held_pairs(verdicts: Sequence[Mapping]) -> frozenset[frozenset[str]]:
+    """The unordered content pairs the triage SAW and did not accept.
+
+    This is the input to the CROSS-ARM VETO, and it now has a live product caller:
+    `extractor_v2` feeds it to :func:`veto_held_operators` over the batch's own operator
+    rows (`#14983`; `#14978` review round 7, finding 4). `#14928` measured four
+    operators on pairs the triage had HELD — every one `source: graph_only` with
+    `dispatch_verdicts: ["held"]` — because `dispatch_connections`' gate covers only the
+    verdicts THAT loop writes.
+
+    ⚠️ The user of this set must not read it as "the pair is compatible": it contains
+    every pair the triage did not ACCEPT, which includes ambiguous/held decisions the
+    numbers could not settle. Abstention does not write, and it does not license a
+    model-declared write either (#14924 row 5).
+    """
+    out: set[frozenset[str]] = set()
+    for verdict in verdicts:
+        if writes_nand(verdict):
+            continue
+        a, b = verdict.get("a"), verdict.get("b")
+        if a and b:
+            out.add(frozenset((str(a), str(b))))
+    return frozenset(out)
+
+
+def _endpoint_content(ref: object, contents: Mapping[str, str]) -> str | None:
+    """The assertion TEXT an operator endpoint stands for, or ``None``.
+
+    An endpoint is either the sentence itself (the dispatch's own NAND rows carry the
+    verdict's content) or an id the batch minted, which ``contents`` resolves. An
+    endpoint that resolves to neither is returned unchanged rather than dropped: an
+    unmatched endpoint is NOT proof of anything, and the caller keeps the row.
+    """
+    key = str(ref or "").strip()
+    if not key:
+        return None
+    mapped = contents.get(key)
+    return str(mapped).strip() if mapped is not None else key
+
+
+def veto_held_operators(
+    operators: Sequence[Mapping],
+    held: Iterable[frozenset[str]],
+    contents: Mapping[str, str] | None = None,
+) -> tuple[list[Mapping], list[Mapping]]:
+    """Split ``(kept, refused)``: drop a declared ``NAND`` on a pair the triage declined.
+
+    ⛔ **The one write gate is only one gate if EVERY arm consults it** (`#14983`).
+    `writes_nand` decides for the verdicts `dispatch_connections` writes; the
+    extraction arm writes `op_type == "NAND"` rows of its own, and a `held` pair must
+    not become an edge because a model declared the verb. The convergent practice is
+    the same everywhere this is solved: a hard-conflict check vetoes a candidate on
+    *the record of an earlier explicit decision*, regardless of what a model now says.
+
+    The filter is deliberately narrow, and it is pure (no I/O, no warnings):
+
+    - only ``op_type == "NAND"`` rows are considered — an ``IMPL`` on the same pair is
+      a different claim and is left alone;
+    - a row is refused only when BOTH endpoints resolve to a content pair the triage
+      actually saw (``held``), so an unmatched endpoint is KEPT — this veto refuses
+      what it can prove, never what it suspects;
+    - matching is on the FOLDED content (``_fold``: casefold + whitespace), because the
+      same sentence reaches the triage and the writer through different code paths.
+
+    ``contents`` maps a batch id to its content (``extractor_v2`` builds it from the
+    batch's own points/events); an endpoint absent from it is read as its own content.
+    """
+    rows = list(operators or ())
+    declined: set[frozenset[str]] = set()
+    for pair in held or ():
+        items = [_fold(item) for item in pair]
+        if items:
+            declined.add(frozenset(items))
+    if not declined:
+        return rows, []
+    lookup = contents or {}
+    kept: list[Mapping] = []
+    refused: list[Mapping] = []
+    for op in rows:
+        if (not isinstance(op, Mapping)
+                or str(op.get("op_type") or "").strip().upper() != "NAND"):
+            kept.append(op)
+            continue
+        a = _endpoint_content(op.get("src"), lookup)
+        b = _endpoint_content(op.get("dst"), lookup)
+        if a is None or b is None:
+            kept.append(op)
+            continue
+        if frozenset((_fold(a), _fold(b))) in declined:
+            refused.append(op)
+        else:
+            kept.append(op)
+    return kept, refused
 
 
 def dispatch_connections(
@@ -1702,10 +2351,39 @@ def dispatch_connections(
     # unguarded raise here discarded the four families' already-computed
     # connections — the outer handler in `extract_session_v2` then reported "no
     # type-dispatched connection was proposed" over work that had been done.
+    # ── the business rules this deployment declares (#14924) ───────────────
+    # ⛔ `None` is NOT "no constraints". A catalog that could not be read means the
+    # arithmetic leg is missing an input it is entitled to, and the receipt says so
+    # rather than reporting a clean run over a rule set nobody looked up.
     try:
-        scopes = question_scope(embed_list, entities)
+        from .declared_constraints import declared_constraints as _declared_rules
+    except Exception:
+        _declared_rules = None  # type: ignore[assignment]
+    # ⛔ THE CALL IS GUARDED, NOT ONLY THE IMPORT (#14978 review F5). It sat outside
+    # every try, so a raise inside the loader propagated to the caller — and this
+    # function's docstring promises the opposite ("never raises: a dispatch failure
+    # must not lose a capture"). One pack typo therefore lost the dispatch for every
+    # capture. A failure here is the documented `None`: the catalog could not be read.
+    constraints = None
+    if _declared_rules is not None:
+        try:
+            constraints = _declared_rules()
+        except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+            warnings.append(
+                "connection dispatch: the packs' declared business constraints "
+                f"could not be read ({type(exc).__name__}: {exc}) — the arithmetic "
+                "leg ran with the implicit share rule only, and any pack-declared "
+                "sum/exclusivity rule was NOT checked")
+    if constraints is None:
+        warnings.append(
+            "connection dispatch: the packs' declared business constraints could "
+            "not be read — the arithmetic leg ran with the implicit share rule "
+            "only, and any pack-declared sum/exclusivity rule was NOT checked")
+    try:
+        scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(
-            scopes, decider=decider, escalate=escalate)
+            scopes, decider=decider, escalate=escalate,
+            constraints=constraints)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         warnings.append(
             f"connection dispatch: nand search failed ({type(exc).__name__}: "
@@ -1742,7 +2420,15 @@ def dispatch_connections(
             relations.append(conn.as_relation())
     # NAND lands as the operator the NLI triage chose — the SAME shape S5 emits.
     for verdict in nand_verdicts:
-        if verdict.get("verdict") != NLI_CONTRADICTION:
+        # ⛔ ONE gate, and it is the shared one: a verdict that may not write is
+        # skipped here, so this loop and the triage cannot disagree about what `held`
+        # means. ⛔ AND THE OTHER ARM IS VETOED RATHER THAN TRUSTED (#14978 review
+        # round 7, finding 4; `#14983`): the extraction writer
+        # (`tortoise/extractor_v2.py`) writes `op_type: "NAND"` of its own, so it
+        # applies :func:`veto_held_operators` over its batch's operator rows before
+        # emitting them. This loop needs no veto of its own — it only ever emits
+        # verdicts `writes_nand` accepted, and `held_pairs` excludes exactly those.
+        if not writes_nand(verdict):
             continue
         # ⛔ A NAND row is ``{src, dst, op_type}`` — the mechanism's own shape.
         # The triage's evidence (rung, cosine, the competing answers) rides the

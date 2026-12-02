@@ -1,0 +1,1513 @@
+"""Incompatibility that is COMPUTED, not judged — the arithmetic leg (#14924).
+
+The owner ruling on #14924: a NAND is incompatibility under constraints, and one of
+its three sources is **quantitative**. *"Fund A takes 60 % of the budget and fund B
+takes 70 %"* is not a lexical conflict — the two sentences do not even disagree in
+wording. It is a conflict because one budget cannot be spent at 130 %. No sentence
+will ever say so, and a model must not be asked to do the sum it could decline.
+
+⛔ Three rules this module exists to keep:
+
+1. **A model never does arithmetic here.** Every number that decides is computed in
+   code from typed quantities; the model's role (elsewhere) is to name what the
+   quantities are, never to compare them.
+2. **Exact, never float.** Percentages and money are ``Fraction``/minor-unit ints —
+   the same discipline ``tortoise/money.py`` records (*"amountMinor int … NEVER a
+   float"*), because ``0.1 + 0.2 != 0.3`` is how a resource check becomes a
+   coin flip.
+3. **Abstain is a result.** A unit mismatch, two different periods, a missing
+   bound, an unparseable quantity — each returns ``None`` with the reason recorded.
+   Silence is the correct output of a check that cannot decide.
+
+Percentages are deliberately NOT a graph value: ``value_normalizer`` classifies
+``12%`` as ``not_money_percent`` and drops it, because §4 of the value design has
+no percentage value kind. This module holds a percentage privately as a
+``Quantity`` and never persists it, so nothing about the money/value contract
+changes (that would be a reopen of a recorded decision, not a bug fix).
+"""
+from __future__ import annotations
+
+import itertools
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any
+
+__all__ = [
+    "SHARE_OF_ONE_WHOLE",
+    "ConstraintVerdict",
+    "Quantity",
+    "check_pair",
+    "extract_quantities",
+    "period_tokens",
+]
+
+#: Words that mark a statement as an ALLOCATION — a percentage TAKEN FROM a
+#: resource that is divided up, where the shares compete and cannot exceed 100 %.
+#: ⛔ THE OWNER'S CLASS-2 RESOURCES ARE IN HERE (issue #14924): a budget, a
+#: HEADCOUNT, HOURS and LICENCE SEATS are all things an allocation is made from, and
+#: an earlier cut of this table omitted three of them and so made the leg blind to
+#: three fifths of the class it was written for (`#14978` review round 5, finding 4).
+_ALLOCATION_NOUNS = frozenset({
+    "budget", "budgets", "allocation", "allocations", "allotment", "allotments",
+    "spend", "spending", "mandate", "mandates", "quota", "quotas", "pool",
+    "pools", "fund", "funds", "envelope", "envelopes", "allowance",
+    "allowances", "commitment", "commitments", "reservation", "reservations",
+    "headcount", "headcounts", "hour", "hours", "seat", "seats", "slot", "slots",
+    "licence", "licences", "license", "licenses", "capacity", "fte", "staff",
+})
+
+#: Verbs that put a percentage in the ALLOCATION ROLE — someone TAKES a share.
+#: ⛔ A NOUN TEST ALONE IS NOT ENOUGH (#14978 review round 5, finding 5): *"revenue
+#: is running at 60 % of the budget"* and *"forecast is 60 % of the budget"* contain
+#: `budget` while measuring, not allocating, and two of them are a coherent business
+#: situation rather than 130 % of one whole.
+_ALLOCATION_VERBS = frozenset({
+    "take", "takes", "taken", "taking",
+    # ⛔ `spend`/`spending` are in BOTH tables ON PURPOSE, and it is safe only because
+    # the role test is POSITIONAL (#14978 review round 8, finding 1): the pool noun
+    # sits INSIDE the share phrase, not in the window either side of it, so
+    # *"revenue hit 60% of the spend"* still abstains while *"we spend 40% of the
+    # budget"* fires. A clause-wide bag-of-words made the pool noun its own verb.
+    "spend", "spends", "spending", "spent", "allocate", "allocates", "allocated",
+    "assign", "assigns", "assigned", "accounts", "accounted", "use", "uses",
+    "used", "using", "consume", "consumes", "consumed", "receive", "receives",
+    "received", "devote", "devotes", "devoted", "earmark", "earmarks",
+    "earmarked", "reserve", "reserves", "reserved", "distribute", "distributes",
+    "distributed", "apportion", "apportions", "apportioned", "absorb",
+    "absorbs", "absorbed",
+})
+
+#: The implicit constraint id for the tautology of a share: percentages OF THE SAME
+#: pool cannot exceed 100. It is not a business rule, so it is not declared.
+SHARE_OF_ONE_WHOLE = "implicit:share_of_one_whole"
+
+
+def _is_allocation_pool(pool: str) -> bool:
+    """Whether a pool noun names something DIVIDED UP (see `_ALLOCATION_NOUNS`).
+
+    ⛔ THE CLOSED POOL TABLE IS REQUIRED AND AN EARLIER CUT DROPPED IT (#14978 review
+    round 6, finding 2). Replacing it with a statement-level role test alone made EVERY
+    noun a share pool: *"the build takes 60% of the time"* beside *"testing takes 70% of
+    the time"* minted `130% of one time` with no declaration at all. A pool outside the
+    table abstains, which is this module's doctrine.
+    """
+    words = {w for w in re.split(r"[^A-Za-z]+", (pool or "").lower()) if w}
+    return bool(words & _ALLOCATION_NOUNS)
+
+
+#: ⛔ A POSSIBILITY IS NOT AN ALLOCATION (#14978 review round 18, finding 1).
+#: Two statements that each state an OPTION are alternatives, never two drawings on one
+#: pool: *"we could take 60 % of the budget for marketing"* beside *"we could take 70 %
+#: for sales"* summed to `60 + 70 = 130 % of one budget — more than there is` and
+#: `dispatch_connections` WROTE the NAND (measured end to end with the decider forced
+#: neutral, so the write came from this leg alone). That is the audit's class (b),
+#: "legitimate options, one decision", and it is the fabrication `#14924` exists to
+#: remove — it moves EP against two options nobody contested.
+#:
+#: The design record for this issue states the rule this restores, verbatim: *"**Options
+#: never conflict.** Two possibilities (\"we could go with A\" / \"we could go with B\")
+#: are not a conflict. A pick-one restriction must be *stated*; it is never inferred from
+#: \"could\"."*
+#:
+#: ⛔ THE GUARD IS PAIR-LEVEL, NOT QUANTITY-LEVEL, and that is deliberate. Refusing a
+#: hedged quantity on its own would break `test_a_hedge_is_not_read_as_the_month`, which
+#: pins the OPPOSITE direction one hedge against one ASSERTION (*"We may take 60 %"*
+#: beside *"Fund B takes 70 %"*) — that pair is a real tension and must still decide;
+#: the `94 held / 0 written` recall loss is what made it a pin. Only when BOTH sides sit
+#: in a possibility frame is the sum meaningless, because neither side asserts a draw.
+_POSSIBILITY = re.compile(
+    r"\b(?:could|might|may|possibly|perhaps|maybe|potentially|hypothetical(?:ly)?|"
+    r"option(?:s)?|alternativ\w*|scenario|"
+    r"in\s+theory|on\s+paper|"
+    r"in\s+the\s+(?:base|best|worst|downside|upside|bear|bull)\s+case|"
+    r"(?:base|best|worst|downside|upside|bear|bull)\s+case|"
+    r"we\s+(?:propose|suggest)|proposal)\b",
+    re.IGNORECASE)
+
+#: ⛔ A DATED MONTH IS NOT A MODAL, AND `_POSSIBILITY` USED TO READ IT AS ONE (#14978
+#: review round 19, finding 1). `_POSSIBILITY` is `IGNORECASE` over the raw sentence, so
+#: `May` — the month — made a pair look like two options, and `check_pair` returned
+#: `None` BEFORE `extract_quantities` and before the declared leg: *"In May marketing
+#: takes 60% of the budget"* beside *"In May sales takes 70%"* reads as ONE period to
+#: `period_tokens` and must fire `60 + 70 = 130 %`, but the triage answered `neutral` and
+#: `writes_nand` was False (measured; the same sentences with `March` write the NAND).
+#: That is round 18's guard undoing `#14924` review F10 from the opposite direction: F10
+#: stopped a modal being read as a MONTH, and this read a month as a MODAL.
+#:
+#: The fix reuses the module's own date-context rule rather than adding a second one:
+#: `_CONTEXTUAL_MONTH` is the ONLY place a month is allowed to be a period (`May 2027`,
+#: `in May`), so its spans are blanked before the modal table runs — one definition of
+#: "this month is a date", not two that can disagree.
+#:
+#: ⛔ THE BOUNDARY IS A DECISION, and it is stated here so it stops being a coverage
+#: accident: PURE CONDITIONALS ARE DELIBERATELY OUT OF SCOPE — *"if we hire two more
+#: people, 60 % goes to salaries"* and *"considering the forecast"* frame ONE plan with a
+#: condition, not two alternatives, so they still sum (and the recall this leg exists for
+#: is preserved). *"if the forecast holds"* was measured as the residual of that choice;
+#: it is a CONDITIONAL reading of a single allocation, and pinning it as a fabrication to
+#: remove would require telling "two scenarios" from "one plan under a condition", which
+#: the arithmetic cannot do. `test_two_options_are_not_two_shares` pins both sides of the
+#: boundary.
+_FLOOR_TRAILING = re.compile(
+    r"\bat\s+the\s+very\s+(?:least|minimum)\b", re.IGNORECASE)
+
+#: ⛔ THE GREEDY POOL CAPTURE FLATTENS `at the very most|least|outset` TO `at the very`,
+#: SO THE TRUNCATED FORM CANNOT DECIDE BY ITSELF (#14978 review round 20). `_SHARE` takes
+#: up to four words of pool, so the match ends at `"… at the very"` and what comes NEXT is
+#: the only evidence: `most` is a cap, `least`/`minimum` is a floor, anything else
+#: (`outset`, `start`, `beginning`) bounds something that is not the share at all and must
+#: leave the quantity alone. Making the bare form a cap unconditionally dropped every one
+#: of those — measured, *"at the very outset of the year"* silently removed a certain
+#: 130 %.
+_TRUNCATED_VERY = re.compile(r"at\s+the\s+very\s*$", re.IGNORECASE)
+_CAP_CONTINUATION = re.compile(r"most\b", re.IGNORECASE)
+
+
+def _possibility_frame(text: str) -> bool:
+    """Whether this statement frames its number as an OPTION rather than a draw."""
+    if not isinstance(text, str):
+        return False
+    # A month with date context is a PERIOD, never a hedge — see `_FLOOR_TRAILING`'s
+    # neighbour above for the measurement. Blanking (not deleting) keeps every other
+    # offset in the sentence intact for the callers that use this on raw text.
+    masked = _CONTEXTUAL_MONTH.sub(lambda m: " " * len(m.group(0)), text)
+    return bool(_POSSIBILITY.search(masked))
+
+
+#: How many words BEFORE a percentage may govern it. A share-taking verb sits
+#: immediately before it (*"marketing TAKES 60 %"*); three leaves room for an article
+#: or a determiner and stops a verb in a neighbouring thought from lending its role.
+_ROLE_WINDOW_WORDS = 3
+
+_WORD = re.compile(r"[A-Za-z][\w'\-]*")
+
+#: Copulas/auxiliaries that introduce a PASSIVE verb ("is taken", "was allocated").
+_COPULAS = frozenset({"is", "are", "was", "were", "be", "been", "being", "gets", "get"})
+
+
+def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
+    """Whether THIS quantity is GOVERNED by an allocation verb.
+
+    ⛔ THE ROLE IS POSITIONAL AND ONE-SIDED (#14978 review rounds 8 and 9). Three
+    earlier cuts failed, each by growing a list instead of fixing the model:
+
+    * a SENTENCE-level test let any allow-listed token anywhere in the sentence lend the
+      role, so `_CLAUSE_SPLIT` grew a connective list — `yet`, `though`, `however` and
+      comma splices went straight through it;
+    * a CLAUSE-level test still counted a token in a non-share role — the ADJECTIVE in
+      *"revenue hit 90 % of the allocated budget"*, the participle in *"using last year
+      figures…"*, and the pool noun itself in *"60 % of the spend"*;
+    * a TWO-SIDED window counted a verb in the relative clause AFTER the pool —
+      *"revenue hit 60 % of the budget that we have allocated to marketing"* — an
+      attainment with an allocation verb bolted on.
+
+    So the verb must sit within `_ROLE_WINDOW_WORDS` words BEFORE the percentage, or be
+    the `<copula> <verb>` pair INSIDE the captured share phrase. Nothing AFTER the
+    phrase can lend a role, and everything else abstains.
+
+    ⛔ AND IT READS THE DIGITISED TEXT, the same text `extract_quantities` matched
+    (#14978 review round 9, finding 3): `verbatim` comes from `_digitise(text)`, so
+    searching the RAW text missed every share spelled in number words — *"marketing
+    takes sixty percent of the budget"* abstained, silently.
+    """
+    needle = (quantity.verbatim or "").strip()
+    haystack = _digitise(text or "")
+    index = haystack.find(needle) if needle else -1
+    if index < 0:
+        return False
+    before = _WORD.findall(haystack[:index].lower())[-_ROLE_WINDOW_WORDS:]
+    if set(before) & _ALLOCATION_VERBS:
+        return True
+    # The passive carries its verb INSIDE the phrase; nothing else after it counts.
+    phrase = _WORD.findall(needle.lower())[1:]      # drop the number itself
+    return any(left in _COPULAS and right in _ALLOCATION_VERBS
+               for left, right in itertools.pairwise(phrase))
+
+#: A percentage that is stated as a share of a named pool. The pool noun is
+#: captured because two shares are only comparable when they are shares of the
+#: SAME thing — "60 % of the budget" and "70 % of the headcount" never add up.
+_SHARE = re.compile(
+    r"(?P<num>\d+(?:[.,]\d+)?)\s*(?:%|percent\b|per\s?cent\b)"
+    r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
+    # ⛔ UP TO FOUR WORDS (#14978 review round 8, finding 4): at three, *"the sales and
+    # marketing budget"* was captured as `sales and marketing` and the HEAD NOUN — the
+    # only word the allocation table can recognise — fell outside the capture.
+    r"(?P<pool>[A-Za-z0-9][\w&'\-]*(?:\s+[A-Za-z0-9][\w&'\-]*){0,3}))?",
+    re.IGNORECASE)
+
+#: "the whole budget" / "the entire pool" — an EXACT 100 % share, stated in words.
+#: A business writes a full draw this way far more often than as "100 %", and the
+#: reading is not a guess: "the whole X" is all of X. Anything vaguer ("most of the
+#: budget", "a big chunk") is deliberately NOT matched, so the leg abstains.
+#: ⛔ `full` is the one ambiguous alternation and it is DETERMINER-BOUND on purpose
+#: (#14978 review round 4, finding 1): *"works full time"* is an adverb of effort, not
+#: a claim on 100 % of a pool called `time`, and the determiner is what tells them
+#: apart. ⛔ `whole`/`entire` HAVE adverbial readings too — *"the whole time"*, *"the
+#: entire day"* — which is why NOTHING here is exempt from the allocation-pool test:
+#: a whole-claim must still name a pool the closed table knows (`the whole L&D budget`
+#: fires; `the whole time` abstains). An earlier cut exempted whole-claims and let
+#: duration mint `200 % of one time` (#14978 review round 6, finding 8).
+_WHOLE = re.compile(
+    r"\b(?:the\s+(?:whole|entire|full)|whole|entire|100\s*%\s+of\s+the)\s+"
+    r"(?P<pool>[A-Za-z0-9][\w&'\-]*(?:\s+[A-Za-z0-9][\w&'\-]*){0,2})",
+    re.IGNORECASE)
+
+
+def _fold_whole(folded: str) -> str:
+    """Rewrite every "the whole X" speller to its numeric form.
+
+    ⛔ ONE FACT HAS TWO SPELLINGS AND THE RESTATEMENT GUARD SAW THEM AS TWO FACTS
+    (#14978 review round 3, finding 1 — P1). `extract_quantities` reads
+    *"the whole budget"* and *"100 % of the budget"* as the SAME `100 pct:budget`, but
+    `_comparable` folded only number words, percent spellings, numeric tokens and
+    punctuation — never this speller. So the restatement key differed ({whole} vs
+    {100%, of}), containment failed, and one fact reported twice summed to
+    `100 + 100 = 200 % of one budget` and wrote a NAND. Measured before the fix on
+    `whole`/`full`/`100 %` in both directions.
+
+    Runs AFTER `_digitise` and the percent fold, so `"100 percent of the"` has already
+    become `"100% of the"` and the numeric alternation catches it too — which is what
+    makes the two spellings converge on ONE string.
+    """
+    return _WHOLE.sub(lambda m: "100% of the " + m.group("pool"), folded)
+
+#: Closed period vocabulary. Two claims carrying DIFFERENT periods never compete —
+#: the Q1/Q2 defect class, which is the most likely way an arithmetic leg
+#: manufactures a new false-positive family if it is not a test.
+#: ⛔ MONTH NAMES ARE NOT HERE, and that is the fix for #14924 review F10: bare
+#: `may` is a MODAL VERB far more often than a month, and `IGNORECASE` with no
+#: context guard read "we may take 60 % of the budget" as a May claim, which
+#: `_period_ok`'s one-sided-period branch then turned into an abstention — a recall
+#: loss in the exact direction this leg exists to fix (the `94 held / 0 written`
+#: failure). Months are read by :data:`_CONTEXTUAL_MONTH` instead, which requires
+#: something only a date supplies: a year beside the name, or a date preposition
+#: before it. `mar`/`sep`/`jan` had the same shape at lower frequency.
+#: ⛔ THE SUB-YEAR SPELLINGS (#14978 review round 19, finding 1). `H1`/`H2` were read
+#: and `1H`/`2H` were not, and neither was the prose ordinal — so *"60% of the budget in
+#: 1H 2025"* beside *"70% in 2H 2025"* collapsed to the shared YEAR and summed to 130 %,
+#: while the `H1`/`H2` spelling abstained. Two halves of a year are different periods for
+#: the same reason `{2025}` beside `{q1, 2025}` is (round 18): a finer unit means a
+#: different denominator. The ordinals are normalised to the numeric form so one fact
+#: spelled two ways is one token.
+_PERIOD = re.compile(
+    r"\b(q[1-4]|h[12]|[12]h|fy\s?\d{2,4}|20\d\d|19\d\d)\b",
+    re.IGNORECASE)
+
+#: A MULTI-YEAR SPAN (#14978 review round 20, finding 4): `2025-2026`, `2025 to 2026`,
+#: `2025/26`. A share of one year and a share of a two-year budget have different
+#: denominators, so the pair is undecidable — the same rule round 18 applied to
+#: `{2025}` vs `{q1, 2025}`. Today `2025-2026` yields the single token `2025`, which
+#: INTERSECTS a plain `2025` and sums `60 + 70` across two different wholes.
+_YEAR_SPAN = re.compile(
+    r"\b(20\d\d|19\d\d)\s*(?:-|–|—|/|to)\s*(20\d\d|19\d\d|\d{2})\b",
+    re.IGNORECASE)
+
+#: Prose ordinals for the sub-year units, folded to the numeric token.
+_ORDINAL_PERIOD = re.compile(
+    r"\b(?:the\s+)?(first|second|third|fourth|1st|2nd|3rd|4th|last)\s+"
+    r"(quarter|half|(?:two|three|four|six|nine|2|3|4|6|9)\s+(?:quarters|months))"
+    r"(?:\s+of)?\b",
+    re.IGNORECASE)
+_ORDINAL_WORD = {"first": "1", "1st": "1", "second": "2", "2nd": "2",
+                 "third": "3", "3rd": "3", "fourth": "4", "4th": "4"}
+
+#: A month NAME, spelled out for the two context patterns below.
+_MONTH_NAMES = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+                r"jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|"
+                r"dec(?:ember)?")
+
+#: A month counts as a PERIOD only with date context (#14924 review F10). Two
+#: accepted shapes: a year beside the name ("May 2027", "May of 2027") and a date
+#: preposition before it ("in May", "during May", "as of May"). "We may allocate
+#: 60 %" matches neither, so the hedge cannot become a period mismatch.
+_CONTEXTUAL_MONTH = re.compile(
+    rf"\b({_MONTH_NAMES})\s+(?:of\s+)?(?:19|20)\d{{2}}\b"
+    rf"|\b(?:in|during|throughout|by|for|of)\s+({_MONTH_NAMES})\b",
+    re.IGNORECASE)
+
+#: A count unit word → the canonical unit. Closed on purpose: a unit outside this
+#: table is not parsed, so "12 widgets of the budget" abstains rather than guesses.
+_COUNT_UNITS: dict[str, str] = {
+    "seat": "seat", "seats": "seat",
+    "hour": "hour", "hours": "hour",
+    "fte": "fte", "person": "person", "people": "person",
+    "day": "day", "days": "day",
+    "slot": "slot", "slots": "slot",
+}
+_COUNT = re.compile(
+    r"\b(?P<num>\d[\d,]*)\s*(?P<unit>" + "|".join(sorted(_COUNT_UNITS, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE)
+
+#: Words that carry no information about WHICH pool a share belongs to. Stripped
+#: from the captured noun so "the 2027 budget" and "the budget" compare equal
+#: while "the budget" and "the headcount" do not.
+_POOL_FILLER = frozenset({
+    "a", "an", "the", "our", "this", "that", "their", "its", "total", "whole",
+    "entire", "same", "full", "of", "and",
+})
+#: Where a pool name ENDS. The capture takes up to FOUR words so a pool called
+#: "2027 budget" is not truncated at the digit, and these stopwords cut it before
+#: a trailing clause ("... budget IN Q1", "... budget FOR the fund") can ride
+#: along and make two mentions of ONE pool compare unequal.
+_POOL_STOP = frozenset({
+    # ⛔ `and` is NOT a stopword here (#14978 review round 8, finding 4): it broke
+    # "the sales and marketing budget" down to "sales", which is in no allocation
+    # table, so a true 130 % abstained. The boundary rule above is what keeps it honest.
+    # ⛔ `on` IS A BOUNDARY (#14978 review round 10, finding 2): it is the complement
+    # of `spend`, so *"we spend 60% of the budget ON marketing"* folded its pool to
+    # `budget on marketing` — two "different pools" — and the headline quantitative
+    # class silently abstained on the most natural English phrasing of it.
+    "in", "at", "on", "for", "from", "during", "over", "by", "with", "to", "of",
+    "per", "across", "this", "next", "last", "each", "every",
+    # ⛔ COPULAS AND AUXILIARIES END A POOL NAME (#14978 review round 6, finding 7).
+    # In the passive — *"60% of the budget is taken by marketing"* — the capture ran on
+    # into the verb ("budget is taken"), so the two sides named different pools and a
+    # TRUE 130 % of one budget abstained.
+    "is", "are", "was", "were", "be", "been", "being", "has", "have", "had", "will",
+    "would", "shall", "should", "can", "could", "may", "might", "must", "that",
+    "which", "who", "its", "their",
+})
+
+
+#: Number words a sentence actually uses for a capacity or a headcount. Kept small
+#: and EXACT: a mis-parsed number is a wrong arithmetic result, which is worse than
+#: an abstention, so anything outside this table is simply not a quantity here.
+_ONES = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+         "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+         "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+         "seventeen": 17, "eighteen": 18, "nineteen": 19}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+         "seventy": 70, "eighty": 80, "ninety": 90}
+_WORD_NUM = re.compile(
+    r"\b(?:(?P<tens>" + "|".join(_TENS) + r")(?:[\s-](?P<unit>" + "|".join(_ONES) + r"))?"
+    r"|(?P<alone>" + "|".join(_ONES) + r"))\b",
+    re.IGNORECASE)
+
+
+def _digitise(text: str) -> str:
+    """Rewrite the number WORDS this module understands as digits, once.
+
+    ⛔ This is not a general numeral parser and must not become one. A capacity
+    statement written "twenty-five people" is as exact as "25 people"; a statement
+    written "a couple of dozen" is not, and stays unparsed so the leg ABSTAINS
+    instead of inventing a number. Exact in, exact out, silence otherwise.
+    """
+    def _repl(m: re.Match[str]) -> str:
+        if m.group("alone"):
+            return str(_ONES[m.group("alone").lower()])
+        total = _TENS[m.group("tens").lower()]
+        if m.group("unit"):
+            total += _ONES[m.group("unit").lower()]
+        return str(total)
+    return _WORD_NUM.sub(_repl, text)
+
+
+@dataclass(frozen=True)
+class Quantity:
+    """A typed quantity: an exact value, a unit, and the words it came from."""
+
+    value: Fraction
+    unit: str
+    verbatim: str
+
+
+@dataclass(frozen=True)
+class ConstraintVerdict:
+    """What the arithmetic leg decided, and everything a reader needs to check it.
+
+    ``expression`` is COMPUTED here — it is the string a NAND names, and it is the
+    reason a model is never asked for the sum.
+    """
+
+    kind: str
+    constraint_id: str
+    expression: str
+    terms: tuple[Quantity, ...]
+    bound: Fraction
+    unit: str
+    period: tuple[str, ...] = ()
+    #: The pack's own one-line justification. #14978 review NEW-7: the shipped
+    #: template tells a pack author this "rides the decision record when the rule
+    #: fires", and it did not — `as_record()` had no such key, so the audit's
+    #: class (d) reader lost the reason exactly where it is most useful.
+    description: str = ""
+
+    def as_record(self) -> dict:
+        return {
+            "kind": self.kind,
+            "constraint": self.constraint_id,
+            "expression": self.expression,
+            "bound": str(self.bound),
+            "unit": self.unit,
+            "period": list(self.period),
+            "terms": [{"value": str(q.value), "unit": q.unit, "verbatim": q.verbatim}
+                      for q in self.terms],
+            "description": self.description,
+        }
+
+
+#: A thousands-separated integer (optionally with a decimal tail): `1,234`,
+#: `1,234,567`, `1,234.5`. A comma here is a GROUP separator, never a decimal point.
+_THOUSANDS = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+
+#: The one shape where a comma IS the decimal point: a bare run of digits with one or
+#: two digits after it (`60,5`). Three digits after the comma is a GROUP (`1,234`), so
+#: the two cannot be confused.
+_DECIMAL_COMMA = re.compile(r"^\d+,\d{1,2}$")
+
+
+def _num(raw: str) -> Fraction | None:
+    r"""The exact number a token states, or ``None`` when it is ambiguous.
+
+    ⛔ A THOUSANDS SEPARATOR IS NOT A DECIMAL POINT (#14978 review F2). The first cut
+    replaced every ``,`` with ``.``, so ``"1,234 people"`` read as **1.234 people** —
+    a silently wrong quantity that moved capacity verdicts in both directions
+    (``"2,500 people"`` against a 1,000-seat licence read 2.5 and abstained where it
+    should fire). The doctrine two paragraphs up is that a mis-parsed number is worse
+    than an abstention, so the ambiguous shapes REFUSE rather than pick a reading:
+
+    * both ``,`` and ``.`` present — the comma can only be a group separator;
+    * ``\d{1,3}(,\d{3})+`` — a group separator;
+    * ``\d+,\d{1,2}`` — a decimal comma (the European spelling);
+    * any other comma (``1,23,4``, ``1,2345``) — ``None``, because both readings are
+      defensible and this module does not guess.
+    """
+    text = raw.strip()
+    if ("," in text and "." in text) or _THOUSANDS.match(text):
+        # both separators present, or a grouped integer: the comma can only be a
+        # GROUP separator (SIM114 combines the two branches; they are one rule).
+        text = text.replace(",", "")
+    elif _DECIMAL_COMMA.match(text):
+        text = text.replace(",", ".")
+    elif "," in text:
+        return None
+    try:
+        return Fraction(text)
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _fold_pool(raw: str | None) -> str | None:
+    """The pool noun, folded to its informative words. ``None`` when unstated."""
+    if not raw:
+        return None
+    words = [w for w in re.split(r"[^A-Za-z0-9&'\-]+", raw.lower()) if w]
+    kept: list[str] = []
+    for position, word in enumerate(words):
+        # ⛔ THE `and` RULE RUNS FIRST (#14978 review round 10, finding 1). `and` is in
+        # `_POOL_FILLER`, not `_POOL_STOP`, so an arm inside the stopword branch below
+        # could never execute — the previous cut shipped unreachable code and a pin that
+        # fired on `budget plan` vs `budget plan`.
+        if word == "and":
+            if any(w in _ALLOCATION_NOUNS for w in words[position + 1:]):
+                continue
+            break
+        if word in _POOL_STOP:
+            break
+        if word in _POOL_FILLER or word.isdigit():
+            continue
+        kept.append(word)
+    return " ".join(kept) or None
+
+
+def extract_quantities(text: str) -> list[Quantity]:
+    """Every quantity this module can type EXACTLY, in reading order.
+
+    Money is deliberately absent: ``value_normalizer`` owns that contract and its
+    refusals (``not_money_percent``, ``no_minor_unit``, ranges, bare symbols); a
+    second money parser here would be a second semantics with its own bug class.
+    A caller that needs money calls ``normalize_money`` and converts its
+    ``amountMinor``/exponent into a :class:`Quantity` — one owner, no drift.
+    """
+    out: list[Quantity] = []
+    if not isinstance(text, str) or not text.strip():
+        return out
+    text = _digitise(text)
+    for m in _SHARE.finditer(text):
+        val = _num(m.group("num"))
+        if val is None or _imprecise(text, m):
+            continue
+        pool = _fold_pool(m.group("pool"))
+        unit = f"pct:{pool}" if pool else "pct"
+        out.append(Quantity(value=val, unit=unit, verbatim=m.group(0).strip()))
+    # ⛔ `_WHOLE`'S NUMERIC ALTERNATION OVERLAPS `_SHARE`, SO ONE FACT CAME BACK TWICE
+    # (#14978 review round 4, finding 4). `_WHOLE` matches `100\s*%\s+of\s+the` AND
+    # `_SHARE` matches `100% of the budget`, so *"Marketing takes 100% of the budget"*
+    # yielded TWO identical `100 pct:budget` quantities while *"…the whole budget"*
+    # yielded ONE. `_sum_term` requires exactly one, so the declared leg returned
+    # OPPOSITE verdicts for the SAME fact depending on how it was spelled — the
+    # numeric spelling silently losing the rule. A `_WHOLE` match whose span a `_SHARE`
+    # match already covers is the same quantity, not a second one.
+    share_spans = [m.span() for m in _SHARE.finditer(text)]
+    for m in _WHOLE.finditer(text):
+        if any(start <= m.start() and m.end() <= end for start, end in share_spans):
+            continue
+        # ⛔ THE SAME REFUSAL AS THE DIGITS (#14978 review round 15, finding 3).
+        # `_WHOLE` skipped `_imprecise` entirely, so ONE fact had two behaviours
+        # depending on how it was spelled: *"may take up to 100% of the budget"*
+        # contributed nothing, while *"may take up to THE ENTIRE budget"* contributed
+        # `100 pct:budget` and summed with a 25 % share to `125 %` — measured as a
+        # written NAND through `nand_candidates`. Round 4 fixed the opposite asymmetry
+        # (`100%` counted twice); this is the same one-fact-two-spellings class.
+        if _imprecise(text, m):
+            continue
+        pool = _fold_pool(m.group("pool"))
+        if pool:
+            out.append(Quantity(value=Fraction(100), unit=f"pct:{pool}",
+                                verbatim=m.group(0).strip()))
+    for m in _COUNT.finditer(text):
+        val = _num(m.group("num"))
+        if val is None or _imprecise(text, m):
+            continue
+        out.append(Quantity(value=val, unit=_COUNT_UNITS[m.group("unit").lower()],
+                            verbatim=m.group(0).strip()))
+    return out
+
+
+#: A number that is one END of a RANGE is not an exact quantity (#14978 review round
+#: 13, finding 1). `_SHARE`/`_COUNT` match the tail of `40-70%` and of `between 15 and
+#: 25 people` (the head has no unit word after it), so *"takes 40-70% of the budget"*
+#: beside *"sales takes 50%"* was minted as `70 + 50 = 120` — while `40 + 50 = 90` is a
+#: consistent reading of the pair. The module's doctrine is exact-in/exact-out, silence
+#: otherwise, so a range end contributes NO quantity: the leg abstains.
+#: ⛔ THE UNIT MAY BE REPEATED ON EACH END OF THE RANGE (#14978 review round 19, finding
+#: 3). Both patterns required the connector to sit directly beside the NUMBER, so
+#: *"between 10 PEOPLE and 25 people"* — and *"from 10 people to 25 people"* — was not
+#: recognised as a range and both ends were summed: 35 against a 20-seat licence, a NAND.
+#: The exact spelling `_RANGE_BEFORE`'s docstring names ("between 10 and 25 people") did
+#: abstain, which is why the gap survived. An optional measure word is tolerated on
+#: either side of the connector, and BOTH ends are refused.
+_RANGE_UNIT = r"(?:%|percent|per\s?cent|people|person|seats?|slots?|hours?|days?|ftes?)?"
+_RANGE_BEFORE = re.compile(
+    rf"(?:\d[\d.,]*\s*{_RANGE_UNIT}\s*(?:-|–|—|to)\s*|"
+    rf"\bbetween\s+\d[\d.,]*\s*{_RANGE_UNIT}\s+and\s*)$",
+    re.IGNORECASE)
+_RANGE_AFTER = re.compile(
+    rf"^\s*(?:-|–|—|to)\s+\d[\d.,]*\s*{_RANGE_UNIT}", re.IGNORECASE)
+
+#: An UPPER-BOUND or APPROXIMATING modifier makes a number a CAP, not an allocation
+#: (#14978 review round 13, finding 2). *"the fund may take up to 60%"* beside *"the
+#: co-investor may take up to 70%"* was summed to 130 % — but two caps are compatible
+#: (55 % + 60 % satisfies both). Same on the count surface: *"up to 25 people"* against
+#: a 20-seat licence is compatible at 10. `"no more than 60%"` abstained only by
+#: accident (the role table rejected the verb), which is how the missing rule went
+#: unnoticed. Abstaining here costs recall on the rare document that states a cap AND is
+#: over it; minting here costs a fabricated NAND, which is the defect #14924 exists to
+#: remove.
+#:
+#: ⛔ ONLY UPPER BOUNDS AND APPROXIMATIONS (#14978 review round 15, finding 4). An
+#: earlier cut also refused `at least`/`more than`/`greater than`/`minimum` — and for
+#: those the sum bound is CERTAIN, not uncertain: `>= 60` plus `70` is `>= 130 %` of one
+#: budget, which is impossible, so the answer must FIRE. Refusing them turned a decidable
+#: conflict into silence. A lower bound therefore participates exactly as a plain number
+#: does, and the accumulation it produces is a floor on the total, which is the direction
+#: that proves a conflict rather than inventing one.
+_BOUND_WORD = re.compile(
+    r"\b(?:up\s+to|at\s+most|no\s+more\s+than|not\s+more\s+than|"
+    r"no\s+greater\s+than|no\s+fewer\s+than|capped\s+at|not\s+exceeding|"
+    r"maximum(?:\s+of)?|max\.?|below|"
+    r"fewer\s+than|less\s+than|under|"
+    r"around|about|roughly|approximately|approx\.?|nearly|almost|circa|some)"
+    # ⛔ PUNCTUATION BEFORE THE NUMBER (#14978 review round 20, finding 2): the POSTFIX
+    # path lstrips `" \t,;"`, the PREFIX path required nothing but whitespace — so
+    # *"takes, at most, 60%"* and *"the max. 60%"* escaped the refusal and two compatible
+    # caps were summed, on all three legs (implicit, declared `sumBound`, capacity).
+    r"[\s,;:()\[\]]*$",
+    re.IGNORECASE)
+
+#: ⛔ SYMBOLS ARE MATCHED SEPARATELY, WITHOUT `\b` (#14978 review round 17). A `\b`
+#: before a symbol alternative can never hold — `≤` and `<` are non-word characters, so
+#: there is no boundary between the space and them — and `"takes ≤ 60% of the budget"`
+#: beside `"≤ 70%"` was therefore summed to `60 + 70 = 130%` while the word spelling
+#: abstained. A cap is a cap whichever glyph states it, and the module already refuses
+#: `~`, so symbol coverage is in scope by its own design.
+_BOUND_SYMBOL = re.compile(r"(?:≤|<=|≦|＜|<|~|≈|∼|—)\s*$")
+
+#: ⛔ A LOWER BOUND IS NOT A CAP (#14978 review round 16, finding 4). The cap rationale
+#: is about UPPER bounds — two caps are compatible, so a cap must not be summed. For a
+#: LOWER bound the total is at least the sum, so `>= 25` against a 20-seat licence is
+#: impossible and the answer must FIRE. `no less than 25 people` abstained only because
+#: `less\s+than` matched INSIDE it; `at least` and `more than` were removed from the table
+#: for the same reason and `no fewer than`/`no less than` are protected here, by name,
+#: because a table cannot express "unless preceded by `no`".
+_LOWER_BOUND = re.compile(r"\b(?:no|not)\s+(?:less|fewer)\s+than\s*$", re.IGNORECASE)
+
+#: The postfix spellings. ⛔ These are matched against the MATCH and a SHORT window after
+#: it, never the whole clause (#14978 review round 16, finding 5): `_SHARE`'s greedy pool
+#: capture eats a postfix modifier, so it has to be looked for inside the match — but a
+#: clause-wide search then refused a share whose SENTENCE merely bounded something else
+#: (*"…, and the plan allows a maximum of three tranches"*), turning a real 130 % into
+#: silence. A modifier belongs to this number only when it is part of the share phrase or
+#: immediately after it.
+_BOUND_TRAILING = re.compile(
+    # `at the very` is its own alternative because the greedy pool capture can cut it
+    # BEFORE `most` (`"60% of the budget at the very"`), so requiring the full phrase
+    # would leave the truncated form unmatched (#14978 review round 18, finding 1). What
+    # follows the truncated form is judged by `_TRUNCATED_VERY` in `_imprecise`, BEFORE
+    # this table runs (#14978 review round 20 — a floor, or a phrase that bounds something
+    # else entirely, must not be read as a cap here).
+    r"\b(?:at\s+most|at\s+the\s+very(?=\s|$)|max(?:imum)?|or\s+so|or\s+less|"
+    r"or\s+thereabouts)\b",
+    re.IGNORECASE)
+
+
+def _is_cap_window(window: str) -> bool:
+    """Whether a window of words states an UPPER bound or an approximation."""
+    if _LOWER_BOUND.search(window):
+        return False
+    return bool(_BOUND_WORD.search(window) or _BOUND_SYMBOL.search(window))
+
+
+def _imprecise(text: str, match: re.Match[str]) -> bool:
+    """Whether this match is a RANGE end or carries a bounding modifier.
+
+    Both mean the number is not an exact quantity, and an exact quantity is the only
+    thing the arithmetic here is allowed to add.
+
+    ⛔ WHERE THE MODIFIER IS LOOKED FOR (#14978 review rounds 15 and 16). Three windows,
+    each chosen from a measurement, because the obvious one was wrong three different
+    ways:
+
+      - INSIDE the match. `_SHARE`'s pool capture is greedy, so a postfix modifier is
+        already part of `match.group(0)` by the time this runs (`"60% of the budget at
+        most"` matched whole). Testing `text[match.end():]` alone saw only a bare
+        percentage's tail, i.e. exactly the shape where a cap cannot matter.
+      - A SHORT window after the match, for `", at most"`.
+      - The 24 characters BEFORE, for `"up to 60%"`.
+
+    ⛔ NOT the whole clause (#14978 review round 16, finding 5). A clause-wide search
+    refused *"60% of the budget, and the plan allows a maximum of three tranches"* — the
+    modifier bounds TRANCHES, not the share — and turned a real 130 % into silence. A
+    modifier belongs to this number only when it is part of the share phrase or
+    immediately after it.
+
+    ⛔ AND NOT A SPLIT ON `[.;!?]` (round 16, finding 2): that split cut a DECIMAL
+    percentage at its own point (`"60.5% …"` → `"60"`), so the postfix cap stayed
+    invisible for every decimal share.
+    """
+    if _RANGE_BEFORE.search(text[:match.start()]):
+        return True
+    if _RANGE_AFTER.match(text[match.end():]):
+        return True
+    if _is_cap_window(match.group(0)):
+        return True
+    # ⛔ THE CONTINUATION DECIDES, AND IT IS READ THE SAME WAY THE CAP TEST READS IT
+    # (#14978 review round 20). Round 19 tested a RAW 16-character window while the cap
+    # path 22 lines below tests `text[match.end():].lstrip(" \t,;")` — so ONE comma or
+    # semicolon between the share and the phrase pushed `least` out of the window, the
+    # floor test missed, and the bare `at the very` alternative then classified the FLOOR
+    # as a CAP and dropped the quantity. Measured: *"Marketing takes 60% of the budget, at
+    # the very least"* beside *"Sales takes 70% of the budget, at the very least"* — at
+    # least 130 %, certain — was SILENCE, while the comma-less spelling fired. One
+    # spelling, two outcomes, and the survivor was the one the cap path's own comment
+    # says must be handled.
+    tail = text[match.end():].lstrip(" \t,;")
+    if _FLOOR_TRAILING.search(tail):
+        return False
+    if _TRUNCATED_VERY.search(match.group(0)):
+        # A cap only when the next word is `most` (or the sentence ends there); every
+        # other continuation is not a bound on THIS number.
+        return bool(_CAP_CONTINUATION.match(tail)) or not tail.strip()
+    # ⛔ THE TRAILING TABLE MUST ALSO RUN INSIDE THE MATCH (#14978 review round 18,
+    # finding 1). Only `_is_cap_window` was consulted there, and it holds
+    # `_BOUND_WORD`/`_BOUND_SYMBOL` — none of `_BOUND_TRAILING`'s `or so` / `or less` /
+    # `or thereabouts` / `at the very most`. So the very spellings the comment above says
+    # are swallowed by the greedy pool capture were invisible in exactly that position:
+    # measured, `"60% of the budget or so"` beside `"70% of the budget or so"` wrote
+    # `130%` through `nand_candidates`.
+    if _BOUND_TRAILING.search(match.group(0)):
+        return True
+    # The window must ALSO fit the longest alternative: `at the very most` is 16
+    # characters, so a 16-character window could never contain it after a leading space
+    # or comma — an alternative that was unreachable at every input.
+    # ⛔ ANCHORED AT THE START OF THE TAIL, NOT THE END (#14978 review round 19, finding
+    # 2). With `$` the cap counted only when it was the LAST thing in the window, so a cap
+    # followed by any prepositional phrase was invisible: *"60% of the budget at most for
+    # the first year"* beside *"70% … at most for the first year"* was summed to 130 %,
+    # and *"25 people at most for the new office"* wrote a capacity NAND. The narrowing
+    # that a clause-wide search needed (so *"…, and the plan allows a maximum of three
+    # tranches"* stays unmatched) is preserved by requiring the modifier IMMEDIATELY after
+    # the share phrase, which is what "a cap is part of the phrase or right after it" means.
+    if _BOUND_TRAILING.match(text[match.end():].lstrip(" \t,;")):
+        return True
+    return _is_cap_window(text[:match.start()][-24:])
+
+
+def _side_total(quantities: Sequence[Quantity], unit: str) -> Quantity:
+    """The SUM of one side's quantities in a role — never its first member.
+
+    ⛔ A SIDE IS A POOL, NOT A CHOICE (#14978 review round 16, finding 5). See the
+    capacity branch for the two opposite wrong cuts this replaces. The `verbatim` names
+    the terms so a verdict can be read back to the sentences it came from.
+    """
+    total = sum((q.value for q in quantities), Fraction(0))
+    return Quantity(value=total, unit=unit,
+                    verbatim=" + ".join(q.verbatim for q in quantities))
+
+
+def period_tokens(text: str) -> frozenset[str]:
+    """The periods a statement names, folded. Two DIFFERENT sets never compete."""
+    if not isinstance(text, str):
+        return frozenset()
+    span_years = {m.group(1) for m in _YEAR_SPAN.finditer(text)}
+    tokens = {m.group(1).lower().replace(" ", "") for m in _PERIOD.finditer(text)
+              if m.group(1) not in span_years}
+    # A month is dated only by its context (#14924 review F10) — see _CONTEXTUAL_MONTH.
+    # Normalised to its THREE-letter form, which is what `_FINE_PERIOD` names, so a
+    # full spelling ("January") compares at the same granularity as the bare one.
+    for match in _CONTEXTUAL_MONTH.finditer(text):
+        name = next(g for g in match.groups() if g)
+        tokens.add(name.lower()[:3])
+    # ⛔ A RELATIVE PERIOD DATEDS A STATEMENT JUST AS A DATED ONE DOES (#14978 review
+    # round 13, finding 6). This pattern was defined and never referenced, so
+    # *"having spent 45% of the budget LAST YEAR"* named no period at all and the
+    # one-sided rule below could not see it. Every other period spelling already
+    # reaches `_period_ok`; leaving the relative ones out made the guard's own period
+    # rule depend on how the author spelled the date.
+    for match in _RELATIVE_PERIOD.finditer(text):
+        tokens.add("rel:" + match.group(1).lower() + match.group(2).lower())
+    # ⛔ A SPAN IS NOT ONE YEAR (#14978 review round 20, finding 4). `2025-2026` must not
+    # read as `{2025}`, or it intersects a plain `2025` and two shares of two different
+    # wholes are summed. The span is folded to a marker that intersects nothing.
+    for match in _YEAR_SPAN.finditer(text):
+        tokens.add("span:" + match.group(1) + "-" + match.group(2))
+    for match in _ORDINAL_PERIOD.finditer(text):
+        ordinal = _ORDINAL_WORD.get(match.group(1).lower(), "1")
+        unit = match.group(2).lower()
+        # A COUNTED form ("first two quarters", "first six months") names a sub-year
+        # block, not a single quarter — fold it to H1/H2 by position, because that is the
+        # granularity the other spelling of the same fact (`H1`/`H2`) already carries.
+        if unit not in ("quarter", "half") and "quarter" not in unit and "month" not in unit:
+            tokens.add("h" + ordinal)
+        elif "quarter" in unit:
+            tokens.add("q" + ordinal)
+        elif "month" in unit:
+            tokens.add("h" + ordinal)
+        else:
+            tokens.add("h" + ordinal)
+    return frozenset(tokens)
+
+
+#: A RELATIVE period — `last year`, `previous quarter`, `prior month`, `this year` — that
+#: `_PERIOD` does not name because it carries no digits.
+_RELATIVE_PERIOD = re.compile(
+    r"\b(last|previous|prior|this|next)\s+(?:fiscal\s+)?(year|quarter|month)s?\b",
+    re.IGNORECASE)
+
+#: The FINER period units. A shared year does not reconcile two different quarters:
+#: "60 % in Q1" and "70 % in Q2" of 2027 intersect on the year and are still about
+#: different periods. Comparing only the finest granularity each side names is what
+#: makes that case abstain instead of adding.
+_FINE_PERIOD = re.compile(
+    r"^(q[1-4]|h[12]|[12]h|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$")
+
+#: A calendar year, at its own granularity. `{q1, 2025}` and `{q1, 2026}` share a quarter
+#: and are still different periods (#14978 review round 15, finding 2).
+_YEAR_TOKEN = re.compile(r"^\d{4}$")
+
+
+def _period_ok(a: str, b: str) -> tuple[bool, tuple[str, ...]]:
+    """Whether two statements can be talking about the SAME period.
+
+    * neither side names a period → yes (an unscoped statement is about the thing
+      as such);
+    * exactly one side names a period → NO. We do not know that the unscoped claim
+      is about that period, and reading it as if it were is how a share gets added
+      to a share it was never measured against;
+    * both name one, at the same granularity, and they do not intersect → NO (the
+      Q1/Q2 case, which must never add);
+    * both name one and intersect at the finest granularity present → yes.
+    """
+    # ⛔ NO `aware` SWITCH (#14978 review round 13, finding 6): every call site passed
+    # `aware=True`, so the `aware=False` branch returned "same period" unconditionally
+    # and nothing could reach it — a parameter that reads like a live option and never
+    # executes. A caller that wants to skip the period rule simply does not call this.
+    pa, pb = period_tokens(a), period_tokens(b)
+    if not pa and not pb:
+        return True, ()
+    if bool(pa) != bool(pb):
+        return False, tuple(sorted(pa | pb))
+    # ⛔ EVERY GRANULARITY BOTH SIDES NAME MUST AGREE (#14978 review round 15, finding
+    # 2). This used to return "same period" as soon as the FINEST tokens intersected, so
+    # `{q1, 2025}` and `{q1, 2026}` — two different QUARTERS OF DIFFERENT YEARS — were
+    # read as one period and summed to `60 + 70 = 130 %`; the same held for
+    # `q1 last year` vs `q1 this year` and `January 2025` vs `January 2026`. That is the
+    # Q1/Q2 defect class one granularity over, which is exactly the class this rule
+    # exists to close: a shared quarter does not reconcile two different years any more
+    # than a shared year reconciles two different quarters.
+    fine_a = {t for t in pa if _FINE_PERIOD.match(t)}
+    fine_b = {t for t in pb if _FINE_PERIOD.match(t)}
+    year_a = {t for t in pa if _YEAR_TOKEN.match(t)}
+    year_b = {t for t in pb if _YEAR_TOKEN.match(t)}
+    rel_a = {t for t in pa if t.startswith("rel:")}
+    rel_b = {t for t in pb if t.startswith("rel:")}
+    for left_set, right_set in ((fine_a, fine_b), (year_a, year_b), (rel_a, rel_b)):
+        if left_set and right_set and not (left_set & right_set):
+            return False, tuple(sorted(pa | pb))
+    # ⛔ A FINEST-GRANULARITY MISMATCH ABSTAINS (#14978 review round 18, finding 2).
+    # `{2025}` beside `{q1, 2025}` passed the loop above (the year sets intersect) and fell
+    # through to "same period", so *"60% of the budget in 2025"* was summed with *"70% in
+    # Q1 2025"* — but the two shares have DIFFERENT DENOMINATORS (a year and a quarter), so
+    # no 130 % of one whole is implied: a $100M annual budget with a $25M Q1 gives
+    # marketing 60 % of the year and sales 70 % of the quarter, which are simultaneously
+    # true. This is the same relation round 15 fixed from the other side (`{q1,2025}` vs
+    # `{q1,2026}`), and `_FINE_PERIOD`'s own comment states the rule: "Comparing only the
+    # finest granularity each side names is what makes that case abstain instead of
+    # adding." A side that names a finer unit is measured against a different whole.
+    if bool(fine_a) != bool(fine_b):
+        return False, tuple(sorted(pa | pb))
+    if fine_a and fine_b:
+        return True, tuple(sorted(fine_a & fine_b))
+    if not (pa & pb):
+        return False, tuple(sorted(pa | pb))
+    return True, tuple(sorted(pa & pb))
+
+
+def check_pair(a: str, b: str, *,
+               constraints: Sequence[Any] | None = None,
+               kinds: Iterable[str] | None = None,
+               subjects: Iterable[str] | None = None) -> ConstraintVerdict | None:
+    """``ConstraintVerdict`` when the numbers make ``a`` and ``b`` impossible together.
+
+    ``None`` means this leg cannot decide — and that is a RESULT, not a failure:
+    the caller escalates or abstains, and never reads ``None`` as "compatible".
+
+    Two sources are checked, in this order:
+
+    1. **the implicit share rule** — two percentages of the SAME pool, in the same
+       period, summing past 100. This needs no declaration because a percentage of
+       one whole is arithmetic, not a business rule.
+    2. **declared ``sumBound`` / ``capacity`` constraints** — every quantity in the
+       constraint's unit, bound to the constraint's kind, summing past its bound. The
+       declaration supplies which things pool and what the bound is; the arithmetic
+       is here.
+
+    ``kinds`` restricts the answer to verdict kinds the caller cares about. #14924
+    review F9: it used to be accepted and never read, so a caller filtering by kind
+    silently got every kind — the shape that reads as a working filter and is not
+    one. A filtered-out verdict does not end the search: the next source is tried,
+    and ``None`` still means "this leg cannot decide".
+
+    ``subjects`` is the pair's shared subject set (the entity names the caller
+    resolved). A DECLARED constraint is applied only when its ``on`` names one of
+    them — the declaration supplies the subject set, which is the whole point of
+    declaring rather than inferring (#14978 review NEW-2). ``None`` means "the caller
+    named these constraints deliberately" and applies them as given.
+    """
+    if not isinstance(a, str) or not isinstance(b, str):
+        return None
+    # ⛔ A SENTENCE IS NOT INCOMPATIBLE WITH ITSELF (#14978 review F4). Duplicate
+    # ingestion is exactly when two rows carry ONE sentence, and the arithmetic leg
+    # happily read it as two shares and returned `60% + 60% = 120% of one budget` —
+    # a node NAND-ed with itself, which `ranking.py` records as pathological. The
+    # gate is here, at the authority, so every caller inherits it; the candidate
+    # source skips the pair too, so it does not even reach triage.
+    if a == b:
+        return None
+    # ⛔ TWO OPTIONS ARE NOT TWO DRAWINGS ON ONE POOL (#14978 review round 18, finding
+    # 1). See `_POSSIBILITY`. Pair-level on purpose: one hedged side against one
+    # asserted side still decides (that is `test_a_hedge_is_not_read_as_the_month`,
+    # which exists because refusing it was the `94 held / 0 written` recall loss); it is
+    # only when NEITHER side asserts a draw that the arithmetic has nothing to add up.
+    if _possibility_frame(a) and _possibility_frame(b):
+        return None
+    # ⛔ A DISJUNCTION OF SHARES IS NOT TWO DRAWS (#14978 review round 20, finding 1).
+    # Pair-level for the same reason `_POSSIBILITY` is: the guard is about what the PAIR
+    # asserts. *"Marketing takes 60% of the budget, OR sales takes 70%"* beside *"sales
+    # takes 70%"* is SATISFIED by its second branch, and the `either … or` spelling summed
+    # the SAME 70 % with itself — `70% + 70% = 140% of one budget`, a node NAND-ed against
+    # its own content. The capacity leg has had this guard since round 16; the share leg,
+    # the restatement arithmetic and the declared `sumBound` leg had none.
+    if _DISJUNCTIVE.search(a) or _DISJUNCTIVE.search(b):
+        return None
+    allowed = None if kinds is None else frozenset(str(k) for k in kinds)
+    qa, qb = extract_quantities(a), extract_quantities(b)
+    if not qa and not qb:
+        return None
+    # ⛔ One side is enough for a DECLARED capacity: "the licence" states no number,
+    # the pack declares the ceiling, and "25 people need access" states the demand.
+    # The implicit share rule below is the one that needs both sides — a share of one
+    # whole needs two shares to add.
+
+    # ── 1. the implicit share rule ─────────────────────────────────────────
+    shares_a = [q for q in qa if q.unit.startswith("pct")] if qb else []
+    shares_b = [q for q in qb if q.unit.startswith("pct")] if qa else []
+    for sa in shares_a:
+        for sb in shares_b:
+            pool_a = sa.unit.split(":", 1)[1] if ":" in sa.unit else ""
+            pool_b = sb.unit.split(":", 1)[1] if ":" in sb.unit else ""
+            # ⛔ An UNSTATED pool on both sides is not evidence of the same pool.
+            # Two bare percentages can be shares of different wholes, so this leg
+            # abstains rather than assume — the assumption is exactly the
+            # "60 % in Q1 / 70 % of headcount" false family.
+            if not pool_a or pool_a != pool_b:
+                continue
+            # ⛔ AN ALLOCATION POOL IS REQUIRED, not merely a shared noun (#14978
+            # review rounds 4 and 6, findings 1 and 2). A noun outside the closed table
+            # is not a whole: *"the build takes 60% of the time"* beside *"testing
+            # takes 70% of the time"* is duration, not 130 % of one pool — and an
+            # earlier cut of this fix dropped this test while adding the role test,
+            # which reintroduced the family for every noun the table does not know.
+            if not _is_allocation_pool(pool_a):
+                continue
+            if not (_quantity_is_allocation(a, sa) and _quantity_is_allocation(b, sb)):
+                continue
+            # ⛔ A RESTATEMENT IS NOT TWO SHARES (#14978 review round 4, finding 1).
+            # Byte-identical sides are refused in `check_pair`, but *"Marketing takes
+            # 60 % of the budget"* and *"According to the CFO, marketing takes 60 % of
+            # the budget"* are one fact reported twice, and the leg summed them to
+            # 120 %. ⚠️ Equal VALUES are not the test on their own — *"the onboarding
+            # programme consumes the whole budget"* and *"the certification drive
+            # consumes the whole budget"* are two claimants of one whole (100 + 100),
+            # and a conflict. The test is CONTAINMENT: a restatement adds attribution
+            # around the same sentence.
+            if sa.value == sb.value and _is_restatement(a, b, pool_a):
+                continue
+            ok, period = _period_ok(a, b)
+            if not ok:
+                continue
+            total = sa.value + sb.value
+            if total > 100:
+                # #14924 review F2: ONE vocabulary for one concept. This rule is a
+                # sum bound of 100 over one pool, so it mints `sumBound` — the kind
+                # `declared_constraints.CONSTRAINT_KINDS` declares and the declared
+                # leg returns. It used to mint the invented `sum_le`, a second
+                # spelling nothing declared and `check_pair(kinds=…)` could not match.
+                verdict = ConstraintVerdict(
+                    kind="sumBound",
+                    constraint_id=SHARE_OF_ONE_WHOLE,
+                    expression=(f"{_fmt(sa.value)}% + {_fmt(sb.value)}% = "
+                                f"{_fmt(total)}% of one {pool_a} — more than there is"),
+                    terms=(sa, sb), bound=Fraction(100), unit="pct", period=period)
+                if allowed is None or verdict.kind in allowed:
+                    return verdict
+
+    # ── 2. declared constraints ────────────────────────────────────────────
+    for spec in constraints or ():
+        decider = _declared_verdict(spec, a, b, qa, qb, subjects=subjects)
+        if decider is None:
+            continue
+        if allowed is not None and decider.kind not in allowed:
+            continue
+        return decider
+    return None
+
+
+#: Every spelling of the percent sign this module reads, folded to ONE form. The
+#: extractor already treats them as the same quantity, so a guard that compares text
+#: must too, or the same fact written twice in two spellings sums to 120 %.
+_PERCENT_SPELLINGS = re.compile(r"\s*(?:%|per\s?cent\b|percent\b)", re.IGNORECASE)
+
+
+#: A numeric token as a sentence writes one: `60`, `60.0`, `060`, `60,0`, `1,234.5`.
+_NUMERIC_TOKEN = re.compile(r"\d[\d.,]*\d|\d")
+
+#: Everything in a comparable text that is NOT part of the claim: punctuation,
+#: brackets, quotes. `%` is kept, because it is what distinguishes "60%" from "60".
+_PUNCTUATION = re.compile(r"[^0-9a-z%]+")
+
+
+def _canonical_number(token: str) -> str:
+    """One numeric token in its canonical spelling, or the token unchanged.
+
+    ⛔ NUMERIC EQUIVALENCE IS PART OF "THE SAME FACT" (#14978 review round 6, finding
+    6). Folding number WORDS and percent spellings still let one fact ingested as
+    `60%` beside `60.0%`, `060%` or `60,0%` sum to 120 % — the same duplicate-ingest
+    class, one spelling class over. `_num` is the module's own parser, so the guard and
+    the extractor now read a number the same way; an unparseable token is left alone.
+    """
+    value = _num(token)
+    if value is None:
+        return token
+    return _fmt(value) if value.denominator != 1 else str(value.numerator)
+
+
+def _comparable(text: str) -> str:
+    """A text reduced to the form this module COMPARES: canonical numbers, one `%`.
+
+    `_digitise` folds number words; this adds the percent spellings, whitespace and a
+    canonical spelling for every numeric token, so `"sixty percent of the budget"`,
+    `"60% of the budget"` and `"60.0 % of the budget"` become the same string. Used
+    only for the restatement test — never for extraction, which needs the verbatim
+    text it quotes.
+    """
+    folded = _digitise(text or "").lower()
+    folded = _PERCENT_SPELLINGS.sub("%", folded)
+    folded = _NUMERIC_TOKEN.sub(lambda m: _canonical_number(m.group(0)), folded)
+    # ⛔ THE WHOLE-SPELLER IS PART OF THE CLAIM TOO (#14978 review round 3, finding 1).
+    # `extract_quantities` already reads `"the whole budget"` and `"100% of the
+    # budget"` as one `100 pct:budget`, so a text comparison that does not fold them
+    # the same way reads ONE fact as TWO and sums it to `200% of one budget`.
+    folded = _fold_whole(folded)
+    # ⛔ PUNCTUATION IS NOT PART OF THE CLAIM (#14978 review round 9, finding 1).
+    # Canonicalising the numbers while leaving `,` and `.` in place kept the test a
+    # CHARACTER containment, so ONE comma of attribution defeated it:
+    # `"Marketing takes 60% of the budget."` beside
+    # `"Marketing takes 60% of the budget, according to the CFO."` summed to
+    # `60 + 60 = 120% of one budget` and wrote a NAND between one fact and itself.
+    # Folded AFTER the numeric pass: `60.0`/`60,0` must be canonicalised as numbers
+    # first, or splitting on the decimal separator would turn `60.0` into two tokens.
+    folded = _PUNCTUATION.sub(" ", folded)
+    return " ".join(folded.split())
+
+
+def _fold_inflection(token: str) -> str:
+    """One comparable token with its NUMBER folded away — plural or 3rd person.
+
+    ⛔ THE RESTATEMENT TEST IS ABOUT THE CLAIM, NOT THE SPELLING (#14978 review round
+    9, finding 1). Character containment missed the same fact re-verb'd —
+    `"Fund A takes 60% of the budget."` beside `"Fund A will take 60% of the
+    budget."` — so a restatement was read as two shares and summed to 120 %.
+
+    ⛔ ONLY THE PLURAL/3rd-PERSON `-s`, AND THAT IS DELIBERATE (#14978 review round 10,
+    finding 1). A first cut also stripped `-ing`/`-ed`, which COLLIDED REAL WORDS:
+    `building`→`build`, `marketing`→`market`, `staffing`→`staff`. Two claimants of one
+    whole — `"the building takes 60 %"` beside `"the build takes 60 %"` — then compared
+    EQUAL and the real conflict was suppressed into silence. That is the one direction
+    this module forbids, and a suffix rewrite cannot tell an inflection from a distinct
+    noun.
+
+    ⚠️ RECORDED RESIDUALS, not claimed as fixed — both are suppression-side, which is
+    the direction to prefer when only one is avoidable:
+      - a PRESENT-PARTICIPLE restatement (`"Fund A takes 60 %"` beside `"Fund A is
+        taking 60 %"`) still sums to 120 %. Folding `taking`→`take` needs the `-e`
+        restoration rule that makes `building`→`build` collide.
+      - `-s` also collides a few INDEPENDENT lemmas (`sale`/`sales`, `premise`/
+        `premises`, `corp`/`corps`), so a pair differing only by that trailing `s` at an
+        equal value compares as a restatement. Judged not reachable from a plausible
+        document pair — the two sentences would have to be token-identical after folding
+        — but it is a residual, not a guarantee. (#14978 review round 3, finding 3.)
+    """
+    if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        token = token[:-1]
+    return token
+
+
+def _claim_tokens(comparable_text: str) -> frozenset[str]:
+    """The SET of words a comparable text claims, inflection folded — the restatement key.
+
+    Takes an ALREADY-`_comparable` text (the caller folds once and reuses it, so the
+    percent count and the token set cannot disagree about which normalisation ran).
+
+    A set, not a sequence: attribution wraps the claim on either side and may be
+    interleaved, so no ordered relation holds. Containment either way is the test
+    (`_is_restatement`), which keeps the two-claimants case distinct: *"the onboarding
+    programme consumes the whole budget"* and *"the certification drive consumes the
+    whole budget"* share no containment and stay a conflict.
+    """
+    return frozenset(_fold_inflection(t) for t in comparable_text.split())
+
+
+def _pool_of(unit: str) -> str:
+    """The POOL string a `pct:<pool>` unit names — the key a claim is counted under.
+
+    ⛔ THE SUM IS PER POOL (#14978 review round 5, finding 1). An early count of
+    allocation shares across the WHOLE text meant a
+    longer text that restates the claim AND mentions one more share of the same value
+    was read as a second claimant — *"Sales takes 80% of the budget, and the remaining
+    20% of the budget is allocated to marketing"* summed to `160%`, and *"…, having
+    spent 45% of the budget last year"* re-opened round 4's own finding under a
+    different verb. Both pairs are simultaneously true; both wrote a NAND. The sum loops
+    over pairs whose POOL strings are equal, so the count uses that same equality —
+    verbatim, because a head-noun guess here would let the counter and the sum disagree
+    about which pool they are talking about.
+    """
+    return unit.partition(":")[2] if ":" in unit else ""
+
+
+#: A DISJUNCTION of shares is not two asserted draws (#14978 review round 20, finding 1).
+#: *"Marketing takes 60% of the budget, or sales takes 70%"* beside *"Sales takes 70%"* is
+#: SATISFIED by its second branch, and the `either … or` spelling summed the same 70 % with
+#: ITSELF (`140% of one budget`). The capacity leg has had this guard since round 16; the
+#: share leg, the restatement arithmetic and the declared `sumBound` leg had none.
+_DISJUNCTIVE = re.compile(r"\b(?:or|either)\b", re.IGNORECASE)
+
+
+def _is_restatement(a: str, b: str, pool: str = "",
+                    ceiling: Fraction = Fraction(100)) -> bool:
+    """Whether two texts are ONE claim, one of them wrapped in attribution.
+
+    ⛔ COMPARED AFTER NORMALISING, not as raw text (#14978 review round 5, finding 3).
+    Containment on raw text missed the same fact written twice in different number
+    spellings — `"60%"` beside `"60 percent"`, `"60 per cent"`, `"60 %"` or
+    `"sixty percent"` — because `extract_quantities` normalises those to one value
+    while the guard compared characters. `_comparable` is that same normalisation.
+
+    ⛔ AND THIS IS TOKEN CONTAINMENT, NOT CHARACTER CONTAINMENT (#14978 review round
+    9, finding 1). Round 5 normalised the numbers but kept the test on CHARACTERS, so
+    punctuation and one inserted word each defeated it: a comma of attribution turned
+    one fact into `60 + 60 = 120%`, and `takes` beside `take` did the same. Both are
+    the fabricated-conflict class this guard exists to close, so the test is now set
+    containment over words with only the plural `-s` folded.
+
+    ⚠️ The `value == value` guard at both call sites is NOT licence to fold more
+    aggressively: two claimants of one whole carry EQUAL values (100 + 100), so a fold
+    that collapses distinct nouns suppresses a real conflict. See `_fold_inflection`.
+
+    ⛔ AND CONTAINMENT ALONE LETS A SHORT CLAIM SWALLOW A LONGER CONTRADICTORY ONE
+    (#14978 review round 3, finding 2). *"Fund A takes 60 % of the budget."* is a
+    token-subset of *"Fund A takes 60 % of the budget and Fund B takes 60 % of the
+    budget."*, so a COMPOUND sentence naming a second claimant compared as a
+    restatement and a real `60 + 60 = 120 %` was suppressed — invisible, because the
+    same two claims split across two rows fire correctly.
+
+    ⛔ THE DISCRIMINATOR IS ARITHMETIC, NOT A COUNT OF MENTIONS (round 3 proposed a
+    number of percentage mentions, round 5 falsified it, round 12 falsified the pool-blind
+    count that replaced it). A count cannot separate these two shapes, and one of them
+    must conflict while the other must not: *"Fund A takes 60 % and Fund B takes 60 %"*
+    names a second claimant (120 % — impossible), *"Sales takes 80 %, and the remaining
+    20 % is allocated"* is a breakdown (100 % — whole). Both add one same-pool mention.
+    Under containment the longer side asserts everything the shorter one does, so the
+    pair can only conflict if the LONGER SIDE IS ITSELF IMPOSSIBLE — which is what
+    `_same_pool_total` measures.
+    """
+    # ⛔ A DISJUNCTION IS NOT TWO DRAWS (#14978 review round 20, finding 1). The capacity
+    # leg has had this guard since round 16; the share leg had none, so *"marketing takes
+    # 60% of the budget, OR sales takes 70%"* beside *"sales takes 70%"* — satisfied by its
+    # second branch — was written as a NAND, and the `either … or` spelling summed the SAME
+    # 70 % with itself (`140% of one budget`).
+    if _DISJUNCTIVE.search(a) or _DISJUNCTIVE.search(b):
+        return False
+    left_text = _comparable(a)
+    right_text = _comparable(b)
+    left = _claim_tokens(left_text)
+    right = _claim_tokens(right_text)
+    if not (left <= right or right <= left):
+        return False
+    # ⛔ COUNTING CLAIMS WAS THE WRONG TEST — ASK WHETHER THE LONGER SIDE NAMES A
+    # SECOND CLAIM (#14978 review round 5, finding 1, and it took a third cut to see
+    # why). A count comparison cannot separate these two shapes, which differ only in
+    # whether the extra claim is compatible:
+    #
+    #   "Fund A takes 60% of the budget AND Fund B takes 60%"   -> a second claimant
+    #   "Sales takes 80%, and the remaining 20% is allocated"   -> one breakdown
+    #
+    # Both add one same-pool claim, so a count calls them the same thing; one must
+    # conflict and the other must not. The distinguishing fact is ARITHMETIC: under
+    # containment the longer side asserts everything the shorter one does, so the pair
+    # can only conflict if the LONGER SIDE IS ITSELF IMPOSSIBLE — a second claimant
+    # pushes it past one whole (60 + 60 = 120), a breakdown does not (80 + 20 = 100).
+    # That needs no vocabulary list and no inflection fold, which is why it is stable.
+    longer = b if len(left) <= len(right) else a
+    return _same_pool_total(longer, pool) <= ceiling
+
+
+def _same_pool_total(text: str, pool: str) -> Fraction:
+    """The total of one text's SUMMABLE allocation shares of `pool`.
+
+    ⛔ THE POOL MATCH IS CONTAINMENT, NOT EQUALITY. `_SHARE`'s pool capture is greedy
+    and takes up to four words, so *"60% of the budget and Fund B"* folds to
+    `pct:budget fund b` — a plain equality test would not count it and the second
+    claimant would disappear from the total (measured: the compound case summed to 60,
+    so the conflict was suppressed). Containment counts it under `budget`, which is the
+    whole it is a share of.
+    """
+    total = Fraction(0)
+    for quantity in extract_quantities(text):
+        if quantity.unit.split(":", 1)[0] != "pct":
+            continue
+        holder = quantity.unit.partition(":")[2]
+        if not holder or not _is_allocation_pool(holder):
+            continue
+        if pool and pool not in holder:
+            continue
+        if not _quantity_is_allocation(text, quantity):
+            continue
+        total += quantity.value
+    return total
+
+
+def _sum_term(quantities: Sequence[Quantity], unit: str) -> Quantity | None:
+    """The ONE quantity a side contributes to a ``sumBound`` in ``unit``.
+
+    ⛔ AMBIGUITY ABSTAINS (#14978 review F1). Two quantities of the same unit on one
+    side ("60% of the budget and 70% of the budget") could be one claim's two terms
+    or two different claims, and the module cannot tell.
+
+    ⛔ AND A BARE PERCENTAGE NAMES NO POOL, so on its own it is not evidence about
+    any particular whole — the rule the implicit leg applies, and the declared leg now
+    applies it too. There is deliberately NO opt-out argument: two earlier cuts added
+    one (`require_pool=False`, waived by a matched kind or a subject spelled like an
+    allocation) and BOTH were measured minting a NAND from bare growth rates through
+    the capture path, because `_triage_one` puts the pair's KINDS in its subject set
+    (`#14978` review round 5, finding 1). The cost is recall on a bare percentage,
+    recorded rather than hidden: state the pool, or the leg abstains.
+    """
+    found = [q for q in quantities if q.unit.split(":", 1)[0] == unit]
+    if len(found) != 1:
+        return None
+    quantity = found[0]
+    if unit == "pct":
+        pool = quantity.unit.partition(":")[2]
+        # ⛔ A BARE PERCENTAGE NAMES NO POOL; AND A POOL OUTSIDE THE CLOSED ALLOCATION
+        # TABLE IS NOT READ (see `_is_allocation_pool`). Both legs apply this.
+        if not pool or not _is_allocation_pool(pool):
+            return None
+    return quantity
+
+
+def _kind_tokens(name: str) -> list[str]:
+    """A kind or entity name as comparable words, camelCase split out.
+
+    Manifest kinds are camelCase by convention (`on: myapp:allocationTarget`, the
+    shipped template's own worked example) while a graph entity is usually spelled
+    with spaces (`"allocation target"`). Folding both to lowercase tokens makes the
+    comparison reachable from either spelling — #14978 review round 3, NEW-2b, where
+    `_fold_pool("allocationTarget")` collapsed to the single token
+    `allocationtarget` and could never equal a spaced name, so the documented example
+    could not fire.
+    """
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(name or ""))
+    return [t for t in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if t]
+
+
+def _on_matches(on: str, subjects: Iterable[str] | None) -> bool:
+    """Whether a declaration's `on` (the KIND it ranges over) names a shared subject.
+
+    ⛔ #14978 review NEW-2 — THE FABRICATED-CONTRADICTION FIX. `_declared_verdict`
+    used to read `unit`, `bound`, `comparator` and `scope` and NEVER `spec.on`, so a
+    rule declaring `on: myapp:allocationTarget, unit: pct` fired on *"we spend 30 %
+    on marketing"* + *"growth was 71 % last year"* — two statements about nothing the
+    pack declared — and `writes_nand` let it land as a NAND. That is the exact class
+    this module exists to remove, re-created by the seam that fixes it: without the
+    declaration the same pair is `held`.
+
+    The declaration supplies the SUBJECT SET, as :mod:`tortoise.declared_constraints`
+    says it does. Matching is by WORD (`_kind_tokens`), so `"allocationTarget"`
+    matches `"allocation target"` and `"allocationTarget"`.
+
+    ``subjects=None`` keeps the caller's explicit choice — the eval names the
+    constraint per case, so it is not second-guessed here.
+    """
+    if subjects is None:
+        return True
+    wanted = _kind_tokens(str(on or "").rsplit(":", 1)[-1])
+    if not wanted:
+        return False
+    # ⛔ BOTH SPELLINGS, because the subject arrives already case-folded by
+    # `connection_dispatch._fold`, which lowercases WITHOUT splitting camelCase —
+    # so a kind `allocationTarget` reaches us as `allocationtarget` and the word
+    # comparison alone cannot see it (#14978 review round 3, finding 2). The
+    # collapsed form is compared as one token; the spaced form token by token.
+    collapsed = "".join(wanted)
+    for subject in subjects:
+        have = _kind_tokens(str(subject))
+        if have and (all(token in have for token in wanted) or collapsed in have):
+            return True
+    return False
+
+
+def _declared_verdict(spec: Any, a: str, b: str,
+                      qa: Sequence[Quantity], qb: Sequence[Quantity],
+                      subjects: Iterable[str] | None = None,
+                      ) -> ConstraintVerdict | None:
+    """One declared constraint, applied to one pair. ``None`` = it does not decide.
+
+    Each kind does exactly one thing, and the kinds are closed in
+    :mod:`tortoise.declared_constraints` — this function is the OTHER half of that
+    contract: `sumBound` and `capacity` are computed here; the two CARDINALITY kinds
+    (`exclusive`, `singleOwner`) are answered by
+    :func:`tortoise.declared_constraints.slot_cardinality` and deliberately return
+    `None` from here, so a declared cardinality is not a fabricated value
+    contradiction. Nothing here reads a manifest.
+    """
+    kind = str(getattr(spec, "kind", ""))
+    scope = tuple(getattr(spec, "scope", ()) or ())
+    comparator = str(getattr(spec, "comparator", "<=") or "<=")
+    # The declared SUBJECT SET gates every kind (#14978 review NEW-2). Before this,
+    # a rule applied to any pair carrying its unit, whatever the pair was about.
+    # ⛔ `subjects is None` means the caller supplied NO identity evidence, and
+    # `_on_matches` answers True to that by contract — so the two are kept apart
+    # here: a MATCHED declaration supplies the pair's shared thing, while an absent
+    # one supplies nothing and the arithmetic has to find its own pool.
+    #
+    # ⛔ AND NOTHING HERE WAIVES THE POOL REQUIREMENT (#14978 review rounds 4 and 5,
+    # findings 3 and 1). TWO cuts tried: first on a matched kind, then on a matched
+    # kind plus allocation wording. Both were measured minting `sumBound 30 + 71 = 101
+    # pct` from two GROWTH RATES through the capture path, because `_triage_one` puts
+    # the pair's KINDS into the subject set — a kind spelled `team:budget` satisfies
+    # any test that looks for an allocation there. A kind says what a pair is ABOUT;
+    # only the sentence says what the number is. `_sum_term` therefore takes no
+    # opt-out, and both legs read the same evidence — an allocation STATEMENT and an
+    # allocation POOL on each side (the declared leg applies both below, like the
+    # implicit one). Verified by running it: two attainment figures with a declared
+    # rule whose `on` names the pair's kind now abstain (#14978 review round 6,
+    # finding 1).
+    if not _on_matches(str(getattr(spec, "on", "")), subjects):
+        return None
+    if kind == "sumBound":
+        unit = getattr(spec, "unit", None)
+        bound = getattr(spec, "bound", None)
+        if not unit or bound is None:
+            return None
+        if "period" in scope and not _period_ok(a, b)[0]:
+            return None
+        # ⛔ THE DECLARED LEG READS THE SAME ROLE EVIDENCE AS THE IMPLICIT ONE (#14978
+        # review round 6, finding 1). It did not, so *"revenue is running at 60% of the
+        # budget"* beside *"costs are running at 70% of the budget"* — two attainments —
+        # was written as `sumBound 60 + 70 = 130 pct` through a declared rule whose `on`
+        # named the pair's kind. The docstring below claimed both legs agreed; they did
+        # not, and the claim is what made it invisible.
+        # ⛔ POOL DISCIPLINE, mirrored from the implicit share leg (#14978 review F1).
+        # The first cut matched quantities with `q.unit == unit`, and a percentage
+        # carries `pct:<pool>` when a pool is stated — so the DECLARED leg could only
+        # ever see UNSTATED-pool percentages, exactly the ones the implicit leg
+        # refuses because two bare percentages are not evidence of one whole. Measured
+        # at `f4f76e7372`: *"Revenue grew 60%"* beside *"Costs fell 50%"* minted
+        # `sumBound 60 + 50 = 110 pct`, a fabricated conflict reachable from the
+        # product write path, while two shares of one stated pool never reached the
+        # declared rule at all.
+        # ⛔ `currency` is NOT a scope any more (#14978 review NEW-4/F3): the branch
+        # that used to live here was dead — it tested `unit in units_a and unit in
+        # units_b and not (units_a & units_b)`, whose first two conjuncts make the
+        # third impossible — and `extract_quantities` never produces a money quantity
+        # in the first place (value_model owns money), so the token had no domain.
+        # `declared_constraints.validate_constraint_rows` refuses it at load now.
+        left = _sum_term(qa, unit)
+        right = _sum_term(qb, unit)
+        if left is None or right is None:
+            return None
+        if left.unit != right.unit:
+            # two different pools, or a pool on one side only: never one whole
+            return None
+        # ⛔ THE DECLARED LEG APPLIES THE SAME TWO GUARDS THE IMPLICIT ONE DOES, to
+        # the SAME quantities (#14978 review round 7, findings 1 and 3).
+        #  - the ROLE, per quantity: the sentence-level test let an allocation verb in
+        #    one clause promote an attainment in another;
+        #  - the RESTATEMENT test: it was implicit-leg-only, so ONE fact reported twice
+        #    was written as `sumBound 60 + 60 = 120 pct` when a declaration applied —
+        #    round 4's finding, re-created one leg over.
+        if not (_quantity_is_allocation(a, left) and _quantity_is_allocation(b, right)):
+            return None
+        if left.value == right.value and _is_restatement(a, b, _pool_of(left.unit)):
+            return None
+        total = left.value + right.value
+        ceiling = Fraction(str(bound))
+        over = total > ceiling if comparator == "<=" else total >= ceiling
+        if not over:
+            return None
+        op = "<=" if comparator == "<=" else "<"
+        return ConstraintVerdict(
+            kind="sumBound", constraint_id=str(getattr(spec, "id", "")),
+            expression=(f"{_fmt(left.value)} + {_fmt(right.value)} = "
+                        f"{_fmt(total)} {unit}, and the bound is {op} "
+                        f"{_fmt(ceiling)} {unit}"),
+            terms=(left, right), bound=ceiling, unit=unit,
+            period=_period_ok(a, b)[1],
+            description=str(getattr(spec, "description", "") or ""))
+
+    if kind == "capacity":
+        unit = getattr(spec, "unit", None)
+        if not unit:
+            return None
+        # ⛔ The PERIOD scope applies to every kind, not only `sumBound` (#14978
+        # review NEW-3). It was guarded in the sumBound branch alone while
+        # `validate_constraint_rows` accepts `scope` on any kind — so a pack
+        # declaring "these are comparable only in the same period" on a capacity got
+        # Q1 compared against Q2 and a NAND written across them.
+        if "period" in scope and not _period_ok(a, b)[0]:
+            return None
+        mapped = dict(getattr(spec, "capacity_by_unit", {}) or {})
+        # ⛔ KEY is the CAPACITY's unit, VALUE is the demand unit that counts against
+        # it — the direction every other place in this tree declares (`packs/_template/
+        # manifest.yaml`'s `capacityByUnit: {seat: person}`, this package's own module
+        # docstring, and `declared_constraints.validate_constraint_rows`'s error text
+        # "must be a mapping of capacity unit → demand unit"). #14924 review F4: this
+        # comprehension used to read VALUE == unit, so the documented shape added
+        # nothing, `demand_units` stayed `{unit}`, and a pack author who followed the
+        # template shipped a rule that validated, loaded and NEVER FIRED — the exact
+        # failure `declared_constraints`'s docstring forbids. Pinned by
+        # tests/test_14924_nand_constraint.py::test_the_documented_capacity_direction_fires.
+        demand_units = {unit} | {str(v) for k, v in mapped.items() if str(k) == unit}
+        cap_a = [q for q in qa if q.unit == unit]
+        cap_b = [q for q in qb if q.unit == unit]
+        dem_a = [q for q in qa if q.unit in demand_units]
+        dem_b = [q for q in qb if q.unit in demand_units]
+        # One side states the capacity, the other the demand. A pair where BOTH state
+        # a capacity is not a capacity question — that is an ordinary value conflict.
+        # ⛔ CAPACITIES AND DEMANDS ADD; THEY ARE NOT ALTERNATIVES (#14978 review round
+        # 16, finding 5). Two wrong cuts led here, in opposite directions, and both were
+        # the same mistake — picking ONE number out of a side that is a SUM:
+        #
+        #   `cap_a[0]` / `dem_b[0]` (rounds 1-13) read the FIRST quantity in reading
+        #   order, so *"the base licence is 20 seats, and the contractor licence adds 5
+        #   seats"* was compared as `25 > 20` (compatible: 20 + 5 = 25 seats) and
+        #   *"10 in London and 15 in Berlin"* was read as `10 > 20` (a real 25 > 20
+        #   conflict lost).
+        #
+        #   "abstain whenever a side carries more than one quantity" (round 14) then lost
+        #   *"the team needs 25 people, and the auditors need 3 people"* beside *"we hold
+        #   20 seats"*, where 25 ALONE exceeds 20 and the extra 3 can only make it worse.
+        #
+        # A side's quantities are distinct grants or distinct demands — `capacityByUnit`
+        # and the pack's `capacity` row describe a POOL, exactly like the sumBound leg —
+        # so the side is the SUM and there is nothing ambiguous to abstain about. That is
+        # why the roles are settled by UNIT (capacity unit vs demand unit) and never by
+        # position.
+        # ⛔ A DISJUNCTION IS NOT A POOL (#14978 review round 16, finding 3). *"Ten
+        # people in London OR fifteen people in Berlin need access"* beside a 20-seat
+        # licence fits: the sentence offers alternatives, and summing them to 25 wrote a
+        # NAND through `nand_candidates`. The dash spelling of the same fact was already
+        # refused by `_RANGE_BEFORE`, so this is the one-fact-two-spellings class again.
+        def _disjunctive(*texts: str) -> bool:
+            return any(re.search(r"\b(?:or|either)\b", t or "", re.IGNORECASE)
+                       for t in texts)
+
+        if cap_a and not cap_b:
+            if len(dem_b) > 1 and _disjunctive(b):
+                return None
+            cap_q = _side_total(cap_a, unit)
+            dem_q = _side_total(dem_b, dem_b[0].unit) if dem_b else None
+        elif cap_b and not cap_a:
+            if len(dem_a) > 1 and _disjunctive(a):
+                return None
+            cap_q = _side_total(cap_b, unit)
+            dem_q = _side_total(dem_a, dem_a[0].unit) if dem_a else None
+        elif not cap_a and not cap_b and (dem_a or dem_b):
+            # Neither side states the capacity: the DECLARATION supplies the ceiling,
+            # which is exactly why the bound belongs to the pack and not to the text.
+            #
+            # ⛔ BUT BOTH SIDES STATING DEMAND IS NOT A CAPACITY QUESTION (#14978 review
+            # round 10, finding 2). Summing across the pair reads *"the plan covers 25
+            # people"* beside *"the plan covers 30 people"* as `55 > 20` and writes a
+            # NAND — two statements that are perfectly compatible (a plan covering 30
+            # covers 25), i.e. a fabricated contradiction. With demand on both sides
+            # there is nothing to compare against. The `both state a capacity` rule one
+            # branch up says the same thing from the other side.
+            if dem_a and dem_b:
+                return None
+            if getattr(spec, "bound", None) is None:
+                return None
+            cap_q = Quantity(value=Fraction(str(spec.bound)), unit=unit,
+                             verbatim=f"declared bound {_fmt(Fraction(str(spec.bound)))} {unit}")
+            _dem_side = dem_a + dem_b
+            if len(_dem_side) > 1 and _disjunctive(a, b):
+                return None
+            dem_q = _side_total(_dem_side, _dem_side[0].unit)
+        else:
+            return None
+        if dem_q is None:
+            return None
+        cap, dem = cap_q, dem_q
+        over = dem.value > cap.value if comparator == "<=" else dem.value >= cap.value
+        if not over:
+            return None
+        op = ">" if comparator == "<=" else ">="
+        return ConstraintVerdict(
+            kind="capacity", constraint_id=str(getattr(spec, "id", "")),
+            expression=(f"{_fmt(dem.value)} {dem.unit} of demand against a capacity of "
+                        f"{_fmt(cap.value)} {cap.unit} — {_fmt(dem.value)} {op} "
+                        f"{_fmt(cap.value)}"),
+            terms=(cap_q, dem_q), bound=cap.value, unit=unit,
+            period=_period_ok(a, b)[1],
+            description=str(getattr(spec, "description", "") or ""))
+    return None
+
+
+def _fmt(value: Fraction) -> str:
+    """Exact, human-checkable: ``130`` not ``130.0``, ``12.5`` not ``25/2``."""
+    if value.denominator == 1:
+        return str(value.numerator)
+    return f"{float(value):g}"
