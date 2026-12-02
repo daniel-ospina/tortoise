@@ -324,7 +324,10 @@ def test_1652_served_skills_name_only_advertised_tools():
         f"  pinned: {KNOWN_STALE_TOOL_NAMES}\n"
         f"  advertised: {len(live)} tools, retired: {sorted(retired)}\n"
         "A fix (or an added stale name) must update KNOWN_STALE_TOOL_NAMES — "
-        "the map is a shrinking ratchet, never a growing allowlist.")
+        "the map shrinks by default, so a row is never added for this repo's own "
+        "text; the ONE declared exception is a sha-pinned external mirror, whose "
+        "row must name the file, the destination and the upstream issue carrying "
+        "the fix (see the `tortoise_query` rows for #9/#10).")
 
 
 def test_1652_tortoise_decide_names_the_research_domain_loop():

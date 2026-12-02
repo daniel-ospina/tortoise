@@ -715,32 +715,19 @@ class TestTheMcpTagArm:
             _transport_mode,
         )
 
-        class _Stub:
-            # ⛔ The read now lives on the CONTAINER (#11609 lane P12 archived the door
-            # this class used to drive), so the double answers `search_knowledge` — and
-            # its `tag` arm reaches the same accessor the door did, which is the point of
-            # the move: the terminal-status predicate must run where the rows are read.
-            def _query_points_by_tag(self, tag, *, _record_reads=True):
-                return [dict(r) for r in TestTheMcpTagArm._ROWS]
+        # ⛔ A REAL `TortoiseSDK`, not a double that mirrors the arm. Measured by the
+        # gate review: while the double answered `search_knowledge` itself, reverting
+        # `sdk.py`'s tag-arm predicate to `status != "retracted"` left this row GREEN —
+        # a double that re-implements the code under test cannot detect a change in it,
+        # which is the exact false-PASS this batch diagnoses one class over.
+        from tortoise import sdk as sdk_mod
+        from tortoise.sdk import TortoiseSDK
 
-            def search_knowledge(self, query=None, mode="hybrid", *, tag=None,
-                                 limit=None, offset=0, include_retracted=False,
-                                 **filters):
-                # Mirrors the SDK arm's two steps (predicate, then slice), so this double
-                # cannot pass by re-implementing a weaker filter than the code under test.
-                from tortoise.live import is_terminal_status
-
-                rows = self._query_points_by_tag(tag, _record_reads=False)
-                if not include_retracted:
-                    rows = [r for r in rows if not is_terminal_status(
-                        r.get("status"), bool(r.get("outdated")),
-                        is_closed=r.get("isClosed"),
-                        stage_slot=r.get("pipelineSlot"))]
-                page = rows[offset:offset + (limit or 100)]
-                return {"results": page, "total": len(rows),
-                        "hasMore": offset + (limit or 100) < len(rows)}
-
-        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _Stub())
+        sdk = TortoiseSDK.__new__(TortoiseSDK)
+        sdk._query_points_by_tag = (
+            lambda tag, _record_reads=True: [dict(r) for r in TestTheMcpTagArm._ROWS])
+        monkeypatch.setattr(sdk_mod, "_ledger_record", lambda *a, **k: None)
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: sdk)
         # Drive the tool body directly, without the HTTP middleware — the shape
         # `tests/test_12500_query_args_dropped.py` used before #11609 lane P12
         # deleted it (its cases now live in `tests/test_11609_p12_query_destination.py`).
