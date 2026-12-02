@@ -19272,9 +19272,13 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
     A command PREFIX is looked past, because it runs what it prefixes:
     `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, the
     option-bearing `time -p exit 0`, and a leading ASSIGNMENT before any of them
-    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `env`,
-    `nohup` and `setsid` are listed too, but conservatively: they look up an
-    EXECUTABLE, so `nohup exit 0` never reaches the builtin (over-catch only). Two shapes deliberately do NOT
+    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `exec` is
+    graded although it does NOT reach the builtin (`exec exit 7` is
+    `bash: exec: exit: not found`, rc 127): the missing command ends the shell
+    just the same, so the anchor is equally unreached. `env`, `nohup` and
+    `setsid` are listed for the same reason (over-catch: `nohup exit 0` prints
+    `failed to run command 'exit'` and the script CONTINUES, so a workflow that
+    used it would be a false RED — no workflow does). Two shapes deliberately do NOT
     count because neither can end the step: an exit inside a subshell
     (`( exit 0 )`, where the first token is `(`) and one spelled as a command
     substitution (`x=$(exit 0)`, whose first token is the assignment), both of
@@ -19386,8 +19390,10 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       is green (declared, not claimed);
     - `case` arms: the `case … in` / `esac` pair is one ungraded body, so
       `case "$X" in *) exit 0 ;; esac` is green (declared, not claimed).
-    - `eval "exit 0"`, a function that is DEFINED and then called
-      (`w() { exit 0; }; w`) — neither is a statement this walk can follow;
+    - `eval "exit 0"`, and a function that is DEFINED and then called
+      (`w() { exit 0; }; w`) — neither is a statement this walk can follow. A
+      definition's `{ … }` body is NOT graded (a `name() {` / `function name {`
+      head opens an ungraded block), because nothing in it runs until a call;
     - a disarm that is not one of these words: a zero-iteration or narrowed loop
       (`for i in $(seq 1 0); do`) makes the poll dead and is measured green here —
       the loop BOUND is pinned by presence elsewhere, not by this class.
@@ -19407,6 +19413,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         "ambiguous and the pin would grade whichever came first.")
     k = candidates[0]
     stack: list[_ReachBlock] = []
+    # The tokens immediately before the current one, so an opening `{` can tell a
+    # FUNCTION DEFINITION (`name() { … }`, `function name { … }`) from a bare
+    # group. A definition's body does not run until something calls it, so
+    # grading it is the false-RED direction — and the message would tell a
+    # maintainer to delete a `die() { … exit 1; }` helper that is never called.
+    recent: list[str] = []
     pending: dict | None = None
     stmt: list[str] = []
     stmt_graded = False
@@ -19426,6 +19438,9 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
 
     for line_idx in range(k):
         for token in _reach_tokens(lines[line_idx][1]):
+            prev = list(recent)
+            recent.append(token)
+            del recent[:-4]
             if token in _REACH_SEGMENT_SEPARATORS:
                 finish()
                 continue
@@ -19475,9 +19490,19 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 continue
             if token == "{":
                 finish()
-                stack.append(_ReachBlock("group", True,
-                                         _reach_graded_here(stack),
-                                         all_statements=True))
+                # shlex groups a punctuation RUN, so `name()` arrives as
+                # ["name", "()"] — accept both that and a split ["name","(", ")"].
+                name_like = r"[A-Za-z_][\w-]*"
+                function_head = (
+                    (len(prev) >= 2 and prev[-1] == "()"
+                     and re.fullmatch(name_like, prev[-2]) is not None)
+                    or (len(prev) >= 3 and prev[-1] == ")" and prev[-2] == "("
+                        and re.fullmatch(name_like, prev[-3]) is not None)
+                    or (len(prev) >= 2 and prev[-2] == "function"))
+                stack.append(_ReachBlock("definition" if function_head else "group",
+                                         not function_head,
+                                         _reach_graded_here(stack) and not function_head,
+                                         all_statements=not function_head))
                 continue
             if token == "in" and pending is not None and pending["case"]:
                 finish()
@@ -19740,6 +19765,13 @@ class TestGatedStepsAreReachable:
                 "( exit 0 )",                        # subshell
                 'case "$JUNK" in *) exit 0 ;; esac',  # case arms not tracked
                 "if false; then :; else exit 0; fi",  # else arm is conditional
+                # A DEFINITION is not an execution: `die()` is idiomatic at the
+                # top of these steps and harmless while nothing calls it — it was
+                # graded until a review measured the false RED.
+                'die() { echo "::error::boom" >&2; exit 1; }',
+                "function die { exit 1; }",
+                "w() { exit 0; }; w",                # defined AND called
+                'exit$IFS 0',                        # built by expansion
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is declared OUT OF SCOPE by the helper's docstring "
