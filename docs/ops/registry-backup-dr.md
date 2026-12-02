@@ -95,8 +95,13 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
   uses (`enumerate_eligible_orgs`: `tier != 'free' AND backup_enabled`), so an
   org outside it reads `not_eligible`, not `never` — `never` means a backup
   was OWED and is missing (#3658). On the watcher census, a non-eligible org
-  opens no DR incident (the driver's direct-R2 leg remains eligibility-blind —
-  it lists every `backups/*/` prefix). This holds while eligibility is
+  opens no DR incident, and since #14981 the driver's direct-R2 leg does not
+  assert one either: it still LISTS every `backups/*/` prefix and logs its age,
+  but asserts freshness only for the DR-covered population (see "What the direct
+  leg asserts freshness over" below) — so a non-eligible org's archive simply
+  ages on its own, by design. The consequence that DOES need stating is the
+  inverse: an org the watcher mislabels `not_eligible` now has no alarm on any
+  surface at all (the residual this issue still owns, below). This holds while eligibility is
   CONFIRMED: an unconfirmed eligibility read falls back to the last confirmed
   set and reports `eligible_degraded` on the watcher heartbeat; a first-contact
   failure fails OPEN (all orgs treated as targets), so a non-eligible org can
@@ -114,8 +119,10 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
   residual is shared with the sweep itself: `enumerate_eligible_orgs` is a
   PostgREST row LIST with no pagination, so a silently SHORT read can classify
   an org that HAS archives as `not_eligible` and close its live incidents (#4315
-  — self-healing on the next complete poll, but the blip suppresses a real alarm
-  and pushes a false resolution). It is NOT covered by the census's
+  — self-healing only once a COMPLETE read lands, which for a deterministic
+  `max_rows` truncation may never happen on its own; see the residual below. The
+  blip suppresses a real alarm and pushes a false resolution). It is NOT covered
+  by the census's
   `per_team = census ∪ r2_orgs` invariant, because eligibility is checked before
   the archive read.
 - per-run sweep roll-up (totals/failures/streaks) — `/status` → `last_sweep`;
@@ -137,19 +144,34 @@ again, so its archive ages for ever by design, and counting it as a DR failure
 made the pool permanently unfresh. The measured shape (2026-12-02, run
 `46874172914`): **77** team prefixes declared stale against **28** eligible
 orgs in the same run, so **at least 49 of them were outside the eligible set**
-(at most 28 of any 77 can be eligible when the census is 28). That is a FLOOR
-from the census, not a partition; a second, independent source — intersecting
-the driver's list with the open per-tenant `[DR] STALE` issues, which the
-watcher files per eligible org — accounts for 31 of the 77, at most 28 of which
-can be currently eligible, so it cannot supply an exact partition either. The
-31-vs-28 gap is eligibility drift between the sweep's census and the watcher's
-polls plus the per-kind recovery window: a watcher RESOLVES an org's `STALE`
-once it reads the org `not_eligible` (§`STALE` below), and every DR kind is held for
-`ALERT_RECOVERY_STREAKS` polls before it clears, so a filing reopened between
-polls can still be open for an org the latest poll calls ineligible. So
-`POOL_MEASURED_FRESH` could never hold and `resolve_global`'s recovery window
-was **inert** — an enforcer that appeared to protect the pool and could not
-fire. Out-of-scope prefixes are still measured, and logged when stale, unparseable
+(at most 28 of any 77 can be eligible when the census is 28). A prefix outside
+that set is never written again, so it ages for ever — which is why the
+whole-pool predicate `POOL_MEASURED_FRESH` (a zero stale count over the WHOLE
+pool) could never hold and `resolve_global`'s recovery window was **inert**: an
+enforcer that appeared to protect the pool and could not fire. That conclusion
+rests on the census floor alone.
+
+A SECOND reading does not corroborate it, and it is recorded here because an
+earlier version of this paragraph quoted it wrongly. Intersecting the driver's 77
+ids with the open per-tenant `[DR] STALE` issues — which the watcher files only
+for orgs it reads as ELIGIBLE — accounts for **73 of the 77** at this measurement
+(`gh run view 46874172914 --log` for the ids;
+`gh issue list --state open --search '"[DR] STALE" in:title' --limit 300` for the
+issues; 4 driver ids carry no open issue, and 4 open issues name ids the driver
+did not list). So the census floor says at most 28 of these can be eligible,
+while 73 carry an alarm the watcher raises only for eligible orgs. The
+reconciliation is eligibility DRIFT — an org's alert is resolved only after
+`ALERT_RECOVERY_STREAKS` polls that read it `not_eligible` (§`STALE` below), so a
+large cohort can hold an open `STALE` filed before a change. The 31 previously
+stated here came from a TRUNCATED `gh issue list` (its default page), which is
+exactly the short-listing class #5388 names.
+
+Neither figure measures the CURRENT labels, and neither should be read as if it
+did. The direct measurement is the one the driver now takes on every run:
+`SCOPED_OUT_COUNT` ("pool: N prefix(es) measured, M outside the sweep's eligible
+set") reads the `not_eligible` labels live. Until a run's log shows that count
+the population split is UNMEASURED — and that count is also what says how much of
+the 77 this change actually removes from the assertion. Out-of-scope prefixes are still measured, and logged when stale, unparseable
 or archive-less, and the
 pooled body states how many were excluded and why, so the count is never
 silently short of the R2 prefix count.

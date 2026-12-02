@@ -249,8 +249,10 @@
 #  124. #14981: the pooled title/body name ONLY the DR-covered tenants, and the
 #      body discloses how many were excluded and why
 #  125. #14981 fail-open toward alerting: no `not_eligible` labels (an old app, a
-#      dead watcher, a schema drift) ⇒ the WHOLE pool is asserted, exactly as
-#      before #14981 — an unconfirmed eligibility read can never silence the leg
+#      schema drift — NOT a dead watcher: its labels are present and REJECTED by
+#      the liveness clause, which is case 129's half) ⇒ the WHOLE pool is
+#      asserted, exactly as before #14981 — an unconfirmed eligibility read can
+#      never silence the leg
 #  126. #14981: an out-of-scope prefix with NO default archive is logged, not
 #      counted (pre-fix it set POOL_STALE for a pool the sweep never serves)
 #  127. #14981: an out-of-scope UNPARSEABLE stamp is logged, not asserted (it is
@@ -2351,6 +2353,18 @@ assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'timeout-m
 # that line an operator sets the documented knob during an incident and the driver
 # silently reads the default, which is the failure #3146 was filed about.
 assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" '^[[:space:]]+BACKUP_WATCHER_STALE_MIN: \$\{\{ vars\.BACKUP_WATCHER_STALE_MIN \}\}' "78d. the workflow BINDS the watcher-staleness knob (#14981)"
+# #14981 round-9 review P2: that match is FILE-WIDE, so it also passes when the
+# binding is moved into a STEP's `env:` — which the driver does not inherit, i.e.
+# exactly the "operator sets the documented knob and the driver silently reads the
+# default" failure the pin exists to close (measured: relocating the line into the
+# `ensure-aws-cli` step's env: left both assertions green). Anchor to the JOB:
+# everything from the `drive:` job key up to its first `steps:`. The witness line
+# keeps the scan from passing vacuously when the anchor matches nothing.
+WATCHER_ENV_BLOCK="$(awk '/^  drive:[[:space:]]*$/{f=1} f&&/^    steps:[[:space:]]*$/{exit} f' "$SCRIPT_DIR/../workflows/registry-backup-cron.yml")"
+assert_contains "$WATCHER_ENV_BLOCK" "SWEEP_TIMEOUT_S: \${{ vars.SWEEP_TIMEOUT_S }}" \
+  "78d. … the driver-JOB env: block scan found the job (a vacuous scan cannot pass)"
+assert_contains "$WATCHER_ENV_BLOCK" "BACKUP_WATCHER_STALE_MIN: \${{ vars.BACKUP_WATCHER_STALE_MIN }}" \
+  "78d. … and the watcher bound sits in the JOB's env:, not a test step's (a step-scoped env: is not inherited)"
 # round-5 review P3: the pin above was a bare `grep -qE`, which a COMMENTED-OUT
 # binding satisfies — measured: commenting the line out left the pin green while
 # YAML env no longer carried it, i.e. the exact defect the pin exists to catch.
@@ -4371,6 +4385,33 @@ assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
   "128b. … and the stale eligible team is filed"
 
+# ── 128c. #14981 round-9 review P2: membership is EXACT and not first-only ──
+# `org_in_scope` is a new primitive and every fixture in this block carried at
+# most ONE `not_eligible` label, so two wrong implementations stayed green both
+# ways (measured on a scratch copy, 822 passed 0 failed each time):
+#   (a) consult only the FIRST excluded id (`${NOT_ELIGIBLE_IDS%%$'\n'*}`) —
+#       re-creates the permanent false red for every id after the first, i.e.
+#       this issue's own defect; and
+#   (b) loosen membership to a substring (`*"$1"*`) — an IN-SCOPE org whose id
+#       is a substring of an excluded one stops being asserted, which is a
+#       SILENCING regression on the one leg built to survive an app fault.
+# Production is the opposite shape: 77 prefixes against 28 eligible orgs.
+# So: TWO excluded ids, the SECOND of them listed FIRST in the pool, plus a
+# `teamA` / `teamA2` substring pair. Only `teamA` may be asserted.
+reset_case
+export R2_TEAMS=$'backups/teamZ/\tbackups/teamA2/\tbackups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA2":"not_eligible","teamZ":"not_eligible","teamA":"ok"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128c. one in-scope stale team among two excluded ones is still a red"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 2 org(s)" \
+  "128c. … every excluded id is read, not just the first one"
+assert_contains "$OUT" "pool: 3 prefix(es) measured, 2 outside the sweep's eligible set (not DR-covered, not asserted), 1 asserted stale" \
+  "128c. … both excluded prefixes are counted and exactly ONE is asserted"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128c. … and the incident is filed for the one DR-covered team (a substring match un-asserts teamA via teamA2; a first-only read asserts teamZ too)"
+
 # ── 129. #14981 review P1: labels are trusted only while their PRODUCER is live ─
 # /status serves `per_team` from the watcher's LAST poll with no liveness check,
 # so a dead thread keeps republishing a frozen classification for ever. Trusting
@@ -4431,7 +4472,9 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' 
 
 # 129 (d). The band BETWEEN the two bounds (#14981 round-4 review F1). The scope
 # gate originally reused DRIVER_DOWN_MIN (240m) for its liveness half while §2
-# of the SAME run files WATCHER_DOWN past 30m — one /status payload, two
+# of the SAME run files WATCHER_DOWN past 30m — one /status ENDPOINT read twice
+# (separate GETs on purpose: the shared thing is the BOUND, never a payload; see
+# the driver's own §0a comment), two
 # opposite verdicts for any age in (30, 240], and the labels of a watcher the
 # run itself declares dead were trusted to un-assert paying orgs. Nothing in the
 # suite sat in that band, so no mutant could tell the two bounds apart. Both
@@ -4450,6 +4493,27 @@ assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably liv
   "129. … and the scope leg agrees with it instead of trusting the frozen labels"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
   "129. … so BOTH tenants stay asserted"
+
+# 129 (c2). #14981 round-9 review P3: ONE bound must give ONE verdict at the
+# BOUNDARY, not only at integers. The scope gate compared the RAW float while §2
+# truncated it (`${WATCHER_AGE%.*}`), so §2's effective threshold was 31 against
+# the gate's 30 and age 30.5 published two OPPOSITE verdicts from one endpoint
+# read: UNKNOWN for the scope while §2 filed nothing. 129(e) pins 30/31 (both
+# integers), so it cannot see the fractional band. Both legs now floor, so
+# 30.5 is inside the bound for BOTH: the classification is trusted AND no
+# WATCHER_DOWN is filed. A mutant restoring the raw compare in the scope gate
+# reddens the first row; one that makes §2 fire early (a ceiling) reddens the
+# second.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":30.5}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s)" \
+  "129c2. a fractional age INSIDE the bound is trusted by the scope gate (integer minutes are the granule)"
+assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] WATCHER_DOWN' \
+  "129c2. … and §2 does not call the SAME payload dead — the two legs agree at the boundary"
 
 # 129 (e). The VALUE of the shared bound, from both sides (#14981 round-6 review F1).
 # 129(d) pins that the two legs read ONE variable; case 132 pins that a malformed
@@ -4500,8 +4564,11 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*pool listing did NOT complete'
   "130. … beside the partial-measurement warning (append, never overwrite)"
 # Round-2 review F3: the `pool: PARTIAL` summary branch's whole point is that a
 # partial listing never reports the full-measurement shape, and nothing pinned
-# it — mutating :1563 back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
-# left the suite green. This run IS a partial listing (STUB_FLAT_FAIL=1).
+# it — mutating the summary log back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
+# left the suite green. The line has been cited as :1547, :1560 and :1563 across
+# rounds, every one of them stale by the next edit (this branch has moved it four
+# times): re-locate it by the quoted text, never by the number. This run IS a
+# partial listing (STUB_FLAT_FAIL=1).
 assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0)" \
   "130. … and the summary itself names the partial measurement (never the full shape)"
 assert_not_contains "$OUT" "pool: 2 prefix(es) measured," \

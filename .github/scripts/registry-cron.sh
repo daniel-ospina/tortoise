@@ -107,8 +107,9 @@ AWS_CLI_MISSING=0
 log() { echo "[backup-driver] $*"; }
 fail() { echo "[backup-driver] ERROR: $*" >&2; }
 # #14981 review P2: `WATCHER_STALE_MIN` is a numeric BOUND consumed by two very
-# different tests — a jq comparison in the scope gate (:1174) and a `[` test in
-# the §2 `WATCHER_DOWN` age arm (:1889). A non-numeric value is not symmetric:
+# different tests — a jq comparison in the scope gate (`--argjson max
+# "$WATCHER_STALE_MIN"`) and a `[` test in the §2 `WATCHER_DOWN` age arm
+# (`"${WATCHER_AGE%.*}" -gt "$WATCHER_STALE_MIN"`). A non-numeric value is not symmetric:
 # jq exits 2 (⇒ scope gate UNKNOWN, over-alerting, harmless) while `[ -gt ]`
 # simply ERRORS behind `2>/dev/null` (⇒ the age arm NEVER FIRES, silently
 # disabling the supervision leg). Coerce once, here, so both readers get a
@@ -120,6 +121,23 @@ case "$WATCHER_STALE_MIN" in
     WATCHER_STALE_MIN=30
     ;;
 esac
+# #14981 review P2 (round 9): the digit test above is necessary and NOT
+# sufficient — an all-digit value wider than the shell's integer still passes it
+# and reproduces the exact divergence the coercion was written to remove, from
+# the OTHER side: `[ "900" -gt "9999999999999999999999" ]` returns 2 (an
+# overflow operand), which is FALSE under `if`, so §2's `WATCHER_DOWN` arm goes
+# silent — while the scope gate's jq comparison compares fine and trusts a
+# 900-minute-old snapshot as "demonstrably live and recent". So the two legs
+# disagree AND neither logs anything. Bound the WIDTH before the range for the
+# reason the sibling `SWEEP_TIMEOUT_S` guard states (the `[ "${#SWEEP_TIMEOUT_S}" -gt 4 ]`
+# width test, #10234 round 3):
+# four digits cannot overflow and covers every value in range. Both fallbacks
+# are toward ALERTING (30 is the tighter bound), and both are logged.
+if [ "${#WATCHER_STALE_MIN}" -gt 4 ] \
+   || [ "$WATCHER_STALE_MIN" -lt 1 ] || [ "$WATCHER_STALE_MIN" -gt 1440 ]; then
+  log "WARNING: BACKUP_WATCHER_STALE_MIN='${WATCHER_STALE_MIN}' is outside 1-1440 minutes — using the 30m default"
+  WATCHER_STALE_MIN=30
+fi
 # #2796 (review guidance P2-3): the job must be RED whenever the pipeline is
 # broken — i.e. whenever an incident was DETECTED this run, not only on the four
 # kill-switch/no-coverage states. `file_alert` sets LOUD and every terminal exit
@@ -1171,15 +1189,33 @@ else
     SCOPE_REASON="/status unreadable this run"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.per_team|type)=="object"' >/dev/null 2>&1; then
     SCOPE_REASON="no per_team object in /status"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.unknown // false) != true' >/dev/null 2>&1; then
+    # #14981 review P3 (round 9): the producer publishes `unknown: true` when the
+    # last poll produced NO classification at all (`backup_watcher` writes
+    # `{"unknown": True, "r2_ok": False}` and still completes the poll, so the
+    # heartbeat — and therefore every liveness clause below — reads healthy).
+    # That payload carries `per_team: {}` (`hosted_api.py` defaults it), so
+    # without this clause the gate reports "CONFIRMED — 0 org(s) outside the
+    # sweep's eligible set", i.e. a VERIFIED claim about a classification this
+    # run never read. The direction is fail-open either way (nothing is excluded,
+    # the whole pool is asserted); this arm is disclosure, exactly like the
+    # `SCOPE_TRUSTED` derive-first fix below.
+    SCOPE_REASON="the watcher published no classification this poll (/status unknown=true)"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e --argjson max "$WATCHER_STALE_MIN" \
       '(.watcher.running == true) and ((.watcher.age_minutes|type) == "number")
-       and (.watcher.age_minutes <= $max)' >/dev/null 2>&1; then
+       and ((.watcher.age_minutes|floor) <= $max)' >/dev/null 2>&1; then
     # #14981 review P1: /status serves `per_team` from the watcher's LAST poll
     # with no liveness check (hosted_api.py:51897/51985), so a dead thread keeps
     # republishing a frozen classification for ever — and a frozen
     # `not_eligible` would silently UN-ASSERT a paying org on the one leg that
     # is supposed to survive an app fault. Trust the labels only when the
     # producer is demonstrably alive AND recent; otherwise fail open.
+    # #14981 review P3 (round 9): `|floor` is NOT cosmetic — §2 compares the SAME
+    # bound after truncating the float (`${WATCHER_AGE%.*}`), so the raw compare
+    # here gave §2 an effective threshold of 31 against this one's 30 and the two
+    # legs published opposite verdicts for any age in (30, 31): this gate said
+    # UNKNOWN while §2 filed no WATCHER_DOWN. Flooring here makes ONE bound give
+    # ONE verdict at every value (integer minutes are the documented granule).
     SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded as $d | $d == null or $d == false)' >/dev/null 2>&1; then
     # #14984 (raised by PR #14985's review): a DEGRADED eligibility poll
@@ -1580,6 +1616,17 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
     STALE_TEAMS="${STALE_TEAMS}${UNPARSEABLE_TEAMS}- a team's newest-archive timestamp could not be parsed (AGE UNMEASURABLE, see the log for the specific team); fix the corrupt LastModified
 "
   fi
+  # #14981 round-9 review P2 — NOT APPLIED, and the reason is recorded here so it
+  # is not re-proposed: the `SWEEP_NO_COVERAGE` arm below asks the WHOLE-pool count
+  # a coverage question after the freshness leg stopped asking it whole-pool, so a
+  # residue-only pool with 0 teams backed up reds on a check that cannot resolve.
+  # That is a real shape, but it is PRE-EXISTING and DELIBERATE: assertions across
+  # cases 5, 8, 23, 27, 31b and 112-117 pin exactly this red, and the incident body
+  # glosses the same count ("all-empty_skipped means the enumerated graphs hold no
+  # data to write (the pool is residue)"). Scoping that arm would reverse the
+  # decision inside a PR about freshness scoping, so the residual is filed
+  # separately (the resolvable-red half of #14981's own class) and the arm keeps
+  # its whole-pool reading.
   POOL_LIST_NOTE=""
   # #14981: the count above is the DR-COVERED population. Say that in the body,
   # or the next reader compares it with the R2 prefix count and concludes the
