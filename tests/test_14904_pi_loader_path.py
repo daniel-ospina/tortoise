@@ -368,7 +368,7 @@ def test_no_enabled_loader_refuses_instead_of_writing(project, tmp_path, monkeyp
         json.dumps({"extensions": ["-builtin:mcp"]}), encoding="utf-8")
     result = harness_onboard.write_config("pi", project, scope="auto")
     assert result.wrote == [] and result.planned == []
-    assert any("no MCP loader is enabled" in r for r in result.refusals), result.refusals
+    assert any("no MCP loader could be CREDITED" in r for r in result.refusals), result.refusals
 
 
 # ── 3 · the verdict FAILS on the shape that used to green ────────────────
@@ -2086,7 +2086,7 @@ def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
     """The capture half must not green the shapes the MCP half refuses.
 
     ⛔ Measured with `PI_CODING_AGENT_DIR='~weird'`: `write_config` refused correctly
-    ("no MCP loader is enabled on this box") while `install_capture("pi")` reported
+    ("no MCP loader could be CREDITED on this box") while `install_capture("pi")` reported
     `changed=True` and wrote both extensions into the DEFAULT agent dir — a seam pi
     never loads, reported as installed, beside a correct refusal.
     """
@@ -2339,7 +2339,7 @@ def test_the_no_loader_DOWN_names_the_AGENT_DIR_when_that_is_the_cause(
     # …and `onboard` refuses with the SAME cause, not the loader sentence.
     refusal = harness_onboard.write_config("pi", project).refusals
     assert refusal and "PI_CODING_AGENT_DIR" in refusal[0], refusal
-    assert "no MCP loader is enabled" not in refusal[0], refusal
+    assert "no MCP loader could be CREDITED" not in refusal[0], refusal
 
     # The genuinely-all-disabled case keeps its own wording.
     monkeypatch.delenv("PI_CODING_AGENT_DIR")
@@ -2348,7 +2348,7 @@ def test_the_no_loader_DOWN_names_the_AGENT_DIR_when_that_is_the_cause(
                         encoding="utf-8")
     disabled = mcp_selfcheck.check("pi", project_dir=project, live=False)
     assert disabled.status == mcp_selfcheck.NO_LOADER, disabled.line()
-    assert "no MCP loader is enabled" in disabled.detail, disabled.detail
+    assert "no MCP loader could be CREDITED" in disabled.detail, disabled.detail
 
 
 def test_a_UNICODE_DIGIT_host_is_GRADED_not_a_traceback(project, tmp_path,

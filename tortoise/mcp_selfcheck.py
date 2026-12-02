@@ -797,7 +797,6 @@ def _pi_override_matches(pattern: str, subject: str) -> bool | object:
 #: was wrong was offering it UNCONDITIONALLY, not its appearing at the cwd where it is
 #: true (round 25 review, P2).
 _PI_PROJECT_SUBJECTS_EXTRA: tuple[str, ...] = ("..",)
-_PI_PROJECT_SUBJECTS_EXTRA: tuple[str, ...] = ("..",)
 
 
 def _pi_builtin_subjects(name: str, *, project: bool = True) -> tuple[str, ...]:
@@ -3263,12 +3262,26 @@ def _classify(harness: str, *, project_dir: Path | None = None
                     configs_read=read)
             return Verdict(
                 status=NO_LOADER,
-                detail=(f"no MCP loader is enabled for {harness} on this box, so "
+                # ⛔ "NO LOADER IS ENABLED" WAS A FALSE CAUSE STATEMENT (round 26, P2).
+                # Two different boxes arrive here: one where every candidate is
+                # genuinely disabled, and one where a global `!` token this module
+                # cannot evaluate (any `..`-bearing spelling — `!../**` on a box whose
+                # computed subject does not match it) makes the disabled-ness
+                # UNDECIDED, and undecided DISABLES by policy. In the second case pi
+                # ENABLES the builtin (measured: `isEnabledByOverrides('builtin:mcp',
+                # ['!../**'], agentDir)` is true), so telling the user to "keep the
+                # built-in MCP support enabled" prescribes a remedy they already
+                # satisfied. The verdict is unchanged — abstention stays fail-closed —
+                # but the sentence now names both causes instead of asserting one.
+                detail=(f"no MCP loader could be CREDITED for {harness} on this box, so "
                         f"no config file can be read at all (declared layers: "
                         f"{', '.join(HARNESS_CONFIG_PATHS.get(harness, ())) or 'none'})"),
-                fix=(f"enable {harness}'s MCP support (for pi: keep the built-in "
-                     f"enabled, or install the `mcp-client` extension), then "
-                     f"re-run `tortoise onboard --harness {harness}`"),
+                fix=(f"check `~/.pi/agent/settings.json` `extensions`: a global "
+                     f"`!`/`-` token that steps out of its base directory (e.g. "
+                     f"`!../**`) cannot be evaluated from here, so it is treated as "
+                     f"disabling; otherwise enable {harness}'s MCP support (for pi: "
+                     f"keep the built-in enabled, or install the `mcp-client` "
+                     f"extension), then re-run `tortoise onboard --harness {harness}`"),
                 configs_read=read)
         # ⛔ THE TRUST ANSWER COMES FIRST. `loader-ignores-file`'s remedy is "run
         # `tortoise onboard --harness …`", which is the command the user just ran when a

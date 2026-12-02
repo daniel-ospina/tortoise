@@ -908,10 +908,19 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
                 f"`tortoise onboard --harness {harness}`")
             return out
         out.refusals.append(
-            f"{harness}: no MCP loader is enabled on this box, so NO config file "
-            f"would be read — nothing written. Enable it first (for pi: keep the "
-            f"built-in MCP support enabled, or install the `mcp-client` "
-            f"extension), then re-run `tortoise onboard --harness {harness}`")
+            # ⛔ NOT "no MCP loader is enabled" (round 26, P2): a global `!` token this
+            # module cannot evaluate — any `..`-bearing spelling, e.g. `!../**` — makes
+            # the disabled-ness UNDECIDED, and undecided disables by policy, while pi
+            # ENABLES the builtin on that box (measured). The remedy sentence then told
+            # the user to keep enabled what was already enabled. Both causes are named.
+            f"{harness}: no MCP loader could be CREDITED on this box, so NO config "
+            f"file would be read — nothing written. Check "
+            f"`~/.pi/agent/settings.json` `extensions` for a global `!`/`-` token that "
+            f"steps out of its base directory (`!../**` cannot be evaluated from "
+            f"here, so it is treated as disabling); otherwise enable {harness}'s MCP "
+            f"support (for pi: keep the built-in MCP support enabled, or install the "
+            f"`mcp-client` extension), then re-run "
+            f"`tortoise onboard --harness {harness}`")
         return out
     loader_for_entry = loaders[0].name if loaders else None
     stale = _other_active_declaration(harness, loaders, loader_for_entry,
