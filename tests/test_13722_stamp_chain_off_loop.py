@@ -113,16 +113,22 @@ loop). That assertion was falsified against `origin/main` before it landed.
 `.attr` matches — so a submission of an ATTRIBUTE that merely shares the chain's
 name satisfied every one of them while the only real definition was never handed
 to the pool; the pin reported "submitted and awaited" about a callable that does
-not exist, and the worker raised `AttributeError` inside `_CAPTURE_EXECUTOR` so
-the chain ran nowhere (measured GREEN before `_unresolved_submissions` existed).
+not exist, and at run time the spelling raised at the CALLER's own argument
+evaluation, on the loop — the existing `except` logged the non-fatal warning, and
+what did not happen was any stamping: no record, no `PointRevised`, no eventId, no
+chain (measured GREEN before `_unresolved_submissions` existed).
 The spelling must therefore RESOLVE to a definition before it counts: an
-attribute to a method of a class THIS module defines, a bare name to a binding
-that is IN PLACE where the submission evaluates it — one of the module-level forms
-this walk COLLECTS (a `def`, a `class`, an import, an assignment; in place once the
-module body has FINISHED, which carries an assumption stated just below), or a
-`def` in the same or an enclosing function scope that has already executed. Where
-the walk cannot see, it REFUSES: a method inherited from another module REDs, and
-so does a module-level binding form the collector does not recognise — a `for` or
+attribute to a method of the class the submission's `self`/`cls` belongs to (bases
+are NOT walked, so an inherited method REDs; any OTHER receiver resolves against
+the module's classes, its type not being statically known), a bare name to a
+binding that is IN PLACE where the submission evaluates it — one of the
+module-level forms this walk COLLECTS (a `def`, a `class`, an import, an
+assignment; in place once the module body has FINISHED, which carries an
+assumption stated just below), or a `def` in the same or an enclosing function
+scope that has already executed. Where the walk cannot see, it REFUSES: a method
+inherited from a BASE class REDs, whether that base is defined in this module or
+in another, and so does a module-level binding form the collector does not
+recognise — a `for` or
 `with` target, a tuple or walrus target — because refusing a legal spelling is
 friction on a pin, never a silent pass.
 
@@ -461,11 +467,20 @@ def _unresolved_submissions(
 
         await _run_off_loop(_CAPTURE_EXECUTOR, self._stamp_chain)
 
-    left the pin GREEN (`1 passed`). At run time the pool worker raises
-    `AttributeError` (`hosted_api.py` defines `_stamp_chain` only as a nested local
-    `def`), so no record is written, no stamp chain runs, no warning is emitted —
-    and property 5's claim ("every submission … is REACHABLE") is false about a
-    callable that does not exist. `self._stamp_chain` is not a shape the shipped
+    left the pin GREEN (`1 passed`). At run time the spelling raises at the CALLER's
+    own argument evaluation — `hosted_api.py` defines `_stamp_chain` only as a nested
+    local `def`, so no such attribute exists — and it raises BEFORE `_run_off_loop` is
+    entered, on the loop, inside the capture's stamp `try:`
+    (`hosted_api.py:25270-25289`). ⛔ WHERE IT SURFACES MATTERS, and this file said it
+    wrong until a review measured it: the exception is caught by the caller's existing
+    `except Exception`, which LOGS `session provenance stamp failed (non-fatal)` and
+    appends to `extraction_warnings` — so a warning IS emitted; what is lost is the
+    stamping itself (no record, no `PointRevised`, no eventId, no chain). The same
+    `except` also carries a raise from INSIDE the worker (that is what the comment at
+    `hosted_api.py:25271-25277` states), so the leaf site is the same either way; the
+    claim here is only that the chain does not run — never that it fails silently — and
+    property 5's claim ("every submission … is REACHABLE") is false about a callable
+    that does not exist. `self._stamp_chain` is not a shape the shipped
     module has; it is the shape one typo or one refactor produces, and a gate that
     reads it as "submitted and awaited" is the silent-loss state this file exists
     to refuse.
@@ -474,16 +489,21 @@ def _unresolved_submissions(
     is the one its SHAPE implies — a name graded in the wrong namespace is exactly
     the false pass above:
 
-    * an `ast.Attribute` (`holder._stamp_chain`) resolves only to a METHOD of a
-      CLASS defined in this module, AND — when the receiver is `self`/`cls` inside a
-      class body — of the class that body belongs to. ⛔ "SOME class in the file
-      defines that name" is not resolution either (review finding 4, P2, measured):
-      `self._stamp_chain` submitted from a class that does NOT define it is GREEN as
-      long as a SIBLING class happens to define a method by that name, while at run
-      time `self` has no such attribute and the worker raises `AttributeError`. The
-      module-wide leg is kept for every OTHER receiver (`holder._stamp_chain` from a
-      plain function has no statically known type); the `self`/`cls` leg is the one
-      that CAN be decided, so it is.
+    * an `ast.Attribute` (`holder._stamp_chain`) resolves only to a METHOD, and in
+      which CLASS depends on the receiver. When the receiver is `self`/`cls` inside a
+      class body it must be a method of THE CLASS THAT BODY BELONGS TO — bases are NOT
+      walked. ⛔ "SOME class in the file defines that name" is not resolution (review
+      finding 4, P2, measured): `self._stamp_chain` submitted from a class that does
+      NOT define it was GREEN as long as a SIBLING class happened to define a method by
+      that name, while at run time `self` has no such attribute. The module-wide leg is
+      kept for every OTHER receiver (`holder._stamp_chain` from a plain function has no
+      statically known type); the `self`/`cls` leg is the one that CAN be decided, so it
+      is. ⛔ THE OVER-BLOCK IS INHERITANCE, AND IT IS DELIBERATE (measured, round 16):
+      `class Impl(Base)` in THIS file submitting `self._stamp_chain` where `Base` defines
+      it REDs, even though the MRO resolves it at run time — walking bases needs
+      multiple-inheritance and dynamic-base analysis this walk does not do, so the leg
+      refuses rather than guesses. Friction on a pin, never a silent pass; do not
+      "widen the prose" to cover it, and do not re-derive it as a bug.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -491,7 +511,8 @@ def _unresolved_submissions(
       scope that appears BEFORE the submission. ⛔ THE ORDER RULE APPLIES IN BOTH
       SCOPES (round-11 finding 1, P2, measured): a closure CELL is created with the
       inner function but stays EMPTY until the enclosing `def` statement executes,
-      so a submission that runs first raises `NameError` inside the worker — the
+      so a submission that evaluates first raises `NameError` at its own argument
+      evaluation, in the caller — the
       arm reported PASS over that until the clause was applied to the prefix case
       too. "Reachable at call time regardless of line order" was false and is gone.
       ⛔ A CLASS SCOPE IS NOT ONE OF THOSE (round-7
@@ -602,7 +623,8 @@ def _unresolved_submissions(
             # ⛔ A PLAIN DOTTED `import` BINDS ITS ROOT ONLY (round-12 finding 2, P2,
             # measured with `symtable` on this host): `import pkg._stamp_chain` puts `pkg`
             # in the module namespace and NOTHING ELSE — `_stamp_chain` is not a name, so a
-            # bare-name submission of it is a `NameError` inside the worker. Taking the
+            # bare-name submission of it is a `NameError` at the submission's argument
+            # evaluation. Taking the
             # LAST component (`split(".")[-1]`) invented that binding, which is this PR's
             # own fail-open shape one leg over: the NAME matched and the definition was
             # never bound. `from a.b import c` is different and already right — it binds
@@ -705,7 +727,8 @@ def _unresolved_submissions(
             # finding 1, P2, measured): it used to be gated on `sub_path == path`, so a `def`
             # in an ENCLOSING function was accepted regardless of line order — and the
             # closure cell is EMPTY until that `def` statement runs, so
-            # `run(inner)` above the `def` raised `NameError` inside the worker while the
+            # `run(inner)` above the `def` raised `NameError` at the submission's argument
+            # evaluation while the
             # arm stayed silent (the same silent-loss state as row (6), one scope out).
             # `module_level` still short-circuits, because a module-level binding is in
             # place once the MODULE BODY has finished — that is row (19), and it assumes
@@ -1336,11 +1359,12 @@ def _check_stamp_chain_off_loop(
         f"a callable that resolves to NO definition: {sorted(unresolved.items())} "
         "(line: spelling). Every other arm here matches a NAME — a bare name or "
         "an `obj.name` attribute — so the spelling is accepted without asking what "
-        "it resolves to, and at run time the worker raises "
-        "`AttributeError`/`NameError` INSIDE the capture pool: the chain never "
-        "runs, so there is no record, no `PointRevised`, no eventId and no warning, "
-        "and this pin would stay GREEN (#14535). Submit the definition itself: a "
-        "bare `def` name, or a method of a class THIS module defines.")
+        "it resolves to, and at run time the spelling raises at the submission's OWN "
+        "argument evaluation (in the caller, on the loop): the chain never runs, so "
+        "there is no record, no `PointRevised` and no eventId, and this pin would "
+        "stay GREEN (#14535). Submit the definition itself: a bare `def` name, or a "
+        "method of the class the submission's `self`/`cls` belongs to (bases are not "
+        "walked, so an inherited method REDs).")
 
     # ⛔ THE NAME MUST RESOLVE TO ONE DEFINITION (#13722 review cycle 7, P2). The
     # match above is on the function NAME, so a SECOND def with the same name — the
@@ -1464,7 +1488,7 @@ def _check_stamp_chain_off_loop(
     # ⛔ THE DOOR UNDER ANOTHER NAME IS STILL THE DOOR (review finding, P2,
     # measured). `_stamp_calls` resolves its callee through `_callable_name`, so a
     # bare `ast.Name` AND an `obj.name` attribute in call position are both in the
-    # graded population (`_stamp_calls`' own docstring, `:239-245`, records why:
+    # graded population (`_stamp_calls`' own docstring records why:
     # the attribute spelling was a measured fail-open until `c3955990`). What this
     # arm rejects is a reference to
     # the door OUTSIDE a call: `_prov = _stamp_capture_provenance; _prov(…)` inline
@@ -1669,7 +1693,7 @@ async def handler():
         # arm 3b — a submission whose spelling resolves to NO definition is not a
         # submission (#14535). `self._stamp_chain` matches the chain's NAME while
         # the only `def` is never handed to the pool, so arms 1-3 are satisfied by
-        # an AttributeError waiting to happen inside the worker.
+        # an AttributeError waiting to happen at the caller's argument evaluation.
         "submission-spells-an-attribute-no-class-defines",
         '''
 class Holder:
@@ -2317,7 +2341,7 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
 
     # (6) SAME SCOPE, WRONG ORDER (review finding 3, P3 — GREEN before the line rule). A `def`
     #     textually AFTER the submission is a local the compiler has already claimed, so the
-    #     earlier reference raises `UnboundLocalError` inside the worker and the chain runs
+    #     earlier reference raises `UnboundLocalError` at its own argument evaluation and the chain runs
     #     nowhere. "Same scope" is not "reaches it"; only the ORDER is missing, and it is
     #     strictly more accurate to grade it — a def after its use in one scope is never
     #     executable, so this cannot false-RED a correct tree.
@@ -2491,7 +2515,8 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     # (16) A MODULE-LEVEL ASSIGNMENT BINDS THE RECEIVER'S NAME (round-10 P3-1's SHAPE, but
     #      this is the ATTRIBUTE leg, not the `Assign` arm — corrected round 11). `holder` is a
     #      module-level assignment, so `holder._stamp_chain` resolves through
-    #      `class_attrs`; the reddening mutant is `:634` → `False`, which reds this row and
+    #      `class_attrs`; the reddening mutant is the attribute leg's
+    #      `resolves = name in class_attrs` → `False`, which reds this row and
     #      row (2). The shape is real: `sdk = _build_sdk()` at module scope is how several
     #      seams take their receiver, which is exactly what row (13) then grades further.
     module_assign_receiver = _tree([
@@ -2510,7 +2535,7 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     #      (round-11 finding 1, P2, fail-open — measured GREEN before the order clause was
     #      applied to the prefix case). The closure cell exists from the moment `inner` is
     #      created but is EMPTY until `def _stamp_chain` executes, so `run(inner)` above it
-    #      raises `NameError` inside the worker and the chain runs nowhere — the same
+    #      raises `NameError` at the submission's argument evaluation and the chain runs nowhere — the same
     #      silent-loss state row (6) closes one scope in. Row (8) is the GREEN control that
     #      keeps this from being "reject every closure".
     closure_captured_after_call = _tree([
@@ -2535,8 +2560,9 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
 
     # (18) THE `Assign` ARM OF `module_level` HAS A REDDENING MUTANT (round-11 finding 2, P3 —
     #      round 10 claimed this arm was pinned by row (16), and that measurement was not
-    #      taken). A module-level assignment binding a BARE name the submission uses: dropping
-    #      `:557-560` turns this row RED (`{}` → `{4: '_stamp_chain'}`).
+    #      taken). A module-level assignment binding a BARE name the submission uses: deleting
+    #      the `Assign`/`AnnAssign` arm of the `module_level` collector turns this row RED
+    #      (`{}` → `{4: '_stamp_chain'}`).
     module_assign_bare = _tree([
         "_stamp_chain = _build_chain()",
         "",
@@ -2548,8 +2574,9 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     # (19) …AND A MODULE-LEVEL `def` IS IN PLACE ONCE THE MODULE BODY HAS FINISHED, so it
     #      resolves even when it is textually AFTER the submitting function — which is why
     #      `module_level` must keep its `def`/`async def` arm (round-11 finding 2, P3: round 10
-    #      asserted this arm was reddened by rows (5)/(8)/(11), which it is not). Dropping
-    #      `:535-545` turns this row RED, because the enclosing-scope prefix now consults the
+    #      asserted this arm was reddened by rows (5)/(8)/(11), which it is not). Dropping the
+    #      `def`/`async def` half of the `module_level.add(stmt.name)` arm turns this row RED,
+    #      because the enclosing-scope prefix now consults the
     #      order clause and this `def` is behind the submission in the file. The row is TRUE
     #      for any call made AFTER import, which is every call `hosted_api.py` makes; a module
     #      that calls `handler` DURING its own body is the declared when-does-it-evaluate gap.
@@ -2622,8 +2649,9 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     # (20) …AND SO IS A MODULE-LEVEL `class` (round-10 P3-1's stated reason was that no row
     #      could red the `ClassDef` arm; it is expressible — the submission lives in a
     #      function, which is where every submission actually lives). The arm's contract is
-    #      "is this name BOUND at module level", and a `class` is a binding; dropping it from
-    #      `:535-545` turns this row RED. The class is given `__call__` so the shape is the
+    #      "is this name BOUND at module level", and a `class` is a binding; dropping the
+    #      `ClassDef` half of the `module_level.add(stmt.name)` arm turns this row RED. The
+    #      class is given `__call__` so the shape is the
     #      one the leg claims (a callable name bound at module level), not nonsense code.
     module_class_bound = _tree([
         "class _stamp_chain:",
