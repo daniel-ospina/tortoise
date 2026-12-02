@@ -119,7 +119,8 @@ DESTINATION = {
     # owes it a row, and its destination is its own target name.
     "tortoise_update_knowledge": "update_knowledge",
     "tortoise_supersede_knowledge": "supersede_knowledge",
-    "tortoise_adjust_relationship": "adjust_relationship",    "tortoise_refresh_confidence": "refresh_confidence",
+    "tortoise_adjust_relationship": "adjust_relationship",
+    "tortoise_refresh_confidence": "refresh_confidence",
     "tortoise_write_question": "write_question",
     "tortoise_record_decision": "record_decision",
     "tortoise_get_entity": "get_entity",

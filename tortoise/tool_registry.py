@@ -495,9 +495,16 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_search",
         id="surface.search",
+        # ⛔ THE POINTER IN THIS SERVED TEXT MUST RESOLVE (#11609 lane P12 review,
+        # finding 4). It said "for exact structural/filter queries use tortoise_query",
+        # and P12 ARCHIVED that name — it is in neither registry, so the row this text
+        # points at answers `unknown tool`. `tortoise_query`'s own retired forwarders
+        # (`tortoise_paginated_query`, `tortoise_query_points_by_tag`) name this same
+        # container arm, which is why the container is what the sentence names.
         description="Hybrid semantic search — FTS + vector + structural RRF fusion with EP "
                     "confidence annotation. Use when matching by MEANING (natural-language "
-                    "query); for exact structural/filter queries use tortoise_query. "
+                    "query); for exact structural/filter queries use "
+                    "tortoise_search_knowledge(mode='full_text', kind=..., ...). "
                     "Full-scan mode: omit query, set kind → all Points of kind.",
         risk="read",
         http_policy=True,
