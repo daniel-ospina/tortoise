@@ -705,21 +705,29 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
 
         unguarded = _true_sub_case.sub(
             lambda m: " " if _is_true_sub_case(m.group(0)) else m.group(0), at)
-        # ⛔ THE SAME GUARD OUTSIDE PARENTHESES (#14969 review round 8). The conditional
-        # is legitimate in any form an author might write it, but the mechanism above is a
-        # PAREN pattern, so the em-dash and semicolon spellings of the SAME true sub-case
-        # (`… UNVERIFIED — if the PATCH landed, it is CLOSED and no later tick writes the
-        # record`) were graded on their `CLOSED` and FALSE-RED (measured on both). The
-        # clause form is adjudicated by the SAME `_is_true_sub_case` rule, so the two
-        # spellings cannot disagree — which is what "one predicate" has to mean.
-        _COND_START = re.compile(r"(?i)^\s*(?:if|unless|when|where|otherwise)\b")
+        # ⛔ THE SAME GUARD OUTSIDE PARENTHESES (#14969 review round 8). The mechanism
+        # above is a PAREN pattern, so the other spellings of the SAME true sub-case were
+        # graded on their `CLOSED` and FALSE-RED (measured on ALL FIVE: `;`, an em dash, a
+        # period, a comma, a colon). The clause form is adjudicated by the SAME
+        # `_is_true_sub_case` rule, so the spellings cannot disagree — which is what "one
+        # predicate" has to mean. ⛔ AND THE GUARD IS A SEGMENT, NOT A SEGMENT PREFIX: a
+        # conditional may start anywhere in a sentence (`… UNVERIFIED, if the PATCH
+        # landed, it is CLOSED …`), and the commas INSIDE it belong to the guard, so the
+        # slices are the STRONG boundaries only and the conditional runs from its own word
+        # to the next one. Splitting on `,` as well (`round 8` did, and it split the guard
+        # down the middle) grades the guard's own tail.
+        _COND_WORD = re.compile(r"(?i)\b(?:if|unless|when|where|otherwise)\b")
 
         def _drop_conditional_clauses(text: str) -> str:
-            parts = re.split(r"(;|\s+—\s+)", text)
-            return "".join(
-                " " if (i % 2 == 0 and _COND_START.match(seg)
-                        and _is_true_sub_case(seg)) else seg
-                for i, seg in enumerate(parts))
+            out = []
+            for i, seg in enumerate(re.split(r"([.;:]|\s*—\s*)", text)):
+                if i % 2:                      # the delimiter itself
+                    out.append(seg)
+                    continue
+                m = _COND_WORD.search(seg)
+                out.append(seg[:m.start()]
+                           if m and _is_true_sub_case(seg[m.start():]) else seg)
+            return "".join(out)
 
         unguarded = _drop_conditional_clauses(unguarded)
         # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
