@@ -384,7 +384,7 @@ def _node_init_params(*, fork: str | None = None, compact: bool = False,
 
 
 # ── per-org write serialization (embedded MERGE re-fire caveat,
-#    sdk.py:830-872: concurrent same-key MERGEs re-fire ON CREATE and both
+#    sdk.py:12097-12104: concurrent same-key MERGEs re-fire ON CREATE and both
 #    report created:1 — the per-org lock keeps the W11 created-signal honest
 #    in the embedded lane; the docker lane's bolt:// stats are honest
 #    natively) ────────────────────────────────────────────────

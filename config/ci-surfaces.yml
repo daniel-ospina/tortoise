@@ -6859,8 +6859,8 @@ surfaces:
   - test_8501_capture_path_anchor.py
   # #11808: the hosted capture receipt must carry the relation link's own
   # accounting (`relation_write`: written/dropped/folded, from
-  # `tortoise/relation_write.py`, returned by `sdk.py:17435-17442` and read by
-  # the SDK receipt at `sdk.py:16093-16094`) — and must NUDGE a session that
+  # `tortoise/relation_write.py`, returned by `sdk.py:22381-22388` and read by
+  # the SDK receipt at `sdk.py:20592-20593`) — and must NUDGE a session that
   # named >= 2 entities and connected none. This is the PRIMARY entry: the
   # subject is the capture WRITE path, and `tortoise/relation_write.py` selects
   # this surface while `tortoise/sdk.py` is a SHARED_MODULE (full matrix, so it
@@ -8073,7 +8073,7 @@ surfaces:
   # #10997's OTHER half (I3) — the run-level transaction — is ABSENT, and this
   # file is the call that can SEE the absence. §4.4 I3 says a committed run is
   # ALL-OR-NOTHING, while `_extract_session_v2` journals each phase as it
-  # succeeds AND its points loop is fail-soft (`sdk.py:17116-17125` continues),
+  # succeeds AND its points loop is fail-soft (`sdk.py:21935-21941` continues),
   # so the pin drives a capture whose POINT write fails and asserts the journal
   # gained TWO records: `ObjectRegistered` (entity phase, BEFORE the failure)
   # and `EventRecorded` (events phase, AFTER it — the run keeps writing).
