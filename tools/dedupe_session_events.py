@@ -584,6 +584,17 @@ def measure(root: Path, *, include_archive: bool = True,
     "Earlier" is (day, line) order across the plain files, with the sealed
     archive read FIRST (it is strictly older than anything still plain).  First
     occurrence wins, which is the copy the drain's in-order cursor filed first.
+
+    ⛔ EXCEPT THAT SETTLED FILES ARE READ BEFORE DEFERRED ONES
+    (`classified_day_files` returns `sorted(settled) + sorted(deferred)`), so a
+    DEFERRED file carrying an EARLIER day is visited LAST.  Measured: `2026-11-20`
+    fresh (deferred) beside `2026-11-25` aged (settled) holding one identical
+    record reports the LATER copy as the first occurrence and calls the earlier
+    one the repeat.  No drop follows from it — `plan` is name-ordered over SETTLED
+    files only, and a deferred file is never rewritten — so this is an attribution
+    in the report, not in the destroy path; the exit-4 verdict still matches what
+    `--apply` can actually do.  Stated rather than smoothed over, because the two
+    orderings differing is invisible unless it is written down.
     """
     report = Report()
     #: fingerprint → was its FIRST (kept) copy inside a sealed archive?  The

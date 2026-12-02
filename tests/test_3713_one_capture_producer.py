@@ -1736,6 +1736,51 @@ def test_a_legitimate_duplicate_collapse_is_not_refused(tmp_path):
     assert dedupe.quarantine_problems(root) == [], dedupe.quarantine_problems(root)
 
 
+def test_a_missing_count_is_recovered_from_the_per_line_witness(tmp_path):
+    """Review P2, cycle 14 — the FALSIFIER for the count-RECOVERY arm.
+
+    Cycle 13 guarded the exact-length arm (`len(dropped_line_sha256) != dropped`)
+    and left its sibling three lines below unguarded: when the `dropped` count is
+    GONE, the per-line witness supplies it
+    (`claimed = len(line_hashes)`). Measured: removing only that arm left the
+    suite identical, while on this shape the real code refuses and the mutant
+    reports `ok=True, "all 2 dropped capture(s) still resolve"`.
+
+    The arm is load-bearing only in combination, which is why neither earlier row
+    reached it: with `dropped` absent and the witness TRUNCATED, `claimed` cannot
+    come from the count, and the "more names than the count allows" check — which
+    is what catches the disagreement between the two surviving witnesses — never
+    runs because `claimed` is not an int. Recovery supplies it, and the mismatch
+    then reds.
+
+    Mutation: delete the `elif not isinstance(claimed, int) and line_hashes:`
+    arm and this row reports ok=True / rc 0.
+    """
+    root = tmp_path / "session-events"
+    a = _record("a", _turns(2, "alpha"))
+    b = _record("b", _turns(2, "beta"))
+    _write_day(root, date(2026, 11, 29), [a, a, b, b])
+    _bk, _ap, target, _ = dedupe.apply(root, today=TODAY, stamp="tf")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    row = manifest["files"][0]
+    assert row["dropped"] == 2, row
+    assert len(row["dropped_fingerprints"]) == 2, row
+    assert len(row["dropped_line_sha256"]) == 2, row
+    del row["dropped"]
+    row["dropped_line_sha256"] = row["dropped_line_sha256"][:1]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    ok, message = dedupe.verify(root, "tf", today=TODAY)
+    assert not ok, (
+        "verify accepted a row whose count is gone and whose per-line witness "
+        f"names fewer lines than the fingerprints it claims: {message}")
+    rc = dedupe.main(["--root", str(root), "--verify", "--stamp", "tf",
+                      "--today", TODAY.isoformat()])
+    assert rc == dedupe.EXIT_VERIFY_FAILED, f"expected EXIT_VERIFY_FAILED (3), got {rc}"
+
+
 def test_a_shortened_per_line_witness_is_refused(tmp_path):
     """Review P2, cycle 13 — the FALSIFIER for the count arm beside the emptiness arm.
 
