@@ -372,12 +372,17 @@ says *"nothing moved"* while the business changed.
    `$ids` at all (`ep.py:1480-1484`) — while Batch 2 re-reads **every** input of a discovered operator with **no
    status predicate** (`epistemic_disjunction` is label-only, `ep.py:2246-2253`), deliberately, so the strip can
    name the ending; it is then stripped in Python (`ep.py:2308-2310`). What differs is *where* the ending is
-   named, not whether it always is: an ended target reaches the strip and is named — `degenerate` when the strip
-   leaves fewer than two participants (`ep.py:2370`), `source_stripped` when it held a directional operator's
-   `idx:0` slot (`ep.py:2349-2352`) — **with** a warning; an ended operator never reaches the strip at all. And an
+   named — and it is named **only when its operator is discovered at all**: an ended target of a discovered
+   operator reaches the strip and is named — `degenerate` when the strip leaves fewer than two participants
+   (`ep.py:2370`), `source_stripped` when it held a directional operator's `idx:0` slot (`ep.py:2349-2352`) —
+   **with** a warning. ⛔ **But an operator whose only affected claim is the ended one is never discovered**
+   (Batch 1 gates the pair on `live_c`, `ep.py:2024-2028`; Batch 2 reads only *discovered* operators,
+   `ep.py:2265`), so that target's ending reaches no strip and is named **nowhere** — the same silence as the
+   ended-operator case, and the affected-set BFS cannot traverse the dead node either. And an
    ended target whose strip leaves two or more participants is exactly as silent as the operator case (the
-   paragraph above). **Among operator-mediated factors, the operator's ending is the only one that never reaches
-   the strip** — and a direct edge's ended endpoint reaches no strip either, which is the *stronger* silence
+   paragraph above). **Among operator-mediated factors, an ending reaches the strip only when its operator is
+   discovered; otherwise it is named nowhere** — and a direct edge's ended endpoint reaches no strip either,
+   which is the *stronger* silence
    described above, not a weaker one. So the propagation does not
    merely stop — **it stops silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case
    that matters most:** the commitment-state family this
@@ -762,8 +767,9 @@ here; whether it arrives automatically on every read or only on request is §4.5
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
   ],
   "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on:
-                                                                         //   measured      — every link in `chain[]` was read AND
-                                                                         //                   §2.5.1 items 1 and 2 are both CLEAN;
+                                                                         //   measured      — every link in `chain[]` was read, §2.5.1 items 1
+                                                                         //                   and 2 are both CLEAN, and item 3 is clean too
+                                                                         //                   (no masked leg);
                                                                          //   partial       — every link was read and items 1–2 are both
                                                                          //                   clean, but at least one link's message leg was
                                                                          //                   masked (see `masked[]`, §2.5.1 item 3);
@@ -957,6 +963,9 @@ and §4.2 records that too, because the log is inclusive).
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
     "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§2.5.1)
+    "masked":          [],           // present iff `basis` is "partial" — §4.5.1's `masked[]`, same rule:
+                                  //   the links whose message leg was masked
+                                  //   (`link: "back-message"`, §2.5.1 item 3)
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
