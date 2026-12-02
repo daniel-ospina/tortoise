@@ -187,8 +187,9 @@ survive an app fault. The gate is `watcher.running == true` **and** a numeric
 `watcher.age_minutes` at or under the driver's own watcher-staleness bound
 (`BACKUP_WATCHER_STALE_MIN`, a repository **Variable** — Settings → Secrets and
 variables → Actions → Variables, not a Secret, because a Secret resolves to the
-empty string that the driver's `:-30` default swallows; a non-numeric value falls
-back to 30 with a logged warning — the shipped bound is 30, the SAME one §2 uses
+empty string that the driver's `:-30` default swallows; a non-numeric value, or a
+numeric one above 1440, falls back to 30 with a logged warning, while `0` is
+accepted as the tightest legal bound and NOT replaced — the shipped bound is 30, the SAME one §2 uses
 to file `WATCHER_DOWN`, so the two legs read ONE DEFINITION of the bound and
 cannot produce two opposite verdicts for the same watcher; they take separate
 `/status` reads on purpose, so it is the BOUND that is shared, not the payload;

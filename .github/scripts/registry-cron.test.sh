@@ -4522,8 +4522,12 @@ assert_not_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] WATCHER_DOWN' \
 # tripling the window in which a frozen `not_eligible` may un-assert a paying org —
 # the very 8x overstatement round 4 filed as a P2. 30/31 is that boundary, probed
 # from both sides so a WIDENING and a NARROWING mutant each redden:
-#   `:-90`  -> 826 passed, 2 failed (both 31m rows)   [measured at this head]
-#   `:-29`  -> 826 passed, 2 failed (both 30m rows)   [measured at this head]
+#   `:-90`  -> 831 passed, 2 failed (both 31m rows)   [direction only; RE-MEASURE]
+#   `:-29`  -> 830 passed, 4 failed (the 30m and 30.5m rows)   [direction only; RE-MEASURE]
+# ⛔ Do not quote these as current: they were taken at an earlier head and the suite
+# only grows. What must stay true is the DIRECTION — widening reddens the 31m rows,
+# narrowing reddens the 30m rows AND the 30.5m row 129c2 added — so re-run the
+# mutants and restate the counts at the head you are on, or cite the direction only.
 reset_case
 export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
 export R2_DEFAULT_LIST="$TS_STALE"
@@ -4610,6 +4614,60 @@ assert_contains "$OUT" "BACKUP_WATCHER_STALE_MIN='abc' is not whole minutes" \
   "132. … and the coercion is SAID, not swallowed"
 unset BACKUP_WATCHER_STALE_MIN
 
+# ── 132b. #14981 round-10 review P2: an ALL-DIGIT bound is bounded by WIDTH too ─
+# The digit test at :118 is necessary and not sufficient: a value wider than the
+# shell's integer passes it, and then the two legs diverge in the SILENCING
+# direction — `[ "3000" -gt "999…" ]` errors (rc=2 ⇒ FALSE ⇒ no WATCHER_DOWN)
+# while jq compares fine and trusts a 3000-minute-old snapshot as live, un-asserting
+# a paying org. Deleting the width/range guard left the suite green (836 passed, 0
+# failed) before this case, so nothing pinned the one thing standing between that
+# value and the divergence.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=9999999999999999999999
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":3000}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "is outside 0-1440 minutes" \
+  "132b. a wider-than-integer bound is refused by the WIDTH arm, and the refusal is logged"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132b. … so §2's age arm still fires (the raw `[ -gt ]` would error silently)"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "132b. … and the scope gate does not trust a 3000m-old classification"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "132b. … so BOTH tenants stay asserted (without the guard the out-of-scope one is un-asserted)"
+unset BACKUP_WATCHER_STALE_MIN
+
+# 132c. The UPPER range arm, and the low end that is deliberately ACCEPTED.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=1441
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 5000)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "BACKUP_WATCHER_STALE_MIN='1441' is outside 0-1440 minutes" \
+  "132c. an out-of-range numeric bound is refused and logged, not silently used"
+unset BACKUP_WATCHER_STALE_MIN
+# `0` is the TIGHTEST legal bound, so substituting 30 for it would LOOSEN both legs
+# (at 0, a 5m age is stale and the scope is UNKNOWN; at the substituted 30, neither
+# holds) — the one direction this gate exists to refuse. It must be HONOURED.
+reset_case
+export BACKUP_WATCHER_STALE_MIN=0
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 5)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_not_contains "$OUT" "is outside 0-1440 minutes" \
+  "132c. a bound of 0 is accepted, not replaced (replacing it would loosen both legs)"
+assert_filed "$(cat "$LOG")" WATCHER_DOWN \
+  "132c. … and at bound 0 a 5m-old heartbeat IS stale"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "132c. … and its classification is not trusted either — the tightest bound is honoured on both legs"
+unset BACKUP_WATCHER_STALE_MIN
+
 
 # ── 133. #14984: a DEGRADED eligibility read does not scope ─────────────────
 # `_eligible_set` catches ANY exception, sets `eligible_degraded`, and returns
@@ -4675,6 +4733,26 @@ for bad_flag in '"true"' '1'; do
   assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
     "133b. … so the out-of-scope tenant stays asserted (fail-open, $bad_flag)"
 done
+
+# ── 133c. #14981 round-10 review P3: `unknown:true` is not a classification ──
+# The producer publishes `{"unknown": true, "r2_ok": false}` when a poll produced
+# no classification at all, and it can still show a HEALTHY heartbeat: `last_poll_at`
+# is an R2 object shared across instances, so a restarted app reads a recent stamp
+# (backup_watcher.py sets `_last_status` with `unknown:True` and returns). Every
+# liveness clause passes, `per_team` defaults to `{}`, and without this arm the gate
+# publishes "CONFIRMED — 0 org(s) outside the sweep's eligible set" — a VERIFIED
+# claim about a classification the run never read. No fixture carried an `unknown`
+# key, so neutering the clause left the suite green (836 passed, 0 failed).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"unknown":true,"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no classification this poll" \
+  "133c. unknown:true is reported as UNKNOWN, not as a confirmed empty exclusion set"
+assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+  "133c. … so the run never publishes a verified claim about a classification it did not read"
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"

@@ -131,11 +131,16 @@ esac
 # disagree AND neither logs anything. Bound the WIDTH before the range for the
 # reason the sibling `SWEEP_TIMEOUT_S` guard states (the `[ "${#SWEEP_TIMEOUT_S}" -gt 4 ]`
 # width test, #10234 round 3):
-# four digits cannot overflow and covers every value in range. Both fallbacks
-# are toward ALERTING (30 is the tighter bound), and both are logged.
-if [ "${#WATCHER_STALE_MIN}" -gt 4 ] \
-   || [ "$WATCHER_STALE_MIN" -lt 1 ] || [ "$WATCHER_STALE_MIN" -gt 1440 ]; then
-  log "WARNING: BACKUP_WATCHER_STALE_MIN='${WATCHER_STALE_MIN}' is outside 1-1440 minutes — using the 30m default"
+# four digits cannot overflow and covers every value in range. The WIDTH arm is
+# the only one that always LOOSENS (30 replaces an unbounded value), and it is the
+# right direction: the value could not be compared at all. The RANGE arm refuses
+# only the UPPER end — `0` is ACCEPTED, because it is the tightest legal bound and
+# substituting 30 for it would LOOSEN both legs (measured: at bound 0 an age of 5
+# is stale and the scope is UNKNOWN; at the substituted 30 neither holds), i.e. a
+# coercion in the one direction this gate exists to refuse (#14981 round-10 review
+# P3). Both arms log, so an operator can see the substitution.
+if [ "${#WATCHER_STALE_MIN}" -gt 4 ] || [ "$WATCHER_STALE_MIN" -gt 1440 ]; then
+  log "WARNING: BACKUP_WATCHER_STALE_MIN='${WATCHER_STALE_MIN}' is outside 0-1440 minutes (or more digits than the shell's integer can compare) — using the 30m default"
   WATCHER_STALE_MIN=30
 fi
 # #2796 (review guidance P2-3): the job must be RED whenever the pipeline is
