@@ -741,8 +741,9 @@ class TestTheMcpTagArm:
                         "hasMore": offset + (limit or 100) < len(rows)}
 
         monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _Stub())
-        # Drive the tool body directly, without the HTTP middleware — the same
-        # shape `tests/test_12500_query_args_dropped.py` uses.
+        # Drive the tool body directly, without the HTTP middleware — the shape
+        # `tests/test_12500_query_args_dropped.py` used before #11609 lane P12
+        # deleted it (its cases now live in `tests/test_11609_p12_query_destination.py`).
         _transport_mode.set("http")
         _current_org_id.set(None)
         _current_org_limits.set(None)
