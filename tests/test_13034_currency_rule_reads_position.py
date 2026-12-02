@@ -1344,11 +1344,31 @@ def _scope_tree(tree: ast.AST, source: str,
             if isinstance(name, ast.Name):
                 _record(name, ast.Constant(value=None), scope)
 
-    def _binding_scope(scope: _Scope) -> _Scope:
-        """Where a walrus binds: the nearest scope that is not an inlined
-        comprehension (PEP 572 — a walrus inside a comprehension binds in the
-        CONTAINING scope, and `symtable` reports it there as free/nonlocal)."""
-        while scope.synthetic and scope.parent is not None:
+    def _binding_scope(scope: _Scope, name: str = "") -> _Scope:
+        """Where a walrus binds: the scope that ACTUALLY binds the name.
+
+        Two climbs, because PEP 572's rule is "the containing scope" and there
+        are two ways a comprehension is not it:
+
+        * an INLINED comprehension (PEP 709, `synthetic`) has no block at all;
+        * a GENERATOR expression DOES have one, and reports the walrus target
+          `free`/`nonlocal` — so climbing on `synthetic` alone recorded the
+          binding in the genexpr's own `_Scope`, and the later read fell through
+          to "a local this resolver does not model" = not the vocabulary.
+          MEASURED (review round 3, P1):
+          `gen = ((T := VOCAB) for _ in [1]); list(gen); return status in T`
+          reported nothing, though `decide.T` is the vocabulary.
+        """
+        while scope.parent is not None:
+            if scope.synthetic:
+                scope = scope.parent
+                continue
+            try:
+                symbol = scope.block.lookup(name)
+            except KeyError:
+                break
+            if not (symbol.is_free() or symbol.is_nonlocal()):
+                break
             scope = scope.parent
         return scope
 
@@ -1445,7 +1465,8 @@ def _scope_tree(tree: ast.AST, source: str,
                 scope,
             )
         elif isinstance(node, ast.NamedExpr):
-            _record(node.target, node.value, _binding_scope(scope))
+            _record(node.target, node.value,
+                    _binding_scope(scope, getattr(node.target, "id", "")))
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name in _VOCABULARY_NAMES:
@@ -1504,8 +1525,13 @@ def _resolves_to_vocabulary(node: ast.AST, scope: _Scope,
     `{*VOCAB}`, `[OTHER, VOCAB]`), a comprehension's ELEMENTS *and* its
     ITERABLES (the `DictComp` iterable was the arm a round-6 cut missed), and a
     METHOD-CALL derivation (`dict.fromkeys(VOCAB)`, `VOCAB.union({'x'})`) —
-    whose receiver is checked too, so an unrecognised `foo(VOCAB)` over-reports
-    rather than failing open. `seen` bounds a self-referential binding.
+    whose receiver and arguments are both checked, so `mod.foo(VOCAB)`
+    over-reports rather than failing open. ⛔ A `Call` through a BARE NAME
+    (`T = _norm(VOCAB)`) is NOT followed: it is `_scope_tree`'s stated
+    "unmodelled value" residual and reads as not the vocabulary. An earlier cut
+    of this sentence claimed the over-report held for EVERY call, which was
+    measurably false for the bare-name spelling (review round 3, P2). `seen`
+    bounds a self-referential binding.
     """
     if isinstance(node, ast.Name):
         return _name_is_vocabulary(node.id, scope, scopes, seen)
@@ -1663,9 +1689,10 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     or wrapped in `set(...)`) is a currency answer spelled inline. A call that
     PASSES the vocabulary as an argument (`_is_lifecycle_word(status, VOCAB)`)
     is deliberately not this shape — and ⛔ NO census in this repo grades that
-    family: the keyword census' `_PREDICATE_NAMES` holds only
-    `is_terminal_status`, so `_is_lifecycle_word` and `ending_axes` itself are
-    unwatched. Its live instances include `sdk._stored_ending` (:6769-6782) and
+    family: the keyword census' `_PREDICATE_NAMES` holds that ONE predicate in
+    both spellings (`is_terminal_status`, `_is_terminal_status`), so
+    `_is_lifecycle_word` and `ending_axes` itself are unwatched. Its live
+    instances include `sdk.py:6770` (inside `_status_restated_by_an_echo`) and
     `indexer/github_indexer.py:372`, left unconverted deliberately (#13450
     residual); an earlier cut of this docstring routed them to the keyword
     census, which was FALSE.
@@ -1677,8 +1704,14 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     string and the binding is a dict entry, so neither the AST walk nor the
     `rg` deck resolves it — two such sites existed in `sdk.py` and BOTH were
     converted to the shared predicate by #13450 (the `ep_dirty` persist WHERE and
-    its `_hydrate_dirty_roots` read), which is why the shape is now only a
-    residual rather than a live gap. The `_hydrate_dirty_roots` half is pinned
+    its `_hydrate_dirty_roots` read), so the shape is gone from `sdk.py` — and it
+    SURVIVES outside the censused modules: `tortoise/goal_judgement.py:1352`
+    (`live_judgements` / `latest_judgement`) still binds the vocabulary through a
+    `$terminal` query parameter and reads no position axis. That file belongs to
+    #14796, so this is an OPEN residual of this census, not a closed one — an
+    earlier cut of this paragraph called the shape "only a residual rather than a
+    live gap", which was false at that head (review round 3, P2). The
+    `_hydrate_dirty_roots` half is pinned
     behaviourally in `test_13450_ep_position_axis_participation.py`
     (`test_a_position_ended_dirty_row_is_not_hydrated`) precisely because this
     census is blind to it.
@@ -2075,6 +2108,13 @@ class TestNoModuleSpellsAVocabularyMembership:
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
              "def decide(status, items):\n"
              "    return [T for T in sorted(items, key=lambda x: status in T)]\n",
+             "status in T"),
+            ("walrus inside a generator expression",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "def decide(status):\n"
+             "    gen = ((T := TERMINAL_EXCLUDED_STATUSES) for _ in [1])\n"
+             "    list(gen)\n"
+             "    return status in T\n",
              "status in T"),
             ("walrus in a lambda body",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
