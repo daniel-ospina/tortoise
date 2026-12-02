@@ -41,11 +41,15 @@
 //      are identical to the input. A caller may locate an anchor in the raw text
 //      and slice the stripped text (or vice versa) without drift.
 //      ⛔ The unit is the JS STRING index — a UTF-16 code unit, NOT a byte. Byte
-//      length does NOT survive: `' '.repeat(n)` replaces n code units with n
-//      spaces, and a non-ASCII character inside a comment (an em dash, the arrows
-//      this header is full of) is 2-3 bytes raw and 1 as a space — measured on
-//      `main.jsx`, `Buffer.byteLength` drops 859545 -> 855784 while `.length` is
-//      equal to the unit. Nothing here touches bytes, and every call site passes a
+//      length does NOT survive: a non-ASCII character inside a comment loses bytes
+//      (an em dash or a ⛔, both common in this package, is 3 bytes raw and 1 as a
+//      space). Measured on `main.jsx`: `Buffer.byteLength` drops 859545 -> 855784
+//      while `.length` is unchanged.
+//      ⚠️ And the space count is not always one — `' '.repeat(n)` writes one space
+//      per CODE UNIT, so an ASTRAL character (4 bytes, 2 code units) becomes TWO
+//      spaces; `main.jsx` carries 14 of them, 8 inside comments. The OFFSETS still
+//      survive, because code units are what `indexOf`/`slice` count; only a BYTE
+//      reading is wrong. Nothing here touches bytes, and every call site passes a
 //      STRING and indexes it with `indexOf`/`slice`, so the property holds where it
 //      is used; but a future consumer reading "offsets survive" as bytes (a
 //      `Buffer` slice, a byte-keyed source map, a hand-off to a non-JS tool) would
@@ -123,8 +127,10 @@
 // inside one); it is not adopted here because of the FIVE anchors above — the four
 // `id="settings-…-heading"` pins AND `cardsBlock`'s `CARDS_OPEN`. (Dropping
 // `CARDS_OPEN` from that set is not a detail: a lane that exempts only the four
-// adopts the mask and reds `assert.ok(open > -1)` in `cardsBlock` with the markup
-// intact.)
+// adopts the mask and reds `cardsBlock` FIRST at `assert.ok(ovStart > -1 &&
+// setStart > -1)` — `SETTINGS_SECTION` carries the literal `'settings'` — and then,
+// past that, at `assert.ok(open > -1)` for `CARDS_OPEN`. Both with the markup
+// intact, so the failure names a literal rather than a missing element.)
 //
 // ⛔ AND THE LITERAL HOLE HAS NO BEHAVIOURAL COVER TODAY. `captureRowsDom.test.jsx`
 // renders `HarnessStatusCard` with fabricated props, mentions `MemorySources`
