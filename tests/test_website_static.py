@@ -18273,3 +18273,140 @@ class TestCssDesktopReachAndSpecificity:
                 f"`{mutant}` applies at 1440x900 but the reach reader did not "
                 "see `.pricing-card .btn { margin-top: 0 }`, so the CTA rows "
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
+
+
+def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str]]:
+    """Every `exit`/`break` that runs unconditionally before `anchor`, in a `run:` body.
+
+    `anchor` names the statement the pin needs to stay REACHABLE; `body` must be
+    the PARSED step body (`_deploy_step(…)["run"]`), not a text slice of the
+    file: a slice keeps the YAML indentation of `- name: …` (base 6) while the
+    script's own statements sit at 10, so nothing ever matches the base and the
+    pin asserts nothing. Measured on a raw slice: an inserted `exit 0` at the
+    script's base indent was invisible (`disarms == []`).
+
+    The levels graded are the anchor's and every SHALLOWER one — i.e. the blocks
+    that ENCLOSE the anchor — because that is where an unconditional statement
+    kills what follows. Two consequences worth stating, both measured:
+
+    - A shallower-only rule (base indent alone) misses the commonest place the
+      mistake is typed: as the first statement of the loop body the anchor lives
+      in. That line is deeper than base but still runs unconditionally, on the
+      first iteration, before the anchor.
+    - A deeper-than-the-anchor statement is inside an `if`/`case` arm and is the
+      fail-closed machinery itself, so it correctly passes: in these two steps
+      every legitimate `exit` that can fire before the anchor sits deeper than
+      it (`Host preflight`: `exit 1`s at +2 inside the marker arms, anchor at 0;
+      `Poll deploy completion`: the success `break` and fail `exit 1` at +2
+      inside the acceptance `if`, anchor at +2).
+
+    Scope, stated plainly: this is a statement-keyword test, not a shell model.
+    It does not see `return`, a `set -e` abort, an `if false; then … fi` wrapper,
+    or an exit spelled as an argument (`x=$(exit 0)`); it does catch an exit
+    prefixed inline on a graded line (`true; exit 0`, `foo && exit 0`).
+    """
+    lines = body.splitlines()
+    idx = next((i for i, ln in enumerate(lines) if anchor in ln), None)
+    assert idx is not None, (
+        f"the step's body no longer contains {anchor!r} — the statement this pin "
+        "needs to stay reachable moved or was removed")
+    anchor_indent = len(lines[idx]) - len(lines[idx].lstrip())
+    disarm = re.compile(r"(?:^|[;&|]\s*)(?:exit|break)\b")
+    disarms = []
+    for i in range(idx):
+        ln = lines[i]
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # Skip a trailing comment before grading: `foo # exit 0` is prose.
+        code = stripped.split(" #", 1)[0]
+        if (len(ln) - len(ln.lstrip())) > anchor_indent:
+            continue
+        if disarm.match(code) or disarm.search(code):
+            disarms.append((i, stripped))
+    return disarms
+
+
+class TestGatedStepsAreReachable:
+    """PRESENCE IS NOT REACHABILITY: the gated steps can be killed above the arms.
+
+    The pins in `TestProductRootMarkerContract` and its siblings grade WHAT the
+    `Host preflight` and `Poll deploy completion` steps SAY — the marker, the
+    two-hop compare, the attempt bound, the arm ordering. Every one of them
+    stays green if a statement is inserted ABOVE the arms that makes the rest of
+    the step unreachable, because the graded text is then still present in the
+    file, just never executed. That is a false PASS of exactly the class those
+    pins exist to rule out: the deploy reports green while the poll never polls.
+
+    Scope: this asserts reachability of the LAST statement each step needs — the
+    poll's acceptance compare, and the host-map half's `TORTISE_HOST_CHECK`
+    export — against an `exit`/`break` in that statement's own block or any block
+    enclosing it. It is a statement-keyword test, not a shell model: `return`, a
+    `set -e` abort, and an `if false; then … fi` wrapper around a preserved
+    region are out of scope (see `_unconditional_disarms_before`).
+
+    Measured, mutants applied to `.github/workflows/deploy-pages.yml` in scratch
+    worktrees of THIS commit's parent (259 pins, `origin/main` 2f1a3dd52e3):
+
+    - `exit 0` inserted immediately after the marker check's `fi`, which kills
+      the whole tortoise warn-half → **259 passed, zero red**.
+    - `exit 0` inserted as the poll step's first statement, which kills the poll
+      → **259 passed, zero red**.
+
+    Both are red below, as is the same `exit 0` typed as the loop body's first
+    statement — the block the anchor actually lives in.
+    """
+
+    def test_the_poll_cannot_be_exited_before_it_polls(self):
+        """Nothing unconditional may run before the poll's acceptance compare.
+
+        The compare is the step's whole verdict: `company /docs` must 301 onto
+        the product URL and `/privacy` must answer 200, per attempt, up to the
+        bound. An `exit 0` above it — or as the first statement of the loop it
+        sits in — makes the step succeed without a single request, so a deploy
+        that never completed is certified complete, while the compare, the bound
+        and the sleep all stay in the file for every content pin to grade.
+        """
+        body = _deploy_step("Poll deploy completion")["run"]
+        disarms = _unconditional_disarms_before(
+            body, 'if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ]')
+        assert not disarms, (
+            "an unconditional exit/break runs BEFORE the poll's acceptance "
+            f"compare: {[s for _i, s in disarms]!r} at body lines "
+            f"{[i for i, _s in disarms]!r}. The step would report success "
+            "without polling, so the deploy-completion gate this whole check "
+            "exists for is dead while every content pin stays green. Delete the "
+            "statement, or make it conditional (inside an `if`) if it is a "
+            "genuine early-out — the compare must be reachable from line 1.")
+
+    def test_the_tortoise_warn_half_is_reachable_from_the_product_assertion(self):
+        """Nothing unconditional may kill the half that writes TORTISE_HOST_CHECK.
+
+        The product assertion is deliberately FIRST (a stale subdomain must not
+        skip it), and everything below it — the `HOP` probe, the `case` whose
+        200/5xx arms are the two verdict shorthands and whose `*` arm fails
+        closed, the host-map compare, the `TORTISE_HOST_CHECK=1` export — is the
+        warn-only propagation half. Putting an `exit 0` between the assertion and
+        that export removes the half while leaving the assertion intact:
+        `verify-legal` keeps reding on the product page exactly as designed, so
+        nothing looks wrong, and the tortoise-host suite is silently switched off
+        (`TORTISE_HOST_CHECK` never written) — the same disarm the export pin
+        guards against, reached from the line above instead of by deleting it.
+
+        Reads the PARSED step body on purpose: the raw text slice
+        (`_deploy_preflight_body`) carries the file's YAML indentation, so every
+        statement sits deeper than the slice's base and an inserted `exit 0`
+        grades green — measured, which is why this pin does not use the slice.
+        """
+        body = _deploy_preflight_step()["run"]
+        disarms = _unconditional_disarms_before(
+            body, 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"')
+        assert not disarms, (
+            "an unconditional exit/break runs BEFORE the host-map half's "
+            f"`TORTISE_HOST_CHECK` export: {[s for _i, s in disarms]!r} at body "
+            f"lines {[i for i, _s in disarms]!r}. Everything below it — the "
+            "`HOP` probe, the `case`, the compare, the export — is dead, so the "
+            "tortoise-host 301 comparison stops running and `TORTISE_HOST_CHECK` "
+            "is never set, silently disabling the tortoise-host suite. Delete the "
+            "statement or make it conditional; the warn-half must be reachable "
+            "after the product assertion.")
