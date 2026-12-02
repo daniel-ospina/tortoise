@@ -4890,7 +4890,7 @@ class TestSessionDetail:
 
         — passes every other test in this class. #8447 names exactly this
         boundary ("exactly-at-limit", "limit+1"), and the guard's own NAMED LIMITS
-        note records that `turn_count` is a WINDOW LENGTH (`sdk.py:2888-2895`), so
+        note records that `turn_count` is a WINDOW LENGTH (`sdk.py:4295-4302`), so
         a one-turn discrepancy is the mildest form of the appending mismatch that
         note defers — the most likely truncation shape here, not the least.
 
