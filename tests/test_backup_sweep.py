@@ -1858,6 +1858,50 @@ def test_sweep_census_only_baseline_counts_as_present(shared_proj):
         assert inc["detail"]["previous"] is None, inc["detail"]
 
 
+def test_sweep_census_only_bookkeeping_baseline_counts_as_present(shared_proj):
+    """#12136: a census whose ONLY labels are bookkeeping is still recorded content.
+
+    FAIL VALUE: the `or bool(raw_census)` disjunct of `node_count_unreadable`
+    removed (`or False`).
+
+    THE FIXTURE REACHES IT, and it is the ONE shape that disjunct alone covers —
+    measured by mutating it. The sibling
+    `test_sweep_census_only_baseline_counts_as_present` uses `{"Point": 10}`,
+    which the SEPARATE `content_census_without_a_total` arm already reaches (any
+    label outside `content_labels` — `{EpMeta, GraphEventMeta, TeamMeta, Meta}` —
+    is a content label there), so that test stays green with the disjunct gone.
+    A census of ONLY `EpMeta` keeps every label inside `content_labels`, so
+    nothing else makes the prior total unreadable: without the disjunct a 0-node
+    sweep returns `empty_skipped` with NO incident and NO warning, and because
+    that branch returns before the state write the silence repeats forever.
+
+    The intent is the documented one — "ANY recorded census counts as content,
+    usable or not" — so the prior total is UNKNOWN (reported `previous: null`),
+    never a fabricated 0.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "label_counts": {"EpMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        assert inc["detail"]["previous"] is None, inc["detail"]
+
+
 @pytest.mark.parametrize("census", [None, [], 0, "", False])
 def test_sweep_falsy_census_is_still_a_recorded_baseline(shared_proj, census):
     """#12136 (review round 8): a FALSY but PRESENT census is still a baseline.
@@ -2520,6 +2564,36 @@ def test_state_object_probe_mirrors_the_baseline_read_order():
     store.upload(_graph_state_key("team_x", "g_c1"), b"[1, 2]")
     assert backup_sweep._state_object_present_but_unparsable(
         store, "team_x", "g_c1") is True
+
+
+def test_state_object_probe_stops_at_a_truthy_graph_key():
+    """#12136: a TRUTHY per-graph baseline stops the walk before the legacy mirror.
+
+    FAIL VALUE: `_object_is_truthy_object` never stopping the walk (mutated to
+    `return False`), which reddened nothing before this test existed.
+
+    THE FIXTURE REACHES IT: a HEALTHY, non-empty per-graph `state.json` beside a
+    TRUNCATED org mirror. `read_graph_state` returns the first key that parses to
+    a truthy dict, so the read never consults the mirror — and the probe must
+    answer the same question. If it walks on, the corrupt mirror alone makes this
+    baseline read as "present but unparsable": a permanent hourly warning on a
+    clean graph, and (on a 0-node sweep) a `DATA_LOSS_CANDIDATE` with
+    `previous: null` that never closes, filed against a graph whose baseline is
+    perfectly readable.
+
+    The sibling `test_state_object_probe_mirrors_the_baseline_read_order` covers
+    the other half of the walk — a parsed-EMPTY per-graph object (`{}`), which
+    contributes nothing and DOES fall through to the mirror. This test covers the
+    TRUTHY object, which must not.
+    """
+    from tortoise.backup_sweep import _write_json
+
+    store = MemoryStorage()
+    _write_json(store, _graph_state_key("team_x", "default"),
+                {"node_count": 7, "label_counts": {"Point": 7}})
+    store.upload("ops/teams/team_x/state.json", b"{")
+    assert backup_sweep._state_object_present_but_unparsable(
+        store, "team_x", "default") is False
 
 
 def test_sweep_numeric_string_state_is_compared_not_called_blind(
