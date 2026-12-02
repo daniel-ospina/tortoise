@@ -2659,8 +2659,113 @@ class TestTheDeterministicEvalIsAGateNotAMeasurementInProse:
         assert report["false_assertion"] == [], (
             "a FALSE ASSERTION is a fabricated conflict — the class this module exists "
             f"to remove, and it is not a trade against recall: {report['false_assertion']}")
+        # ⛔ THE METRIC ITSELF IS BAND-SCOPED, SO IT IS NOT THE WHOLE CLAIM (#14978 review
+        # cycle 3, P2). `run.py` counts a false assertion only in the `subtle` and `trap`
+        # bands, so the three `want: nothing` items in `clear` are asserted on and appear
+        # in NO list — and because `correct` is a total, one recovered miss would pay for
+        # that fabrication. This arm therefore re-decides EVERY case through the eval's
+        # own `decide()` and requires that no `want: nothing` item is ever asserted on,
+        # in any band. It is the assertion the docstring above already claimed.
+        sys.path.insert(0, str(root / "evals" / "claim-relations"))
+        try:
+            import run as _eval_run  # the eval's own module, not a re-implementation
+        finally:
+            sys.path.pop(0)
+        fabricated = [case["id"] for case in _eval_run.CASES["items"]
+                      if case["want"] == "nothing"
+                      and _eval_run.decide(case, None)[0] != "nothing"]
+        assert fabricated == [], (
+            "these cases state NO conflict and were asserted on anyway — a fabricated "
+            f"contradiction, in whatever band: {fabricated}")
         assert report["correct"] >= self.FLOOR, (
             f"the deterministic leg scored {report['correct']}/{report['items']}, below "
             f"the documented floor {self.FLOOR}/41 — re-derive the figure in "
             "evals/README.md and the PR body, or fix the regression; a figure nothing "
             "runs is a measurement wearing the language of a gate")
+
+
+class TestTheKindEvidenceIsNotOrEdWithAnEntityName:
+    """Cycle-3 P0: the per-side gate was OR-ed with the pair's shared entity NAMES.
+
+    `subjects` and the kind gate were two branches of one `any()`, so the WEAKER
+    evidence won: an entity named after the kind satisfied `on` while the side that
+    STATED the number carried a different kind. Measured before the fix, with the
+    shared name `acme licence` and the stating side's kind `venue`: *"The auditorium at
+    Acme holds 200 seats, and the Acme licence covers the venue."* beside *"The Acme
+    licence permits 250 people on site."* fired the declared licence rule. `subjects`
+    is now the fallback ONLY when neither side declares a kind.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=200, unit="seat",
+                         capacity_by_unit={"seat": "person"})
+
+    def test_a_shared_name_that_spells_the_kind_is_not_kind_evidence(self) -> None:
+        a = ("The auditorium at Acme holds 200 seats, and the Acme licence covers "
+             "the venue.")
+        b = "The Acme licence permits 250 people on site."
+        assert check_pair(a, b, constraints=[self.CAP],
+                          subjects={"acme licence"},
+                          kinds_a={"venue"}, kinds_b={"licence"}) is None, (
+            "the 200-seat ceiling is stated about a VENUE; the fact that some entity "
+            "in the pair is NAMED like the declared kind cannot make the rule apply")
+        assert check_pair(a, b, constraints=[self.CAP],
+                          subjects={"acme licence"},
+                          kinds_a=set(), kinds_b={"licence"}) is None, (
+            "the stating side declares NO kind — an empty kind set must abstain, not "
+            "fall back to the entity name")
+
+    def test_the_subjects_fallback_still_works_when_no_kinds_are_declared(self) -> None:
+        """The direct/eval path: the caller names its constraints and supplies no kinds."""
+        assert check_pair("The vendor licence is 20 seats.",
+                          "Twenty-five people need access to the tool.",
+                          constraints=[self.CAP],
+                          subjects=["dev:licence"]) is not None
+
+
+class TestTheSharedKindComparisonFoldsSpellings:
+    """Cycle-3 P2: the shared gate was a RAW set intersection of kind strings.
+
+    `{allocationTarget} & {allocation target}` is empty, so one spelling difference
+    emptied the gate before `_on_matches` (which folds camelCase and case) ever ran —
+    a genuine declared conflict recorded nowhere. Measured: 30 % + 25 % under a bound
+    of 50 decided with both sides spelled `allocationTarget`, and `held` with one side
+    spaced or cased differently.
+    """
+
+    TIGHT = ConstraintSpec(id="budget-50", kind="sumBound", on="team:allocationTarget",
+                           bound=50, unit="pct")
+
+    def _decides(self, kinds_a: set[str], kinds_b: set[str]) -> bool:
+        return check_pair("Marketing takes 30% of the 2027 budget.",
+                          "Ops takes 25% of the 2027 budget.",
+                          constraints=[self.TIGHT], subjects=set(),
+                          kinds_a=kinds_a, kinds_b=kinds_b) is not None
+
+    def test_camelcase_and_spaced_spellings_are_one_kind(self) -> None:
+        assert self._decides({"allocationTarget"}, {"allocation target"})
+        assert self._decides({"AllocationTarget"}, {"allocationtarget"})
+        assert self._decides({"allocationtarget"}, {"allocationtarget"})
+
+    def test_a_genuinely_different_kind_still_abstains(self) -> None:
+        assert not self._decides({"allocationTarget"}, {"metric"})
+
+
+class TestASplitConnectiveSurvivesCapturedPunctuation:
+    """Cycle-3 P2: the leading/trailing tests were anchored on a bare token.
+
+    A leading em dash, an opening quote, a bullet or a trailing full stop defeated
+    them, so one disjunctive sentence split across two rows was summed to 130 %.
+    """
+
+    def test_punctuation_around_the_connective_does_not_mask_the_split(self) -> None:
+        assert check_pair("Marketing takes 60% of the 2027 budget",
+                          "\u2014 or sales takes 70% of the 2027 budget.") is None
+        assert check_pair("Marketing takes 60% of the 2027 budget",
+                          '"or sales takes 70% of the 2027 budget.') is None
+        assert check_pair("Marketing takes 60% of the 2027 budget, or.",
+                          "Sales takes 70% of the 2027 budget.") is None
+
+    def test_the_control_still_conflicts(self) -> None:
+        assert check_pair("Marketing takes 60% of the 2027 budget",
+                          "Sales takes 70% of the 2027 budget.") is not None

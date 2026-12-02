@@ -1194,7 +1194,12 @@ def _leads_with_alternative(text: str) -> bool:
     budget."* states a choice, not two draws, and neither side on its own holds a
     disjunction BETWEEN quantities, so the per-sentence test alone would sum it.
     """
-    return bool(re.match(r"\s*(?:or|either)\b", text or "", re.IGNORECASE))
+    # ⛔ THE PUNCTUATION A CAPTURED SPAN CARRIES IS NOT EVIDENCE ABOUT THE SENTENCE
+    # (#14978 review cycle 3, P2): a leading em dash, an opening quote, a bullet, or a
+    # trailing full stop defeated the anchored test, so `"— or sales takes 70 %…"`,
+    # `"\"or sales takes 70 %…"` and `"…budget, or."` each summed one disjunctive
+    # sentence to 130 %. Strip non-word edges first; the connective is the thing read.
+    return bool(re.match(r"\s*(?:or|either)\b", _strip_edges(text), re.IGNORECASE))
 
 
 #: The MIRROR spelling of the same split sentence (#14978 review cycle 2, P2): a
@@ -1205,12 +1210,21 @@ def _leads_with_alternative(text: str) -> bool:
 #: `60% + 70% = 130% of one budget`, i.e. the fabricated NAND the guard exists to
 #: prevent, through `nand_candidates` -> `writes_nand`. A sentence that ENDS in the
 #: connective is a split disjunction in either spelling, so both are read.
-_TRAILING_ALTERNATIVE = re.compile(r"\b(?:or|either)\s*[,;:]?\s*$", re.IGNORECASE)
+_TRAILING_ALTERNATIVE = re.compile(r"\b(?:or|either)\s*$", re.IGNORECASE)
+
+
+def _strip_edges(text: str) -> str:
+    """A captured span with its leading/trailing punctuation removed.
+
+    The connective is a WORD; the dashes, quotes, bullets and sentence stops around it
+    are an artefact of how the span was captured, never a claim about the sentence.
+    """
+    return re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", text or "")
 
 
 def _trails_with_alternative(text: str) -> bool:
     """Whether a SIDE ends on `or` / `either` — the mirror of the leading spelling."""
-    return bool(_TRAILING_ALTERNATIVE.search(text or ""))
+    return bool(_TRAILING_ALTERNATIVE.search(_strip_edges(text)))
 
 
 def _is_restatement(a: str, b: str, pool: str = "",
@@ -1449,29 +1463,47 @@ def _declared_verdict(spec: Any, a: str, b: str,
     # None)` means "the caller named these constraints deliberately", which is right for
     # a direct call, but OR-ing it beside a real set made every gate pass — so only the
     # sets actually provided are consulted.
-    if kinds_a is None and kinds_b is None:
-        kind_gate = None
+    on = str(getattr(spec, "on", "") or "")
+    # ⛔ THE KIND EVIDENCE DOES NOT OR WITH `subjects` WHEN KINDS ARE PRESENT (#14978
+    # review cycle 3, P0). The two were OR-ed, so the WEAKER evidence won: an entity
+    # NAME that happens to spell the kind satisfied `on` while the side's kinds said
+    # something else, and the per-side refinement was void. Measured: with the pair's
+    # shared name `acme licence`, the stating side's kind `venue`, and *"The auditorium
+    # at Acme holds 200 seats, and the Acme licence covers the venue."* beside *"The
+    # Acme licence permits 250 people on site."*, the declared licence rule fired —
+    # exactly the falsified pair this gate exists to refuse. `subjects` is therefore the
+    # fallback ONLY when neither side declares any kind (the direct/eval path, where the
+    # caller names its constraints and an entity may be named after the kind).
+    if not kinds_a and not kinds_b:
+        if not _on_matches(on, subjects):
+            return None
     elif kind == "capacity":
         cap_unit = str(getattr(spec, "unit", "") or "")
         a_states_cap = any(q.unit == cap_unit for q in qa)
         b_states_cap = any(q.unit == cap_unit for q in qb)
         if a_states_cap and not b_states_cap:
-            kind_gate = kinds_a
+            stating_kinds = kinds_a
         elif b_states_cap and not a_states_cap:
-            kind_gate = kinds_b
+            stating_kinds = kinds_b
         else:
             # Neither side states the capacity (the DECLARATION supplies the ceiling) or
             # both do (the branch below abstains: two capacities are a value conflict,
             # not a capacity question). With no stating side to read, the pair's kinds
             # are the only evidence there is.
-            kind_gate = frozenset(kinds_a or ()) | frozenset(kinds_b or ())
+            stating_kinds = tuple(kinds_a or ()) + tuple(kinds_b or ())
+        if not _on_matches(on, stating_kinds):
+            return None
     else:
         # `sumBound`: the terms of `on`, so BOTH sides must be instances of it.
-        kind_gate = frozenset(kinds_a or ()) & frozenset(kinds_b or ())
-    provided = [s for s in (subjects, kind_gate) if s is not None]
-    if provided and not any(_on_matches(str(getattr(spec, "on", "")), s)
-                            for s in provided):
-        return None
+        # ⛔ COMPARED THROUGH `_on_matches`, NEVER a raw set intersection (#14978 review
+        # cycle 3, P2): `{allocationTarget} & {allocation target}` is EMPTY, so one
+        # spelling difference emptied the gate before the (token-folding) matcher ever
+        # ran and a genuine declared conflict was recorded nowhere — the silent
+        # recall-loss class. Measured: 30 % + 25 % under a bound of 50 decided with both
+        # sides spelled `allocationTarget`, and `held` with one side spaced or cased
+        # differently.
+        if not (_on_matches(on, kinds_a) and _on_matches(on, kinds_b)):
+            return None
     if kind == "sumBound":
         unit = getattr(spec, "unit", None)
         bound = getattr(spec, "bound", None)
