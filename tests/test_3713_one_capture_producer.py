@@ -2776,9 +2776,15 @@ def test_verify_refuses_a_non_regular_member_not_just_a_regular_one(tmp_path):
     assert not ok, "verify passed over a dangling quarantine member it never read"
     assert "NO stamp" in message, message
 
-    os.mkfifo(base / "2026-11-29.jsonl.dropped.gz")
-    ok, message = dedupe.verify(root, today=TODAY)
-    assert not ok, "verify passed over a FIFO named like a quarantine member"
+    # ⛔ THE FIFO ASSERTION THAT USED TO SIT HERE COULD NOT FAIL (review cycle 2,
+    # P3). The dangling symlink above is still in place, so `verify` is already
+    # `not ok` from that problem alone and a FIFO assertion beside it passes no
+    # matter what the walk does — measured: mutating the walk to
+    # `elif entry.is_file() or entry.is_symlink():` (drop FIFOs, keep symlinks)
+    # left the row GREEN while the product still handled FIFOs correctly. The FIFO
+    # case needs its OWN fixture; see
+    # `test_a_fifo_named_by_a_row_is_refused_rather_than_blocking` below, which is
+    # the shape that actually bites (a member a ROW names, not an unindexed one).
 
 
 def test_a_quarantine_path_with_a_nul_byte_is_an_error_not_a_crash(tmp_path, capsys):
@@ -2933,3 +2939,54 @@ def test_reclaim_does_not_follow_symlinks_or_double_count_one_inode(
         f"the retained figure is {printed}B but only {expected}B exist "
         f"(lstat, no-follow) — a link was followed or an inode counted twice:\n{out}")
     assert "5000" not in out, f"a symlinked stamp dir was walked: {out}"
+
+
+@pytest.mark.timeout(60)
+def test_a_fifo_named_by_a_row_is_refused_rather_than_blocking(tmp_path):
+    """Review cycle 2, P2 — the recovery commands produced NO VERDICT AT ALL.
+
+    `_quarantine_rel_ok` validates the row's `quarantine` STRING, so a member that
+    is a FIFO passes it, and `gzip.open` → `open(2)` then BLOCKS until a writer
+    opens the other end (`man 7 fifo`: "Normally, opening the FIFO blocks until the
+    other end is opened also"). Measured at the head before this fix: a stamp whose
+    row names a FIFO member ran `--verify --stamp`, `--restore` and `--verify` all
+    past a 20 s bound — rc 124, three commands with no answer. A recovery command
+    that never returns is the one failure an operator cannot read, and it is the
+    same member class `_walk_files`' docstring names (dangling symlink, FIFO,
+    socket, device node) closed on the SWEEP and left open on the two paths that
+    actually OPEN the member.
+
+    `open_quarantine_member` now opens `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` and refuses
+    anything that is not `S_ISREG` on the OPEN descriptor. `O_NONBLOCK` is what
+    unblocks it — a first cut with `O_RDONLY|O_NOFOLLOW` still hung (measured
+    rc 124 on all three), because opening a FIFO read-only blocks whatever the
+    other flags are.
+
+    ⛔ `@pytest.mark.timeout(60)` is part of the assertion: if this regresses, the
+    failure is a RED row, never a suite that hangs forever.
+
+    Mutation: drop `O_NONBLOCK` from the open flags (row reds by timeout), or drop
+    the `S_ISREG` test (row reds on `verify` answering 0 over a member it could not
+    read).
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None
+    manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    rels = [row["quarantine"] for row in manifest["files"] if row.get("quarantine")]
+    assert rels, "fixture must index a quarantine member, or the row proves nothing"
+    member = root / rels[0]
+    member.unlink()
+    os.mkfifo(member)
+    assert os.path.stat.S_ISFIFO(os.lstat(member).st_mode), "fixture must be a FIFO"
+
+    # All three readers must ANSWER, and agree: the bytes are not readable.
+    problems = dedupe.quarantine_problems(root, "S")
+    assert problems, "verify said nothing about a member it could not read"
+    assert "not a regular file" in problems[0], problems
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+        dedupe.EXIT_VERIFY_FAILED)
+    assert dedupe.main(["--root", str(root), "--verify"]) == dedupe.EXIT_VERIFY_FAILED
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR

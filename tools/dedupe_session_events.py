@@ -111,6 +111,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import contextlib
 import errno
 import gzip
 import hashlib
@@ -852,6 +853,46 @@ def _quarantine_rel_ok(rel: str) -> bool:
             and parts[0] == QUARANTINE_DIRNAME)
 
 
+@contextlib.contextmanager
+def open_quarantine_member(path: Path):
+    """Open a quarantined ``.dropped.gz`` for reading, refusing anything that is
+    not a REGULAR FILE, and never following a symlink.
+
+    ⛔ A NAME GUARD IS NOT A READ GUARD (review cycle 2, P2). `_quarantine_rel_ok`
+    validates the row's `quarantine` STRING, so a member that is a FIFO passes it,
+    and `gzip.open` → `open(2)` then BLOCKS until a writer opens the other end
+    (`man 7 fifo`: "Normally, opening the FIFO blocks until the other end is
+    opened also"). Measured on a stamp whose row names a FIFO member: `--verify
+    --stamp` and `--restore` BOTH ran past a 20 s bound (rc 124) with NO verdict
+    at all — a recovery command that never returns is the one failure an operator
+    cannot read, and it is the same member class (`_walk_files`' own docstring
+    names "a DANGLING SYMLINK, a FIFO, a socket, a device node") that was closed
+    on the unindexed sweep and left open on the two paths that OPEN the member.
+
+    `O_NOFOLLOW` additionally makes a symlink member a refusal (`ELOOP`) rather
+    than a read THROUGH the link: the name guard already keeps the row's path
+    inside `.dedupe/`, but a symlink AT that path can still resolve anywhere, and
+    `fh.read()` on `/dev/zero` has no bound. `S_ISREG` on the OPEN DESCRIPTOR is
+    the check that cannot race the open.
+
+    ⛔ `O_NONBLOCK` IS NOT OPTIONAL AND `O_NOFOLLOW` DOES NOT SUBSTITUTE FOR IT.
+    Opening a FIFO read-only BLOCKS until a writer arrives whatever the other
+    flags are, so a first cut with `O_RDONLY|O_NOFOLLOW` still hung: measured
+    rc 124 on all three commands. `O_NONBLOCK` makes the FIFO open return
+    immediately (with no writer), and the `S_ISREG` test below then refuses it.
+    On a regular file `O_NONBLOCK` has no effect, which is why the guard can be
+    unconditional rather than a second code path.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    raw = os.fdopen(fd, "rb")          # owns the descriptor from here on
+    with raw:
+        if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
+            raise OSError(errno.EINVAL,
+                          "quarantine member is not a regular file", str(path))
+        with gzip.GzipFile(fileobj=raw, mode="rb") as gz:
+            yield gz
+
+
 _STAMP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -1407,7 +1448,7 @@ def restore(root: Path, stamp: str) -> str | None:
             return f"{manifest_path}: {day!r} is not a day file name"
         quarantine_file = root / rel
         try:
-            with gzip.open(quarantine_file, "rb") as fh:
+            with open_quarantine_member(quarantine_file) as fh:
                 body = fh.read()
         except (OSError, EOFError, zlib.error) as exc:
             # `zlib.error` is NEITHER an OSError NOR a RuntimeError, so it escaped
@@ -1830,7 +1871,7 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
                 continue
             path = root / rel
             try:
-                with gzip.open(path, "rb") as fh:
+                with open_quarantine_member(path) as fh:
                     body = fh.read()
             except FileNotFoundError:
                 problems.append(f"{path} is missing — its records are not "
