@@ -18285,6 +18285,9 @@ _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
 _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
+# bash drops a leading `NAME=value` before the command word, so `X=1 exit 0`
+# runs the exit; shlex already hands back `X=1` and `exit` as separate tokens.
+_REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 
 
 def _reach_tokens(code: str) -> list[str]:
@@ -18365,8 +18368,11 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
     body written on its opener's own line (`then exit 0`) each yield a segment
     starting at `exit` — the verdict does not depend on where a `;` was typed.
     A command PREFIX is looked past, because it runs what it prefixes:
-    `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, `env exit
-    0`, and the option-bearing `time -p exit 0`. Two shapes deliberately do NOT
+    `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, the
+    option-bearing `time -p exit 0`, and a leading ASSIGNMENT before any of them
+    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `env`,
+    `nohup` and `setsid` are listed too, but conservatively: they look up an
+    EXECUTABLE, so `nohup exit 0` never reaches the builtin (over-catch only). Two shapes deliberately do NOT
     count because neither can end the step: an exit inside a subshell
     (`( exit 0 )`, where the first token is `(`) and one spelled as a command
     substitution (`x=$(exit 0)`, whose first token is the assignment), both of
@@ -18379,6 +18385,9 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
     while i < len(tokens):
         token = tokens[i]
         if token in {"{", "}", "!", "$"}:
+            i += 1
+            continue
+        if _REACH_ASSIGNMENT.fullmatch(token):
             i += 1
             continue
         if token in _REACH_PREFIX_WORDS:
