@@ -275,6 +275,12 @@ class _WriterProgress:
                 "failure reads as a hang: that is the #10045 false red. Name "
                 f"`startup_s=` at least {_MIN_STARTUP_ALLOWANCE_S:g}s, or raise "
                 "`bound_s` above it")
+        #: Counts `_read()` calls. The FIRST-read guard keys on THIS and not on
+        #: `_lines`, because `_lines` is a list any helper can append to without an
+        #: assignment: `prog._lines.append("")` made the guard skip and reproduced
+        #: #10045 verbatim with the pin green (round-13 review). `_reads` is only
+        #: ever written here and in `_read()`, and it is in the read-only set.
+        self._reads = 0
         self._lines: list[str] = []
         self._q: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -324,12 +330,22 @@ class _WriterProgress:
         gone). So nothing run-time can exempt an object — the start-up trip is
         exercised with a queue stub instead of a sub-floor allowance.
         """
-        if getattr(self, "_lines", None):
+        if getattr(self, "_reads", 0):
             return  # not the first read
         allow = self.startup_s
         if (isinstance(allow, (int, float))
                 and allow >= _MIN_STARTUP_ALLOWANCE_S):
             return  # the first read is long enough to survive a loaded host
+        bound = self.bound_s
+        if not isinstance(bound, (int, float)):
+            why = (
+                f"the cadence bound is {bound!r} — a bound that is gone is an "
+                "UNBOUNDED wait, which reports host load as nothing at all "
+                "instead of as slowness (#10045)")
+            if getattr(self, "proc", None) is not None:
+                self._fail(why)
+            raise AssertionError(
+                f"{getattr(self, 'label', '<uninitialised>')}: {why}")
         why = (
             f"startup_s={allow} gives the FIRST read less than the "
             f"{_MIN_STARTUP_ALLOWANCE_S:g}s floor — the object was built without "
@@ -349,11 +365,18 @@ class _WriterProgress:
         stops talking AFTER a line really has stopped making progress.
         """
         self._refuse_a_lowered_allowance()
-        if self._lines:
+        self._reads += 1
+        bound = self.bound_s
+        # ⛔ THE BRANCH KEYS ON THE COUNTER, NOT ON `_lines`. `_lines` is a list
+        # anything can append to: one `prog._lines.append("")` made this method take
+        # the PER-LINE branch on the very first read and trip at the 0.6 s cadence
+        # — #10045 verbatim, `lines seen: '<none>'`, with the static pin green
+        # (round-13 review). `_reads` is written only here and in `__init__`.
+        if self._reads > 1:
             try:
-                return self._q.get(timeout=self.bound_s)
+                return self._q.get(timeout=bound)
             except queue.Empty:
-                self._fail(f"no progress for {self.bound_s:g}s — a hang, not slowness")
+                self._fail(f"no progress for {bound:g}s — a hang, not slowness")
         if self.startup_s != self.bound_s:
             try:
                 return self._q.get(timeout=self.startup_s)
@@ -374,9 +397,9 @@ class _WriterProgress:
         # #10045's own diagnostic here rather than asserting "not a hang" about
         # an interval that a wedged write can produce.
         try:
-            return self._q.get(timeout=self.bound_s)
+            return self._q.get(timeout=bound)
         except queue.Empty:
-            self._fail(f"no progress for {self.bound_s:g}s — a hang, not slowness")
+            self._fail(f"no progress for {bound:g}s — a hang, not slowness")
 
     def next_line(self):
         """The child's next stdout line; fails if it stays silent too long."""
@@ -621,11 +644,6 @@ _MEASURED_WORST_STARTUP_S = 4.92
 #: mutant stayed GREEN on both halves). So the MAGNITUDE is pinned too.
 _MIN_STARTUP_ALLOWANCE_S = 3 * _MEASURED_WORST_STARTUP_S
 
-#: Deliberately BELOW the floor. The start-up-trip arm exists to EXERCISE the
-#: failure, so it must be able to spend a nominal allowance and land well inside
-#: one test. Named so the static pin can exempt exactly this shape and nothing
-#: else — a bare `startup_s=0.5` would be indistinguishable from the defect.
-_TRIP_ALLOWANCE_S = 0.5
 
 #: The helper's name, ASSEMBLED rather than written out. The static pin below
 #: forbids that name appearing anywhere in this module other than as the direct
@@ -846,7 +864,7 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
 
     # ⛔ A BOUND IS GRADED BY ITS VALUE, NOT ITS SPELLING. An allow-list of names
     # failed in BOTH directions at once (round-8 review, each verified): it
-    # admitted `_TRIP_ALLOWANCE_S` - a 0.5 s constant, i.e. #10045 re-armed -
+    # admitted a 0.5 s constant by NAME, i.e. #10045 re-armed -
     # at any site that named it, and it refused `_WRITER_PROGRESS_BOUND_S` (40 s,
     # the value the blessed `None` arm itself produces) with a message claiming the
     # pin "cannot see how large" a module constant it had just parsed. Names
@@ -979,14 +997,14 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         # floor at run time, and `_refuse_a_lowered_allowance` re-checks it on the
         # first read, so the defect cannot reach a child through this site.
         sites.append(call.lineno)
-    # EXACT, not a floor: 9 graded sites (8 real call sites + the trip arm, which
-    # now runs on a queue stub rather than a sub-floor allowance; the 2 deliberate
-    # `pytest.raises` negatives are exempt). A `>= 6`
+    # EXACT, not a floor: 10 graded sites (8 real call sites + the trip arm, which
+    # now runs on a queue stub rather than a sub-floor allowance + the `_lines`
+    # poisoning arm; the 2 deliberate `pytest.raises` negatives are exempt). A `>= 6`
     # threshold let the walk lose a QUARTER of its
     # sites silently — the alias mutant proved it (7 left, pin still green). If a
     # site is legitimately added or removed, change this number ON PURPOSE.
-    assert len(sites) == 9, (
-        f"the site pin found {len(sites)} `_WriterProgress` call(s), expected 9 — "
+    assert len(sites) == 10, (
+        f"the site pin found {len(sites)} `_WriterProgress` call(s), expected 10 — "
         "this is an INVENTORY, not a floor: a lower count means a site left the "
         "walk (a new alias/spread shape, or a deleted call), and a higher one "
         "means a new site was added without updating this number")
@@ -1003,14 +1021,23 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # every other rule green. The bounds are read-only properties now, so the
     # remaining escapes are assignments and `setattr` — refused here BY LINE,
     # outside `__init__`, where initialising state is the one legitimate write.
-    readonly = {"startup_s", "bound_s", "_startup_s", "_bound_s", "_lines"}
-    init_body = set()
-    for node in ast.walk(tree):
-        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and node.name == "__init__"):
-            # `ast.walk` visits helper nodes (`ast.arguments`, `ast.Load`) that
-            # carry no position at all, so a missing lineno is -1, never a crash.
-            init_body.update(getattr(n, "lineno", -1) for n in ast.walk(node))
+    readonly = {"startup_s", "bound_s", "_startup_s", "_bound_s", "_lines",
+                "_reads"}
+    def _body(fn_name):
+        """Every line belonging to the named function's body."""
+        lines = set()
+        for node in ast.walk(tree):
+            if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == fn_name):
+                # `ast.walk` visits helper nodes (`ast.arguments`, `ast.Load`) that
+                # carry no position at all, so a missing lineno is -1, not a crash.
+                lines.update(getattr(n, "lineno", -1) for n in ast.walk(node))
+        return lines
+
+    init_body = _body("__init__")
+    #: `_reads` is the first-read signal and belongs to `_read()` — that one
+    #: attribute is the ONLY bound-shaped state either method may write.
+    read_body = _body("_read")
     writes = []
     for node in ast.walk(tree):
         targets = []
@@ -1020,7 +1047,9 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
             targets = [node.target]
         for target in targets:
             if (isinstance(target, ast.Attribute) and target.attr in readonly
-                    and node.lineno not in init_body):
+                    and node.lineno not in init_body
+                    and not (target.attr == "_reads"
+                             and node.lineno in read_body)):
                 writes.append(node.lineno)
         if isinstance(node, ast.Call):
             # `setattr(x, "startup_s", v)`, `object.__setattr__(x, "_startup_s",
@@ -1030,7 +1059,7 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
             # have nothing to do with these bounds.
             callee = ast.unparse(node.func)
             if (callee.split(".")[-1]
-                    in {"setattr", "__setattr__", "__delattr__"}
+                    in {"setattr", "__setattr__", "delattr", "__delattr__"}
                     and len(node.args) >= 2
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value in readonly):
@@ -1186,11 +1215,11 @@ def test_a_silent_writer_is_a_named_hang_not_a_blank_timeout():
 def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_construction():
     """#10045: `__init__` is not the whole invariant — the OBJECT is reachable.
 
-    Round-9 review ran `prog.startup_s = _TRIP_ALLOWANCE_S` at one of the eight
-    graded sites: the static pin stayed green (the site still named both bounds)
-    and the first read reproduced #10045 verbatim — `lines seen: '<none>'`, "a
-    hang, not slowness". The invariant is therefore re-checked on the first read,
-    which also covers an instance built with `__new__` (it never runs `__init__`).
+    Round-9 review lowered the allowance at one of the graded sites: the static pin
+    stayed green (the site still named both bounds) and the first read reproduced
+    #10045 verbatim — `lines seen: '<none>'`, "a hang, not slowness". The
+    invariant is therefore re-checked on the first read, which also covers an
+    instance built with `__new__` (it never runs `__init__`).
 
     Both arms are deterministic: the writers are told to emit nothing, so no
     timing decides the verdict.
@@ -1210,6 +1239,20 @@ def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_constructi
     assert type(legal).bound_s.fset is None, (
         "`bound_s` must stay read-only for the same reason")
     legal.kill()  # no child left behind by this arm
+
+    # ⛔ AND `_lines` IS NOT A FIRST-READ SIGNAL. It is a list any helper can
+    # append to without an assignment, so one `append("")` used to push the FIRST
+    # read onto the PER-LINE branch and trip at the 0.6 s cadence — #10045
+    # verbatim, with the static pin green (round-13 review). The read must still
+    # be treated as the first one.
+    slow = _fake_writer(lines=1, gap=0.0, start_sleep=1.2)
+    poisoned = _WriterProgress(slow, "lines poisoned", bound_s=0.5,
+                               startup_s=_MIN_STARTUP_ALLOWANCE_S)
+    poisoned._lines.append("")            # a CALL, so no write rule can see it
+    assert poisoned.next_line() == "WROTE 0\n", (
+        "an appended `_lines` entry made the FIRST read use the per-line cadence "
+        "and trip on the child's start-up — that is #10045")
+    poisoned.kill()
 
     # `__new__` skips `__init__` entirely, so the construction-time refusal never
     # runs. The first read must still refuse the object by name.
