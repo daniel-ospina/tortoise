@@ -1958,7 +1958,17 @@ def _backup_graph(
     # and a raise from `_write_json` itself unwinds to per-graph isolation. A
     # claim logged before any of those tells an operator the baseline moved when
     # it did not — and a legacy baseline then re-detects and re-logs it hourly.
-    if definition_changed:
+    # ⛔ GATED ON `definition_skipped`, NOT `definition_changed` (#12136 review
+    # round 10). A definition change that breaches nothing is silent by design —
+    # the response field `label_drift_provenance_changed` is gated on the same
+    # map, and the module docstring says exactly that ("a definition change that
+    # breaches nothing reports nothing, which is correct — nothing was
+    # accused"). Logging on `definition_changed` emitted "per-label drift on …"
+    # with an EMPTY accusation list on two accepted shapes — a digest change
+    # that moved no label past its threshold, and any sweep whose census read
+    # failed — asserting a drift the guard never found, in the grep surface the
+    # runbook points operators at.
+    if definition_skipped:
         logger.warning(
             "per-label drift on %s/%s: baseline re-established under content "
             "definition %s (was %s) — archive kept, baseline advances; "

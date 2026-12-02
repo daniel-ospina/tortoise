@@ -2494,6 +2494,52 @@ def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
                 inc3["detail"]["label_breaches"]["Point"]["now"]) == (9, 5)
 
 
+def test_sweep_definition_change_without_a_breach_is_silent(shared_proj, caplog):
+    """#12136 (review round 10): a definition change that breaches NOTHING must
+    report nothing — in the log as well as in the response.
+
+    `definition_changed` is computed from the provenance digests, before any
+    census comparison, so it is True on a sweep where no label moves past its
+    threshold. The accept-path WARNING was gated on it and therefore emitted
+    `per-label drift on <org>/<graph>: baseline re-established … — breaches not
+    accused:` with an EMPTY list — asserting a drift the guard never found, in
+    the grep surface the runbook points operators at, and contradicting this
+    module's own docstring ("a definition change that breaches nothing reports
+    nothing") and the response field, which is already gated on the breaches.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        # A stale stamp, but a census IDENTICAL to this sweep's: nothing moves
+        # past a threshold, so there is nothing to accuse.
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert "label_drift_provenance_changed" not in org_res, org_res
+        assert not [r for r in caplog.records if "per-label drift" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+        # The re-stamp still happened: the NEXT change is measurable.
+        state = read_graph_state(store, "team_x", "default")
+        assert state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            backup_sweep._label_counts_provenance()["digest"]
+
+
 def test_sweep_definition_change_outranks_the_structural_migration(shared_proj):
     """#12136 (review P1): a DEFINITION change owns the breach set; the
     structural migration must not swallow it first.
