@@ -545,34 +545,40 @@ def _unresolved_submissions(
                     module_level.add(target.id)
 
     wanted = {id(node) for node in _submitted_names(tree)}
-    submission_scopes: dict[int, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+    # ⛔ THE NESTING PATH IS ORDERED AND NODE-KEYED (round-6 finding F1, P2, measured). A
+    # path of NAMES cannot express "this def is in ANOTHER class' method of the same name":
+    # `A.handler` and `B.handler` collapse to `('handler',)` and a cross-class `NameError`
+    # reads GREEN. Node ids are unique per definition, so a prefix test over them is exact.
+    # The path interleaves functions and classes in nesting order, which is what lets a def
+    # nested in a METHOD (a method local) resolve while a def in a CLASS BODY does not.
+    submission_path: dict[int, tuple[int, ...]] = {}
     submission_class: dict[int, int | None] = {}
     def_scopes: dict[
-        str, set[tuple[tuple[tuple[str, ...], tuple[str, ...]], int]]
+        str, set[tuple[tuple[int, ...], int, bool]]
     ] = {}
 
-    def walk(node: ast.AST, funcs: tuple[str, ...], classes: tuple[str, ...],
-             cls_id: int | None) -> None:
+    def walk(node: ast.AST, path: tuple[int, ...], cls_id: int | None,
+             in_class_body: bool) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if id(child) in wanted:
-                    submission_scopes[id(child)] = (funcs, classes)
+                    submission_path[id(child)] = path
                     submission_class[id(child)] = cls_id
                 def_scopes.setdefault(child.name, set()).add(
-                    ((funcs, classes), child.lineno))
-                walk(child, (*funcs, child.name), classes, cls_id)
+                    (path, child.lineno, in_class_body))
+                walk(child, (*path, id(child)), cls_id, False)
             elif isinstance(child, ast.ClassDef):
                 if id(child) in wanted:
-                    submission_scopes[id(child)] = (funcs, classes)
+                    submission_path[id(child)] = path
                     submission_class[id(child)] = cls_id
-                walk(child, funcs, (*classes, child.name), id(child))
+                walk(child, (*path, id(child)), id(child), True)
             else:
                 if id(child) in wanted:
-                    submission_scopes[id(child)] = (funcs, classes)
+                    submission_path[id(child)] = path
                     submission_class[id(child)] = cls_id
-                walk(child, funcs, classes, cls_id)
+                walk(child, path, cls_id, in_class_body)
 
-    walk(tree, (), (), None)
+    walk(tree, (), None, False)
 
     unresolved: dict[int, str] = {}
     for node in _submitted_names(tree):
@@ -599,22 +605,27 @@ def _unresolved_submissions(
                 owner_class = submission_class.get(id(node))
                 resolves = (name in methods_of_class.get(owner_class, set())
                             if owner_class is not None
-                            else receiver.id in module_level)
+                            # ⛔ AND THE NAME IS STILL CONSULTED (round-6 finding F2, P3,
+                            # measured): with no enclosing class this leg asked only whether
+                            # `self` is module-bound, so `self = Holder()` beside a class that
+                            # does NOT define `_stamp_chain` was GREEN over an `AttributeError`.
+                            else receiver.id in module_level
+                            and name in class_attrs)
             else:
                 # A receiver whose type is not statically known (`holder`, `sdk`): the
                 # module-wide set is all this walk has, and that is what keeps row (2) GREEN.
                 resolves = name in class_attrs
         else:
-            sub_scope = submission_scopes.get(id(node))
-            # ⛔ FUNCTION SCOPES ONLY (round-5 finding F1, P2, measured): a Python CLASS
-            # block is not a closure scope, so a `def` in a class body does not resolve a
-            # bare name used inside that class's methods (nor in a nested class) — the
-            # prefix test alone resolved it and the pin stayed GREEN over a `NameError`.
+            sub_path = submission_path.get(id(node))
+            # ⛔ A CLASS BODY IS NOT A CLOSURE SCOPE (round-5 F1) AND A METHOD LOCAL IS ONE
+            # (round-6 F1, P2, measured): the def's own `in_class_body` flag refuses the
+            # former, and the ordered, node-keyed path prefix admits the latter without
+            # letting `A.handler`'s def resolve `B.handler`'s submission.
             resolves = name in module_level or any(
-                scope[1] == () and sub_scope is not None
-                and sub_scope[0][:len(scope[0])] == scope[0]
-                and (sub_scope[0] != scope[0] or line < node.lineno)
-                for (scope, line) in def_scopes.get(name, set()))
+                not in_class_body and sub_path is not None
+                and sub_path[:len(path)] == path
+                and (sub_path != path or line < node.lineno)
+                for (path, line, in_class_body) in def_scopes.get(name, set()))
         if not resolves:
             unresolved[node.lineno] = ast.unparse(node)
     return unresolved
@@ -2304,6 +2315,59 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         _check_stamp_chain_off_loop(
             selfish_outside_a_class, ast.unparse(selfish_outside_a_class),
             "selfish-outside-a-class")
+
+    # (11) A `def` NESTED IN THE SUBMITTING METHOD IS A METHOD LOCAL AND MUST STAY GREEN
+    #      (round-6 finding F1, P2 — RED before this row, i.e. a REGRESSION against the
+    #      pre-PR gate). Requiring an empty class path refused it with "resolves to NO
+    #      definition" — false about a real definition.
+    method_local = _tree([
+        "class Impl:",
+        "    async def handler(self, point):",
+        "        def _stamp_chain(p):",
+        f"            {_STAMP_DOOR}(p)",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(method_local, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        method_local, ast.unparse(method_local), "method-local")
+
+    # (12) …WHILE A CROSS-CLASS SAME-NAME PATH MUST RED (round-6 F1's stated TRAP: a path of
+    #      NAMES collapses `A.handler` and `B.handler`, so the naive fix to (11) turns this
+    #      genuine `NameError` GREEN). The path is node-keyed, so the two do not collapse.
+    cross_class = _tree([
+        "class A:",
+        "    async def handler(self, point):",
+        "        def _stamp_chain(p):",
+        f"            {_STAMP_DOOR}(p)",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "class B:",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(cross_class, {"_stamp_chain"}) == {
+        9: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            cross_class, ast.unparse(cross_class), "cross-class")
+
+    # (13) A MODULE-BOUND `self` STILL CONSULTS THE NAME (round-6 finding F2, P3 — GREEN
+    #      before this row). The no-enclosing-class leg asked only whether `self` is
+    #      module-bound, so a class that does NOT define the method was accepted.
+    module_self = _tree([
+        "class Holder:",
+        "    pass",
+        "",
+        "self = Holder()",
+        "",
+        "def _stamp_chain(point):",
+        f"    {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_self, {"_stamp_chain"}) == {
+        10: "self._stamp_chain"}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
