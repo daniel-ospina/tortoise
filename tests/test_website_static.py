@@ -18283,6 +18283,8 @@ class TestCssDesktopReachAndSpecificity:
 _REACH_SEGMENT_SEPARATORS = {";", "&&", "||", "&"}
 _REACH_BLOCK_OPENERS = {"then", "do", "{"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
+# Command-prefix words that run the exit they prefix (`time exit 0` exits).
+_REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
 
 
 def _reach_tokens(code: str) -> list[str]:
@@ -18308,10 +18310,20 @@ def _reach_runs_an_exit(code: str) -> bool:
     """True when some STATEMENT in `code` starts with `exit`/`break`.
 
     A statement is one `;`/`&&`/`||`-separated segment, so `true; exit 0` counts
-    and `echo "… #677"; exit 0` counts (the message keeps its `#`). Two shapes
-    deliberately do NOT count because neither can end the step: an exit inside a
-    subshell segment (`( exit 0 )`) and one spelled as a command substitution
-    (`x=$(exit 0)`), both of which only set a variable or a child's status.
+    and `echo "… #677"; exit 0` counts (the message keeps its `#`). A command
+    PREFIX is looked past, because it runs what it prefixes: `time exit 0`,
+    `command exit 0`, `builtin exit 0`, `exec exit 0`, `env exit 0`, and the
+    option-bearing `time -p exit 0`. Two shapes deliberately do NOT count because
+    neither can end the step: an exit inside a subshell segment (`( exit 0 )`)
+    and one spelled as a command substitution (`x=$(exit 0)`), both of which only
+    set a variable or a child's status.
+
+    Not attempted here, and named in the caller's out-of-scope list rather than
+    half-covered: `eval "exit 0"`, a function DEFINED and then called
+    (`w() { exit 0; }; w`), a one-line compound conditional
+    (`if true; then exit 0; fi` — grading `then` segments would also red the
+    legitimate `if false; then exit 0; fi`), and disarms that are not words at
+    all (`for i in $(seq 1 0); do`).
     """
     segment: list[str] = []
     segments: list[list[str]] = []
@@ -18326,8 +18338,23 @@ def _reach_runs_an_exit(code: str) -> bool:
         if tokens and tokens[0] == "(":
             continue
         i = 0
-        while i < len(tokens) and tokens[i] in {"{", "}", "!", "$"}:
-            i += 1
+        saw_prefix = False
+        while i < len(tokens):
+            token = tokens[i]
+            if token in {"{", "}", "!", "$"}:
+                i += 1
+                continue
+            # `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`
+            # all run the exit they prefix, and `time -p exit 0` carries an
+            # option between them, so an option after a prefix is skipped too.
+            if token in _REACH_PREFIX_WORDS:
+                saw_prefix = True
+                i += 1
+                continue
+            if saw_prefix and token.startswith("-"):
+                i += 1
+                continue
+            break
         if i < len(tokens) and tokens[i] in ("exit", "break"):
             return True
     return False
@@ -18350,7 +18377,7 @@ def _run_code_lines(body: str) -> list[tuple[int, str]]:
             continue
         if pending is not None:
             start, text = pending
-            joined = text[:-1].rstrip() + " " + stripped
+            joined = text[:-1] + stripped
             if stripped.endswith("\\"):
                 pending = (start, joined)
             else:
@@ -18400,6 +18427,13 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       green, deliberately);
     - a block's SECOND-or-later statement (`if true; then` / `:` / `exit 0` /
       `fi` is measured green) — only a block's first statement is graded;
+    - `eval "exit 0"`, a function that is DEFINED and then called
+      (`w() { exit 0; }; w`), and a one-line compound conditional
+      (`if true; then exit 0; fi`) — grading those would also red the legitimate
+      `if false; then … fi` guard, so they are declared rather than half-covered;
+    - a disarm that is not one of these words: a zero-iteration or narrowed loop
+      (`for i in $(seq 1 0); do`) makes the poll dead and is measured green here —
+      the loop BOUND is pinned by presence elsewhere, not by this class;
     - a construct whose tokens do not mark a block boundary (e.g. `case` arms are
       not individually tracked beyond the `case … in` / `esac` pair).
 
