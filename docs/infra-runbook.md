@@ -1908,14 +1908,17 @@ first, then the Pages value, then redeploy Pages.
 resolves all three ledger titles, and a failure to do so **warns instead of failing the run**
 (#13192). Read the captured `[ledger]` lines for the reason — and read the RIGHT one: the line that
 names a **ledger RESOLVE** failure (`ledger search failed …`, `it stays OPEN`, `answered
-state='…'`, `was CLOSED but the resolution comment failed …`) says WHICH failure occurred, and the `::warning::` beside it only states the consequence
-(all three possible outcomes at once, because `af_resolve`'s exit code does not carry which one).
-⛔ The OTHER `[ledger]` line on this path — `issue search failed … this failing run IS the alert` —
-is the substrate's FILING rationale (`auto-file-issue.sh:156`), re-emitted verbatim; on a green
-reading nothing was being filed and this run is NOT the alert. ⛔ And when the resolve could not
-even get a temp file there is **no `[ledger]` line at all**: the warning is self-describing
-(`could not create a temp file …`) and that is the whole signal. What an
-operator must DO differs by which half failed:
+state='…'`, `was CLOSED but the resolution comment failed …`) says WHICH failure occurred, and the
+`::warning::` beside it only states the consequence (all three possible outcomes at once, because
+`af_resolve`'s exit code does not carry which one).
+⛔ On the SEARCH-failure path only, a SECOND `[ledger]` line comes before it — `issue search failed …
+this failing run IS the alert` — which is the substrate's FILING rationale
+(`auto-file-issue.sh:156`), re-emitted verbatim; on a green reading nothing was being filed and this
+run is NOT the alert. ⛔ Its ABSENCE on the other paths means nothing: a refused close and a failed
+resolution comment each emit their own single line and no filing line at all. ⛔ And when the resolve
+could not even get a temp file there is **no `[ledger]` line at all**: the warning is
+self-describing (`could not create a temp file …`) and that is the whole signal. What an operator
+must DO differs by which half failed:
 
 | what the warning describes | the ledger is left | what to do |
 |---|---|---|
