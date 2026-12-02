@@ -543,7 +543,14 @@ def _unresolved_submissions(
       measured in TWO states, named so the sentence is not read as one: with row (25)
       excised, widening `methods_of_class` to collect class-body `Assign` targets left the
       whole file green (128/128); at this head the same widening reds row (25) and nothing
-      else.
+      else. ⛔ AND AN UNBOUND CLASS FUNCTION IS ACCEPTED MODULE-WIDE (round-18 finding, P3,
+      measured): `Holder._stamp_chain`, where `_stamp_chain` is an INSTANCE method,
+      resolves here while the call hands it ONE argument, so the worker raises `TypeError`
+      and the chain runs nowhere — the same harm this arm exists to refuse, and the arm's
+      own message invites the spelling. Deciding it needs the method's ARITY (a `self`
+      first parameter means the function must be bound first), which this leg does not
+      analyse, so it is DECLARED rather than guessed; `Holder._stamp_chain` with
+      `@staticmethod` is legal and stays GREEN.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -2797,6 +2804,41 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(
         class_attribute_callable, {"_stamp_chain"}) == {5: "self._stamp_chain"}
+
+    # (26) THE CLASS-SCOPED `self`/`cls` LEG NEEDS A GREEN PIN OF ITS OWN (round-18 finding,
+    #      P2, measured). Every other fixture that spells `self._stamp_chain` asserts RED, and
+    #      row (2) — the control the leg's comment leans on — spells a `holder` receiver,
+    #      which never enters this branch at all. Measured: replacing the branch with
+    #      `resolves = False` ("refuse every literal `self`/`cls` attribute submission", the
+    #      over-block that cannot pass as the fix) left the whole suite at 128 passed. Both
+    #      legal spellings are asserted here — the instance method, and the
+    #      `classmethod`/`cls` one — so a future WIDENING on this leg is caught as well as a
+    #      refusal, and the reddening mutant is named: `resolves = False` reds this row.
+    legal_self_submission = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(legal_self_submission, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        legal_self_submission, ast.unparse(legal_self_submission), "legal-self")
+
+    legal_cls_submission = _tree([
+        "class Impl:",
+        "    @classmethod",
+        "    def _stamp_chain(cls, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    @classmethod",
+        "    async def handler(cls, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, cls._stamp_chain)",
+    ])
+    assert _unresolved_submissions(legal_cls_submission, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        legal_cls_submission, ast.unparse(legal_cls_submission), "legal-cls")
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
