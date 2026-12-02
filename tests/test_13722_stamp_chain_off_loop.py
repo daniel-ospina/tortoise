@@ -659,12 +659,33 @@ def _unresolved_submissions(
     metric; here, dropping would leave `submitted` populated by a name no
     definition backs, which is the state this function exists to refuse.
     """
+    # ⛔ A DECORATED METHOD IS NOT A KNOWN CALLABLE (round-20 finding, P2, measured): the
+    # sets below carry NAMES, and a DECORATOR replaces the name's VALUE. `@property` makes
+    # `self._stamp_chain` the property's RESULT — not callable at all, and its body runs on
+    # the caller's thread during argument evaluation, i.e. the #13722 wedge — while an
+    # arbitrary decorator may return a wrapper, a coroutine function, or `None`. Both were
+    # measured GREEN here while the run raised `TypeError`/never ran the chain, and neither
+    # is one of the declared boundaries: the decorator is STATICALLY VISIBLE, merely unread.
+    # Only the two decorators whose effect this walk DOES know keep the def a plain callable,
+    # so only they are admitted; everything else is REFUSED — the direction this file takes
+    # wherever it cannot see the value, and the same rule the module-level conditional-`def`
+    # boundary states.
+    _CALLABLE_PRESERVING_DECORATORS = {"classmethod", "staticmethod"}
+
+    def _is_plain_callable_method(node: ast.AST) -> bool:
+        """True when `node`'s decorators leave the bound name a plain callable."""
+        return all(
+            isinstance(decorator, ast.Name)
+            and decorator.id in _CALLABLE_PRESERVING_DECORATORS
+            for decorator in getattr(node, "decorator_list", []))
+
     class_methods = {
         id(child)
         for node in ast.walk(tree)
         if isinstance(node, ast.ClassDef)
         for child in node.body
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and _is_plain_callable_method(child)
     }
     class_attrs = {
         node.name for node in ast.walk(tree) if id(node) in class_methods
@@ -677,6 +698,7 @@ def _unresolved_submissions(
         id(node): {
             child.name for child in node.body
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _is_plain_callable_method(child)
         }
         for node in ast.walk(tree)
         if isinstance(node, ast.ClassDef)
@@ -3130,6 +3152,51 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(
         legal_loop_over_points, {"_stamp_chain"}) == {}
+
+    # (34) A DECORATED METHOD IS NOT A KNOWN CALLABLE (round-20 finding, P2, fail-open —
+    #      measured GREEN at this head before the decorator check existed). The sets carry
+    #      NAMES and a decorator replaces the name's VALUE: `@property` makes
+    #      `self._stamp_chain` the property's RESULT — not callable, and its body runs during
+    #      argument evaluation ON THE CALLER'S THREAD, which is the #13722 wedge — and an
+    #      arbitrary decorator may return a wrapper, a coroutine function or `None`. Both
+    #      were GREEN while the run raised `TypeError` / never ran the chain. The decorator is
+    #      STATICALLY VISIBLE, so this is refused rather than declared: only `classmethod` and
+    #      `staticmethod` keep the bound name a plain callable, and row (26) still pins the
+    #      `classmethod` spelling GREEN. Deleting `_is_plain_callable_method` from either set
+    #      turns the two RED fixtures below back to `{}`.
+    for decorated, label in (
+        ("@property", "property"),
+        ("@make_sync", "custom-decorator"),
+    ):
+        decorated_method = _tree([
+            "class Holder:",
+            f"    {decorated}",
+            "    def _stamp_chain(self, point):",
+            f"        {_STAMP_DOOR}(point)",
+            "",
+            "    async def handler(self, point):",
+            f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ])
+        assert _unresolved_submissions(
+            decorated_method, {"_stamp_chain"}) == {7: "self._stamp_chain"}, label
+        with pytest.raises(AssertionError, match="resolves to NO definition"):
+            _check_stamp_chain_off_loop(
+                decorated_method, ast.unparse(decorated_method), label)
+
+    # …and the two decorators whose effect the walk DOES know stay GREEN, so the rule is
+    # about the VALUE the decorator leaves behind and not about decorators as a class.
+    for preserving in ("@classmethod", "@staticmethod"):
+        preserved_method = _tree([
+            "class Holder:",
+            f"    {preserving}",
+            "    def _stamp_chain(self, point):",
+            f"        {_STAMP_DOOR}(point)",
+            "",
+            "    async def handler(self, point):",
+            f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ])
+        assert _unresolved_submissions(
+            preserved_method, {"_stamp_chain"}) == {}, preserving
 
     # (30) …INCLUDING A `match` CAPTURE, WHICH IS NOT A `Store` NAME (round-21 finding, P2,
     #      measured GREEN before this row). `case _ as self:` re-binds the receiver in the
