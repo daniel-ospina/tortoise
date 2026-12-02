@@ -100,14 +100,10 @@ version: 1
 # and is NOT a registration this lane adds. ⛔ `main`'s rows include `#8694`'s
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and this PR registers ONE row of its OWN on
-# top of them: `tests/test_11609_p12_query_destination.py` (`core`, carrying the ONE `durations` row
-# this tree has that `main` does not), beside the four suite files this PR RETIRES
-# (`tests/test_12372_entity_type_dropped.py`, `tests/test_12455_text_filters_dropped.py`,
-# `tests/test_12500_query_args_dropped.py`, `tests/test_12582_kind_typeerror.py`). ⛔ `main`'s rows
-# include `#8694`'s
+# top of them: `tests/test_14911_layered_eval.py` (`core`, carrying NO `durations` row, so the
+# header default applies). ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
-# member — the pool is a SET) and `#14928`'s `tests/test_14911_layered_eval.py` (`core`); neither is
-# this lane's, and reading either (or any other `main` row)
+# member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
 # ⛔ ONE OPENER, NOT TWO (#14969 review rounds 27 and 30, P2 — the `merge=union` fold inserted a
 # second `With …` beside the first and left the older one's object dangling; the fold at
@@ -177,6 +173,11 @@ version: 1
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
 # packs six shards at 791.5 s (b, c, e, g, h, j) and six at 791.4 s (a, d, f, i, k, l), so
 # `ceil(791.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# `_pipeline_stages34.py`, and this PR's own `tests/test_13094_graphevent_record_home.py`
+# (`core`, at the flat 2.0 s default), beside `tests/test_record_verb.py`'s registration
+# (dual `core`+`api`, from `#14938` — NOT this PR's, which adds no row for it) — the verb
+# packs six shards at 791.3 s (b, c, e, g, h, j) and six at 791.2 s (a, d, f, i, k, l), so
+# `ceil(791.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
 # (1620 / 791.5 = 2.04675) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree, rebased onto
@@ -193,74 +194,25 @@ version: 1
 # `ten at 791.1 / two at 791.2` this block stated before these registrations re-packed the bins —
 # NONE of which describes this tree, and a carried figure is the class
 # (1620 / 791.3 = 2.0473) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree, after
-# `main`'s `tests/test_14904_pi_loader_path.py` row and THIS PR's own
-# `tests/test_13094_graphevent_record_home.py` row joined the pool — MEASURED: either row ALONE leaves
-# the partition at `main`'s `ten at 791.1 / two at 791.2`, and only BOTH together pack 791.3, so this
-# is the union effect the paragraph above describes and not one row's doing. ⛔ THIS CLAUSE CREDITED
-# `tests/test_record_verb.py` when the fold first wrote it, which was FALSE here: that registration is
-# in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the pre-fold head both
-# contain it) and joined neither, so it moved no bin at this delta — the TWO rows that moved are
-# `main`'s `tests/test_14904_pi_loader_path.py` row and THIS PR's own
-# `tests/test_13094_graphevent_record_home.py` row, and NEITHER alone moves the partition; this PR's
-# own is the one the clause it replaced had named and the fold dropped (#14937 conflict-resolution
-# review, P3, verified by measurement). The previous spellings of this sentence were `six at 790.9 / six at 791.0` (the
-# pre-`#14938` fold), the pre-registration `two at 790.7 / ten at 790.8`, this branch's
-# `_pipeline_stages34.py` — the verb packs ten shards at 790.9 s
-# (a, d, e, f, g, h, i, j, k, l) and two at 791.0 s (b, c), so `ceil(791.0/60 x 2)` = 27 m
-# (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py`, its
-# `tests/test_14911_layered_eval.py` and its `tests/test_14910_batch_normalisation.py`/
-# `_connection_dispatch.py`/`_admission.py`/`_pipeline_stages34.py` (`core`), plus `main`'s
-# `tests/test_14904_pi_loader_path.py` (`core`, #14904) and its `tests/test_record_verb.py`
-# registration (`core`+`api`, #14907), beside this PR's own
-# `tests/test_11609_p12_query_destination.py` — the verb packs ten shards at 791.1 s
-# (a, b, c, d, e, g, h, j, k, l) and two at 791.0 s (f, i), so `ceil(791.1/60 x 2)` = 27 m
-# governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
-# `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 791.1 = 2.0478) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree, which folds
-# `main`'s rows — `#14858`'s triple, `#14790`'s `tests/test_relation_orientation_14304.py`, `#8694`'s
-# `tests/test_key_revocation_cascade_8694.py`, and `#14938`'s `tests/test_record_verb.py` (dual
-# `core`+`api`, ONE pool member) — with this PR's own `#11609` lane P12 delta: four suite FILES left
-# the pool (`test_12372_entity_type_dropped`, `test_12455_text_filters_dropped`,
-# `test_12500_query_args_dropped`, `test_12582_kind_typeerror`) beside the one it ADDS
-# (`tests/test_11609_p12_query_destination.py`); the previous spellings of this sentence
-# were this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
+# `main`'s rows with THIS PR's delta — the four suite files this PR RETIRES from the pool
+# (`tests/test_12372_entity_type_dropped.py`, `tests/test_12455_text_filters_dropped.py`,
+# `tests/test_12500_query_args_dropped.py`, `tests/test_12582_kind_typeerror.py`) and the ONE row
+# it ADDS (`tests/test_11609_p12_query_destination.py`, `core`, carrying the ONE `durations` row
+# this tree has that `main` does not) — so this tree's partition is NOT `main`'s: the four
+# retirements free weight that the added row and the packer's greedy fill redistribute, which is
+# why the bins differ from `main`'s while the WORST shard is unchanged at 791.3 s, so the
+# watchdog minute and the S=12 choice do not move. ⛔ That is a measured partition, not an
+# inherited one: the clause this replaces quoted a sibling PR's figures for its own fold, and a
+# figure carried from a different tree is the class
+# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. The previous spellings of this sentence were `six at 790.9 / six at 791.0` (the
+# pre-`#14938` fold), the pre-registration `two at 790.7 / ten at 790.8`, this branch's
+# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
 # branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
 # `six at 789.8 / two at 789.7`, `main`'s pre-`#14911` `six at 789.9 / six at 790.0`, and the
 # `two at 791.2 / ten at 791.1` this block stated BEFORE this PR folded `main` in — NONE of
 # which describes this tree, and a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS MERGED TREE with
-# `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS FOLDED tree, which
-# carries BOTH sides' rows: `main`'s `#14938` registered `tests/test_record_verb.py` (dual
-# `core`+`api`, ONE pool member), and this PR's `#11609` lane P12 ARCHIVED `tortoise_query` and
-# moved four suite FILES out of the pool (`test_12372_entity_type_dropped`,
-# `test_12455_text_filters_dropped`, `test_12500_query_args_dropped`,
-# `test_12582_kind_typeerror`) beside the one it ADDS
-# (`tests/test_11609_p12_query_destination.py`). ⛔ THAT IS WHY THIS CLAUSE WAS RE-DERIVED RATHER
-# THAN PICKED FROM A SIDE: `main` alone packed six at 790.9 (a, d, f, i, k, l) and six at 791.0
-# (b, c, e, g, h, j), while this branch alone packed ten at 790.1 (b, c, d, e, f, g, h, j, k, l)
-# and two at 790.0 (a, i) before `#14938` landed — so a `merge=union` fold of the two parents
-# prints BOTH clauses, each with figures that describe neither this tree nor each other, which is
-# the splice `test_the_fast_shards_header_block_states_no_span_twice` reds rather than the
-# arithmetic. ⚠️ The previous spellings of this sentence, kept as a record and none of which
-# describes this tree: the pre-`#14938` registration `two at 790.7 / ten at 790.8`, this branch's
-# (`tests/test_11609_p12_query_destination.py`). ⛔ THE SPAN IS STATED ONCE — above, in the sentence
-# the guard reads — because the fold of the two parents printed BOTH re-derivations, each with
-# figures that described neither this tree nor the other, which is the #5373 splice
-# `test_the_fast_shards_header_block_states_no_span_twice` reds rather than the arithmetic.
-# ⚠️ The previous spellings of this sentence, kept as a record and none of which describes this
-# tree: the pre-`#14938` registration `two at 790.7 / ten at 790.8`, this branch's
-# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's pre-fold
-# `six at 789.5 / six at 789.4`, the pre-`#14858` fold's `six at 789.8 / two at 789.7`, and
-# `main`'s pre-`#14911` `six at 789.9 / six at 790.0`. A carried figure is the class
-# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red.
-# ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT MADE WITH `tests/test_relation_orientation_14304.py`
-# (`core`, #14790), plus
-# ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT with `--emit-push-matrix` on THIS MERGED tree — run
-# after `#14858`'s, `#14860`'s, `#8694`'s, `#14928`'s and `#14904`'s rows moved the bins — and
-# derived from
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
@@ -314,11 +266,6 @@ version: 1
 # `tests/test_13192_consent_bookkeeping.py`, from the two registrations this lane adds (`core` and
 # `tier1`; the pool is a SET, so the pair is one member) — and the
 # REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
-# `tests/test_11609_p12_query_destination.py`, from the single `core` registration this lane adds
-# (the pool is a SET, so a registration is one member) — and the
-# REVERSE difference is the four suite files this PR RETIRES (`test_12372_entity_type_dropped`,
-# `test_12455_text_filters_dropped`, `test_12500_query_args_dropped`,
-# `test_12582_kind_typeerror`), so a reader must not read the reverse as empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
 # adds no test file" — `main`'s reading, true of `main` and FALSE here, and it contradicted the
 # emission sentence above, which counts "this PR's own registration". The rule
 # survives the figure; the figure did not. ⚠️ An earlier cut named
@@ -354,10 +301,6 @@ version: 1
 # `tests/test_13094_graphevent_record_home.py`: one `core` registration, ONE pool member, and the
 # ONE `durations` row this tree carries that `main` does not. Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
-# `tests/test_11609_p12_query_destination.py`: one `core` registration, ONE pool member, and the
-# ONE `durations` row this tree carries that `main` does not. `tests/test_14904_pi_loader_path.py`
-# is `main`'s (#14904) and sits in BOTH pools, so no set difference names it. Reading any of
-# `main`'s rows as this lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
 # --merges` names it; the sha is deliberately NOT restated: it moves with every fold, nothing grades
