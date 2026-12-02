@@ -6881,11 +6881,11 @@ def tortoise_assess_source(url: str, assessor: str, score: float,
     (clamped [0.1, 2.0]).
     """
     # ⛔ #13829 — TRUTH-CARRIED: `_assess_source` creates exactly ONE Point per
-    # call, through `TortoiseSDK._create_point` (`sdk.py:62241`) — the door's ONE
+    # call, through `TortoiseSDK._create_point` (`sdk.py:62280`) — the door's ONE
     # write, and therefore the ONE consumer of the verdict this declaration
     # publishes. The `outdated` sweep that follows has NO consumer at all (#14891
     # review rounds 6-7): it marks the older rows with a raw projection
-    # `SET p.outdated = true` (`sdk.py:62256`) plus `_emit_event`/`_mark_dirty`/
+    # `SET p.outdated = true` (`sdk.py:62300`) plus `_emit_event`/`_mark_dirty`/
     # `_invalidate_*`, never `_update_point` — which DOES consume a published
     # verdict at its top (`sdk.py:23495`, #13835). ⛔ So "update" is not a synonym
     # for "no consumer", and "the sweep would spend the verdict" is not a reason
