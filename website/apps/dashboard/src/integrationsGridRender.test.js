@@ -386,7 +386,7 @@ function jsxElementsWhere(predicate, root = mainAst()) {
   const visit = (current) => {
     if (Array.isArray(current)) { for (const child of current) visit(child); return }
     if (!current || typeof current !== 'object') return
-    if (current.type === 'JSXElement' && predicate(current, path)) found.push(current)
+    if (current.type === 'JSXElement' && predicate(current, [...path])) found.push(current)
     path.push(current)
     for (const key of Object.keys(current)) {
       if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments' || key === 'innerComments') continue
@@ -428,10 +428,6 @@ function dialogNode() {
 // attribute's own value span, so the helper had no caller — a helper nothing
 // calls is a claim nothing checks. Its docstring also still claimed the
 // containment pins read that slice, which had stopped being true.
-// the subtree instead — from the SAME `dialogNode()`, so the two can never
-// resolve to different dialogs. It walks it as NODES (`jsxElementsWhere()`), not
-// as a text slice: a slice of the subtree is what made the `autoFocus`/`ref`
-// adjacency a spelling requirement (#14960 cycle 8).
 
 test('#3513: the Data-sources step is index 3 and done is index 4', () => {
   assert.equal(WIZARD_STEPS.length, 5)
@@ -734,6 +730,7 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // appended after the handler left all 16 rows GREEN with Tab containment dead
   // (measured; no other test imports main.jsx), and `{...{ role: undefined }}`
   // appended after `aria-labelledby` left the same rows green with no role.
+  // (ONE loop: the rebase of two lanes left this guard written twice.)
   for (const name of ['role', 'aria-modal', 'aria-labelledby', 'onKeyDown']) {
     assert.ok(!overriddenAfter(dialogNode(), name),
       `no spread may FOLLOW the dialog's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
@@ -760,15 +757,11 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // caller's to assert, the same contract every other selector here states.
   assert.equal(namedAttributes(dialogNode(), 'onKeyDown').length, 1,
     'exactly one `onKeyDown` on the dialog — a SECOND one wins at runtime and no text pin can see it')
-  // ⛔ AND NO SPREAD MAY FOLLOW ANY OF THEM (#14960 review P1): `{...{ onKeyDown:
+  // ⛔ NO SPREAD MAY FOLLOW ANY OF THEM (#14960 review P1): `{...{ onKeyDown:
   // () => {} }}` after the real handler is not a `JSXAttribute`, so the uniqueness
   // count above and both body regexes pass — measured: the whole static suite
   // 1206/0 GREEN with the Tab containment dead (`containTabFocus` for THIS dialog
   // exists only in that handler; the document listener is Escape-only).
-  for (const name of ['onKeyDown', 'role', 'aria-modal', 'aria-labelledby']) {
-    assert.ok(!overriddenAfter(dialogNode(), name),
-      `no spread may FOLLOW the dialog's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
-  }
   // ⛔ BOUNDED BY THE `onKeyDown` ATTRIBUTE ITSELF, not by the opening tag (#14960
   // review P1): `dialog` is the WHOLE opening tag, so a `[\s\S]{0,700}?` window kept
   // running past `}}` into the NEXT attribute — moving both branches into
@@ -1061,12 +1054,10 @@ test('#3513 review P2: the logo branch renders the descriptor it is handed, neve
   // integrationsGrid.test.js pins that contract. The render used to print a
   // literal '?' and discard `src`, so the first brand kit to land would show an
   // unexplained question mark where the mark belongs.
-  // ⛔ `mainCode`: this slice asserts on an ELEMENT (`<img … src={mark.src}>`), so a
-  // JSX comment quoting it satisfied the raw slice while the tree rendered the text
-  // fallback — the regression the row exists to catch (#14960 cycle 4, measured).
-  // Both anchors are code, so they index the stripped text unchanged.
-  const start = mainCode.indexOf("mark.kind === 'logo'")
-  assert.ok(start > -1, 'the tile mark must branch on the logo descriptor')
+  // ⛔ `mainCode`: this row asserts on ELEMENTS, so a JSX comment quoting one cannot
+  // satisfy it — the regression the row exists to catch (#14960 cycle 4, measured).
+  let logoConditional = null
+  let logoAncestors = []
   // ⛔ THE ELEMENT, NOT A WINDOW (#14960 review P2): the slice ran from
   // `mark.kind === 'logo'` to the next `integration-tile-body`, so a decoy
   // `{false && <img className="integration-mark" src={mark.src} />}` inside that
@@ -1079,11 +1070,13 @@ test('#3513 review P2: the logo branch renders the descriptor it is handed, neve
     if (node.openingElement.name.type !== 'JSXIdentifier' || node.openingElement.name.name !== 'img') return false
     if (!parent || parent.type !== 'ConditionalExpression' || parent.consequent !== node) return false
     const test = parent.test
-    return Boolean(test) && test.type === 'BinaryExpression' && test.operator === '==='
+    const matched = Boolean(test) && test.type === 'BinaryExpression' && test.operator === '==='
       && test.left && test.left.type === 'MemberExpression'
       && test.left.object && test.left.object.name === 'mark'
       && test.left.property && test.left.property.name === 'kind'
       && test.right && test.right.value === 'logo'
+    if (matched) { logoConditional = parent; logoAncestors = ancestors }
+    return matched
   })
   assert.equal(logoImgs.length, 1,
     `exactly one \`mark.kind === 'logo' ?\` branch — found ${logoImgs.length} (a decoy inside the window is not the branch)`)
@@ -1097,8 +1090,20 @@ test('#3513 review P2: the logo branch renders the descriptor it is handed, neve
     && srcExpr.object && srcExpr.object.name === 'mark'
     && srcExpr.property && srcExpr.property.name === 'src',
   'the logo branch must render mark.src — as an ATTRIBUTE of the <img>, whatever order the attributes are in')
-  assert.doesNotMatch(mainCode.slice(logoImg.start, logoImg.end), /'\?'/,
-    "no literal '?' may replace the logo")
+  // ⛔ BOTH ARMS, not the `<img>` alone (#14960 review P2): narrowing this scan to
+  // the img let `: <span …>{mark.text}</span>` become `{'?'}` — every monogram tile
+  // showing a bare `?`, the exact regression this row names — while the row stayed
+  // GREEN. On `main` the window covered both arms and red it, so this narrowing
+  // was a COVERAGE REGRESSION. The scan is the enclosing CONDITIONAL.
+  assert.doesNotMatch(mainCode.slice(logoConditional.start, logoConditional.end), /'\?'/,
+    "no literal '?' may replace the logo — over BOTH arms")
+  // ⛔ AND THE BRANCH MUST BE RENDERED (#14960 review P2): the selector proves the
+  // ternary is RIGHT, not that it runs — `{false && (mark.kind === 'logo' ? … )}`
+  // made the whole branch dead with the row green. A literal-false `&&` ancestor
+  // is the one shape a static read can refuse.
+  assert.ok(!logoAncestors.some((a) => a.type === 'LogicalExpression' && a.operator === '&&'
+    && a.left && a.left.type === 'BooleanLiteral' && a.left.value === false),
+  'the logo branch must be RENDERED — a literal-false `&&` guard makes the whole ternary dead')
 })
 
 test('#3513: a collapsed integration panel is ACTUALLY hidden (the [hidden] attribute must win over .toggle-row)', () => {
