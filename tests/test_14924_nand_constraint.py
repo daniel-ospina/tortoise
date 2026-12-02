@@ -2421,3 +2421,111 @@ class TestTheVerbMustOwnTheNumber:
         fail."""
         assert check_pair("Marketing takes 60% of the budget and the plan.",
                           "Sales takes 50% of the budget and the plan.") is not None
+
+
+# ── the `on` gate reads the kind set its DECLARATION names ────────────────────
+class TestTheDeclaredKindGateReadsTheRightSet:
+    """`on` names "the kind whose instances are the TERMS" — so WHICH set gates matters.
+
+    The seam used to hand the pair's kinds to `check_pair` as ONE UNION folded into
+    `subjects`. A declaration's `on` could then be satisfied by EITHER side, so one
+    instance plus one unrelated claim fired a rule the pack never applied to that pair.
+    Measured at `334f10786da`: `sumBound on: myapp:allocationTarget, bound: 50` turned
+    *"Marketing allocation takes 25 % of the budget"* (kind `allocationTarget`) beside
+    *"Ops allocation takes 30 %"* (kind `metric`) into
+    `25 + 30 = 55 pct, and the bound is <= 50 pct` — a NAND (audit class (a)
+    fabrication) between two statements the pack's rule does not govern. The role and
+    pool guards do not catch it, because both sentences ARE allocation statements of
+    one pool; only the kind gate can.
+
+    `capacity` is the documented exception and keeps the ANY set: only the side STATING
+    the capacity must be an instance, the other states demand in a mapped unit
+    (`capacityByUnit`).
+    """
+
+    TIGHT = ConstraintSpec(id="allocation-targets", kind="sumBound",
+                           on="myapp:allocationTarget", bound=50, unit="pct",
+                           scope=("period",))
+
+    def test_a_one_sided_kind_does_not_fire_a_declared_bound(self) -> None:
+        """End-to-end through the generators — the call site is what changed.
+
+        ⛔ THE TWO POINTS SHARE NO ENTITY on purpose. If they did, the shared NAME
+        would satisfy the gate and this arm could not see the kind sets at all. They
+        are still paired, by generator 1 (the declared constraint's unit), which is
+        exactly how a one-sided pair reaches the arithmetic in the first place.
+        """
+        batch = _batch("Marketing allocation takes 25% of the budget in 2027.",
+                       "Ops allocation takes 30% of the budget in 2027.",
+                       entities=(("marketing",), ("ops",)))
+        ents = [{"name": "marketing", "kind": "allocationTarget"},
+                {"name": "ops", "kind": "metric"}]
+        scopes = nand_candidates(batch, ents, constraints=[self.TIGHT])
+        assert scopes, (
+            "the pair never reached the arithmetic, so this arm would pass on a "
+            "regression that DELETED the generator instead of gating it")
+        verdicts, stats = triage_pairs(scopes, constraints=[self.TIGHT])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert written == [], (
+            "only ONE side is an instance of the declared kind, so the pack's ceiling "
+            f"does not govern this pair; got {[v.get('constraint') for v in written]} "
+            f"and stats={stats}")
+        assert stats["constraint"] == 0
+
+    def test_both_sides_declaring_the_kind_still_fires(self) -> None:
+        """The control: the same two sentences DO conflict when both are instances.
+
+        55 % of one pool is over the pack's 50 % ceiling, and now both terms are the
+        kind the declaration ranges over.
+        """
+        batch = _batch("Marketing allocation takes 25% of the budget in 2027.",
+                       "Ops allocation takes 30% of the budget in 2027.",
+                       entities=(("marketing",), ("ops",)))
+        ents = [{"name": "marketing", "kind": "allocationTarget"},
+                {"name": "ops", "kind": "allocationTarget"}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[self.TIGHT]),
+            constraints=[self.TIGHT])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert len(written) == 1, (
+            f"both sides are instances of `on`, so the rule must decide; got {len(written)} "
+            f"NAND rows and stats={stats}")
+        assert written[0]["constraint"]["constraint"] == "allocation-targets"
+
+    def test_check_pair_gates_sumbound_on_the_shared_set(self) -> None:
+        """The seam itself, in both directions, with no generator in the way."""
+        a = "Marketing allocation takes 25% of the budget."
+        b = "Ops allocation takes 30% of the budget."
+        one_sided = check_pair(a, b, constraints=[self.TIGHT], subjects=set(),
+                               kinds_shared=set(),
+                               kinds_any={"allocationtarget", "metric"})
+        both = check_pair(a, b, constraints=[self.TIGHT], subjects=set(),
+                          kinds_shared={"allocationtarget"},
+                          kinds_any={"allocationtarget"})
+        assert one_sided is None, one_sided
+        assert both is not None and both.kind == "sumBound", both
+
+    def test_a_capacity_is_gated_on_the_any_set(self) -> None:
+        """The documented asymmetry: the demand side states demand, not the kind."""
+        licence = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                                 bound=20, unit="seat",
+                                 capacity_by_unit={"seat": "person"})
+        verdict = check_pair("The vendor licence is 20 seats.",
+                             "Twenty-five people need access to the tool.",
+                             constraints=[licence], subjects=set(),
+                             kinds_shared=set(),
+                             kinds_any={"dev:licence", "dev:team"})
+        assert verdict is not None and verdict.kind == "capacity", (
+            "a capacity's `on` must match EITHER side's kind — gating it on the shared "
+            "set would make the documented template shape never fire")
+
+    def test_an_unsupplied_set_does_not_vote_yes(self) -> None:
+        """⛔ A set the caller did not supply is NO VOTE, not a yes.
+
+        `_on_matches(x, None)` means "the caller named these constraints deliberately",
+        which is right for a direct call. OR-ing that beside a real set made every gate
+        pass — so `check_pair(..., subjects=["acme"])` returned a verdict on a
+        fabrication. Only the sets actually provided are consulted.
+        """
+        assert check_pair("Revenue grew 60%.", "Costs fell 50%.",
+                          constraints=[self.TIGHT], subjects=["acme"]) is None

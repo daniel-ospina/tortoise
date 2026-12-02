@@ -2006,12 +2006,25 @@ def _triage_one(
         # `nand_candidates`, where `entities` is in hand.
         names_a = a.get("names") or frozenset()
         names_b = b.get("names") or frozenset()
-        kinds = (a.get("kinds") or frozenset()) | (b.get("kinds") or frozenset())
-        pair_subjects = set(names_a & names_b) | set(kinds)
+        # ⛔ `kinds_shared` / `kinds_any`, NOT one union folded into `subjects`
+        # (#14978 review round 5, finding 1). `on` names "the kind whose instances are
+        # the TERMS", so a `sumBound` must be gated on kinds BOTH sides declare — a
+        # UNION let one instance plus one unrelated metric through, and the rule then
+        # summed two quantities of which only one was a term (measured: "60 %
+        # allocation" + "71 % growth" -> 131 pct -> NAND). A capacity is the documented
+        # exception: only the side STATING the capacity must be an instance, the demand
+        # side states demand in a mapped unit, so it is gated on the ANY set. The pair's
+        # shared entity NAMES remain the `subjects` fallback for a caller that names its
+        # constraints directly.
+        kinds_a = a.get("kinds") or frozenset()
+        kinds_b = b.get("kinds") or frozenset()
+        shared_names = set(names_a & names_b)
         constraint_verdict = check_pair(
             str(a.get("content") or ""), str(b.get("content") or ""),
             constraints=constraints or (),
-            subjects=pair_subjects or scope.get("subject") or ())
+            subjects=shared_names or scope.get("subject") or (),
+            kinds_shared=set(kinds_a & kinds_b),
+            kinds_any=set(kinds_a | kinds_b))
     if constraint_verdict is not None:
         record |= {
             "verdict": NLI_CONSTRAINT, "label": NLI_CONSTRAINT,
