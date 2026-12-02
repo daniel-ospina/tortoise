@@ -1323,20 +1323,26 @@ def test_split_structural_label_breaches_unit():
     assert backup_sweep._split_structural_label_breaches({}) == ({}, {})
 
 
-def test_label_counts_provenance_digest_is_a_function_of_the_recorded_fields():
+def test_label_counts_provenance_digest_is_a_function_of_the_recorded_fields(
+        monkeypatch):
     """#12136 (2): the provenance stamp names the content definition, and its
     digest is reproducible FROM the record — not from process state.
 
     A salted builtin `hash()` would differ between the writing process (the
     sweep) and a later re-baseline in another worker for the SAME definition,
     so every run would read a false definition change.
+
+    ⛔ The whitespace half is asserted on the IMPLEMENTATION's input (the module
+    global), not on a helper that normalises its own argument: that shape is
+    identity and would pass just as happily against a raw-hash implementation
+    (review P2 — the first version of this test had exactly that defect).
     """
     prov = backup_sweep._label_counts_provenance()
     assert prov["digest"] == backup_sweep._label_counts_provenance()["digest"]
-    # Recomputed independently from the PERSISTED fields — this is the property
-    # a consumer relies on: same record ⇒ same digest.
+    # Recomputed independently from the PERSISTED fields — the property a
+    # consumer relies on: same record ⇒ same digest.
     canonical = json.dumps(
-        {"predicate": prov["predicate"],
+        {"predicate": " ".join(prov["predicate"].split()),
          "skip_labels": prov["skip_labels"],
          "meta_keys": prov["meta_keys"]},
         sort_keys=True, separators=(",", ":"),
@@ -1346,6 +1352,23 @@ def test_label_counts_provenance_digest_is_a_function_of_the_recorded_fields():
     assert prov["skip_labels"] == sorted(_EXPORT_SKIP_LABELS)
     assert prov["meta_keys"] == sorted(_EXPORT_SKIP_META_KEYS)
     assert "$skip_labels" in prov["predicate"]
+
+    # A whitespace-only REFLOW of the multi-line literal is not a definition
+    # change, so it must NOT buy a definition-change sweep (which would skip the
+    # guard). Mutating the global the helper reads is what makes this a
+    # discriminator: a raw-hash implementation yields a different digest here.
+    raw = backup_sweep._CONTENT_NODE_PREDICATE
+    monkeypatch.setattr(
+        backup_sweep, "_CONTENT_NODE_PREDICATE",
+        "\n    " + raw.replace(" ", "\n    ") + "\n")
+    reflowed = backup_sweep._label_counts_provenance()
+    assert reflowed["digest"] == prov["digest"], (
+        "a whitespace-only reflow of the predicate bought a definition-change "
+        "sweep — normalise before hashing")
+    # …while the RECORD keeps the text exactly as declared (it is the
+    # human-readable half, and an operator must see what is really in the code).
+    assert reflowed["predicate"] == backup_sweep._CONTENT_NODE_PREDICATE
+    assert reflowed["predicate"] != raw
 
 
 def test_sweep_legacy_baseline_structural_label_breach_is_migrated(shared_proj):
@@ -1568,6 +1591,58 @@ def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
                                 config=_config())
         assert res2["results"]["team_x"]["status"] == "data_loss_candidate", \
             res2["results"]["team_x"]
+
+
+def test_sweep_definition_change_outranks_the_structural_migration(shared_proj):
+    """#12136 (review P1): a DEFINITION change owns the breach set; the
+    structural migration must not swallow it first.
+
+    `_split_structural_label_breaches` infers "this entry is pre-#8595
+    bookkeeping" from the CURRENT skip set — trivially true for any label a
+    LATER definition change moved into it. Splitting before the provenance check
+    would report a real predicate change as `label_drift_structural_migrated`
+    ("pre-#8595 baseline") AND still emit `label_drift_provenance_changed`, which
+    is a false diagnosis of exactly the class the stamp exists to distinguish.
+
+    ⛔ The breached labels here MUST straddle the CURRENT `_EXPORT_SKIP_LABELS`
+    (`EpMeta`) and the content labels (`Invitation`) — the split reads only the
+    current set, so a breach on a label it does not know (`RetiredMeta`) is
+    identity for it and the test would pass on the pre-fix order too. Pinned as
+    a discriminator: on split-before-provenance, `label_drift_structural_migrated`
+    appears (with EpMeta) and this assertion fails.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        team_g = proj.db.select_graph(_team_graph("team_x"))
+        for i in range(1, 4):
+            team_g.query("CREATE (p:Point {id:$id})", params={"id": f"pt-{i}"})
+        # A baseline STAMPED with a FOREIGN definition, carrying a bookkeeping
+        # label AND a content label that is now gone.
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 5,
+                "label_counts": {"Point": 4, "EpMeta": 1, "Invitation": 3},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        # The definition change is the RECORD — and it owns EVERY breach,
+        # including the one the split would have called structural.
+        assert set(org_res["label_drift_provenance_changed"]["label_breaches"]) == {
+            "EpMeta", "Invitation"}, org_res
+        assert "label_drift_structural_migrated" not in org_res, (
+            "the structural split ran first and swallowed the definition change")
 
 
 def test_sweep_repair_count_read_failure_leaves_a_legacy_baseline_legacy(monkeypatch, shared_proj):

@@ -43,7 +43,7 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   baseline also records `label_counts_provenance` (predicate + skip sets +
   digest), so a FUTURE definition change reads as a definition change — the
   sweep keeps the archive, reports `label_drift_provenance_changed`, and
-  re-establishes the baseline — instead of as a 100% data loss.
+  re-establishes the baseline — instead of as an unprovable per-label loss.
   Triage and disposition for the kind: the
   ``DATA_LOSS_CANDIDATE`` row of docs/ops/registry-backup-dr.md. Which field
   to read there follows the TRIGGER: this per-label path emits both
@@ -493,9 +493,14 @@ def _label_counts_provenance() -> dict[str, Any]:
     meta_keys = sorted(str(k) for k in _EXPORT_SKIP_META_KEYS)
     # ``sort_keys`` + explicit ``separators`` so the digest is a function of the
     # VALUES alone — not of dict insertion order or json's default whitespace.
+    # The predicate is hashed in a WHITESPACE-NORMALISED form (review P3): it is
+    # a concatenated multi-line literal that invites reflow, and a reflow is not
+    # a definition change — hashing it raw would buy a spurious one-sweep reprieve
+    # on a semantically null edit. The UNNORMALISED text stays in the record
+    # below, because it is the human-readable half.
     canonical = json.dumps(
         {
-            "predicate": _CONTENT_NODE_PREDICATE,
+            "predicate": " ".join(_CONTENT_NODE_PREDICATE.split()),
             "skip_labels": skip_labels,
             "meta_keys": meta_keys,
         },
@@ -1332,28 +1337,23 @@ def _backup_graph(
             prev_counts=prev_label_counts, current_counts=label_counts,
         )
         if breaches:
-            # #12136 (1): a label INSIDE `_EXPORT_SKIP_LABELS` is outside the
-            # counting predicate, so `now == 0` for it is structural — a
-            # baseline written by the pre-#8595 bare `MATCH (n)` counter, not a
-            # loss. Migrate it: the archive is kept and the baseline advances
-            # (fall through to the state write) instead of firing forever.
-            structural_breaches, breaches = _split_structural_label_breaches(
-                breaches)
-            if structural_breaches:
-                logger.warning(
-                    "per-label drift on %s/%s names labels the CURRENT content "
-                    "predicate excludes (%s) — pre-#8595 baseline, migrated: "
-                    "archive kept, baseline advances",
-                    org_id, graph_id,
-                    ", ".join(sorted(structural_breaches)))
-            # #12136 (2): the baseline was stamped with a DIFFERENT content
-            # definition than this sweep's, so the two censuses are not
-            # comparable — a drop across definitions cannot distinguish a real
-            # loss from the definition change itself. Re-establish the baseline
-            # (keep the archive, advance) rather than accuse the graph. Only
-            # possible when BOTH sides are stamped, so a legacy baseline is
-            # never migrated by this route.
-            if definition_changed and breaches:
+            # #12136 (2) FIRST, because it OWNS the whole breach set: the baseline
+            # was stamped with a DIFFERENT content definition than this sweep's,
+            # so the two censuses are not comparable — a drop across definitions
+            # cannot distinguish a real loss from the definition change itself.
+            # Re-establish the baseline (keep the archive, advance) rather than
+            # accuse the graph, and say so. Only possible when the baseline is
+            # stamped, so a legacy baseline is never migrated by this route.
+            #
+            # ⛔ ORDER IS LOAD-BEARING (review P1): the structural split below
+            # infers "this entry is pre-#8595 bookkeeping" from the CURRENT
+            # skip set, which is trivially true for any label a LATER definition
+            # change moved into it — so splitting first would swallow the
+            # definition-change case (emptying `breaches` before this test could
+            # see it) and record a real predicate change as a legacy-baseline
+            # migration. The stamp exists precisely to win that ambiguity, so it
+            # must be consulted before the inference that duplicates it.
+            if definition_changed:
                 definition_skipped = breaches
                 logger.warning(
                     "per-label drift on %s/%s NOT evaluated: the baseline's "
@@ -1366,6 +1366,23 @@ def _backup_graph(
                     provenance["digest"],
                     ", ".join(sorted(definition_skipped)))
                 breaches = {}
+            else:
+                # #12136 (1): a label INSIDE `_EXPORT_SKIP_LABELS` is outside the
+                # counting predicate, so `now == 0` for it is structural — a
+                # baseline written by the pre-#8595 bare `MATCH (n)` counter, not
+                # a loss. Migrate it: the archive is kept and the baseline
+                # advances (fall through to the state write) instead of firing
+                # forever. Reached only when the definition is UNCHANGED (or the
+                # baseline is unstamped), so "pre-#8595" is the right diagnosis.
+                structural_breaches, breaches = _split_structural_label_breaches(
+                    breaches)
+                if structural_breaches:
+                    logger.warning(
+                        "per-label drift on %s/%s names labels the CURRENT "
+                        "content predicate excludes (%s) — pre-#8595 baseline, "
+                        "migrated: archive kept, baseline advances",
+                        org_id, graph_id,
+                        ", ".join(sorted(structural_breaches)))
         if breaches:
             # #8660: an AUDITED onboarding repair (PR #4152) deletes an
             # unearned `decide-completed` OnboardingStep node and stamps the
