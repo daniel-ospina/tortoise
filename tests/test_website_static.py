@@ -18417,13 +18417,13 @@ class TestGatedStepsAreReachable:
     - `exit 0` inserted as the poll step's first statement, which kills the poll
       → **259 passed, zero red**.
 
-    At this head (261 pins) each of the five mutant shapes below reds exactly
-    one pin (`1 failed, 260 passed`): the two above, the same `exit 0` typed as
-    the poll loop body's first statement, the same typed as the PREFLIGHT retry
-    loop's first body statement, and the inline spelling `true; exit 0`. A
-    format-only edit (wrapping the poll's `curl` line with a backslash
-    continuation) stays green (`261 passed`) — a false RED on a pure reflow would
-    be its own defect here.
+    At this head (261 pins) each mutant shape below reds the pin it targets: the
+    two above, the same `exit 0` as the poll loop body's first statement, the
+    same as the preflight retry loop's first body statement (which also reds the
+    pre-existing ordering pin — `2 failed, 259 passed`), and the inline spelling
+    `true; exit 0`. A format-only edit (wrapping the poll's `curl` line with a
+    backslash continuation) stays green (`261 passed`) — a false RED on a pure
+    reflow would be its own defect here.
     """
 
     def test_the_poll_cannot_be_exited_before_it_polls(self):
