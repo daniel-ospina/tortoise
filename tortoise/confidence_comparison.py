@@ -423,20 +423,28 @@ def _estimate(
         # near 0 and is therefore caught).
         # A value at the top is only credible when the other orientation CONFIRMED a zero
         # complement — a "resolution" cause, which is a measured zero, not an absence.
-        # Measured as preserved: `(200,1)` against `(1,200)` still answers `1.0` (its
-        # complement cause IS "resolution"), and `(1500,1)` against `(2,3)` still answers
-        # `0.9999999929313823` (it is `7e-9` from the top, outside `tol`).
+        # Measured as preserved: `(200,1)` against `(1,200)` still answers `1.0` (its complement
+        # cause IS "resolution" — a confirmed zero). `(1500,1)` against `(2,3)` still answers
+        # `0.9999999929313823`, but NOT through this branch: its direct orientation is itself a
+        # cap exit, so the value comes from the COMPLEMENT branch as `1 - 7.0686e-09`, which has
+        # its own bottom-end test.
         if direct >= 1.0 - tol and why_complement != "resolution":
-            # \u26d4 THE TRADE, measured and stated rather than assumed. Over 200 near-certain
-            # pairs (candidate alpha,beta in {0.05,0.5,1,2,5} x {0.5,1,2,5}; baselines Beta(1,B)
-            # with B in {1e3..3e6} and Beta(A,1) with A in {50..1e4}) this refusal removes 25
-            # answers that were WRONG by up to 4.6e-01 — and also 27 that were right to 1e-9. It
-            # is NOT avoidable by asking the complement for a cheaper value: in exactly those
-            # cases the complement's GRID is what overflows (its belief has alpha+beta past
-            # ~1035), so `_at(baseline, candidate, ...)` is `None` there too — an attempt at
-            # that fix is why this comment exists. The module's doctrine decides the trade: a
-            # refusal is visible and a caller records the ABSENCE of a label, whereas a 1.0 that
-            # might be 0.567 is the defect class this whole lane exists for.
+            # \u26d4 THE TRADE, and the CLASS it costs — stated rather than implied. The refused
+            # set is EXACTLY {direct saturated at 1.0} \u2227 {the complement's grid is unusable},
+            # i.e. every pair with a lopsided baseline whose alpha+beta passes ~1035, since that
+            # is what makes the complement's weights overflow. So the cost is not a sample of
+            # odd pairs, it is a REGIME: every legitimate certainty against a lopsided baseline
+            # is refused here, and `leader_credible` returns None where the truth is True.
+            # Measured on 200 near-certain pairs (candidate alpha,beta in {0.05,0.5,1,2,5} x
+            # {0.5,1,2,5}; baselines Beta(1,B) with B in {1e3..3e6} and Beta(A,1) with A in
+            # {50..1e4}): 25 answers removed that were WRONG by up to 4.6e-01, and 27 removed
+            # that were right to 1e-9 — every one of the 27 in the unusable-complement regime.
+            # A broader sweep of that regime finds more, and none of them is recoverable by
+            # asking the complement for a cheaper value: its GRID is what overflows, so
+            # `_at(baseline, candidate, ...)` is `None` there too (an attempt at exactly that is
+            # why this comment exists). The module's doctrine decides the trade: a refusal is
+            # visible and a caller records the ABSENCE of a label, whereas a 1.0 that might be
+            # 0.567 is the defect class this whole lane exists for.
             return None, (
                 f"candidate-weighted only, at the TOP resolution limit (n={n_direct}) — the "
                 "estimate saturated at 1.0 and the other orientation gave no confirming "

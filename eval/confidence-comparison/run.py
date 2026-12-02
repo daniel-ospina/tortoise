@@ -1730,7 +1730,16 @@ def _observed(scenario: Scenario):
 def _evaluate(scenario: Scenario) -> tuple[bool, float | None, float | None, str]:
     """(passed, observed, expected, detail)."""
     if scenario.identity is not None:
-        left, right, tol = scenario.identity()
+        # \u26d4 A helper that does ARITHMETIC on the module's `None` (e.g. two coupled calls added
+        # together) raises before it returns, so a guard on the RESULT cannot see it. Measured:
+        # mutating `_coupled_one` to return `None` for every pair killed the suite with
+        # `TypeError: unsupported operand type(s) for +: 'NoneType' and 'NoneType'` inside
+        # `coupled-complement-identity`'s lambda — no summary, no scenario named. The raise is a
+        # RED for that row, not a reason to abort the eval.
+        try:
+            left, right, tol = scenario.identity()
+        except (TypeError, ValueError) as exc:
+            return False, None, None, f"identity raised {exc!r} — a refusal must be a row, not an abort"
         # ⛔ `right` is the OTHER SIDE OF A RELATION, not a probability: an identity row
         # carries no derived value, and returning `right` as `expected` let the label check
         # compare it against the 0.90 bar — measured, `reference-calibration` (whose note says
