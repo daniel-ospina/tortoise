@@ -54,12 +54,12 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // read through a text window any more: every LIVE mount's NAMED prop is read off
 // the element itself. What remains is graded as TEXT for a stated reason:
 //   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
-//     sibling's props — the `<MemorySources` CENSUS, and the `.integration-modal`
-//     / `.integration-tile-body` presence rows. A SPREAD's CONTENTS are the one
-//     thing the AST cannot resolve (`overriddenAfter()` says why); its PRESENCE,
-//     ARGUMENT NAME and POSITION are all readable, so every mount that spreads a
-//     bundle is selected and guarded off the element, never off its spelling
-//     (the Settings mount included — `:707` below);
+//     sibling's props — the `<MemorySources` CENSUS and the `.integration-modal`
+//     presence rows. A SPREAD's CONTENTS are the one thing the AST cannot resolve
+//     (`overriddenAfter()` says why); its PRESENCE, ARGUMENT NAME and POSITION are
+//     all readable, so every mount that spreads a bundle is selected and guarded
+//     off the element, never off its spelling (the Settings mount included — see
+//     `settingsMounts` below);
 //   * the dialog's `onKeyDown` HANDLER BODY (its Tab-containment and Escape
 //     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
 //     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
@@ -608,12 +608,23 @@ function gridSlice(source) {
 }
 
 test('#3513: every tile is a real button with a state-bearing aria-label and no disabled state', () => {
-  const grid = gridSlice(mainCode)
-  assert.match(grid, /<button/, 'a tile is a real interactive control')
-  assert.match(grid, /aria-label=\{tileAriaLabel\(t, tileStatusInputs\)\}/,
-    'the label names the integration AND its state')
-  assert.match(grid, /data-integration-key=\{t\.key\}/, 'the demand key travels with the tile')
-  assert.doesNotMatch(grid, /\bdisabled\s*=/, 'no tile may carry a disabled attribute — not even a coming-soon one')
+  // ⛔ THE TILES ARE ELEMENTS, NOT TEXT (#14960 review P1): `assert.match(gridSlice,
+  // /<button/)` matched ANY `<button` in a ~2,358-char window that also holds the
+  // Show-more control, so replacing a tile with `<div role="button">` — which no
+  // keyboard can activate — left this row GREEN and the static suite 1206/0. The
+  // tile is the element carrying its own `data-integration-key`, so it is selected
+  // from the AST and its SOURCE SPAN is what the text pins below read.
+  const tiles = jsxElementsWhere(
+    (node) => namedAttributes(node, 'data-integration-key').length > 0, gridOpening())
+  assert.ok(tiles.length > 0, 'the grid renders tiles — elements carrying `data-integration-key`')
+  for (const tile of tiles) {
+    assert.equal(tile.openingElement.name.type === 'JSXIdentifier' ? tile.openingElement.name.name : null,
+      'button', 'a tile is a real interactive control — a `<div role="button">` cannot be activated from the keyboard')
+    const tileSrc = mainCode.slice(tile.start, tile.end)
+    assert.match(tileSrc, /aria-label=\{tileAriaLabel\(t, tileStatusInputs\)\}/,
+      'the label names the integration AND its state')
+    assert.doesNotMatch(tileSrc, /\bdisabled\s*=/, 'no tile may carry a disabled attribute — not even a coming-soon one')
+  }
 })
 
 test('#3513: a coming-soon tile is full contrast with a badge and opens the demand dialog', () => {
@@ -672,13 +683,22 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
     assert.ok(!overriddenAfter(dialogNode(), name),
       `no spread may FOLLOW the dialog's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
   }
-  assert.match(dialog,
-    /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?(?:else\s+)?if \(e\.key === 'Escape'\)\s*\{?\s*closeComingSoon\(\)/,
+  // ⛔ BOUNDED BY THE `onKeyDown` ATTRIBUTE ITSELF, not by the opening tag (#14960
+  // review P1): `dialog` is the WHOLE opening tag, so a `[\s\S]{0,700}?` window kept
+  // running past `}}` into the NEXT attribute — moving both branches into
+  // `onKeyUp={(e) => { … }}` on the same element left the static suite 1206/0 GREEN
+  // with the Tab containment dead (the only `containTabFocus` for this dialog lives
+  // in that handler). The slice is now the attribute's own value and nothing else.
+  const handlerBody = mainCode.slice(
+    namedAttributes(dialogNode(), 'onKeyDown').pop().value.start,
+    namedAttributes(dialogNode(), 'onKeyDown').pop().value.end)
+  assert.match(handlerBody,
+    /\(e\) => \{[\s\S]{0,700}?(?:else\s+)?if \(e\.key === 'Escape'\)\s*\{?\s*closeComingSoon\(\)/,
     'Escape closes')
   // #8670: and the card owes the APG containment pair — a modal that announces
   // itself as one must contain its tab sequence.
-  assert.match(dialog,
-    /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
+  assert.match(handlerBody,
+    /\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
   // The Close button is a CHILD of the dialog, so this pin needs the SUBTREE —
   // and it reads `autoFocus` as an ATTRIBUTE of the element that owns the ref,
@@ -791,8 +811,18 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   assert.ok(!settingsAttrs.slice(bundleAt + 1).some((a) => a.type === 'JSXSpreadAttribute'),
     'no spread may FOLLOW `{...memorySourcesProps}` on the Settings mount — a later spread wins at runtime '
     + 'and can override the bundle (`surface`, `order`), and no static pin could resolve it')
-  assert.equal(namedAttributes(settingsMounts[0].node, 'surface').length, 0,
-    'the Settings mount takes `surface` from the bundle — overriding it here is the WIZARD mount\'s job')
+  // ⛔ AN EXPLICIT `surface` IS ALLOWED IF IT AGREES (#14960 review P2): asserting
+  // `length === 0` refused `<MemorySources {...memorySourcesProps}
+  // surface={DEMAND_SURFACE_SETTINGS} />`, which is behaviour-IDENTICAL (the bundle
+  // already carries that value) — a false RED, and the very edit the neighbouring
+  // `§2` test's title invites. What must not happen is a WIZARD surface here.
+  const ownSurface = namedAttributes(settingsMounts[0].node, 'surface')
+  assert.ok(ownSurface.length <= 1,
+    'the Settings mount declares `surface` at most once — a duplicate is last-writer-wins')
+  if (ownSurface.length === 1) {
+    assert.equal(attributeIdentifier(settingsMounts[0].node, 'surface'), 'DEMAND_SURFACE_SETTINGS',
+      'an explicit `surface` on the Settings mount must be the SETTINGS surface — overriding it here is the WIZARD mount\'s job')
+  }
   // #3514: the surface a click came from rides the SAME bundle (Settings is the
   // default) and the wizard overrides it, so no mount can forget to say where
   // its click came from — and a third mount cannot appear without one. #3513 §2
