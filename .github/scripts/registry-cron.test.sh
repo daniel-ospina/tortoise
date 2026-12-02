@@ -4406,7 +4406,7 @@ export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
 run_driver
 assert_eq "$RC" 1 "128c. one in-scope stale team among two excluded ones is still a red"
 assert_contains "$OUT" "eligibility scope: CONFIRMED — 2 org(s)" \
-  "128c. … every excluded id is read, not just the first one"
+  "128c. … the COUNT names both excluded ids (it is derived from per_team, not from org_in_scope — the first-id-only mutant leaves THIS row green)"
 assert_contains "$OUT" "pool: 3 prefix(es) measured, 2 outside the sweep's eligible set (not DR-covered, not asserted), 1 asserted stale" \
   "128c. … both excluded prefixes are counted and exactly ONE is asserted"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
