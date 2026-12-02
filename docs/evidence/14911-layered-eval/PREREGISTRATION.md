@@ -206,3 +206,91 @@ exist to make — is therefore asserted from the model's own knowledge and **not
 search in this run**. That is recorded as a research gap in the report: the tiers are not invented
 from nothing (each maps to a measured failure above), but they are also **not** validated against an
 external benchmark's tier structure, which is what rung 2 was for.
+
+---
+
+## 8. Instrument addendum — written 2026-12-01, AFTER the first run and BEFORE the next scoring run
+
+⛔ **Nothing in §2 or §3 was touched. No threshold moved, and no ground truth was edited.** This
+section exists because the issue's contradiction test forbids choosing a threshold after seeing
+results, and adding a bar is exactly that kind of act — so it is recorded here, dated, with the
+reason, and every number the earlier run produced stays visible above. A reader who disagrees can
+see which rows were added and re-score with or without them.
+
+**8.1 Why a bar was needed at all.** Row 13 is a false-positive bar over `T-nand`'s TWO declared
+`paraphrase_pairs`, and it had never fired: no negative survived "resolved AND undisputed". An
+independent audit of the `#14922` after runs (`docs/evidence/14911-nand-audit/`) found two defects in
+that arm and one hole:
+
+- a declared token set containing a function word (`["red", "not", "ship"]`) could never match,
+  because the matcher compared it against content tokens, which drop those words — so `T-nand`'s
+  second hard negative was permanently unresolved;
+- the graph held NAND operators the counted path never saw (`T-noop` wrote two on a pure
+  restatement while `stats.nand_contradictions` read `0`), so the counter and the graph disagree;
+- with the bar scoped to one tier's two declared pairs, a run that minted fifty contradicting
+  operators across nine other tiers still reported "NAND holds".
+
+**8.2 The added bar.**
+
+| # | tier | metric | threshold |
+|---|---|---|---|
+| 24 | all tiers | nand precision — correct NAND operators / every **scored** NAND operator the run wrote, each tier judged against its declared `expect.nand_ground_truth` | **≥ 0.90** |
+
+**Definition, fixed here.** An operator's two statements are each given the FIRST role in the tier's
+declared role list whose needle-groups they satisfy. The declared class of that role pair decides
+correctness: **(a) stated alternative** and **(b) options of one decision** (ONTOLOGY §8
+`mutuallyExclusive`) are correct; **(c) spurious** is not, and reports its subtype (agreement /
+reason / qualification / unrelated). An operator whose two statements do not both resolve to a
+declared role is **UNSCORED**: counted in neither the numerator nor the denominator, and reported as
+`nand_operators_unscored`, because assuming it correct would hide the defect and assuming it
+spurious would manufacture one.
+
+**The denominator has a declared floor (added 2026-12-01, after review).** Matching is substring
+matching over hand-written prose, so one re-worded document can make a whole tier's operators
+unscored. Excluding an unbounded share of the population from the denominator would let the row
+**PASS at ≥ 0.90 over the part that happened to resolve, with that tier's NANDs invisible** — the
+same vacuous-pass class rows 8, 13 and 15 already guard. Two rules bound it:
+
+- **Per tier-profile row, absolutely:** a row that wrote operators and resolved **none** of them makes
+  row 24 **UNMEASURED** (`fully_unscored` names the rows). This is the load-bearing rule: a corpus-wide
+  share alone is blind to it, because a tier smaller than the share can lose its whole population and
+  the row still grades.
+- **Over the corpus, proportionally:** the unscored share of the written operators may not exceed
+  **20 %** (`NAND_UNSCORED_SHARE_MAX`) — the bound for diffuse degradation across many rows.
+
+Row 24 reports `value_unscored_share`, the bound, `population_ok`, `unscored_by_tier` (summed per
+tier), `fully_unscored`, and — for the rows that graded nothing at all — `missing_rows` (no artifact
+was written) and `unmeasured_rows` (an artifact exists but is not `ok`: refused as stale, or crashed
+before writing). The last two are disjoint and each makes the row UNMEASURED. This is an
+admissibility rule, not a bar: the bar is untouched at ≥ 0.90,
+no earlier result moves (the committed run resolved all 23 of 23), and it was added because a reviewer
+found the row had the guard for ZERO resolved operators and none for ONE.
+
+**Where the declaration comes from, so it is falsifiable rather than decreed.**
+`docs/evidence/14911-nand-audit/` adjudicates **all 131** NAND operators the two after runs wrote —
+nothing sampled — with each row's two statements verbatim, its roles, its class and the sentence that
+justifies it (`TABLE.md`). `sync_corpus_ground_truth.py` writes that adjudication into each tier's
+`expect.nand_ground_truth`, and its `--check` mode fails if the corpus and the adjudication drift.
+A reviewer who disagrees with one cell of the class matrix can see every operator that cell decided.
+
+**8.3 What this changes in the recorded bundle.** `out/scores.json` was regenerated from the
+committed artifacts by the amended scorer (the artifacts themselves are untouched): the tally moves
+14/20/8 → 15/21/7, ref 13 resolves to PASS on the product-strategy profile, and the deterministic
+NLI-triage denominator moves n=7 → n=8. Every one of those is a measurement change caused by fixing
+a matcher, and each is disclosed in `REPORT.md` §9. The new row reads **0.609 FAIL** on this bundle.
+
+**8.4 It is a bar, and it can fail.** Re-scored on the `#14922` after runs the same metric reads
+**0.286** and **0.231**, against **0.609** on the head before them. That is the number row 13
+was never able to produce.
+
+⛔ **The `before/` sample was reported as 0.565 in an earlier revision of this bundle and that is
+WITHDRAWN.** Re-scored with this scorer it returns **UNMEASURED** (`population_ok: false`,
+`fully_unscored: ["T-cross-document/product-strategy"]`): that `(tier, profile)` row wrote one
+operator whose role pair `NIGHTLY_REWRITE|BELIEVED_ROUTINE` the declared matrix for that tier has no
+cell for. The absolute per-row rule of §8.2 then applies, exactly as it would to any other sample, and
+the raw 13/23 is reported as an ungraded figure rather than a precision. Adding the missing cell now
+— after seeing that it is what stands between the sample and a number — is the post-hoc ground-truth
+edit §3.2 forbids (and the preamble: *"Nothing below may be edited after the first run"*); a later
+change may adjudicate that pair on its own evidence. **The pre-regression
+claim survives on the `#14913` leg (0.609, `population_ok: true`)**, so no conclusion moves: what
+moves is that the comparison rests on one graded sample instead of two.

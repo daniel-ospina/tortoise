@@ -85,6 +85,25 @@ RULE_PRECISION = ("relation precision = planted edge pairs / every persisted ent
                   "planted in that tier is UNPLANTED (the issue's word for an invented "
                   "connection). Orientation is counted separately, so a correct pair with the "
                   "arrow backwards is not scored as an invention.")
+RULE_NAND_PRECISION = (
+    "NAND precision = correct NAND operators / every NAND operator the run wrote, over the "
+    "tier's DECLARED adjudication (`expect.nand_ground_truth`): each operator's two "
+    "statements are given the first role whose declared needle-groups they satisfy, and the "
+    "declared class of that role pair decides correctness — (a) stated alternative and "
+    "(b) options of one decision are CORRECT, (c) spurious is not. An operator whose two "
+    "statements do not both resolve to a declared role is UNSCORED and reported; it is "
+    "counted in neither the numerator nor the denominator, because assuming it correct "
+    "would hide the defect and assuming it spurious would manufacture one. When the unscored "
+    "share of the written operators exceeds NAND_UNSCORED_SHARE_MAX the bar is UNMEASURED: a "
+    "denominator the declaration cannot resolve is not a population this row can grade.")
+
+# ⛔ ROW 24'S DENOMINATOR GUARD (review of dcfac07, P2-2). Matching is substring-based over
+# hand-written prose, so ONE re-worded document can make a whole tier's operators unscored. The
+# population was already UNMEASURED at zero resolved operators; with a lower bound of one, the
+# row could PASS at >= 0.90 on the remainder while a tier's NANDs were invisible. Same doctrine as
+# rows 8/13/15 (`unexercised` is never a pass), and the share is declared HERE so it is one datum
+# the row and its test both read.
+NAND_UNSCORED_SHARE_MAX = 0.20
 RULE_JEV = ("JEV reliability = agreement between the cheap model's closed-choice answer and the "
             "adjudicated ground truth, per decision type. UNMEASURED when no credential "
             "resolves, never replaced by a deterministic proxy.")
@@ -157,8 +176,21 @@ def is_episodic_turn(pid: str, text: str) -> bool:
 
 
 def says_tokens(text, tokens) -> bool:
+    """Does `text` contain EVERY declared token?
+
+    ⛔ WHY THIS NO LONGER USES `content_tokens` (measured 2026-12-01, #14911). A
+    declared token set is written by a human as the DISCRIMINATING keywords of a
+    statement (`["red", "not", "ship"]`), and `content_tokens` drops function words
+    — `not` among them — so a declared set containing `not` could never match any
+    text. That is not a near miss: `T-nand`'s own hard negative
+    (`red reads as urgent` / `red should not ship`) was declared with `not` in it and
+    therefore NEVER resolved, in every run, which is half of why ref 13's negative
+    population stayed empty (`nand_negatives_undisputed` 0) and the false-positive
+    bar never fired. The bytes the human wrote are the declaration, so the test is
+    membership in the text's WORDS, not in its content tokens.
+    """
     want = {str(t).lower() for t in tokens}
-    return want <= set(content_tokens(text))
+    return want <= set(_WORDS.findall(str(text or "").lower()))
 
 
 def resolve_any(point_rows: dict, specs: list[list[str]]) -> tuple[list[str], list[str]]:
@@ -208,6 +240,12 @@ _STOP = frozenset(["a", "an", "the", "and", "or", "but", "if", "of", "to", "in",
 
 def content_tokens(text) -> list[str]:
     return [t for t in _TOKEN.findall(str(text or "").lower()) if t not in _STOP]
+
+
+# `says_tokens` compares a DECLARED token set against these words. Hyphens split, so a
+# declared `["50", "ms"]` matches `50-ms` and `["50", "millisecond"]` matches
+# `50-millisecond` — the declared form must name what the split produces. Nothing is dropped.
+_WORDS = re.compile(r"[a-z0-9']+")
 
 
 def token_cosine(a: str, b: str) -> float:
@@ -350,6 +388,29 @@ def points(artifact: dict) -> dict:
     return out
 
 
+def nand_ground_truth_role(gt: dict, text) -> str | None:
+    """The FIRST declared role whose needle-groups the statement satisfies, else None.
+
+    A role's `all_of` is a list of AND-groups; every group must match, and a group
+    matches only when ALL of its needles appear in the statement. Matching is on the
+    raw lowercased text, NOT on content tokens — a declared needle is a discriminating
+    substring a human wrote (`audit-log`, `4-hour`, `re-invers`), and `content_tokens`
+    both drops function words and splits hyphens, so the declared string would never be
+    found. Declaration order is significant — the specific role is declared before the
+    general one — so this is a total function of the tier's declared ground truth, never
+    a judgement made at scoring time. It is deliberately the SAME rule
+    `docs/evidence/14911-nand-audit/classify_nand.py` applied when it adjudicated the
+    population, so the declared ground truth and its derivation cannot diverge.
+    """
+    low = str(text or "").lower()
+    for entry in gt.get("roles") or []:
+        groups = entry.get("all_of") or []
+        if groups and all(all(str(needle).lower() in low for needle in group)
+                         for group in groups):
+            return entry.get("role")
+    return None
+
+
 def point_relations(artifact: dict, point_texts: dict) -> list[dict]:
     """Operator relations between points, from `explore_connections(include_content=True)`."""
     found: dict[tuple, dict] = {}
@@ -361,7 +422,18 @@ def point_relations(artifact: dict, point_texts: dict) -> list[dict]:
             peer = rel.get("related_id")
             if not peer:
                 continue
-            key = (mech, pid, peer)
+            # ⛔ KEYED BY OPERATOR, NOT BY PAIR (review of a526e1fa, P1). This `setdefault`
+            # used `(mech, pid, peer)`, so when two DISTINCT NAND operators joined the same
+            # directed pair only the first survived — and the survivor set is what `score_tier`
+            # then dedupes "ONCE, by id" (its own comment), which it could never do for a pair
+            # whose second id had already been dropped here. Measured on the committed runs:
+            # the read-back holds 63 distinct operator ids in after-run 1 and 52 in after-run 2,
+            # while row 24's denominator read 61 and 51 — the two collapsed operators are both
+            # class (c), so the graded precision was the FLATTERING one (0.2951 vs 18/63, and
+            # 0.2353 vs 12/52). Row 24's declared population is "every NAND operator the run
+            # wrote", and the audit's own census counts distinct ids (63 / 52), so the pair key
+            # was the thing that disagreed with the bundle.
+            key = (mech, rel.get("operator_id") or (pid, peer))
             found.setdefault(key, {
                 "mechanism": mech, "src_id": pid, "dst_id": peer,
                 "src_text": point_texts.get(pid, ""),
@@ -379,7 +451,7 @@ def point_relations(artifact: dict, point_texts: dict) -> list[dict]:
                 peer = rel.get("related_id")
                 if not (pid and peer):
                     continue
-                found.setdefault((mech, pid, peer), {
+                found.setdefault((mech, rel.get("operator_id") or (pid, peer)), {
                     "mechanism": mech, "src_id": pid, "dst_id": peer,
                     "src_text": point_texts.get(pid, ""),
                     "dst_text": point_texts.get(peer, ""),
@@ -725,6 +797,74 @@ def score_tier(tier: dict, artifact: dict, profile: dict) -> dict:
             "pairs": sims,
             "dense_variant": "UNMEASURED — EmbeddingModel.get() returned None",
         }
+
+    # 6b. NAND PRECISION over the tier's DECLARED adjudication (row 24)
+    #
+    # ⛔ WHY THIS EXISTS (#14911, measured 2026-12-01). Row 13 is a false-positive bar over
+    # the tier's declared `paraphrase_pairs` — TWO, in `T-nand`, the tier it is scoped to — and it had
+    # never fired, because no negative survived "resolved AND undisputed". So a run could
+    # mint fifty contradicting operators on text that declares two contradictions and the
+    # instrument still reported "NAND holds": one tier's tallies are PASS while the write
+    # path poisons EP across ten others. This row measures the quantity the bar was always
+    # about, over EVERY NAND operator the run wrote in EVERY tier, against the adjudication
+    # each tier now declares (`expect.nand_ground_truth`, written by
+    # docs/evidence/14911-nand-audit/sync_corpus_ground_truth.py).
+    # ⛔ The scan is NOT gated on `gt`. A tier that declares no adjudication still has its
+    # operators COUNTED: every one lands as UNSCORED and is reported, because skipping the
+    # scan made this row's "EVERY tier" claim false for `T-minutiae` (the one tier with no
+    # `expect.nand_ground_truth`) — and an operator written there would have DISAPPEARED
+    # rather than been reported. This file's own doctrine is ABSENT IS NOT ZERO: no
+    # declaration to grade against is `unscored`, never `not written`.
+    gt = expect.get("nand_ground_truth") or {}
+    nand_ops: list[dict] = []
+    seen_ops: set = set()
+    for rel in rels:
+        if (rel.get("mechanism") or "").upper() != "NAND":
+            continue
+        # the read-back reports one operator from each endpoint, and again from a
+        # search probe — so an operator is counted ONCE, by id, else by its pair.
+        key = rel.get("operator_id") or tuple(sorted((rel.get("src_id") or "",
+                                                      rel.get("dst_id") or "")))
+        if key in seen_ops:
+            continue
+        seen_ops.add(key)
+        role_a = nand_ground_truth_role(gt, rel.get("src_text"))
+        role_b = nand_ground_truth_role(gt, rel.get("dst_text"))
+        classes = gt.get("classes") or {}
+        cell = None
+        if role_a and role_b:
+            cell = classes.get(f"{role_a}|{role_b}") or classes.get(f"{role_b}|{role_a}")
+        nand_ops.append({
+            "operator_id": rel.get("operator_id"),
+            "src_text": (rel.get("src_text") or "")[:400],
+            "dst_text": (rel.get("dst_text") or "")[:400],
+            "roles": [role_a, role_b],
+            "class": (cell or {}).get("class"),
+            "subtype": (cell or {}).get("subtype") or "",
+            "why": (cell or {}).get("why") or "",
+            "scored": bool(cell),
+            "correct": (cell or {}).get("class") in ("a", "b"),
+        })
+    scored = [r for r in nand_ops if r["scored"]]
+    result["measured"]["nand_operators"] = len(nand_ops)
+    result["measured"]["nand_operators_scored"] = len(scored)
+    result["measured"]["nand_operators_unscored"] = len(nand_ops) - len(scored)
+    result["measured"]["nand_operators_correct"] = sum(
+        1 for r in scored if r["correct"])
+    if scored:
+        result["measured"]["nand_precision"] = round(
+            sum(1 for r in scored if r["correct"]) / len(scored), 4)
+    result["nand_operators"] = nand_ops
+    # The counter the #14922 report reads, reported BESIDE the graph population so the
+    # difference between `decided` and `written` is visible rather than assumed equal.
+    # ⛔ ABSENT IS NOT ZERO. `stats.nand_contradictions` is introduced by #14912, so a run of
+    # an older head cannot carry it — and rendering that absence as `0` is the exact defect
+    # the re-run's §6 polices. If any receipt lacks the key, the total is UNMEASURED.
+    _counts = [((r.get("result") or {}).get("stats") or {}).get("nand_contradictions")
+               for r in artifact.get("receipts") or []]
+    result["measured"]["nand_dispatch_contradictions"] = (
+        sum(int(c or 0) for c in _counts)
+        if _counts and all(c is not None for c in _counts) else None)
 
     # 7. NOOP / ENRICH via the taxonomy series
     noop_spec = expect.get("noop")
@@ -1139,28 +1279,85 @@ def main(argv: list[str]) -> int:
     profiles = {p["id"]: p for p in packs["profiles"]}
     tiers = {t["tier"]: t for t in corpus["tiers"]}
 
+    # ⛔ RE-SCORING AN OLDER RUN IS A FIRST-CLASS MODE, not a copy of `out/` beside the
+    # tree. `--artifacts DIR` scores any committed artifact directory (the #14922 re-run's
+    # `after-run1/`, `after-run2/`, its `before/`), and `--out FILE` writes the bundle
+    # somewhere other than `out/scores.json` — so a bar added AFTER a run can be applied to
+    # the run it was written about without mutating the recorded bundle.
+    artifacts_dir = OUT
+    out_path = OUT / "scores.json"
+    argv = list(argv)
+    if "--artifacts" in argv:
+        index = argv.index("--artifacts")
+        artifacts_dir = Path(argv[index + 1]).resolve()
+        del argv[index:index + 2]
+    if "--out" in argv:
+        index = argv.index("--out")
+        out_path = Path(argv[index + 1]).resolve()
+        del argv[index:index + 2]
+
     artifacts = []
-    for path in sorted(OUT.glob("tier-*.json")):
+    for path in sorted(artifacts_dir.glob("tier-*.json")):
         try:
             artifacts.append(json.loads(path.read_text()))
         except ValueError as exc:
             print(f"unreadable artifact {path.name}: {exc}", file=sys.stderr)
     if not artifacts:
-        print("no tier artifacts in out/ — run run_tiers.py first", file=sys.stderr)
+        print(f"no tier artifacts in {artifacts_dir} — run run_tiers.py first",
+              file=sys.stderr)
         return 2
 
     scores = []
+    # ⛔ AN ARTIFACT THAT IS NOT `ok` GRADED NOTHING, so the row it stands for is UNMEASURED —
+    # never a row that wrote zero operators (review of e521762, P2). The `and artifact["refused"]`
+    # this replaces only caught the REFUSED arm, so the CRASHED arm (`ok: False, error: …`, which
+    # `run_tiers.py` writes for every exception) fell through to `score_tier`, produced an empty
+    # measurement, and then counted as PRESENT — outside `missing_rows` and outside
+    # `fully_unscored`, i.e. graded by nothing and named by nothing. Measured on a copy of
+    # `after-run1/` with 25 of 26 artifacts replaced by refusals (one clean row kept): row 24 read
+    # `{"value": 1.0, "verdict": "PASS", "population_ok": true, "missing_rows": [],
+    # "fully_unscored": []}` over ONE operator. A false PASS is the failure mode this whole
+    # guard family exists to prevent, so every non-`ok` artifact is now named in
+    # `unmeasured_rows`, which makes `population_ok` False exactly as `missing_rows` does.
+    unmeasured_rows: list[str] = []
+    # ⛔ `missing_rows` and `unmeasured_rows` MUST STAY DISJOINT (review of 3ba08f78, P3): the
+    # published definition of `missing_rows` is "a declared `(tier, profile)` that produced NO
+    # artifact at all", and a non-`ok` artifact DOES exist — it simply graded nothing. Filtering
+    # `present` on `artifact_ok` (the first version of this fix) put those rows in BOTH lists and
+    # made the published definition false. `seen_rows` therefore records what was ON DISK, and
+    # only a row absent from it is `missing`.
+    seen_rows: set = set()
     for artifact in artifacts:
         tier = tiers.get(artifact.get("tier"))
         profile = profiles.get(artifact.get("profile"))
         if not (tier and profile):
             continue
-        if not artifact.get("ok") and artifact.get("refused"):
+        seen_rows.add((artifact["tier"], artifact["profile"]))
+        if not artifact.get("ok"):
+            refused = artifact.get("refused")
             scores.append({"tier": artifact["tier"], "profile": artifact["profile"],
-                           "measured": {}, "unmeasured": ["refused"],
-                           "refused": artifact["refused"], "artifact_ok": False})
+                           "measured": {}, "unmeasured": ["refused" if refused else "failed"],
+                           "refused": refused,
+                           "error": artifact.get("error"), "artifact_ok": False})
+            unmeasured_rows.append(f"{artifact['tier']}/{artifact['profile']}")
             continue
         scores.append(score_tier(tier, artifact, profile))
+
+    # ⛔ A ROW WITH NO ARTIFACT IS NOT A ROW THAT WROTE NOTHING (review of a526e1fa, P2).
+    # Every guard in `_aggregate_nand` iterates the rows it WAS given, so a tier that crashed,
+    # was refused before writing, or was simply never swept disappeared from row 24's
+    # denominator with nothing naming it — the exact "a tier would otherwise vanish unnoticed"
+    # failure the absolute per-row rule exists for, one level up. Reproduced: drop the two
+    # `t_mitigation` artifacts from a copy of `after-run1/` and the row read `0.3396 FAIL`,
+    # `population_ok: true`, `fully_unscored: []` over 53 operators, silently. The cross-product
+    # is the corpus's own (every tier × every pack profile), so nothing is inferred from what
+    # happens to be on disk.
+    # a row counts as PRESENT when ANY artifact backed it — graded or not. The two absences are
+    # distinct and are reported separately: no file at all (`missing_rows`) vs a file that graded
+    # nothing (`unmeasured_rows`). Both make the population UNMEASURED, in `_nand_population_guard`.
+    missing_rows = sorted(f"{tier_id}/{profile_id}"
+                          for tier_id in tiers for profile_id in profiles
+                          if (tier_id, profile_id) not in seen_rows)
 
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0,
              "cost_usd": 0.0, "calls_without_cost": 0, "wall_s": 0.0}
@@ -1175,7 +1372,8 @@ def main(argv: list[str]) -> int:
 
     jev = jev_reliability(_run_index())
     thresholds = apply_thresholds(scores)
-    thresholds += global_thresholds(usage, _aggregate_edges(scores))
+    aggregates_nand = _aggregate_nand(scores, missing_rows, unmeasured_rows)
+    thresholds += global_thresholds(usage, _aggregate_edges(scores), aggregates_nand)
     thresholds += jev_threshold_rows(jev)
     report = {
         "issue": 14911,
@@ -1187,9 +1385,11 @@ def main(argv: list[str]) -> int:
         "deterministic_decisions": deterministic_decisions(scores),
         "usage": usage,
         "aggregate_edges": _aggregate_edges(scores),
+        "nand": aggregates_nand,
         "relation_prf": relation_prf(scores, profiles),
     }
-    (OUT / "scores.json").write_text(json.dumps(report, indent=1))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(report, indent=1))
     print(_render(report))
     return 0
 
@@ -1323,9 +1523,10 @@ def _bar_row(ref: str, metric: str, op: str, bar: float, value, note: str) -> di
             "note": note}
 
 
-def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
-    """The two pre-registered rows that are not per-tier: precision over ALL written
-    edges (row 19) and the cost ceiling (row 23).
+def global_thresholds(usage: dict, aggregate: dict, nand: dict | None = None) -> list[dict]:
+    """The pre-registered rows that are not per-tier: precision over ALL written
+    edges (row 19), NAND precision over every operator written (row 24), and the cost
+    ceiling (row 23).
 
     ⛔ THE BAR IS QUOTED VERBATIM; THE METRIC IS NOT, AND THIS SAYS SO. PREREGISTRATION
     §3 defines the quantity as "`precision` = found / written-and-tested, computed over
@@ -1342,6 +1543,10 @@ def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
     precision = aggregate.get("precision")
     prereg = aggregate.get("precision_preregistered")
     cost = round(usage.get("cost_usd") or 0.0, 6)
+    # Row 24's gated value: the precision only when the denominator is a population the
+    # declaration can actually resolve (see `_nand_population_guard`).
+    guard = _nand_population_guard(nand or {})
+    nand_precision = (nand or {}).get("precision") if guard["population_ok"] else None
     return [
         # Row 19 carries TWO reported ratios (see the docstring): the implemented rule
         # sets the verdict, and the pre-registration's own wording is reported beside it
@@ -1359,11 +1564,215 @@ def global_thresholds(usage: dict, aggregate: dict) -> list[dict]:
                   f"{aggregate.get('found')} / {aggregate.get('written')} = {prereg}; the "
                   "same bar, the same verdict, and both numbers are reported rather "
                   "than one standing in for the other")},
+        {"ref": "24", "tier": "(all tiers)", "profile": "(all)",
+         "metric": "nand_precision", "op": ">=", "bar": 0.90,
+         # ⛔ the GUARD is applied to the VALUE, so `_grade` — the one place a bar becomes a
+         # verdict — is still the only site that decides. A share the declaration cannot resolve
+         # makes the population UNMEASURED; it never silently grades the remainder.
+         "value": nand_precision,
+         "verdict": _grade(">=", 0.90, nand_precision),
+         "value_written": (nand or {}).get("written"),
+         "value_scored": (nand or {}).get("scored"),
+         "value_unscored": (nand or {}).get("unscored"),
+         "value_unscored_share": guard["unscored_share"],
+         "value_unscored_share_max": guard["unscored_share_max"],
+         "population_ok": guard["population_ok"],
+         "unscored_by_tier": (nand or {}).get("unscored_by_tier"),
+         "fully_unscored": guard["fully_unscored"],
+         # ⛔ a declared (tier, profile) with NO artifact at all — unmeasured, never a zero
+         "missing_rows": guard["missing_rows"],
+         # ⛔ and a declared (tier, profile) whose artifact is NOT `ok` (refused or crashed) —
+         # the same rule one step further in: the file exists and graded nothing.
+         "unmeasured_rows": guard["unmeasured_rows"],
+         "value_dispatch_contradictions": (nand or {}).get("dispatch_contradictions"),
+         # ⛔ REPORTED, never graded: the counter is a second witness over a population the
+         # read-back can lose, so a (tier, profile) row whose counter exceeds its read-back is
+         # named here. It does not move the verdict — the audit adjudicates those rows as
+         # no-writes — but a denominator that shrank by a read-back loss is visible instead of
+         # silent (review of 552f4e6, P2).
+         "read_back_shortfall": (nand or {}).get("read_back_shortfall"),
+         "read_back_shortfall_rows": (nand or {}).get("read_back_shortfall_rows"),
+         "by_class": (nand or {}).get("by_class"),
+         "spurious_by_subtype": (nand or {}).get("spurious_by_subtype"),
+         "note": ("correct NAND operators / every scored NAND operator the run wrote, "
+                  "against each tier's declared adjudication (`expect.nand_ground_truth`). "
+                  "ROW ADDED 2026-12-01 (PREREGISTRATION §8) AFTER row 13 was found never "
+                  "to have fired; no existing bar was changed. `value_unscored` counts "
+                  "operators whose statements the declaration cannot resolve — they are "
+                  "reported and excluded, never assumed either way. ⛔ UNMEASURED when the "
+                  "unscored share exceeds `value_unscored_share_max` "
+                  f"({NAND_UNSCORED_SHARE_MAX:.0%}): a denominator the declaration cannot "
+                  "resolve is not a population this row can grade, and grading the "
+                  "remainder is how a tier whose text no longer matches the declared "
+                  "needles PASSes at ≥ 0.90 with its NANDs invisible. It is also UNMEASURED "
+                  "when ANY tier-profile row wrote operators and resolved NONE of them "
+                  "(`fully_unscored` names them) — absolutely, not proportionally, because "
+                  "a tier holding under the share of the corpus would otherwise vanish "
+                  "unnoticed. `unscored_by_tier` sums the unscored rows per tier. "
+                  "`read_back_shortfall` is the OTHER direction and is reported, never "
+                  "graded: `nand_operators` is the `expanded` read-back, declared a lower "
+                  "bound (REPORT §6), so a (tier, profile) row whose "
+                  "`stats.nand_contradictions` attests more operators than the read-back "
+                  "lists is named in `read_back_shortfall_rows` — the guard can tell a "
+                  "shrink from a no-write only if the shortfall is visible. The cause is the "
+                  "one REPORT §6 already declares: `expanded` is capped at 80 ids per "
+                  "artifact, so an operator whose endpoints were never expanded is counted "
+                  "by the artifact and absent from this denominator (the audit's own census "
+                  "reads `dispatch=50 (in graph 40)` for run 1). The AUDIT is unaffected — "
+                  "it enumerates `connection_dispatch.nand[]` directly, so its 94 rows are "
+                  "the counter's population and not this one. `missing_rows` is the other "
+                  "way a row can be absent: a declared `(tier, profile)` that produced NO "
+                  "artifact at all was graded by nothing, so it makes the population "
+                  "UNMEASURED rather than smaller — the same absolute rule as "
+                  "`fully_unscored`, one level up. `unmeasured_rows` is the SECOND such way "
+                  "and is disjoint from `missing_rows`: the artifact EXISTS but is not `ok` "
+                  "(refused as stale, or crashed before writing), so it graded nothing. Same "
+                  "verdict, distinct cause — a row in one list is never in the other")},
         _bar_row("23a", "cost_usd", "<=", 2.00, cost,
                  "the product's own per-call cost, summed"),
         _bar_row("23b", "tokens", "<=", 2000000, tokens,
                  "prompt+completion over every write receipt"),
     ]
+
+
+def _nand_population_guard(nand: dict) -> dict:
+    """Row 24's denominator guard: is the population the declaration can resolve a population
+    this row may grade?
+
+    ⛔ WHY THIS EXISTS (review of dcfac07, P2-2). The aggregation already refuses to render a
+    missing counter as `0` and refuses to grade zero resolved operators, but ONE resolved operator
+    out of two hundred graded normally: `UNSCORED` left the denominator with no lower bound and no
+    note, so `value_unscored` could absorb an arbitrary share of the population the row says it is
+    about. `nand_ground_truth_role` is substring matching over hand-written prose, so a single
+    re-worded document is enough to make a whole tier unscored — and row 24 would then PASS at
+    ≥ 0.90 on the remainder with that tier's NANDs invisible. This is the same doctrine rows 8
+    (over-merge), 13 (undisputed negatives) and 15 (two snapshots) enforce: an unexercised
+    population is not a passed test.
+
+    `population_ok` is False when nothing was written (nothing to grade), when the unscored
+    share exceeds `NAND_UNSCORED_SHARE_MAX` (too little of the written population resolves), and —
+    ⛔ absolutely, not proportionally — when ANY `(tier, profile)` row wrote operators and had
+    NONE of them resolve.
+
+    ⛔ WHY THE PER-ROW RULE IS NOT THE SHARE (review of e490e90, P2). The first version of this
+    guard computed ONE share over the whole corpus, so it was blind to exactly the failure it
+    exists to catch: a tier can lose 100 % of its operators and the row still grades as long as
+    that tier holds less than the bound of the written population. Measured against the module
+    itself — `T-big` 20 resolved + `T-small` 4 fully unscored gives share 0.1667, `population_ok`
+    True, row 24 **value 1.0 / PASS** with `T-small`'s four NANDs invisible — and on the committed
+    corpus **5 of 7 tiers hold under 20 %** of the population, so any one of them could vanish
+    unnoticed. Rows 8 and 13 are absolute for the same reason: one unexercised unit is what makes
+    a population unmeasured, not a majority of units. The share stays as an additional bound for
+    diffuse degradation (`REPORT.md` §9.3).
+    """
+    written = int(nand.get("written") or 0)
+    unscored = int(nand.get("unscored") or 0)
+    share = round(unscored / written, 4) if written else None
+    invisible = list(nand.get("fully_unscored") or [])
+    missing = list(nand.get("missing_rows") or [])
+    # ⛔ the second way a declared row can grade nothing: its artifact EXISTS but is not `ok`
+    # (refused, or crashed). Same verdict as `missing` — unmeasured, never a smaller population.
+    unmeasured = list(nand.get("unmeasured_rows") or [])
+    return {"unscored_share": share,
+            "unscored_share_max": NAND_UNSCORED_SHARE_MAX,
+            "fully_unscored": invisible,
+            "missing_rows": missing,
+            "unmeasured_rows": unmeasured,
+            # ⛔ ABSOLUTELY, like `invisible`: a declared row with no artifact was graded by
+            # nothing, so the population is unmeasured — not merely smaller (a526e1fa P2).
+            "population_ok": (bool(written) and share is not None
+                              and share <= NAND_UNSCORED_SHARE_MAX
+                              and not invisible and not missing and not unmeasured)}
+
+
+def _aggregate_nand(scores: list[dict], missing_rows: list[str] | None = None,
+                    unmeasured_rows: list[str] | None = None) -> dict:
+    """The corpus-wide NAND population: every operator every tier wrote, scored against
+    each tier's declared adjudication. Row 24's denominator.
+
+    `missing_rows` names the declared `(tier, profile)` rows that produced NO artifact. They
+    are not zero-write rows: nothing graded them at all, so they make the population
+    unmeasured rather than smaller (see `main`, review of a526e1fa P2).
+
+    `unmeasured_rows` names the rows whose artifact exists but is NOT `ok` — refused, or
+    crashed before it could write. Same rule, same verdict: graded by nothing, so the
+    population is unmeasured (see `main`, review of e521762 P2). The two lists are DISJOINT:
+    `missing_rows` is "no file", `unmeasured_rows` is "a file that graded nothing".
+    """
+    written = scored = correct = unscored = 0
+    dispatch_total = 0
+    dispatch_seen = dispatch_absent = 0
+    by_class = {"a": 0, "b": 0, "c": 0}
+    by_subtype: dict = {}
+    unscored_by_tier: dict = {}
+    fully_unscored: list = []
+    read_back_shortfall = 0
+    read_back_shortfall_rows: list = []
+    for score in scores:
+        measured = score.get("measured") or {}
+        counted = measured.get("nand_dispatch_contradictions")
+        if counted is None:
+            dispatch_absent += 1
+        else:
+            dispatch_seen += 1
+            dispatch_total += int(counted)
+        for row in score.get("nand_operators") or []:
+            written += 1
+            if not row.get("scored"):
+                unscored += 1
+                continue
+            scored += 1
+            klass = row.get("class") or ""
+            by_class[klass] = by_class.get(klass, 0) + 1
+            if row.get("correct"):
+                correct += 1
+            elif row.get("subtype"):
+                by_subtype[row["subtype"]] = by_subtype.get(row["subtype"], 0) + 1
+        # ⛔ keyed by `(tier, profile)` and summed per tier — one score dict per profile, so a
+        # tier-only key silently OVERWRITES the first profile with the second (review of e490e90,
+        # P3): the field then reports 2 where the row's own total says 5.
+        measured_written = len(score.get("nand_operators") or [])
+        measured_unscored = sum(1 for r in score.get("nand_operators") or []
+                                if not r.get("scored"))
+        if measured_unscored:
+            tier_key = str(score.get("tier"))
+            unscored_by_tier[tier_key] = unscored_by_tier.get(tier_key, 0) + measured_unscored
+        if measured_written and not (measured_written - measured_unscored):
+            fully_unscored.append(f"{score.get('tier')}/{score.get('profile')}")
+        # ⛔ THE COUNTER IS A SECOND WITNESS, and it is the only one that can see a READ-BACK
+        # LOSS (review of 552f4e6, P2). Every rule above is defined over `nand_operators`, i.e.
+        # over the `expanded` read-back, which `REPORT.md` §6 declares a LOWER BOUND (capped at 80
+        # ids per artifact). So a (tier, profile) row whose artifact counter attests operators the
+        # read-back does not list counts as "wrote nothing" and passes — the ABSENT IS NOT ZERO
+        # failure this same function polices, pointing the other way. Measured in the committed
+        # re-scores: run1 `T-cross-sentence/product-strategy` and run2 `T-cross-sentence/core` each
+        # carry `nand_dispatch_contradictions == 1` with `nand_operators == []`. Nothing here
+        # decides those rows are false — the audit attributes them to no-writes — but the shortfall
+        # is REPORTED and named, so a denominator that shrank by a read-back loss is visible
+        # instead of silent, and a reader can tell the two apart.
+        if counted is not None:
+            shortfall = max(0, int(counted) - measured_written)
+            if shortfall:
+                read_back_shortfall += shortfall
+                read_back_shortfall_rows.append(f"{score.get('tier')}/{score.get('profile')}")
+    # `None` means the counter does not exist at that head for at least one tier —
+    # UNMEASURED, never a measured zero.
+    dispatch = None if dispatch_absent else dispatch_total
+    # ⛔ the unscored share travels WITH the total, per tier, and as the list of rows that lost
+    # their whole population, so the reader can see WHICH tiers the denominator dropped rather
+    # than only that it shrank.
+    return {"written": written, "scored": scored, "correct": correct,
+            "unscored": unscored,
+            "unscored_by_tier": unscored_by_tier,
+            "fully_unscored": sorted(fully_unscored),
+            "read_back_shortfall": read_back_shortfall,
+            "read_back_shortfall_rows": sorted(read_back_shortfall_rows),
+            "missing_rows": sorted(missing_rows or []),
+            "unmeasured_rows": sorted(unmeasured_rows or []),
+            "dispatch_contradictions": dispatch,
+            "dispatch_contradictions_unmeasured_tiers": dispatch_absent,
+            "by_class": by_class, "spurious_by_subtype": by_subtype,
+            "precision": round(correct / scored, 4) if scored else None}
 
 
 def _aggregate_edges(scores: list[dict]) -> dict:
@@ -1404,6 +1813,14 @@ def _render(report: dict) -> str:
                      f"precision={row.get('precision')} recall={row.get('recall')} "
                      f"f1={row.get('f1')}")
     lines.append(f"unmapped labels: {(prf.get('unmapped') or {}).get('by_predicate')}")
+    nand = report.get("nand") or {}
+    lines.append(f"NAND operators: written={nand.get('written')} "
+                 f"scored={nand.get('scored')} unscored={nand.get('unscored')} "
+                 f"fully_unscored={nand.get('fully_unscored')} "
+                 f"unscored_by_tier={nand.get('unscored_by_tier')} "
+                 f"correct={nand.get('correct')} by_class={nand.get('by_class')} "
+                 f"precision={nand.get('precision')} "
+                 f"dispatch_contradictions={nand.get('dispatch_contradictions')}")
     lines += ["", f"edges: written={agg['written']} planted={agg['planted']} "
                   f"unplanted={agg['unplanted']} precision={agg['precision']}",
               f"by predicate: {agg['by_predicate']}",
