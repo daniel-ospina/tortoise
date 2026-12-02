@@ -1639,9 +1639,17 @@ def _backup_graph(
     # names the shape, so a masked loss is greppable instead of silent (the
     # doctrine every coercion arm in this function follows).
     content_labels = set(_structural_labels) | {"Meta"}
+    # ⛔ A DROPPED content entry is recorded content too (#12136 review round 15):
+    # `prev_label_counts` is the USABLE census, so `{"Point": null}` coerces to
+    # `{}` with `dropped == ["Point"]` — and `node_count: 0` beside it read as
+    # `steady-0`, while the identical shape with a readable value fired. The
+    # coercer already says which labels it refused; a refused CONTENT label is
+    # content, a refused bookkeeping label stays silent (the chronic-empty
+    # legacy population must not be accused hourly).
     content_census_without_a_total = (
         prev_node_count == 0
-        and any(label not in content_labels for label in prev_label_counts))
+        and (any(label not in content_labels for label in prev_label_counts)
+             or any(label not in content_labels for label in dropped_labels)))
     # ⛔ THE `Meta` SIGNAL IS EMITTED WHERE IT IS TRUE — inside the `steady-0`
     # return below, never here (#12136 review round 13, P2). At this point the
     # outcome is not decided: the 0-node arm may fire (a coerced/unknown prior

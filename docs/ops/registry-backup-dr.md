@@ -1099,7 +1099,11 @@ that is PRESENT and unreadable — a bad field or a bad object — is a possible
 loss. "Unreadable" is a property of the VALUE, not of the key: a census the
 coercer certifies as complete and empty (`label_counts: {}`) records nothing,
 so it reads as absent and stays silent, while `null` / `[]` / `0` / `""` /
-`false` drop entries and therefore make the prior total genuinely unknown. A
+`false` drop entries and therefore make the prior total genuinely unknown.
+⚠️ The same applies to a DROPPED content entry inside an otherwise readable
+census: `{"label_counts": {"Point": null}}` coerces to `{}` with `Point`
+refused, which is recorded content, so it fires — while a refused BOOKKEEPING
+label stays silent. A
 **readable `node_count: 0` beside a census that names CONTENT labels** is
 self-inconsistent (the count and the census are two independent round trips, so
 a re-baseline racing an import can write it), so its total is unknown too and a
@@ -1118,9 +1122,10 @@ returns before the state write**: the 0-node arm (`empty_skipped` also returns
 there), the overall `>50%` arm, and the #661 per-label fire. So the object
 survives, and an incident from any arm repeats hourly, deleting each run's
 fresh archive, until an operator re-baselines. A sweep reaches the state write
-only when it is non-empty, breaches nothing, AND its #2319 mirror leg did not
-abandon the run — if any of those fails, re-baseline rather than waiting for a
-self-heal that cannot happen.
+only when it is non-empty, fires on nothing (a breach fully attributed to a
+stamped onboarding repair is ACCEPTED and does write state), AND its #2319
+mirror leg did not abandon the run — if any of those fails, re-baseline rather
+than waiting for a self-heal that cannot happen.
 The sweep logs a WARNING naming the
 org/graph, both raw values **and the dropped labels**, so a coerced baseline is
 visible in the app log rather than looking like a clean acceptance — grep it

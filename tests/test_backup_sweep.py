@@ -2076,6 +2076,10 @@ def test_sweep_meta_beside_a_zero_count_is_flagged_not_accused(shared_proj,
     # the masked case is greppable, not silent. See
     # `test_sweep_meta_beside_a_zero_count_is_flagged_not_accused`.
     ({"Meta": 1}, "empty_skipped"),
+    # A DROPPED content entry is recorded content: `{"Point": null}` coerces to
+    # `{}` with `dropped == ["Point"]`, so the shape must fire like the readable
+    # `{"Point": 1}` above — otherwise the coerced half reads as steady-0.
+    ({"Point": None}, "data_loss_candidate"),
 ])
 def test_sweep_zero_count_beside_a_content_census_is_unknown(shared_proj, census,
                                                              expected):
