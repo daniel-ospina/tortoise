@@ -305,21 +305,39 @@ def _ident_coupling_to_independent(candidate, baseline, coupling=0.0, tol=1e-6):
 
 
 def _ident_coupled_ceiling_cause() -> tuple[float, float, float]:
-    """The coupled refusal must name the non-finite grid, never a convergence failure.
+    """The coupled refusal must name the non-finite grid at its ONSET ORDER, with the real beta.
 
-    Returns 1.0 when BOTH halves hold — the reason names the inner rule AND does not
-    claim the integrand failed to resolve — so a swapped cause reddens the row instead
-    of passing a string comparison on its own.
+    ⛔ The cause has two halves and BOTH are asserted from the primary source, not from a typed
+    string: the message must (a) name the inner rule rather than a convergence failure, and
+    (b) name the ORDER at which `gauss_jacobi_01` actually stops returning finite weights for this
+    beta — which is re-derived here from the rule itself, so a fabricated threshold reddens the
+    row. The witness is a pair whose grid is finite at m <= 256 and non-finite from m = 512: the
+    ceiling is ORDER-DEPENDENT, and a message that quotes one flat number is wrong for it.
     """
+    beta = 900.0
+    from tortoise.quadrature import gauss_jacobi_01
+
+    onset = None
+    for m in (32, 64, 128, 256, 512, 1024):
+        _, w = gauss_jacobi_01(m, 1.0, beta)
+        if not np.all(np.isfinite(w)):
+            onset = m
+            break
     try:
         coupled_probability_of_superiority(
-            (1200.0, 1140.0), (1176.0, 1200.0), coupling=0.0, strict=True
+            (300.0, beta), (1.0, 1030.0), coupling=0.0, strict=True
         )
     except SuperiorityUnverifiable as exc:
         reason = str(exc)
         names_the_grid = "INNER rule" in reason
         claims_non_convergence = "did not converge" in reason
-        return float(names_the_grid and not claims_non_convergence), 1.0, 0.0
+        names_onset = onset is not None and f"m={onset}" in reason
+        names_beta = f"beta is {beta:g}" in reason
+        return (
+            float(names_the_grid and not claims_non_convergence and names_onset and names_beta),
+            1.0,
+            0.0,
+        )
     # Answered, or raised something else: the contract under test did not hold.
     return 0.0, 1.0, 0.0
 
@@ -572,9 +590,15 @@ SCENARIOS: list[Scenario] = [
         name="doc-fixture",
         candidate=(8.1, 1.9),
         baseline=(5.4, 4.6),
-        expected=0.917302147873,
+        # ⛔ DERIVED, not a typed literal. This row used to carry `0.917302147873` as a
+        # constant under `derivation="independent-quadrature"`, so it asserted a
+        # derivation it never ran and could not re-derive its own expectation from the
+        # reference it names — the eval's stated contract (every expected value derived
+        # independently of the module) was unenforced for one of its bug-class catchers.
+        # `quad_reference` reproduces the literal to 4.9e-14, so nothing moves.
+        expected=quad_reference((8.1, 1.9), (5.4, 4.6)),
         derivation="independent-quadrature",
-        note="the design record's own worked example; adaptive quad with an explicit Beta weight, cross-checked against scipy.integrate.quad on the plain integrand to 8 digits in the #14909 review.",
+        note="the design record's own worked example; adaptive quad with an explicit Beta weight, cross-checked against scipy.integrate.quad on the plain integrand to 8 digits in the #14909 review. The expectation is derived by `quad_reference` (calibrated by `reference-calibration`), and reads 0.9173021478730489 — the literal this row used to carry agrees to 4.9e-14.",
         tol=1e-8,
         bug_class_catcher=True,
     ),
@@ -739,14 +763,15 @@ SCENARIOS: list[Scenario] = [
         derivation="documented-contract",
         note=(
             "⛔ THE COUPLED FORM HAS A CEILING AND IT IS A REFUSAL, not a wrong number. Its "
-            "inner rule is a Gauss-Jacobi rule for the candidate's endpoint factor whose raw "
-            "weights sum to 2**(b_c-1)/b_c, which leaves the double range once b_c passes "
-            "~1035 (measured: finite at b_c=1030 with an 8.7e+305 largest weight, non-finite at "
-            "b_c=1040). So the `coupling=0` anchor above is UNOBSERVABLE in this regime: the "
-            "independent form answers 0.890189 and this one must answer None. Refining cannot "
-            "heal it — the overflow is a property of b_c, not of the order — which is why it is "
-            "a ceiling rather than a budget. Asserted by IDENTITY so that a plausible-looking "
-            "number reddens the row rather than passing a tolerance."
+            "inner rule is a Gauss-Jacobi rule for the candidate's endpoint factor, and "
+            "`gauss_jacobi_01(m, 1, beta)` stops returning finite weights as beta grows. "
+            "Measured, the largest finite beta is ORDER-DEPENDENT and FALLS with the order: "
+            "~1034 for m <= 256, ~518 at m = 512, ~303 at m = 1024. Since the refinement doubles "
+            "m up to MAX_INNER (1024), the form's OPERATIVE ceiling is ~303, not ~1034 — so the "
+            "`coupling=0` anchor above is UNOBSERVABLE there: the independent form answers "
+            "0.890189 and this one must answer None. Raising max_inner cannot help, and in fact "
+            "LOWERS the ceiling. Asserted by IDENTITY so that a plausible-looking number reddens "
+            "the row rather than passing a tolerance."
         ),
         identity=lambda: (
             float(coupled_probability_of_superiority((1200.0, 1140.0), (1176.0, 1200.0)) is None),
@@ -770,11 +795,15 @@ SCENARIOS: list[Scenario] = [
             "integrand is not resolved at this order)\" for a pair whose integrand was never "
             "the problem — every order failed because the inner grid was non-finite. That "
             "message sends a caller to raise a cap that cannot help, and the module's own "
-            "doctrine (`_estimate`'s three enumerated causes) forbids the swap. Asserts BOTH "
-            "halves by identity: the message must name the inner rule, and it must NOT claim a "
-            "convergence failure. The `coupled-cap-exit-refused` row pins the other arm — a "
-            "finite plateau at the cap still reads as a convergence failure — so neither cause "
-            "can drift into the other."
+            "doctrine (`_estimate`'s three enumerated causes) forbids the swap. ⛔ And a first "
+            "attempt at this fix still GUESSED the mechanism, quoting a flat `~1035` threshold "
+            "that its own `beta=900` witness contradicted — so the assertion is not a string "
+            "match: the ONSET ORDER is re-derived from `gauss_jacobi_01` here and must appear in "
+            "the message, with the real beta, and the message must NOT claim a convergence "
+            "failure. The witness is deliberately a pair that is finite at m <= 256 and "
+            "non-finite from m = 512, so a one-number ceiling cannot pass. The "
+            "`coupled-cap-exit-refused` row pins the other arm — a finite plateau at the cap "
+            "still reads as a convergence failure — so neither cause can drift into the other."
         ),
         identity=_ident_coupled_ceiling_cause,
         tol=0.0,

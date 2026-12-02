@@ -67,6 +67,21 @@ neither orientation converges, or they converge to values that are not
 complementary, the answer is **not known** — and the module returns ``None``
 (or raises, with ``strict=True``) instead of a plausible-looking probability.
 
+⛔ **And when only ONE orientation converges, that value is returned with NO
+agreement test at all** — there is nothing to agree it with. That mixed path is the
+one answer route in this module that carries no cross-check, and it is stated here
+rather than left to be inferred from the code: a caller who needs a verified number
+must treat a single-orientation answer as a different grade of evidence. It is
+reachable and measured — the coupled form on ``(0.7,1.0)`` against ``(0.5,3.0)``
+returns ``0.7694053861`` where a 2-D ``dblquad`` of the same joint reads
+``0.7694032325`` — ``2.2e-6`` apart, which is UNDER ``COUPLED_AGREEMENT_TOL`` (``1e-5``),
+so even the both-orientations test would not have flagged it — and the independent form on
+``(0.5,1.5)`` against ``(1.0,900.0)`` takes the same path and reads ``0.9624134545``
+against an independent ``0.9624134545`` (``4.7e-12``). So the path is NOT systematically
+wrong — it is simply unchecked, which is why the grade matters: ``2.2e-6`` of drift went
+unseen on one pair and ``4.7e-12`` on another, and nothing in the return value
+distinguishes them.
+
 That is deliberate: the failure this lane was opened for was a number that looked
 like a probability and was not. A refusal is visible; a deflation is not.
 
@@ -535,16 +550,20 @@ def coupled_probability_of_superiority(
     :func:`probability_of_superiority` **where both forms' grids are finite**, and two
     IDENTICAL beliefs must give ``1/2`` exactly (the joint is symmetric).
 
-    ⛔ **The form has a MEASURED CEILING, and it is a refusal rather than a wrong number.**
-    The inner rule is a Gauss-Jacobi rule for the candidate's own endpoint factor, whose raw
-    weights sum to ``2**(b_c-1)/b_c``; that leaves the double range once the candidate's
-    ``b_c`` passes ~1035, so no inner grid exists and the form REFUSES. Above that ceiling
-    the ``coupling=0`` anchor is UNOBSERVABLE — the independent form still answers and this
-    one does not (measured: candidate ``(1200,1140)`` against baseline ``(1176,1200)``
-    answers ``0.890189`` independently and ``None`` here). Refinement cannot heal it,
-    because the overflow is a property of ``b_c`` and not of the order — which is what makes
-    it a ceiling rather than a budget. The refusal NAMES this cause; it is never reported as
-    a convergence failure, and the two causes are not interchangeable.
+    ⛔ **The form has a MEASURED CEILING on the candidate's `beta`, and it is a refusal rather than
+    a wrong number.** The inner rule is a Gauss-Jacobi rule for the candidate's own endpoint factor,
+    and `gauss_jacobi_01(m, 1, beta)` stops returning finite weights as `beta` grows. ⛔ **That
+    ceiling is ORDER-DEPENDENT and FALLS with the order**, which is the part that is easy to get
+    wrong: measured, the largest finite beta is ~1034 for `m <= 256`, ~518 at `m = 512` and ~303 at
+    `m = 1024`. Since the refinement doubles `m` up to ``MAX_INNER`` (1024), the form's OPERATIVE
+    ceiling is therefore **~303**, not ~1034 — a beta between those two refuses once the refinement
+    reaches the higher orders, even though every grid the low orders built was finite. Consequence:
+    the ``coupling=0`` anchor above is UNOBSERVABLE above that ceiling — the independent form still
+    answers and this one does not (measured: candidate ``(1200,1140)`` against baseline
+    ``(1176,1200)`` answers ``0.890189`` independently and ``None`` here; ``(300,900)`` against
+    ``(1,1030)`` refuses the same way, at ``m = 512``). Raising ``max_inner`` cannot help and in
+    fact LOWERS the ceiling. The refusal NAMES the order, the beta and the order-dependence; it is
+    never reported as a convergence failure, and the two causes are not interchangeable.
 
     Returns a probability in ``[0, 1]``, or ``None`` (or a raise with
     ``strict=True``) when it cannot be established.
@@ -684,10 +703,13 @@ def _coupled_one(
         inner_rule = _probability_weights(m, 1.0, b_c)
         if inner_rule is None:
             return None, (
-                f"the INNER rule for the candidate's endpoint factor is not finite — its raw "
-                f"weights sum to 2**({b_c:g}-1)/{b_c:g}, which leaves the double range once "
-                f"the candidate's beta passes ~1035 (here beta={b_c:g}), so no inner grid "
-                f"exists at this order"
+                f"the INNER rule for the candidate's endpoint factor is not finite at m={m} "
+                f"(the candidate's beta is {b_c:g}) — gauss_jacobi_01({m}, 1, {b_c:g}) returns "
+                f"non-finite weights, so no inner grid exists at this order. ⛔ The beta ceiling "
+                f"is ORDER-DEPENDENT and falls as the order grows (largest finite beta "
+                f"measured: ~1034 for m <= 256, ~518 at m = 512, ~303 at m = 1024), so raising "
+                f"the order cannot help. The top of that range is the form's OPERATIVE "
+                f"ceiling, not ~1034"
             )
         u, pu = inner_rule
         u_row = u.reshape(1, -1)
@@ -752,7 +774,10 @@ def _coupled_one(
         if current is not None:
             previous = current
         else:
-            grid_refusal = why
+            # Record the FIRST order at which the grid went non-finite, not the last: the
+            # onset is what a caller can act on, and `m` only ever grows.
+            if not grid_refusal:
+                grid_refusal = why
         if n >= max_nodes and m >= max_inner:
             # A cap exit is not an answer here either (see `_refine`). ⛔ But WHICH cap
             # was hit decides the message: a non-finite grid is not a convergence

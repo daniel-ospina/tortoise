@@ -54,12 +54,17 @@ like a probability and was not, and a refusal is visible where an attenuation is
 ⛔ **The coupled form's refusal has two causes and they are NOT interchangeable**, and both arms
 are asserted: `coupled-cap-exit-refused` pins a FINITE plateau that hits the refinement budget
 (a genuine convergence failure), while `coupled-inner-grid-ceiling-refuses` and
-`coupled-refusal-cause-is-the-grid-not-convergence` pin the other arm — the candidate's posterior
-beta above ~1035 overflows the inner Gauss-Jacobi rule, so no grid exists at ANY order. That
-second cause is a measured CEILING, not a budget, and it is reported as what it is: the earlier
-code reported it as "did not converge", which sends a caller to raise a cap that cannot help.
-In that regime the independent form still answers and the coupled one does not — measured,
-`(1200,1140)` against `(1176,1200)` is `0.890189` independently and `None` coupled.
+`coupled-refusal-cause-is-the-grid-not-convergence` pin the other arm — the inner Gauss-Jacobi
+rule goes non-finite as the candidate's `beta` grows. ⚠️ **That ceiling is ORDER-DEPENDENT and
+falls as the order rises** (measured largest finite beta: ~`1034` at `m ≤ 256`, ~`518` at
+`m = 512`, ~`303` at `m = 1024`), so the form's OPERATIVE ceiling is ~`303`, not ~`1034`, because
+the refinement doubles `m` up to 1024. It is a measured CEILING, not a budget, and it is reported
+as what it is: the earlier code reported it as "did not converge", which sends a caller to raise
+a cap that cannot help. The strict message names the ONSET order and the real beta, and the eval
+re-derives that onset from `gauss_jacobi_01` rather than matching a string. In that regime the
+independent form still answers and the coupled one does not — measured, `(1200,1140)` against
+`(1176,1200)` is `0.890189` independently and `None` coupled, and `(300,900)` refuses from
+`m = 512`.
 
 ## Bugs this class of implementation has actually had
 
