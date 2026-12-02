@@ -16895,18 +16895,17 @@ durations:
   # figures quoted here were the emission WITHOUT the `core` registration, `six at 790.9 / six at
   # 791.0`, which no tree this branch produces emits — the row's own tree packed 791.1/791.2).
   # ⛔ THAT MEASUREMENT IS SCOPED TO ITS OWN TREE AND IS NOT A CLAIM ABOUT THIS HEAD (#14969 review
-  # round 28, P2). It said "on this tree", and it is not: the partition this head packs is stated
-  # ONCE, above, in the `fast_shards` header clause — which is the
+  # round 28, P2; re-stated round 29, P2, which found this sentence SPLICED — two halves of the same
+  # note, duplicated in sequence). It said "on this tree", and it is not: the partition this head
+  # packs is stated ONCE, above, in the `fast_shards` header clause — which is the
   # authority for the current partition, re-derived with `--emit-push-matrix`, and it is graded by
-  # round 28, P2). It said "on this tree", and it is not: the `fast_shards` header clause above is
-  # the authority for the current partition, re-derived with `--emit-push-matrix`, and it is graded by
   # `test_the_fast_shards_header_block_states_the_measured_emission`. ⛔ NO replacement figures are
   # spelled HERE: a second parseable shard-figure sentence is a second claim, and the header block
   # records why this map's prose refuses to carry one (`_emission_block_claims` merges a repeat at
   # the same `est` into a claim larger than either sentence makes). The claim this row must make is
   # the WEIGHT, and that is above. `tools/ci_timing.py --refresh-durations`
-  # default, adding this row moves no shard: `push_legs` packs `two at 791.2 s (b, c) / ten at
-  # 791.1 s` ⛔ SUPERSEDED — this merged tree packs 791.3/791.2, see the RE-STATED note below — with
+  # default, adding this row moves no shard: `push_legs` packed the same partition ⛔ SUPERSEDED
+  # — with no figures quoted here, see the RE-STATED note below — with
   # the row, with the row deleted but the registration kept, and is unchanged in both
   # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
   # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
