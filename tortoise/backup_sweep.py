@@ -34,6 +34,39 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   EXPLAINED — the just-uploaded archive is kept and the baseline advances, which
   closes the window — never as a data-loss candidate (and never via a skip list,
   which would blind the guard to a real wipe).
+  A breach on a LABEL-WIDE bookkeeping label (`_EXPORT_SKIP_LABELS`: `EpMeta` /
+  `GraphEventMeta` / `TeamMeta`) is MIGRATED instead (#12136): the counting
+  predicate excludes any node carrying such a label, so a legacy baseline's
+  `n → 0` for it is an artefact of that baseline's definition — provable from the
+  current predicate with no node read — and the archive is kept while the
+  baseline advances. ⚠️ THE PROOF HAS A PREMISE, and this docstring states it
+  rather than implying it (#12136 review round 5): what the predicate proves is
+  that the label is not counted NOW. Concluding that the baseline PREDATES
+  #8595 additionally requires `_EXPORT_SKIP_LABELS` to have been unchanged
+  since — true of every baseline that exists today (`{GraphEventMeta,
+  TeamMeta}` from #302, `EpMeta` from #1625, both long before #8595), and NOT
+  guaranteed forever: a FUTURE addition to the skip set is invisible to an
+  UNSTAMPED baseline (no provenance ⇒ `definition_changed` is False by
+  construction), so a real drop on the newly-skipped label would be migrated
+  instead of fired — the fail-open direction this guard exists to prevent.
+  A STAMPED baseline is protected by `label_drift_provenance_changed`; an
+  unstamped one is not, and the unstamped population INCLUDES — and is not
+  limited to — the currently-firing graphs (empty_skipped and `status: error`
+  runs also return before the state write, and an unswept graph keeps its
+  baseline): so when a label is added to `_EXPORT_SKIP_LABELS`, re-baseline
+  every graph whose baseline predates this field, not only the firing ones. A MIXED
+  label (`Meta`) is NOT migrated: it may have been real content. Every accepted
+  baseline also records `label_counts_provenance` (census query + predicate +
+  skip sets + digest), so a FUTURE definition change reads as a definition
+  change — the sweep keeps the archive, reports
+  `label_drift_provenance_changed`, and re-establishes the baseline — instead of
+  as an unprovable per-label loss. Two limits: the check sits INSIDE the breach
+  branch (a definition change that breaches nothing reports nothing, which is
+  correct — nothing was accused), and a drop landing in the re-establishment
+  sweep is baked into the new baseline, so it survives only in THAT sweep's
+  response (`label_drift_provenance_changed.label_breaches`), never in
+  `/status`; firing there would re-fire and archive-delete forever. Narrowing
+  that is #14956.
   Triage and disposition for the kind: the
   ``DATA_LOSS_CANDIDATE`` row of docs/ops/registry-backup-dr.md. Which field
   to read there follows the TRIGGER: this per-label path emits both
@@ -48,6 +81,7 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -432,6 +466,271 @@ def query_label_counts(graph) -> dict[str, int]:
     return {str(r[0]): int(r[1]) for r in rows if r and r[0]}
 
 
+#: The per-graph state field naming WHICH content definition produced
+#: ``label_counts`` (#12136). It carries the census QUERY, its predicate and the
+#: label/meta skip sets the census was evaluated over, plus a digest of all four
+#: — see :func:`_label_counts_provenance` for why a baseline MUST carry it.
+_LABEL_COUNTS_PROVENANCE_KEY = "label_counts_provenance"
+
+
+def _label_counts_provenance() -> dict[str, Any]:
+    """The content definition THIS sweep's ``label_counts`` are measured with.
+
+    #12136 (a CLASS defect, not an instance of one). A baseline records a
+    per-label CENSUS but not the PREDICATE that produced it, so a change to what
+    counts as content — a label added to ``_EXPORT_SKIP_LABELS``, a meta key
+    added to ``_EXPORT_SKIP_META_KEYS``, the predicate itself — is
+    indistinguishable at the consumer from a real drop: every label the new
+    definition stops counting reads ``n → 0``, the guard fires
+    ``DATA_LOSS_CANDIDATE``, and because a fire returns BEFORE the baseline
+    write it re-fires on every sweep, deleting each run's archive until a human
+    re-baselines by hand. That is exactly the #8595 aftermath (a corrected query
+    plus stranded baselines) and it recurs on EVERY future change, so the stamp
+    is what makes the NEXT one detectable instead of a forever-refiring
+    incident.
+
+    Shape (all JSON-native, so it round-trips through ``state.json``):
+
+    - ``query`` — ``_LABEL_COUNT_QUERY``, the read that actually produces the
+      census. It is stamped ALONGSIDE the predicate because it is a second,
+      independent definition of "content": the query adds the ``UNWIND
+      labels(n)``/grouping semantics, so a filter there (``WHERE lbl <> …``) or a
+      change from ``UNWIND labels(n)`` to ``head(labels(n))`` changes what is
+      counted while leaving the predicate text byte-identical. Stamping only the
+      predicate would let that change read as a loss — the exact forever-firing,
+      archive-deleting class this field exists to end (review P3);
+    - ``predicate`` — ``hosted_backup._CONTENT_NODE_PREDICATE``, the same
+      textual definition ``_COUNT_DATA_NODES_QUERY`` is built from;
+    - ``skip_labels`` / ``meta_keys`` — the sorted skip sets the predicate is
+      evaluated with, so a change to either is visible in the record itself and
+      not only in its digest;
+    - ``digest`` — sha256 over the canonical JSON of all four, the one field a
+      consumer compares. ``hashlib`` and NOT ``hash()``: the builtin is SALTED
+      per process, so it would differ between the sweep and a re-baseline in
+      another worker for the SAME definition and read every one as a change.
+      The query and predicate are hashed in a WHITESPACE-NORMALISED form — both
+      are multi-line concatenated literals that invite reflow, and a reflow is
+      not a definition change; the unnormalised text is what the record keeps,
+      because that is the human-readable half.
+
+    ⛔ THE STAMP IS NOT A MIGRATION RULE. It licenses no retroactive judgement:
+    a baseline WITHOUT it was written by an unknown predicate, so the consumer
+    compares normally (see the per-label guard in ``_backup_graph``) —
+    auto-migrating a legacy baseline on the stamp's absence would advance past a
+    REAL loss. What migration IS licensed is decided per label, from what the
+    CURRENT predicate proves (:func:`_split_structural_label_breaches`).
+    """
+    from tortoise.hosted_api import (
+        _EXPORT_SKIP_LABELS,
+        _EXPORT_SKIP_META_KEYS,
+    )
+    skip_labels = sorted(str(l) for l in _EXPORT_SKIP_LABELS)  # noqa: E741
+    meta_keys = sorted(str(k) for k in _EXPORT_SKIP_META_KEYS)
+    # ``sort_keys`` + explicit ``separators`` so the digest is a function of the
+    # VALUES alone — not of dict insertion order or json's default whitespace.
+    # The predicate AND the query are hashed in a WHITESPACE-NORMALISED form
+    # (review P3): both are multi-line literals that invite reflow, and a reflow
+    # is not a definition change — hashing them raw would buy a spurious
+    # one-sweep reprieve on a semantically null edit. The UNNORMALISED text stays
+    # in the record below, because it is the human-readable half.
+    canonical = json.dumps(
+        {
+            "query": " ".join(_LABEL_COUNT_QUERY.split()),
+            "predicate": " ".join(_CONTENT_NODE_PREDICATE.split()),
+            "skip_labels": skip_labels,
+            "meta_keys": meta_keys,
+        },
+        sort_keys=True, separators=(",", ":"),
+    )
+    return {
+        "query": _LABEL_COUNT_QUERY,
+        "predicate": _CONTENT_NODE_PREDICATE,
+        "skip_labels": skip_labels,
+        "meta_keys": meta_keys,
+        "digest": hashlib.sha256(canonical.encode()).hexdigest()[:32],
+    }
+
+
+def _coerce_state_count(value: Any) -> tuple[int, bool]:
+    """An ``int`` count from operator-writable state, or 0 when it is not one.
+
+    #12136 (review P3): ``state.json`` is writable out-of-band and
+    :func:`read_graph_state` type-checks nothing, so ``node_count`` can be
+    ``"abc"``, ``[1]``, a dict, or ``Infinity`` (the JSON decoder accepts it,
+    and ``int(float("inf"))`` raises ``OverflowError``, not ``ValueError``). Any
+    of those raises out of the sweep, and ``_sweep_org``'s per-graph isolation
+    turns that into ``status: error`` with NO state write — so the corrupt value
+    is never overwritten and EVERY later sweep of that graph repeats it until an
+    operator re-baselines. Reading it as 0 means "no usable prior count", which
+    is what the guards can honestly compare against (they skip rather than
+    accuse).
+
+    A NEGATIVE count is normalised to 0 too: it makes no sense as a count, keeps
+    `-3` out of an incident's ``previous`` field, and every guard already treats
+    "not > 0" as "nothing to compare".
+
+    Returns ``(count, usable)``. ``usable`` is about MEANING, not
+    representation: a value that coerces without losing the count it encoded (an
+    int, or a numeric string such as ``"42"`` — some out-of-band writers
+    stringify) is USABLE, so the caller must NOT report a blind spot for it. Only
+    an unusable value (unparsable, ``Infinity``, negative, non-numeric) costs the
+    sweep its comparison (#12136 review P3).
+    """
+    if isinstance(value, bool) or value is None:
+        # A bool is not a count (it coerces to 1/0 silently) and `None` is not a
+        # value; both are unusable, and the caller should say so.
+        return 0, False
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0, False
+    # ⛔ USABLE MEANS "the count it encoded was recovered", NOT "positive"
+    # (#12136 review P2): `node_count: 0` is a LEGITIMATE baseline — the
+    # re-baseline endpoint writes it for an empty graph — so classifying it
+    # unusable logged a permanent "is not readable" warning on a clean graph that
+    # `empty_skipped` could never clear (it returns before the state write).
+    return (count, True) if count >= 0 else (0, False)
+
+
+def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], list[str]]:
+    """The usable previous per-label census, and the entries that were DROPPED.
+
+    Same corruption surface as :func:`_coerce_state_count`, one level deeper: a
+    dict whose VALUES are not numbers (or are ``Infinity``) reaches
+    ``_check_per_label_drift`` and raises there. Unusable ENTRIES are dropped and
+    every usable one is kept, because the two alternatives are both worse
+    (#12136 review round 2):
+
+    - **raise** — the sweep dies, per-graph isolation turns it into `status:
+      error` with no state write, and the graph never backs up again;
+    - **drop the WHOLE census on one bad entry** — the per-label guard does not
+      run at all, and the accepted sweep re-stamps the post-drop census, so a
+      real drop on a HEALTHY label in that same sweep is neither accused nor
+      kept. One corrupt entry would buy silence for every other label.
+
+    Dropping only the unusable entries keeps the healthy comparison intact. The
+    partial census does NOT look like a clean one: the returned ``dropped`` list
+    is non-empty whenever anything was dropped — INCLUDING the whole-value shape
+    (a ``label_counts`` that is not an object at all), which no set difference
+    over the raw value could name — and the call site's WARNING prints that list,
+    so "this sweep compared a subset" is stated, not inferred.
+
+    Returns ``(counts, dropped)``: an empty ``dropped`` means the census was
+    COMPLETE and is compared in full; anything else names what is missing from
+    the comparison. (The previous ``(counts, usable)`` shape made the call site
+    re-derive the names and print ``dropped: none`` for a non-object census,
+    contradicting the line the runbook tells operators to trust — review round
+    3.)
+
+    ⚠️ THE COST that remains, stated because it is real: a dropped label is not
+    compared on THIS sweep, and an accepted sweep re-stamps the post-drop census
+    as the baseline, so that one label's drop does not survive (the #14956
+    residual). It is a strictly narrower blind spot than the whole-census drop it
+    replaces.
+
+    ``dropped`` follows :func:`_coerce_state_count`'s meaning-not-representation
+    rule: a census whose values are numeric strings is COMPLETE (every entry is
+    compared), so the caller must not claim the guards ran blind for it.
+    """
+    if not isinstance(value, dict):
+        # A non-object census cannot be enumerated, so the ONE honest spelling is
+        # a sentinel that says so. `[]` here would print `dropped: none` on the
+        # same line that reports 0 usable counts (review round 3).
+        return {}, ["<entire census: not an object>"]
+    counts: dict[str, int] = {}
+    dropped: list[str] = []
+    for label, count in value.items():
+        if isinstance(count, bool) or count is None:
+            # Mirrors `_coerce_state_count`: a bool coerces to 1/0 SILENTLY, so
+            # `{"Point": true}` would otherwise be compared as a genuine baseline
+            # of 1 with no warning at all (#12136 review P3).
+            dropped.append(str(label))
+            continue
+        try:
+            coerced = int(count)
+        except (TypeError, ValueError, OverflowError):
+            dropped.append(str(label))
+            continue
+        if coerced <= 0:
+            # `query_label_counts` only ever emits counts > 0, so a
+            # non-positive entry is CORRUPT, not a real baseline: keeping it
+            # would let `_check_per_label_drift` skip it (`if prev_n <= 0:
+            # continue`) with no warning — the invisible variant of the blind
+            # spot this whole normalisation exists to make visible (#12136
+            # review P3).
+            dropped.append(str(label))
+            continue
+        counts[str(label)] = coerced
+    return counts, sorted(dropped)
+
+
+def _split_structural_label_breaches(
+    breaches: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Split per-label breaches into ``(structurally-excluded, content)``.
+
+    #12136, item (1) — the label-set migration, and the largest measured cause
+    of the red ``drive`` check.
+
+    A label in ``_EXPORT_SKIP_LABELS`` is OUTSIDE the counting predicate
+    (``NOT any(l IN labels(n) WHERE l IN $skip_labels)``), so the census can
+    never contain it: ``current_counts.get(label, 0)`` is 0 for a skip label on
+    EVERY sweep. A baseline that DOES carry one was written by the pre-#8595
+    bare ``MATCH (n)`` counter, which counted the projection's own bookkeeping
+    (``EpMeta`` / ``GraphEventMeta`` / ``TeamMeta``). Its ``n → 0`` is therefore
+    STRUCTURAL — an artefact of the baseline's definition, provable from the
+    current predicate with no node read — and it is what
+    makes the guard fire, delete the just-uploaded archive, and re-fire forever
+    (a fire does not advance the baseline).
+
+    ⛔ WHAT THAT PROOF ASSUMES (#12136 review round 5). The predicate proves the
+    label is not counted NOW; concluding the baseline PREDATES #8595 also
+    requires ``_EXPORT_SKIP_LABELS`` to have been unchanged since. It has been
+    (``{GraphEventMeta, TeamMeta}`` from #302, ``EpMeta`` from #1625 — all long
+    before #8595), so the inference is sound for every baseline that exists
+    today. It is NOT sound in general: a FUTURE addition to the skip set is
+    invisible to an UNSTAMPED baseline (``label_counts_provenance`` absent ⇒ the
+    consumer's ``definition_changed`` is False by construction), so a real drop
+    on a newly-skipped label would be MIGRATED — archive kept, baseline advanced
+    — instead of fired. A STAMPED baseline is protected by
+    ``label_drift_provenance_changed``; an unstamped one is not, and the
+    unstamped population INCLUDES, and is not limited to, the currently-firing
+    graphs — `empty_skipped` and `status: error` runs also return before the state
+    write, and an unswept graph keeps its baseline — so a future addition to the
+    skip set needs a re-baseline of EVERY graph whose baseline predates this
+    field, not only of the firing ones. A fire does not write state, which is why
+    the firing graphs are always inside that set. Closing that fully means refusing to migrate on an
+    unstamped baseline, which would reinstate the forever-firing archive delete
+    for every graph this change exists to rescue — the trade is recorded here
+    rather than left implicit.
+
+    Migration is deliberately limited to what is PROVABLE, i.e. the label-wide
+    skip set. A MIXED label such as ``Meta`` is NOT migrated, even though the
+    pre-#8595 counter inflated it too: ``_CONTENT_NODE_PREDICATE`` excludes
+    ``Meta`` only when its ``key`` is in ``_EXPORT_SKIP_META_KEYS``, so a legacy
+    ``Meta: 1`` may have been a real content node (``Meta {key:
+    'calibration_milestone'}``, or a ``Meta`` with NO key — both CONTENT, pinned
+    by ``tests/test_dr_endpoints.py``'s #4233 parity test) and migrating it
+    would advance the baseline past a real loss. The keyed markers the pre-fix
+    counter also inflated are unprovable retroactively: the nodes are gone, so
+    no read can reveal what the baseline's ``1`` was (#12136's withdrawn
+    measurement). Those baselines need a re-baseline.
+
+    Returning the SPLIT and not a boolean is what keeps the guard honest on a
+    mixed breach: a real label drop in the same sweep still fires, and the fire
+    names only the content labels — so a phantom bookkeeping entry can neither
+    be read as the loss nor mask one.
+    """
+    from tortoise.hosted_api import _EXPORT_SKIP_LABELS
+
+    structural: dict[str, dict[str, Any]] = {}
+    content: dict[str, dict[str, Any]] = {}
+    for label, breach in breaches.items():
+        target = structural if label in _EXPORT_SKIP_LABELS else content
+        target[label] = breach
+    return structural, content
+
+
 def _refuse_wrong_dialect(source) -> None:
     """#2823 fail-closed: the enumeration source must match the CONFIGURED lane.
 
@@ -614,6 +913,112 @@ def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
     out.sort(key=lambda g: (0 if g["kind"] == "default" else 1,
                             str(g["graph_id"] or "")))
     return out
+
+
+def _state_object_present_but_unparsable(storage, org_id: str, graph_id: str) -> bool:
+    """Whether a baseline ``state.json`` EXISTS and does NOT parse as a JSON object.
+
+    :func:`_read_json` collapses EVERY unreadable shape to ``{}`` — an absent
+    key (``KeyError``), malformed/truncated JSON (``ValueError``), a non-dict top
+    level — so the sweep cannot tell "this org has no baseline yet" from "this
+    org's baseline is CORRUPT", and the difference is the whole diagnostic: a new
+    org legitimately has none (silence), while a truncated or partial write runs
+    the guards blind and must be reported (#12136 review P3).
+
+    ⛔ PRESENCE IS NOT THE QUESTION, and answering it alone was wrong (#12136
+    review round 6): a ``state.json`` of ``{}`` downloads fine AND parses to a
+    dict, so a presence-only probe called it "present but unparsable" — logging a
+    parse failure the read had already disproved, and on a 0-node graph filing a
+    permanent ``DATA_LOSS_CANDIDATE`` on a surface that never held a node. The
+    probe therefore runs the SAME parse the read does: a downloaded object is
+    unparsable only when ``json`` rejects it or its top level is not an object. A
+    parsed-but-empty object records no content, so nothing was accused and it
+    stays silent — which is the honest reading of "the baseline is empty", not
+    "the baseline is corrupt".
+
+    ⛔ A FAILED download that is not a ``KeyError`` means UNKNOWN, and this treats
+    it as ABSENT (#12136 review round 5): claiming PRESENT on an unclassifiable
+    storage fault minted a false, never-closing ``DATA_LOSS_CANDIDATE`` on a clean
+    empty org — see the comment at the except.
+
+    ⚠️ The LEGACY FALLBACK is part of what the probe answers, and it must match
+    :func:`read_graph_state`'s order. That fallback is taken only for the
+    ``default`` graph: probing the org mirror for a custom graph would report
+    "present but unparsable" for a graph that simply has no baseline of its own
+    (the mirror is on disk for essentially every org, written by the default
+    graph), i.e. a permanent hourly warning on a CLEAN custom graph — the exact
+    noise this branch exists to avoid (#12136 review P2).
+    """
+    keys = [_graph_state_key(org_id, graph_id)]
+    if graph_id == "default":
+        keys.append(f"{_TEAM_STATE_PREFIX}{org_id}/state.json")
+    unparsable = False
+    for key in keys:
+        try:
+            raw = storage.download(key)
+        except KeyError:
+            continue
+        except Exception:
+            # ⛔ ANY OTHER FAILURE IS "PRESENCE UNKNOWN", AND UNKNOWN MUST NOT
+            # CLAIM PRESENT (#12136 review round 5). Reporting `True` here feeds
+            # `state_object_unparsable`, which sets `prior_total_unknown` and —
+            # on a 0-node sweep — files `DATA_LOSS_CANDIDATE` with
+            # `previous: null`. Reachable on a CLEAN surface: the `default`
+            # graph's legacy mirror GET raises a non-`KeyError` on a transient
+            # storage fault (R2 normalises only "no such key"), so ONE bad GET
+            # minted a P0-class incident on a brand-new org that never held a
+            # node — and because a fire does not write state it re-filed on
+            # every sweep and needed a manual close. That is the false-
+            # `DATA_LOSS_CANDIDATE` noise this whole change exists to end, so
+            # the direction is flipped: a failed probe reads as ABSENT (the
+            # sweep proceeds, backs up and re-stamps, which self-heals), and the
+            # genuinely corrupt shapes are still caught — by the parse below,
+            # which now runs on the bytes this probe already had to fetch.
+            continue
+        # ⛔ WALK THE CHAIN AS THE READ DOES (#12136 review P2). `read_graph_state`
+        # returns the FIRST key that parses to a TRUTHY dict, and only then falls
+        # through to the next one; returning on the first key that merely
+        # DOWNLOADS disagreed about which keys form the baseline. Measured:
+        # `graph = b"{}"`, `mirror = b"{"` ⇒ the read falls through, gets `{}`
+        # from the truncated mirror and returns `{}`, while the probe stopped at
+        # the per-graph key (`{}` parses ⇒ False) — so `prior` was falsy with
+        # `unusable_fields` False and a 0-node sweep took `empty_skipped` in
+        # SILENCE, on every later sweep, because that branch never writes state.
+        # A parsed-EMPTY object therefore contributes nothing here either.
+        if _object_is_unparsable(raw):
+            unparsable = True
+            continue
+        if _object_is_truthy_object(raw):
+            return False
+    return unparsable
+
+
+def _object_is_truthy_object(raw: Any) -> bool:
+    """Whether these bytes parse to a NON-EMPTY JSON object.
+
+    The other half of :func:`_object_is_unparsable`: together they say which of
+    ``_read_json``'s two answers a key produced, so a caller can walk the read
+    chain (``state = _read_json(k); if state or …: return state``) exactly.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(parsed, dict) and bool(parsed)
+
+
+def _object_is_unparsable(raw: Any) -> bool:
+    """Whether these downloaded bytes fail to parse as a JSON OBJECT.
+
+    The exact inverse of :func:`_read_json`'s condition, kept beside it so the two
+    cannot drift: ``_read_json`` returns the parsed dict when it is one and ``{}``
+    otherwise, and this says which of those two happened.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return True
+    return not isinstance(parsed, dict)
 
 
 def _read_json(storage, key: str) -> dict[str, Any]:
@@ -1076,8 +1481,266 @@ def _backup_graph(
                 "graph_id": graph_id, "count": count}
 
     prior = read_graph_state(storage, org_id, graph_id)
-    prev_node_count = int(prior.get("node_count") or 0)
-    prev_label_counts: dict[str, int] = prior.get("label_counts") or {}
+    prev_node_count, node_count_usable = _coerce_state_count(
+        prior.get("node_count"))
+    # `state.json` is operator-writable and `read_graph_state` does not type-check,
+    # so a TRUTHY non-dict or a dict of non-numbers is a real input shape. Left
+    # unguarded it reaches `_check_per_label_drift`'s `.items()`/`prev_n <= 0` and
+    # raises out of the sweep, and per-graph isolation turns EVERY sweep of that
+    # graph into `status: error` with no state write — a graph that never backs up
+    # again (review P3). Normalise it to "no baseline census": the guard then has
+    # nothing to compare, which is the conservative reading of a value the code
+    # cannot interpret, and the next accepted sweep re-stamps a clean one.
+    raw_census = prior.get("label_counts")
+    # ⛔ ABSENT is not CORRUPT (#12136 review P3). The coercer sees only the
+    # VALUE, so a baseline that records no census at all — every graph whose
+    # baseline predates the field — arrives as `None`, exactly like an explicit
+    # `null`, and it must refuse both as "not an object" because it cannot tell
+    # them apart. Reported through that sentinel, the one line the runbook tells
+    # operators to grep said a census was PRESENT with the wrong type when it was
+    # simply ABSENT. The key's presence is still known here, so name it here.
+    census_absent = "label_counts" not in prior
+    prev_label_counts, dropped_labels = _coerce_state_label_counts(raw_census)
+    # ⛔ The DROPPED names come from the coercion itself (#12136 review round 3).
+    # Re-deriving them here by set difference could not name a non-object census
+    # — it printed `dropped: none` beside `0 usable label counts`, contradicting
+    # the one line the runbook tells operators to grep. The helper knows exactly
+    # what it refused, so it reports it.
+    if census_absent:
+        # Nothing was dropped because nothing was recorded: an absent census is
+        # comparable-with-nothing, not a partial comparison. `{}` stays distinct
+        # — it is a COMPLETE census that happens to be empty.
+        dropped_labels = []
+    census_usable = not dropped_labels and not census_absent
+    # ⛔ Say WHICH of the two it is on the operator line (#12136 review P3):
+    # `dropped: none` alone cannot distinguish an absent census from a complete
+    # empty one, and the shapes carry different meanings for the guards above.
+    dropped_text = ", ".join(dropped_labels) or (
+        "none — no census recorded" if census_absent else "none")
+    # ⛔ Only a PRESENT-and-unusable field warns: `prior.get("node_count")` is
+    # `None` for a graph with no baseline at all (every new org), and `None != 0`
+    # would log the corruption warning on EVERY sweep of every chronic-empty org
+    # forever — `empty_skipped` returns before the state write, so such a graph
+    # never acquires a baseline to stop warning about. That is log noise on clean
+    # runs, and it dilutes the very grep the runbook tells operators to trust
+    # (#12136 review P3).
+    # ⛔ Gate on the coercion's OUTCOME, not on the representation (#12136 review
+    # P3): `{"node_count": "42"}` coerces to a fully usable 42 and the guards DO
+    # compare it, so reporting "the guards do not compare" for it would invert an
+    # operator's conclusion — and this very line is what the runbook tells them to
+    # grep. Only a value that could NOT be made usable is a blind spot.
+    # ⛔ PRESENT-but-unusable is NOT the same condition as ABSENT (#12136 review
+    # round 2). Absent (`None` on a graph with no baseline at all — every new
+    # org) is legitimately "no prior total": steady-0, silent. PRESENT-but-
+    # unusable is a prior total that EXISTS and cannot be read, i.e. a possible
+    # 100% loss we cannot quantify — and it must not be read as "steady-0", or
+    # the `>0 → 0` guard below is dead for a graph that may have just been
+    # wiped.
+    # ⛔ "Present" is not only the COUNT key (#12136 review rounds 4-5): a
+    # baseline that carries a CENSUS but no `node_count` key demonstrably
+    # recorded content, so its prior total is unreadable rather than absent —
+    # absence of the key is not absence of a baseline.
+    #
+    # The two census variants behave DIFFERENTLY without the arm below, and the
+    # runbook's grep-able signal differs too, so do not merge them:
+    #   • USABLE census, no count key — `census_usable` is True, so
+    #     `unusable_fields` is False and `state_object_unparsable` needs
+    #     `not prior` (this `prior` is truthy): an empty sweep returned
+    #     `empty_skipped` with NO incident and NO warning at all. This one was
+    #     silent.
+    #   • CORRUPT census, no count key (next paragraph) — the
+    #     `elif unusable_fields` warning DID fire and promised the incident the
+    #     code then did not file.
+    #
+    # ⛔ `bool(raw_census)`, not `bool(prev_label_counts)` (#12136 review round
+    # 5): `prev_label_counts` is the USABLE census, so a PRESENT-but-corrupt one
+    # (`["Point"]`, `{"Point": 0}`, `{"Point": null}`) is empty there and the
+    # shape fell back to `steady-0`: no incident, never repaired — and the
+    # `elif unusable_fields` warning DID fire and closed by promising "An
+    # unreadable prior COUNT on a 0-node sweep is reported as
+    # DATA_LOSS_CANDIDATE, never skipped as steady-0", i.e. the code did the one
+    # thing its own signal said it would not. ANY recorded census counts as
+    # content, usable or not.
+    # ⛔ RECORDED CONTENT or AN UNREADABLE CENSUS — never bare key presence
+    # (#12136 review rounds 5, 8, 9). Three shapes, three answers:
+    #   • `{"Point": 10}` — records content                       ⇒ present.
+    #   • `null` / `[]` / `0` / `""` / `false` — present but coerces to ZERO
+    #     usable entries and DROPS them (`census_usable` False), so the prior
+    #     total is genuinely unknown ⇒ present.
+    #   • `{}` — the coercer certifies it as COMPLETE and empty (`({}, [])`, so
+    #     `census_usable` True, nothing dropped): it records no content, exactly
+    #     like an absent key ⇒ silent. Treating presence alone as "present"
+    #     manufactured a DATA_LOSS_CANDIDATE on a healthy empty graph, hourly,
+    #     while the corruption warning called a complete census "not readable".
+    # No writer in the tree omits `node_count`, so all of these are out-of-band
+    # states — which is the surface this whole coercion family exists for.
+    node_count_unreadable = not node_count_usable and (
+        "node_count" in prior
+        # RECORDED content (>=1 census entry)…
+        or bool(raw_census)
+        # …or a census that IS present and CANNOT be read: `null` / `[]` / `0` /
+        # `""` / `false` coerce to zero usable entries, so a prior total is
+        # genuinely unknown for them — unlike `{}`, which the coercer certifies
+        # as complete and empty (nothing was dropped), where an accusation would
+        # be manufactured on a healthy empty graph and re-fire hourly (#12136
+        # review round 9).
+        or ("label_counts" in prior and not census_usable))
+    unusable_fields = (
+        node_count_unreadable
+        or ("label_counts" in prior and not census_usable))
+    # ⛔ THE UNPARSABLE SHAPE IS A THIRD CONDITION, AND IT IS THE ONE THAT LOOKS
+    # LIKE "ABSENT" (#12136 review round 3). `_read_json` collapses a truncated
+    # /partial `state.json` (and a non-dict top level) to `{}`, exactly as it
+    # does for a graph with no baseline — so `node_count_unreadable` above is
+    # False for it (the key is absent, not unusable) and the empty branch below
+    # would read a total wipe as `steady-0`, forever: neither this path nor
+    # `empty_skipped` writes state, so the corrupt object is never replaced.
+    # Hoisted into ONE flag so the warning and the empty arm cannot diverge, and
+    # kept behind the same short-circuit so a healthy prior costs no extra
+    # storage read.
+    state_object_unparsable = bool(
+        not unusable_fields and not prior
+        and _state_object_present_but_unparsable(storage, org_id, graph_id))
+    # ⛔ A READABLE `node_count: 0` BESIDE A CONTENT CENSUS IS SELF-
+    # INCONSISTENT, so its total is unknown too (#12136 review round 10, P3).
+    # `count_data_nodes` and `query_label_counts` are two independent round
+    # trips (the re-baseline endpoint reads them separately), so a re-baseline
+    # racing an import writes `node_count: 0` with a non-empty census. Every
+    # other arm misses that shape — the count is USABLE, so
+    # `node_count_unreadable` is False — and an empty sweep then reads a
+    # recorded-content baseline as `steady-0` and returns BEFORE the state
+    # write, so the miss is permanent. ⛔ THE SKIP-LABEL EXCLUSION IS
+    # LOAD-BEARING: without it every chronic-empty legacy graph whose baseline
+    # carries only `EpMeta`/`GraphEventMeta`/`TeamMeta` — exactly the population
+    # this PR rescues — would file a false `DATA_LOSS_CANDIDATE` hourly.
+    from tortoise.hosted_api import _EXPORT_SKIP_LABELS as _structural_labels
+
+    # ⛔ THE `Meta` TRADE, STATED RATHER THAN PROVED AWAY (#12136 review rounds
+    # 11-12, P2). `_CONTENT_NODE_PREDICATE` has TWO exclusion classes: the
+    # label-wide skip set, and `Meta` nodes whose `key` is in
+    # `_EXPORT_SKIP_META_KEYS`. A legacy baseline from the pre-#8595 bare
+    # `MATCH (n)` census records the projection's `point_fts_v2` /
+    # `event_fts_v2` markers as `"Meta"`, and the chronic-empty graphs this PR
+    # rescues carry exactly such a baseline — counting a `Meta` entry beside a
+    # zero count as CONTENT filed a false `DATA_LOSS_CANDIDATE` on them every
+    # hour.
+    #
+    # ⛔ BUT THE OBVIOUS PROOF DOES NOT HOLD, and this comment is the record: it
+    # is tempting to say `count_data_nodes` counts a keyless `Meta`, so a
+    # `node_count: 0` baseline "cannot" contain a content `Meta`. It can — that
+    # is precisely the race this arm exists for (the count and the census are
+    # two independent round trips, count first, `hosted_api.backups_rebaseline`),
+    # so a content `Meta` written between them lands beside a zero count. Since
+    # at fire time the graph is empty, NOTHING on disk distinguishes the keyed
+    # FTS marker from a content `Meta` that was wiped — the same unprovability
+    # `_split_structural_label_breaches` cites when it REFUSES to migrate
+    # `Meta`. So this arm masks a content-`Meta` wipe by design, and the trade
+    # is only acceptable because the residual is made VISIBLE: the warning below
+    # names the shape, so a masked loss is greppable instead of silent (the
+    # doctrine every coercion arm in this function follows).
+    content_labels = set(_structural_labels) | {"Meta"}
+    # ⛔ A DROPPED content entry is recorded content too (#12136 review round 15):
+    # `prev_label_counts` is the USABLE census, so `{"Point": null}` coerces to
+    # `{}` with `dropped == ["Point"]` — and `node_count: 0` beside it read as
+    # `steady-0`, while the identical shape with a readable value fired. The
+    # coercer already says which labels it refused; a refused CONTENT label is
+    # content, a refused bookkeeping label stays silent (the chronic-empty
+    # legacy population must not be accused hourly).
+    # ⛔ ONLY ENTRY-LEVEL REFUSALS COUNT (#12136 review round 16, P2): a
+    # NON-OBJECT census is refused as a whole, and the coercer reports it with a
+    # descriptive sentinel (`"<entire census: not an object>"`), not a label
+    # name — so an unguarded `dropped_labels` scan matched that sentinel and
+    # fired on `{"node_count": 0, "label_counts": null}`, a baseline whose total
+    # is a READABLE zero and whose census names nothing at all (a census that
+    # records no content stays silent: at a readable 0 there is nothing to
+    # lose). The `isinstance` gate keeps this arm to "a refused CONTENT LABEL
+    # inside an object census", which is the shape it was built for.
+    content_census_without_a_total = (
+        prev_node_count == 0
+        and (any(label not in content_labels for label in prev_label_counts)
+             or (isinstance(raw_census, dict)
+                 and any(label not in content_labels
+                         for label in dropped_labels))))
+    # ⛔ THE `Meta` SIGNAL IS EMITTED WHERE IT IS TRUE — inside the `steady-0`
+    # return below, never here (#12136 review round 13, P2). At this point the
+    # outcome is not decided: the 0-node arm may fire (a coerced/unknown prior
+    # total) and the per-label guard may still breach `Meta` and DELETE this
+    # run's archive. A warning emitted here said "does NOT accuse" on both of
+    # those paths.
+    meta_census_without_a_total = (
+        node_count_usable and prev_node_count == 0
+        and "Meta" in prev_label_counts
+        and not content_census_without_a_total)
+    # The prior TOTAL is unknown if any unreadable shape applies. Report it as
+    # unknown (never a fabricated `0`) wherever the total is used.
+    prior_total_unknown = (
+        node_count_unreadable
+        or state_object_unparsable
+        or content_census_without_a_total)
+    if state_object_unparsable:
+        # ⛔ PRESENT BUT UNPARSABLE is the OTHER corruption shape, and the
+        # field-level gate above cannot see it: `_read_json` returns `{}` for a
+        # truncated/partial `state.json` and for a non-dict top level, exactly as
+        # it does for an absent one. Without this branch the most plausible real
+        # corruption (a partial write) would run the guards blind with no signal
+        # at all — and the runbook tells operators this line IS the signal.
+        logger.warning(
+            "baseline state for %s/%s is not readable (the state object exists "
+            "but does not parse as a JSON object) — coerced to no baseline; the "
+            "baseline guards do not compare on THIS sweep, and an ACCEPTED "
+            "(non-empty) sweep overwrites it with a clean census, so a drop "
+            "landing in this sweep is NOT accused. An unparsable baseline on a "
+            "0-node sweep is reported as DATA_LOSS_CANDIDATE, never skipped as "
+            "steady-0", org_id, graph_id)
+    elif unusable_fields:
+        # ⚠️ LOUD, because the coercion is a one-sweep BLIND SPOT, not a repair:
+        # with `prev_label_counts` dropped the per-label guard does not run at
+        # all, and an accepted sweep re-stamps the post-drop census — so a drop
+        # landing in THIS sweep is neither accused nor kept (the #14956 class).
+        # A silent coercion would make a corrupt baseline look like a clean one.
+        logger.warning(
+            "baseline state for %s/%s is not readable (node_count=%r, "
+            "label_counts=%r) — coerced to node_count=%d and %d usable label "
+            "counts (dropped: %s); the baseline guards do not compare against "
+            "an unreadable value on THIS sweep, and the accepted sweep "
+            "re-stamps a clean census, so a drop landing in THIS sweep is NOT "
+            "accused. A DROPPED label is not compared this sweep — the "
+            "remaining labels still are. An unreadable prior COUNT on a 0-node "
+            "sweep is reported as DATA_LOSS_CANDIDATE, never skipped as "
+            "steady-0",
+            org_id, graph_id, prior.get("node_count"),
+            raw_census, prev_node_count, len(prev_label_counts),
+            dropped_text)
+
+    # ── #12136: WHICH content definition produced the baseline census this
+    # sweep is about to compare against. Stamped on every accepted run and
+    # compared here, so a FUTURE predicate/skip-set change is measurable as a
+    # definition change instead of reading as a 100% loss of every label it
+    # stops counting. A baseline with NO stamp (every production baseline at
+    # deploy time, and any written by a host that predates this field) yields
+    # `definition_changed = False`: the stamp must never license a RETROACTIVE
+    # migration, only make forward changes detectable. ──
+    baseline_provenance = prior.get(_LABEL_COUNTS_PROVENANCE_KEY)
+    # ⛔ "Usable" means a dict carrying a NON-EMPTY STRING digest, not merely a
+    # truthy value (review P3). `bool(stamp) and stamp.get("digest") != digest`
+    # would read `{"digest": None}` (or a missing/int digest) as a DIFFERENT
+    # definition and grant the blanket reprieve — the opposite of the
+    # conservative meaning, over a possibly real loss. Anything that is not a
+    # usable stamp is normalised to `{}` = LEGACY (absent provenance), which
+    # licenses no migration. The same guard keeps `.get` below from raising out
+    # of the sweep on a non-dict stamp, which per-graph isolation would turn into
+    # `status: error` on every sweep of that graph.
+    if not (
+        isinstance(baseline_provenance, dict)
+        and isinstance(baseline_provenance.get("digest"), str)
+        and baseline_provenance["digest"]
+    ):
+        baseline_provenance = {}
+    provenance = _label_counts_provenance()
+    definition_changed = (
+        bool(baseline_provenance)
+        and baseline_provenance.get("digest") != provenance["digest"]
+    )
 
     # ── Query per-label counts (before dump — same snapshot window). ──
     label_counts: dict[str, int] = {}
@@ -1152,19 +1815,52 @@ def _backup_graph(
     if node_count == 0:
         # An empty archive is never a usable backup — remove it either way.
         _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
-        if prev_node_count > 0:
+        # ⛔ THE TRANSITION TEST IS `> 0`, SO A COERCED COUNT MUST BE ITS OWN ARM
+        # (#12136 review round 2). `_coerce_state_count` reads a present-but-
+        # unreadable prior count as 0, and this branch returns BEFORE the state
+        # write — so treating that as "steady-0" skipped the graph silently on
+        # EVERY later sweep (the corrupt value is never replaced), and
+        # `empty_skipped` is not `error`, so `graph_error_streaks` did not carry
+        # it either. A total wipe of a graph whose baseline cannot be read is
+        # exactly the finding this guard exists for: report it, and say plainly
+        # that the prior total is UNKNOWN rather than fabricating a `0`/`100%`.
+        if prev_node_count > 0 or prior_total_unknown:
+            # ⛔ ONE gate for all three fields: `previous_unreadable` means the
+            # prior total is UNKNOWN, so a `previous: 0` (or a `drop_pct: 100`
+            # derived from it) beside it would read as a measured wipe from
+            # empty — the same fabrication the readable-count arm avoids
+            # (#12136 review round 10).
+            total_known = node_count_usable and not prior_total_unknown
+            transition: dict[str, Any] = {
+                "previous": prev_node_count if total_known else None,
+                "now": 0,
+                "drop_pct": 100 if total_known else None,
+            }
+            if prior_total_unknown:
+                transition["previous_unreadable"] = True
             # A >0 → 0 transition is the #101-empty class: incident, not signal.
             incidents.append(
                 {
                     "kind": KIND_DATA_LOSS_CANDIDATE,
                     "org_id": org_id,
                     "graph_id": graph_id,
-                    "detail": {"previous": prev_node_count, "now": 0, "drop_pct": 100},
+                    "detail": transition,
                 }
             )
             return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
                     "graph_id": graph_id, "node_count": 0}
-        # Steady-0 (chronic empty org) is a signal, never an incident.
+        # Steady-0 (chronic empty org) is a signal, never an incident. This is
+        # the ONLY place the `Meta` trade can be stated truthfully: the 0-node
+        # arm did not fire, and the per-label guard is not reached (this return
+        # precedes it), so nothing on this sweep accuses anything.
+        if meta_census_without_a_total:
+            logger.warning(
+                "baseline state for %s/%s carries node_count=0 with a `Meta` "
+                "entry (%r): a keyed FTS marker and a CONTENT Meta wiped while "
+                "the census was read are indistinguishable, and this sweep "
+                "accepts the graph as steady-0 — treat a `Meta` drop as "
+                "POSSIBLY MASKED and re-baseline if the graph ever held a "
+                "keyless `Meta`", org_id, graph_id, prev_label_counts)
         return {"p0_checked": p0_checked, "status": "empty_skipped", "org_id": org_id,
                 "graph_id": graph_id, "node_count": 0}
     if prev_node_count > 0 and node_count < prev_node_count * 0.5:
@@ -1187,10 +1883,73 @@ def _backup_graph(
     # ── Per-label drift guard (#661): fires when the overall >50% ratio is
     # quiet but a low-count label took a hit (e.g. invitations). ──
     explained_breaches: dict[str, dict[str, Any]] = {}
+    structural_breaches: dict[str, dict[str, Any]] = {}
+    definition_skipped: dict[str, dict[str, Any]] = {}
+    # Explained-repair breache(s) accepted by this sweep, recorded here so the
+    # "baseline advances" claim can be logged AFTER the state write (#12136
+    # review P2): everything between this block and that write can abandon the
+    # sweep without persisting anything.
+    explained_accepted: dict[str, dict[str, Any]] = {}
     if prev_label_counts and label_counts:
         breaches = _check_per_label_drift(
             prev_counts=prev_label_counts, current_counts=label_counts,
         )
+        if breaches:
+            # #12136 (2) FIRST, because it OWNS the whole breach set: the baseline
+            # was stamped with a DIFFERENT content definition than this sweep's,
+            # so the two censuses are not comparable — a drop across definitions
+            # cannot distinguish a real loss from the definition change itself.
+            # Re-establish the baseline (keep the archive, advance) rather than
+            # accuse the graph, and say so. Only possible when the baseline is
+            # stamped, so a legacy baseline is never migrated by this route.
+            #
+            # ⛔ ORDER IS LOAD-BEARING (review P1): the structural split below
+            # infers "this entry is pre-#8595 bookkeeping" from the CURRENT
+            # skip set, which is trivially true for any label a LATER definition
+            # change moved into it — so splitting first would swallow the
+            # definition-change case (emptying `breaches` before this test could
+            # see it) and record a real predicate change as a legacy-baseline
+            # migration. The stamp exists precisely to win that ambiguity, so it
+            # must be consulted before the inference that duplicates it.
+            if definition_changed:
+                definition_skipped = breaches
+                logger.warning(
+                    "per-label drift on %s/%s NOT evaluated: the baseline's "
+                    "content definition (%s) is not this sweep's (%s) — a "
+                    "cross-definition comparison cannot tell a real drop from "
+                    "the definition change, so the baseline is to be "
+                    "re-established (the accept path logs it, and only a sweep "
+                    "that WRITES state does); breaches not accused: %s",
+                    org_id, graph_id, baseline_provenance.get("digest"),
+                    provenance["digest"],
+                    ", ".join(sorted(definition_skipped)))
+                breaches = {}
+            else:
+                # #12136 (1): a label INSIDE `_EXPORT_SKIP_LABELS` is outside the
+                # counting predicate, so `now == 0` for it is structural — a
+                # baseline written by the pre-#8595 bare `MATCH (n)` counter, not
+                # a loss. Migrate it: the archive is kept and the baseline
+                # advances (fall through to the state write) instead of firing
+                # forever. Reached only when the definition is UNCHANGED (or the
+                # baseline is unstamped), so "pre-#8595" is the right diagnosis.
+                structural_breaches, breaches = _split_structural_label_breaches(
+                    breaches)
+                if structural_breaches:
+                    # ⛔ DETECTION only. This line runs BEFORE `if breaches:`
+                    # decides the outcome, so it must not claim the migration
+                    # happened: on a MIXED breach a content label fires, the
+                    # archive is deleted and the baseline does NOT advance —
+                    # claiming "archive kept, baseline advances" there would
+                    # invert the operator's signal in exactly the sweep where
+                    # the archive is destroyed (review P2). The accept path
+                    # logs the migration below.
+                    logger.warning(
+                        "per-label drift on %s/%s names labels the CURRENT "
+                        "content predicate excludes (%s) — pre-#8595 baseline, "
+                        "NOT accused this sweep (they leave the baseline only "
+                        "if this sweep is accepted)",
+                        org_id, graph_id,
+                        ", ".join(sorted(structural_breaches)))
         if breaches:
             # #8660: an AUDITED onboarding repair (PR #4152) deletes an
             # unearned `decide-completed` OnboardingStep node and stamps the
@@ -1207,20 +1966,52 @@ def _backup_graph(
                 if label not in explained_breaches
             }
             if unexplained:
-                _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
+                # ⛔ THE ARCHIVE IS DELETED LAST, AFTER THE DETAIL IS BUILT (#12136
+                # review P2). A raise between the two — and `prev_node_count` can
+                # be 0 on a baseline whose COUNT was unreadable while its CENSUS
+                # was not, so the division below must be total — would destroy
+                # this run's archive AND swallow the finding, on every sweep,
+                # forever. Building the detail first means the ARCHIVE survives a
+                # failure here. ⛔ It does NOT preserve the incident:
+                # `incidents.append` is below, so a raise in this dict propagates
+                # to the per-graph isolation as `status: error` with the finding
+                # lost — which is why every expression here must stay non-raising.
                 detail: dict[str, Any] = {
-                    "previous": prev_node_count,
+                    # ⛔ The prior TOTAL is UNKNOWN when the baseline's count
+                    # could not be read, so it must not be reported as the
+                    # coerced `0` (#12136 review round 3) — `previous: 0` beside
+                    # `now: 1` reads as GROWTH FROM EMPTY, the opposite of the
+                    # finding, and the sibling empty-branch arm already reports
+                    # `null` for the identical input. The per-label breach is
+                    # still the finding; only the total is unknown.
+                    "previous": (
+                    prev_node_count
+                    if (node_count_usable and not prior_total_unknown) else None),
                     "now": node_count,
-                    "overall_drop_pct": round(
-                        (1 - node_count / prev_node_count) * 100, 1
+                    # `None`, not a raise, when the prior count is unusable: the
+                    # per-label finding is still a finding (#12136 review P2).
+                    "overall_drop_pct": (
+                        round((1 - node_count / prev_node_count) * 100, 1)
+                        if prev_node_count > 0 else None
                     ),
                     "label_breaches": unexplained,
                 }
+                if prior_total_unknown:
+                    detail["previous_unreadable"] = True
                 if explained_breaches:
                     # Additive attribution only: part of the drop WAS a stamped
                     # repair, so the triager does not re-derive it as loss. The
                     # FIRING set is `label_breaches`, never this field.
                     detail["label_breaches_explained"] = explained_breaches
+                if structural_breaches:
+                    # #12136 (1), additive like the field above: part of the raw
+                    # breach set was pre-#8595 bookkeeping, so an operator does
+                    # NOT read it as loss. It is evidence FOR the re-baseline
+                    # decision (the legacy entries leave with the baseline), and
+                    # again the FIRING set stays `label_breaches` — a fire does
+                    # not write state, so those entries survive on the baseline
+                    # until an accepted sweep migrates them.
+                    detail["label_breaches_structural"] = structural_breaches
                 incidents.append(
                     {
                         "kind": KIND_DATA_LOSS_CANDIDATE,
@@ -1229,6 +2020,8 @@ def _backup_graph(
                         "detail": detail,
                     }
                 )
+                # Last, once the incident is safely built (see above).
+                _delete_uploaded(storage, org_id, manifest.get("backup_id", ""))
                 return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
                         "graph_id": graph_id, "node_count": node_count}
             # Every breach is an audited repair's own removal. The archive is
@@ -1237,10 +2030,7 @@ def _backup_graph(
             # explained drop re-fire forever, deleting each sweep's archive
             # (#8660); advancing it also means a genuine wipe of the same label
             # LATER is measured from the repaired count and still fires.
-            logger.warning(
-                "per-label drift on %s/%s is explained by a stamped onboarding "
-                "repair — accepted, baseline advances: %s",
-                org_id, graph_id, explained_breaches)
+            explained_accepted = explained_breaches
 
     # ── #2319 geo-mirror (env-guarded second-store copy): an ACCEPTED
     # archive (every guard passed) is copied to the mirror store and
@@ -1271,6 +2061,11 @@ def _backup_graph(
         "node_count": node_count,
         "counts": {"nodes": node_count, "edges": manifest.get("edge_count")},
         "label_counts": label_counts,
+        # #12136: the content definition `label_counts` above was measured with.
+        # Stamped on every write so a FUTURE change to that definition is
+        # detectable at the consumer, instead of being permanently
+        # indistinguishable from a 100% data loss.
+        _LABEL_COUNTS_PROVENANCE_KEY: provenance,
         # #8660: the completed-repair count at THIS baseline — the reference the
         # next sweep measures `repairs_since_baseline` against. Written ONLY
         # when the count is known: on a legacy baseline whose count could not be
@@ -1293,6 +2088,42 @@ def _backup_graph(
     _write_json(storage, _graph_state_key(org_id, graph_id), state)
     if graph_id == "default":
         _write_json(storage, f"{_TEAM_STATE_PREFIX}{org_id}/state.json", state)
+    # ── #12136: the accept-path claims go HERE, after the WRITE (#12136 review
+    # P2, twice). "archive kept, baseline advances" is a statement about state
+    # that has been persisted, and everything between the guards and this point
+    # can still abandon the sweep without persisting it: a fire returns early,
+    # the #2319 mirror leg returns `_graph_read_error` on a copy/verify failure,
+    # and a raise from `_write_json` itself unwinds to per-graph isolation. A
+    # claim logged before any of those tells an operator the baseline moved when
+    # it did not — and a legacy baseline then re-detects and re-logs it hourly.
+    # ⛔ GATED ON `definition_skipped`, NOT `definition_changed` (#12136 review
+    # round 10). A definition change that breaches nothing is silent by design —
+    # the response field `label_drift_provenance_changed` is gated on the same
+    # map, and the module docstring says exactly that ("a definition change that
+    # breaches nothing reports nothing, which is correct — nothing was
+    # accused"). Logging on `definition_changed` emitted "per-label drift on …"
+    # with an EMPTY accusation list on two accepted shapes — a digest change
+    # that moved no label past its threshold, and any sweep whose census read
+    # failed — asserting a drift the guard never found, in the grep surface the
+    # runbook points operators at.
+    if definition_skipped:
+        logger.warning(
+            "per-label drift on %s/%s: baseline re-established under content "
+            "definition %s (was %s) — archive kept, baseline advances; "
+            "breaches not accused: %s",
+            org_id, graph_id, provenance["digest"],
+            baseline_provenance.get("digest"),
+            ", ".join(sorted(definition_skipped)))
+    if structural_breaches:
+        logger.warning(
+            "per-label drift on %s/%s: migrated %s — pre-#8595 bookkeeping "
+            "left with the baseline; archive kept, baseline advances",
+            org_id, graph_id, ", ".join(sorted(structural_breaches)))
+    if explained_accepted:
+        logger.warning(
+            "per-label drift on %s/%s is explained by a stamped onboarding "
+            "repair — accepted, baseline advances: %s",
+            org_id, graph_id, explained_accepted)
 
     # ── Retention (per-graph pool; the default graph's nested pool plus the
     # org-wide legacy flat drain in _sweep_org). ──
@@ -1327,6 +2158,24 @@ def _backup_graph(
         # results, so the WARNING emitted above is the app-log trace.
         **({"label_drift_explained": explained_breaches}
            if explained_breaches else {}),
+        # #12136 (1): present ONLY when a per-label breach named a label the
+        # CURRENT content predicate excludes, and was migrated past (the archive
+        # was kept and the baseline advanced). Its presence is the signal that a
+        # legacy baseline was carried forward; /status does not carry per-graph
+        # results, so the WARNING emitted above is the app-log trace.
+        **({"label_drift_structural_migrated": structural_breaches}
+           if structural_breaches else {}),
+        # #12136 (2): present ONLY when the baseline's content definition
+        # differed from this sweep's, so the per-label guard was not evaluated
+        # and the baseline was re-established instead. Names the two digests and
+        # the breaches that were NOT accused, so a definition change is
+        # auditable after the fact rather than looking like a quiet acceptance.
+        **({"label_drift_provenance_changed": {
+              "baseline": baseline_provenance.get("digest"),
+              "now": provenance["digest"],
+              "label_breaches": definition_skipped,
+           }}
+           if definition_skipped else {}),
     }
 
 
