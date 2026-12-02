@@ -47,7 +47,10 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // cycle 3, the logo branch, the Show-more gate, the dialog focus pair and the
 // fail-closed default in cycle 4, the dialog CONTRACT and the shared prop bundle
 // in cycle 5, and the done branch's element-behaviour literals — the last ones
-// still read from RAW source — in cycle 6). EXCEPT the ONE raw reader named
+// still read from RAW source — in cycle 6). Cycle 7 took the MOUNT PROPS off
+// text entirely: an attribute of the element, read from the AST, because every
+// text window form was satisfiable from OUTSIDE the element (see the mount pins
+// in the `§2` test). EXCEPT the ONE raw reader named
 // below, which needs raw source for a stated reason; if that number ever
 // changes, change this sentence:
 //   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
@@ -55,8 +58,10 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 //
 // ⛔ AND `mainCode` IS STILL *TEXT*: `stripComments` copies STRING LITERALS
 // verbatim, so a top-level `const q = '<HarnessStatusCard state={state} />'` in
-// main.jsx satisfies the mount pins below. A comment cannot certify a corpse; a
-// quoted literal can. The executed covers are `captureRowsDom.test.jsx` (the
+// main.jsx satisfies a TEXT pin. A comment cannot certify a corpse; a quoted
+// literal can. The AST pins (the grid, the dialog, the mount props) are not
+// reached by a literal at all — a string parses to a `StringLiteral`, never to
+// a `JSXElement` or a `JSXAttribute`. The executed covers are `captureRowsDom.test.jsx` (the
 // component with fabricated props) and the `dashboard-e2e` lane (the built
 // bundle) — this file is the fast STRUCTURAL backstop, not proof of presence.
 const mainCode = stripComments(src)
@@ -66,6 +71,27 @@ const mainCode = stripComments(src)
 // parses to a `StringLiteral`, never to a `JSXElement`).
 let mainAstMemo
 const mainAst = () => (mainAstMemo ??= parseModule(mainCode))
+// An element's ATTRIBUTE, by name: the value's IDENTIFIER name (`{surface}` →
+// `'surface'`), or `null` when the attribute is absent or its value is not a
+// bare identifier. This is how a mount pin asks "is this prop ON the element",
+// which NO text window can answer — see the mount pins below (#14960 cycle 7:
+// `<HarnessStatusCard></HarnessStatusCard>` followed by a sibling carrying both
+// props left 16/16 green, and a benign `footer={<span />}` reddened the surface
+// row with the wiring intact).
+function attributeIdentifier(element, name) {
+  const attr = element.openingElement.attributes.find(
+    (a) => a.type === 'JSXAttribute' && a.name.name === name,
+  )
+  const value = attr && attr.value
+  return value && value.type === 'JSXExpressionContainer'
+    && value.expression.type === 'Identifier' ? value.expression.name : null
+}
+// The `<MemorySources>` element(s) whose OWN attribute list carries
+// `surface={name}` — by attribute, not by a text window (#14960 cycle 7 P1).
+function mountsWithSurface(name) {
+  return jsxElementsNamed(mainAst(), 'MemorySources')
+    .filter(({ node }) => attributeIdentifier(node, 'surface') === name)
+}
 // A STATIC string attribute value, in BOTH spellings `staticClassName()`
 // accepts — `name="x"` and `name={'x'}`. Cycle 6 P3: `className` tolerated the
 // expression-container form while `aria-label` did not, so a benign
@@ -415,7 +441,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // so this arm only requires the bundle to carry the Settings surface.
   assert.match(mainCode, /surface: DEMAND_SURFACE_SETTINGS,/,
     'the shared bundle carries the Settings surface')
-  assert.match(mainCode, /<MemorySources(?:(?!\/>)[\s\S])*?surface=\{DEMAND_SURFACE_WIZARD\}/,
+  assert.equal(mountsWithSurface('DEMAND_SURFACE_WIZARD').length, 1,
     'the wizard mount overrides it — the two mounts genuinely differ')
 
   // the order itself is the pinned ship order, declared once in the module
@@ -440,17 +466,26 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   assert.equal(DEMAND_SURFACE_WIZARD, 'wizard',
     'the wizard surface constant is the value the recipe gate compares')
   assert.match(mainCode, /\bsurface: DEMAND_SURFACE_SETTINGS,/, 'the shared prop bundle is the Settings surface')
-  assert.match(mainCode, /<MemorySources(?:(?!\/>)[\s\S])*?\bsurface=\{DEMAND_SURFACE_WIZARD\}/,
+  assert.equal(mountsWithSurface('DEMAND_SURFACE_WIZARD').length, 1,
     'the wizard mount overrides the surface — the one mount that must never carry the recipe')
-  // and MemorySources must FORWARD it to the row that renders the recipe —
-  // over STRIPPED source, like the mount pins below: a JSX comment quoting the
-  // element must not satisfy a raw match (the same evasion, one pin up).
-  // ⛔ `(?:(?!\/>)[\s\S])*?`, not `[\s\S]{0,400}?`: a `[\s\S]` window can cross
-  // the mount's own `/>`, so ` <HarnessStatusCard surface={surface} /> `
-  // followed by `<div surface={surface} />` (a wrapper extraction) satisfied the
-  // pin with the prop OFF the card — the false PASS this row exists to close
-  // (#14960 cycle 6 P1). The negative lookahead refuses to leave the tag.
-  assert.match(mainCode, /<HarnessStatusCard(?:(?!\/>)[\s\S])*?\bsurface=\{surface\}/,
+  // and MemorySources must FORWARD it to the row that renders the recipe.
+  //
+  // ⛔ AN ATTRIBUTE OF THE ELEMENT, not a text window — every window form was
+  // defeated in turn (#14960 cycles 6-7). `[\s\S]{0,400}?` crossed the mount's
+  // own `/>`, so `<HarnessStatusCard surface={surface} />` followed by
+  // `<div surface={surface} />` (a wrapper extraction) satisfied the pin with the
+  // prop OFF the card. The `/>`-only negative lookahead that replaced it still
+  // left the TAG on a non-self-closing mount: `<HarnessStatusCard>
+  // </HarnessStatusCard>` followed by a sibling carrying both props left 16/16
+  // green. And it false-REDded on a benign prop whose VALUE contains `/>`
+  // (`footer={<span />}` reddened this row with the wiring intact, 15/1).
+  // Reading the element's own attribute list answers the question the pin asks,
+  // and no spelling of a prop value can move it.
+  const mounts = jsxElementsNamed(mainAst(), 'HarnessStatusCard')
+  assert.equal(mounts.length, 1,
+    'exactly one mount — a second one would render a second, unpinned card')
+  const mount = mounts[0].node
+  assert.equal(attributeIdentifier(mount, 'surface'), 'surface',
     'the row must be told its surface, or the recipe gate cannot fire')
   // ── THE MOUNT-WIRING HALF (#14907 review, fresh context, mutation-proven) ──
   // `harnessDisclosureTripwire.test.js` was deleted with the attribution it
@@ -469,11 +504,10 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // up this test). Reproduce with the two mutants, not with a borrowed count:
   // delete `state={state}` from `main.jsx`'s mount, then add a second mount.
   //
-  // ⛔ AND OVER STRIPPED SOURCE, for the reason the import at the top of this
-  // file states: a JSX comment quoting the mount satisfies a raw match. The
-  // `(?:(?!\/>)[\s\S])*?` window cannot leave the element — see the `surface`
-  // pin above (#14960 cycle 6 P1).
-  assert.match(mainCode, /<HarnessStatusCard(?:(?!\/>)[\s\S])*?\bstate=\{state\}/,
+  // ⛔ AND OVER THE ELEMENT, for the reasons the import at the top of this file
+  // and the `surface` pin above state: a comment cannot satisfy an attribute
+  // list, and neither can a sibling — see the cycle-7 measurements there.
+  assert.equal(attributeIdentifier(mount, 'state'), 'state',
     'the mount must pass the LIVE state, or every row reads `off` with no action')
   // …and it must be mounted INSIDE `function MemorySources(props)`, not merely
   // somewhere in the file: the deleted tripwire's third arm. A card rendered
@@ -492,9 +526,6 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // spelling-proof, which the old `body.includes('<HarnessStatusCard state={state}
   // surface={surface} />')` was not: a formatted rewrite (prettier wrapping the
   // attributes, an added prop) reddened it with the wiring intact.
-  const mounts = jsxElementsNamed(mainAst(), 'HarnessStatusCard')
-  assert.equal(mounts.length, 1,
-    'exactly one mount — a second one would render a second, unpinned card')
   // The mount's TOP-LEVEL declaration: a mount inside a nested helper of
   // `MemorySources` still belongs to it; a helper extracted to module scope (the
   // `MemorySourcesCard` corpse) does not.
