@@ -1911,10 +1911,11 @@ by which half failed — the warning names the state it left:
 
 | what the warning describes | the ledger is left | what to do |
 |---|---|---|
-| the ledger could not be READ (no token, `gh`/`jq` missing, the issue search answered an error or something unparseable) | **OPEN**, and nothing was claimed resolved | **nothing** — no re-run is needed; the next green tick that can see the ledger closes it. Do not close it by hand: that asserts a resolution nobody observed |
+| the ledger could not be READ (no token, `gh`/`jq` missing, the issue search answered an error or something unparseable) | **OPEN**, and nothing was claimed resolved | a **transient** search error: nothing — no re-run is needed, the next green tick that can see the ledger closes it. ⛔ If the reason is a **missing token or `gh`/`jq`**, fix that first: no tick can ever close it until you do. Do not close it by hand either way: that asserts a resolution nobody observed |
 | the close write was **REFUSED** by the API | **OPEN** (`it stays OPEN`) | as above — the next green tick retries |
 | the close's **RESPONSE did not confirm it** (`state != closed`) | **UNVERIFIED** — the PATCH may have landed | ⛔ **check the issue itself.** If it is closed, no later tick will ever write the resolution note (a later run sees no open match and reports "nothing to resolve"), so add the `Resolved` note by hand |
-| a failure **AFTER** the close (the resolution comment failed, or its author could not be verified — the PAT case) | **CLOSED**, with the **record missing** | ⛔ add the `Resolved` note by hand; waiting will not produce it |
+| the **resolution comment could not be POSTED** (after the close landed) | **CLOSED**, and the **record IS missing** | ⛔ add the `Resolved` note by hand; waiting will not produce it |
+| the note posted but its **author could not be verified** (`af_actor_ok`: the write's response carried no `user.login`, or carried the wrong one) | **CLOSED**, the note **EXISTS** — only its author is unverified | nothing to add (do not post a second note); at most check that the note is the one you expect. ⛔ A PAT cannot reach this arm in the RESOLVE path at all: the dedupe search is keyed `author:app/github-actions`, so a PAT-authored issue never matches and the resolve reports "nothing to resolve" — the #2706 PAT trap is the FILING path's |
 
 ⛔ The check colour is green on that arm either way, so **the warning is the only signal** — never
 dismiss it just because the run passed. ⛔ The opposite arm is deliberate and is NOT covered by this:

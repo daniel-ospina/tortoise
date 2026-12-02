@@ -287,11 +287,13 @@ jobs:
               #     when the close did not land. Do not fold this into the OPEN
               #     bucket: that is how a lost resolution note reads as "still
               #     waiting".
-              #   · AFTER the close — it IS closed and what is missing is the
-              #     RECORD: the resolution comment failed, or its author could not
-              #     be verified (the #2706 PAT case). The state is CORRECT there,
-              #     so the line must not claim the issue is still open, and must not
-              #     assert a record that may never have been written.
+              #   · AFTER the close — it IS closed and the RECORD is defective: the
+              #     resolution comment could not be POSTED (no note at all), or it
+              #     posted and `af_actor_ok` could not verify its AUTHOR (the note
+              #     EXISTS; only who wrote it is unproven — the #2706 write-author
+              #     check). The STATE is correct in both, so the line must not claim
+              #     the issue is still open, and must not assert a missing note in
+              #     the author case, where the note is present.
               # ⛔ Naming all three is the point: an earlier wording named only the
               # search failure, and the next one folded the refused/unconfirmed
               # close into "still OPEN" — both mis-describe at least one real exit.
