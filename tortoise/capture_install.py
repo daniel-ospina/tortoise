@@ -1041,12 +1041,17 @@ def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
 
     if mcp_selfcheck._pi_agent_dir_is_known():
         return
+    # ⛔ ONE CAUSE, ONE DECLARATION (round 29, P2). This sentence used to say pi "resolves
+    # this shape by its own rules", which is FALSE for the `file:` values `_pi_agent_dir`
+    # now refuses: pi RAISES on those (`getAgentDir()` → `fileURLToPath` TypeError), so one
+    # `onboard` run printed "pi has no agent directory at all" from the MCP half and "a
+    # shape pi resolves by its own rules" from this half — the two-contradicting-diagnoses
+    # defect `pi_agent_dir_unresolvable` exists to remove. Ask that one declaration.
+    unresolvable = mcp_selfcheck.pi_agent_dir_unresolvable()
     raise RuntimeError(
-        f"PI_CODING_AGENT_DIR={os.environ.get('PI_CODING_AGENT_DIR')!r} is a shape "
-        "pi resolves by its own rules and this installer cannot reproduce, so "
-        "NOTHING was written: the capture extension would land in a directory pi "
-        "never loads. `--dir` does not help — the only directory this command "
-        "accepts is derived from the same default, which pi does not read here. "
+        f"{unresolvable}. NOTHING was written: the capture extension would land in a "
+        "directory pi never loads. `--dir` does not help — the only directory this "
+        "command accepts is derived from the same default, which pi does not read here. "
         "Use an absolute path, `~`, a `~/…` value or a well-formed `file:///abs/path` URL.")
 
 

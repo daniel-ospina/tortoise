@@ -921,8 +921,10 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             f"{harness}: no MCP loader could be CREDITED on this box, so NO config "
             f"file would be read — nothing written. Check "
             f"`{mcp_selfcheck._pi_agent_dir() / 'settings.json'}` `extensions` for a "
-            f"global `!`/`-` token that steps out of its base directory (`!../**` cannot "
-            f"be evaluated from here, so it is treated as disabling); otherwise enable "
+            f"global `!`/`-` token that DISABLES it — either one this module cannot "
+            f"evaluate (`!../**` steps out of its base directory, so it is treated as "
+            f"disabling) or one that turns the built-in off (`-builtin:mcp`); "
+            f"otherwise enable "
             f"{harness}'s MCP support (for pi: keep the built-in MCP support enabled, or "
             f"install the `mcp-client` extension), then re-run "
             f"`tortoise onboard --harness {harness}`")

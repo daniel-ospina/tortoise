@@ -2244,6 +2244,19 @@ def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
         assert not (home / ".pi" / "agent" / "extensions").exists(), (
             f"{value}: nothing may be written where pi does not look")
 
+    # ⛔ AND THE TWO HALVES MUST NOT CONTRADICT EACH OTHER (round 29, P2): for a `file:`
+    # value pi RAISES on, this half used to say "a shape pi resolves by its own rules"
+    # while the MCP half said "getAgentDir() raises" in the SAME `onboard` run. One
+    # declaration supplies the cause to both now, so the sentences agree by construction.
+    for value in ("file://elsewhere/share", f"file://{tmp_path}/%2f"):
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
+        result = capture_install.install_capture(
+            "pi", root=project, dry_run=True, introduce_read_seam=False)
+        assert not result.ok and result.error, (value, result)
+        assert "`getAgentDir()` raises" in result.error, result.error
+        assert "resolves by its own rules" not in result.error, result.error
+        assert "NOTHING was written" in result.error, result.error
+
     # The shapes this module DOES reproduce still install.
     monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/agentdir")
     ok = capture_install.install_capture(
@@ -2491,6 +2504,13 @@ def test_the_no_loader_DOWN_names_the_AGENT_DIR_when_that_is_the_cause(
     disabled = mcp_selfcheck.check("pi", project_dir=project, live=False)
     assert disabled.status == mcp_selfcheck.NO_LOADER, disabled.line()
     assert "no MCP loader could be CREDITED" in disabled.detail, disabled.detail
+    # ⛔ AND THE REMEDY NAMES BOTH CAUSES (round 29, P2). It used to assert only "a token
+    # that steps out of its base directory", so a box disabled by a plain `-builtin:mcp`
+    # was sent to hunt a token that steps nowhere — and the sentence had lost its verb
+    # ("for a token that steps out of its base directory cannot be evaluated").
+    assert "-builtin:mcp" in disabled.fix, disabled.fix
+    assert "!../**" in disabled.fix, disabled.fix
+    assert "cannot evaluate" in disabled.fix, disabled.fix
 
 
 def test_a_UNICODE_DIGIT_host_is_GRADED_not_a_traceback(project, tmp_path,

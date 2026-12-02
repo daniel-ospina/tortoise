@@ -220,12 +220,18 @@ class Loader:
     disable_field: str | None = None
     #: How the loader combines a PROJECT entry with a USER entry of the same name.
     #: `"field-delta"` — the more specific layer supplies the fields it sets and
-    #: inherits the rest (`mcp-client`'s `mergeMcpLayers`). `"replace"` — the
-    #: project entry REPLACES the user one WHOLE (pi's built-in: "A project entry
-    #: replaces a user-level entry with the same name", `docs/mcp.md`). ⛔ Grading a
-    #: replace-mode loader with the delta merge reports a config pi never loads: with
-    #: credentials in the user file and a bare `{"url": …}` in the project file, the
-    #: verifier inherited `headers` and probed WITH a bearer pi never sends.
+    #: inherits the rest (`mcp-client`'s `mergeMcpLayers`). `"replace"` — pi's
+    #: built-in, and it has TWO arms: a project entry that declares a transport
+    #: (`command`/`url`/`type`) REPLACES the user entry WHOLE ("A project entry
+    #: replaces a user-level entry with the same name", `docs/mcp.md`), while one that
+    #: declares NONE of those overrides only `enabled`/`exposure`/`toolExposure` and
+    #: keeps the rest, "including `env`, `headers`, and `auth`" (`isOverride()`; the
+    #: next sentence in `docs/mcp.md`; implemented at `_read_entry_for_layers`). ⛔ Grading
+    #: a replace-mode loader as a single arm is wrong in BOTH directions: replacing on the
+    #: override arm reports `command-missing` about a server pi connects, and delta-merging
+    #: the replacement arm reports a config pi never loads (with credentials in the user
+    #: file and a bare `{"url": …}` in the project file, the verifier inherited `headers`
+    #: and probed WITH a bearer pi never sends).
     merge_mode: str = "field-delta"
 
 
@@ -503,8 +509,7 @@ def pi_agent_dir_unresolvable() -> str | None:
             f"and `fileURLToPath` THROWS on an encoded `/`, a malformed percent escape, "
             f"invalid UTF-8, and a host other than `localhost` — pi has no agent "
             f"directory here at all (`getAgentDir()` raises), so this verifier credits NO "
-            f"pi loader. Use `file:///` + an absolute path with no encoded `/`, or an "
-            f"absolute path, `~`, a `~/…` value")
+            f"pi loader")
     return (
         f"PI_CODING_AGENT_DIR={env!r} is a shape pi resolves against ITS OWN process "
         f"cwd (a `~user` is left literal, and a relative value is anchored where pi "
@@ -4188,10 +4193,11 @@ def _no_loader_fix(harness: str) -> str:
         overrides = f"check `{_pi_agent_dir() / 'settings.json'}` `extensions` for a "
     else:
         overrides = f"check {harness}'s extension-override settings for a "
-    return (f"{overrides}global `!`/`-` token that steps out of its base directory "
-            f"(e.g. `!../**`) cannot be evaluated from here, so it is treated as "
-            f"disabling; otherwise enable {harness}'s MCP support (for pi: keep the "
-            f"built-in enabled, or install the `mcp-client` extension), then re-run "
+    return (f"{overrides}global `!`/`-` token that DISABLES it — either one this module "
+            f"cannot evaluate (`!../**` steps out of its base directory, so it is "
+            f"treated as disabling) or one that turns the built-in off "
+            f"(`-builtin:mcp`); otherwise enable {harness}'s MCP support (for pi: keep "
+            f"the built-in enabled, or install the `mcp-client` extension), then re-run "
             f"`tortoise onboard --harness {harness}`")
 
 
