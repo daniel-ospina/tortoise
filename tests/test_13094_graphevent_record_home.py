@@ -823,6 +823,15 @@ def test_a_caller_supplied_column_list_cannot_reach_the_statement():
                for sql, _params in conn.statements), (
         f"the subset was not the statement's select list: {conn.statements!r}")
 
+    # ⛔ AN EMPTY SUBSET IS THE FOURTH BAD INPUT (round-32 review, P3): it passes the
+    # allowlist vacuously and renders `SELECT  FROM …`, i.e. a 42601 from the driver
+    # instead of the refusal every other bad input gets.
+    empty = _FakeRecord()
+    with pytest.raises(ValueError, match="at least one"):
+        er.record_rows(empty, org_id="o", graph_id="g", columns=())
+    assert empty.statements == [], (
+        f"an empty column list reached a statement: {empty.statements!r}")
+
     for bad in (("seq", "event_id FROM public.graph_event; DROP TABLE points--"),
                 ("*",), ("seq", "secret")):
         untouched = _FakeRecord()
@@ -1218,10 +1227,22 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # silently, and the assertion below already says a re-cut must re-pin — so the pin
     # is the reading VERBATIM. Every future re-cut reds here by construction; that is
     # the point, and updating the hash is the deliberate act of re-reading the guidance.
-    assert hashlib.sha256(reading.encode()).hexdigest() == (
-        "4577bf4f56f798e7bd59234026e9714694049c5202477d3a793b5703ff11df13"), (
-        "the retention reading changed — re-read it as operator-facing guidance, then "
-        f"re-pin its hash deliberately: {reading}")
+    # ⛔ THE TEMPLATE IS WHAT IS FROZEN, AND IT IS THE ONLY RENDERING PATH (round-32
+    # review, P1). A hash of one RENDERED string pinned a population, not the
+    # guidance: the reviewer emitted round-30's harmful `record_span` instruction under
+    # `if len(extra) > 3` and under `if graph_min > 1`, and BOTH read green — every leg
+    # held one or three extras above `graph_max`, so a branch that only fires elsewhere
+    # was untouched. `compare()` now formats a module constant, so a conditional
+    # rendering cannot exist without changing this hash; the equality below proves the
+    # call site really uses it (with the two placeholders it declares, and no others).
+    assert hashlib.sha256(er.RECORD_ONLY_READING.encode()).hexdigest() == (
+        "f4227d93fc6c0cd658d4d7b2e09be51615cc3e893ae679200bcf4fb387f6fac6"), (
+        "the retention reading's TEMPLATE changed — re-read it as operator-facing "
+        "guidance, then re-pin this hash deliberately: "
+        f"{er.RECORD_ONLY_READING!r}")
+    assert reading == er.RECORD_ONLY_READING.format(count=1, graph_min=1), (
+        "the reading is not this template rendered with (count, graph_min) — a second "
+        f"rendering path exists: {reading}")
     # ⛔ ONE RENDERING IS NOT THE READING (round-31 review, P1). The paragraph is an
     # f-string over `len(extra)` and `graph_min`, so the hash above pins only the
     # 1-extra case — and BOTH legs in this file publish exactly one extra row, so a
@@ -1229,14 +1250,55 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # `record_rows` instruction for `len(extra) > 1` and every pin above read green.
     # The COUNT is the only thing a different population may change, so the other
     # rendering is bound to the frozen text by construction.
+    # ⛔ A TEMPLATE HASH PINS THE TEXT, NOT THE CALL SITE (round-32 review, P1 twice): a
+    # conditional `+ " run \`record_span\` …" if len(extra) > 3 else ""` left the template
+    # byte-identical and every leg above green (measured — no leg here holds four
+    # extras). Populations cannot enumerate the branches, so the CALL SITE is pinned
+    # instead: the only value ever assigned to `record_only_reading` is this template
+    # formatted with exactly (count, graph_min) — no concatenation, no branch, no
+    # second renderer.
+    tree = ast.parse((REPO_ROOT / "tortoise" / "event_record.py").read_text(encoding="utf-8"))
+    renderers = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
+                and t.value.id == "verdict" for t in node.targets)
+        and isinstance(node.targets[0], ast.Subscript)
+        and isinstance(node.targets[0].slice, ast.Constant)
+        and node.targets[0].slice.value == "record_only_reading"
+    ]
+    assert len(renderers) == 1, (
+        f"the reading is assigned in {len(renderers)} places — one template, one renderer")
+    value = renderers[0].value
+    assert (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+            and value.func.attr == "format"
+            and isinstance(value.func.value, ast.Name)
+            and value.func.value.id == "RECORD_ONLY_READING"
+            and sorted(k.arg for k in value.keywords) == ["count", "graph_min"]
+            and not value.args), (
+        "the reading is no longer `RECORD_ONLY_READING.format(count=…, graph_min=…)` — a "
+        "branch, a concatenation or a second renderer at the call site is what the "
+        f"template hash cannot see: {ast.dump(value)}")
+
     purged_many = er.compare(
         [_row(1, "a")],
         [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")])
-    assert purged_many["record_only_reading"] == reading.replace(
-        "the 1 extra row(s)", "the 3 extra row(s)"), (
-        "the reading is rendered per population — the extra-row COUNT is the only thing "
-        "a different population may change, so a second rendering must be the frozen "
-        f"text with its count: {purged_many['record_only_reading']}")
+    assert purged_many["record_only_reading"] == er.RECORD_ONLY_READING.format(
+        count=3, graph_min=1), (
+        "a multi-row purge renders something other than the template with its count: "
+        f"{purged_many['record_only_reading']}")
+    # ⛔ …AND THE COUNT IS `len(extra)`, NOT SOME OTHER QUANTITY THAT AGREES WITH IT ON
+    # BOTH LEGS ABOVE (round-32 review, P1). Every population above puts its extras
+    # above `graph_max`, so an interpolation counting "record rows above `graph_max`"
+    # matched them and printed `the 0 extra row(s)` for a DEEP purge (measured green
+    # before this leg existed). `purged_prefix` is the population where the two
+    # quantities DIFFER: one extra row, below the graph's surviving minimum.
+    purged_deep = er.compare([_row(5, "e"), _row(6, "f")],
+                             [_row(1, "a"), _row(5, "e"), _row(6, "f")])
+    assert purged_deep["record_only_reading"] == er.RECORD_ONLY_READING.format(
+        count=1, graph_min=5), (
+        "a purge whose extra row sits BELOW the graph's minimum must still count it and "
+        f"name the graph's minimum: {purged_deep['record_only_reading']}")
     assert "run `record_span`" not in reading, reading
     # ⛔ …and it must NOT send the operator to `record_span`'s `min_seq`, which is the
     # RECORD's oldest row: every extra row is IN the record, so "absent seqs below
@@ -1581,6 +1643,16 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # `USING (...)` / `WITH CHECK (...)` body this migration declares must be one of the
     # two ALLOWED tenancy predicates, and a third body — whatever its lexicon — is the
     # error. Belt: the lexicon above still catches a window spelled outside a policy.
+    # ⛔ A BLOCK COMMENT BETWEEN THE KEYWORD AND `(` HID THE WHOLE PREDICATE (round-32
+    # review, P2): `USING /* tenancy */ (ts::date > '2026-06-01')` contributed no body at
+    # all, and a policy with NO predicate clause (`FOR SELECT TO public`) contributed
+    # none either — so the count stayed 5 while the table gained an allow-all policy.
+    # Block comments are stripped before the scan, and POLICIES are counted
+    # independently of their predicates.
+    sql = re.sub(r"/\*.*?\*/", " ", sql)
+    assert len(re.findall(r"\bcreate\s+policy\b", sql)) == 3, (
+        "this migration declares a number of policies other than three — re-read every "
+        f"one of them as policy: {sql!r}")
     allowed = {"org_id = current_setting('app.current_org_id', true)", "true"}
     bodies: list[str] = []
     for match in re.finditer(r"\b(?:using|with\s+check)\s*\(", sql):
@@ -1595,6 +1667,21 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     assert set(bodies) <= allowed, (
         "a policy predicate other than the tenancy pair is a retention window or a cap "
         f"declared where nobody reviews it as policy: {sorted(set(bodies) - allowed)}")
+    # ⛔ A CUT-OFF IS A CUT-OFF WHEREVER IT IS DECLARED (round-32 review, P2): a window
+    # spelled as a table CHECK — `CHECK (date_trunc('day', ts) > '2026-06-01')` — is
+    # outside every policy and outside the lexicon above, and it refuses rows just the
+    # same. The CHECK bodies are allowlisted for the same reason the predicates are.
+    allowed_checks = {"seq >= 0", "type <> ''", "event_id <> ''"}
+    checks: list[str] = []
+    for match in re.finditer(r"(?<!with )\bcheck\s*\(", sql):
+        depth, index = 1, match.end()
+        while index < len(sql) and depth:
+            depth += {"(": 1, ")": -1}.get(sql[index], 0)
+            index += 1
+        checks.append(" ".join(sql[match.end():index - 1].split()))
+    assert set(checks) <= allowed_checks, (
+        "a table CHECK that is not one of the three declared invariants — a retention "
+        f"cut-off or a cap dressed as a constraint: {sorted(set(checks) - allowed_checks)}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1710,6 +1797,23 @@ def test_the_mirror_is_the_only_record_caller_in_the_event_store():
                 f"{node.lineno} in a position other than a direct call — a stored, "
                 "passed or keyed verb handle bypasses the attribute scan, and the "
                 "boundary is those three CALLS")
+        # ⛔ …AND A CARRIER WITH NO `ast.Attribute` AT ALL (round-32 review, P3): the
+        # rule above cannot see `getattr(_er, "record_rows")`, `vars(_er)[…]` or
+        # `_er.__dict__["record_rows"]`, because the verb is a STRING there. Those are
+        # the same handle by another spelling, so they are refused by name.
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"getattr", "vars"} and node.args):
+            first = node.args[0]
+            if isinstance(first, ast.Name) and first.id in aliases:
+                raise AssertionError(
+                    f"event_store reaches a record verb by NAME at line {node.lineno} "
+                    f"({node.func.id}({first.id}, …)) — a string-keyed verb bypasses "
+                    "every attribute rule here; call it on the module directly")
+        if (isinstance(node, ast.Attribute) and node.attr == "__dict__"
+                and isinstance(node.value, ast.Name) and node.value.id in aliases):
+            raise AssertionError(
+                f"event_store indexes the record module's __dict__ at line "
+                f"{node.lineno} — that is the verb table by another name")
     by_alias: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

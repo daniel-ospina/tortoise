@@ -573,6 +573,15 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
             "column name cannot be a bind parameter, so an unvalidated one is "
             "INTERPOLATED into the SELECT — the allowlist is what keeps a "
             "caller-supplied identifier out of the statement.")
+    # ⛔ EMPTY IS NOT "DEFAULT" (round-32 review, P3). An empty subset passes the
+    # allowlist vacuously and renders `SELECT  FROM public.graph_event …` — a 42601 from
+    # the driver, while every other bad input on this door is a ValueError naming the
+    # rule. It is the same class as the unvalidated name above: the caller gets a
+    # diagnosis here or a driver error there.
+    if not cols:
+        raise ValueError(
+            f"columns must name at least one of {MIRRORED_COLUMNS} — an EMPTY subset "
+            "would render `SELECT  FROM …`, which is a driver error and not a refusal")
     select = ", ".join(cols)
     params: list[Any] = [org_id, graph_id, int(after_seq)]
     where = "org_id = %s AND graph_id = %s AND seq > %s"
@@ -651,6 +660,37 @@ def record_span(conn: Any, *, org_id: str, graph_id: str,
 COVERED = "covered"
 SHORT = "short"
 NO_VERDICT = "no_verdict"
+
+
+#: The `record_only_reading` payload, as a TEMPLATE and NOT an f-string (round-32
+#: review, P1). A conditional rendering is invisible to any pin on one population:
+#: the reviewer emitted round-30's harmful `record_span` instruction under
+#: `if len(extra) > 3` and under `if graph_min > 1` and the whole suite read green,
+#: because every leg held one or three extras above `graph_max`. One template, two
+#: placeholders, so a branch cannot exist without changing this constant — which is
+#: what the test hashes.
+RECORD_ONLY_READING = (
+    "every graph row is present at its own `seq`; the {count} "
+    "extra row(s) exist ONLY in the record. Two readings, and they "
+    "call for OPPOSITE actions: (1) the graph's RETENTION purged them "
+    "and the record is the longer-lived copy — nothing is missing and "
+    "a backfill would be the wrong response; (2) the read was OVER-"
+    "BROAD (a dropped tenant filter, a bypassing role), so it pulled in "
+    "another tenant's or another graph's rows. ⛔ The discriminator is "
+    "`seq`, and it is only as sharp as the purge. `purge_overflow` "
+    "deletes the OLDEST (`ORDER BY seq ASC`), so an absence ABOVE this "
+    "verdict's `graph_min_seq` ({graph_min}) is not something THAT path "
+    "produces — check your absences against that number first, and note "
+    "that on a PAGE it is the page's minimum rather than the feed's, so "
+    "read the whole feed (pass `graph_total`) before concluding "
+    "anything. ⛔ Compare against it — never against `record_span`'s "
+    "`min_seq`, which is the RECORD's: every extra row is IN the record, "
+    "so that comparison is false in exactly the purge case it would be "
+    "asked about (round-2 review, P2). `purge_expired` deletes on `ts`, "
+    "and a caller-supplied `ts` need not agree with `seq` order, so THAT "
+    "path CAN leave an absence above `graph_min_seq`: for it the `seq` "
+    "test is the weaker signal, never the tie-breaker."
+)
 
 
 def compare(graph_rows: Sequence[Mapping[str, Any]],
@@ -857,27 +897,8 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
                 and graph_max > record_max)
         )
         if extra and not coverage_deficit:
-            verdict["record_only_reading"] = (
-                f"every graph row is present at its own `seq`; the {len(extra)} "
-                "extra row(s) exist ONLY in the record. Two readings, and they "
-                "call for OPPOSITE actions: (1) the graph's RETENTION purged them "
-                "and the record is the longer-lived copy — nothing is missing and "
-                "a backfill would be the wrong response; (2) the read was OVER-"
-                "BROAD (a dropped tenant filter, a bypassing role), so it pulled in "
-                "another tenant's or another graph's rows. ⛔ The discriminator is "
-                "`seq`, and it is only as sharp as the purge. `purge_overflow` "
-                "deletes the OLDEST (`ORDER BY seq ASC`), so an absence ABOVE this "
-                f"verdict's `graph_min_seq` ({graph_min}) is not something THAT path "
-                "produces — check your absences against that number first, and note "
-                "that on a PAGE it is the page's minimum rather than the feed's, so "
-                "read the whole feed (pass `graph_total`) before concluding "
-                "anything. ⛔ Compare against it — never against `record_span`'s "
-                "`min_seq`, which is the RECORD's: every extra row is IN the record, "
-                "so that comparison is false in exactly the purge case it would be "
-                "asked about (round-2 review, P2). `purge_expired` deletes on `ts`, "
-                "and a caller-supplied `ts` need not agree with `seq` order, so THAT "
-                "path CAN leave an absence above `graph_min_seq`: for it the `seq` "
-                "test is the weaker signal, never the tie-breaker.")
+            verdict["record_only_reading"] = RECORD_ONLY_READING.format(
+                count=len(extra), graph_min=graph_min)
         return verdict
     verdict["verdict"] = COVERED
     return verdict
