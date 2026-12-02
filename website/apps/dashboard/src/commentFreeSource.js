@@ -55,9 +55,10 @@
 //      `Buffer` slice, a byte-keyed source map, a hand-off to a non-JS tool) would
 //      be wrong on precisely this file.
 //   2. NO CODE TRANSFORMATION — no reformatting, no transpile, so the pins see the
-//      original spelling of what they assert (the rule `securityHeaders.test.js`
-//      states: esbuild was rejected there because it rewrites comments inside
-//      object literals, which is where every stamp lives).
+//      original spelling of what they assert — the rule `securityHeaders.test.js`
+//      states: esbuild's `transform` was rejected there because it PRESERVES
+//      comments inside object literals (emitted verbatim, relocated to their own
+//      line), which is where every stamp lives.
 //
 // NOT a second babel config: it uses `wizardRenderedCopy.js::parseModule`, the
 // config every probe in this package parses main.jsx with (`wizardArchived.
