@@ -193,13 +193,91 @@ jobs:
           split_title="CONSENT_TOKEN_SECRET: the consent bridge is only HALF configured (#10488)"
           unknown_title="CONSENT_TOKEN_SECRET: the consent bridge's key could not be verified (#10488)"
           # A GREEN reading resolves ALL THREE — whichever half of the ledger was standing.
+          #
+          # ⛔ BOOKKEEPING NEVER REDS A GREEN READING (#13192). This arm is reached
+          # ONLY when `rc=0`, i.e. the two halves AGREED — a healthy reading. The
+          # shared substrate's own contract (`auto-file-issue.sh`, `af_resolve`)
+          # says the CALLER decides severity: "a red run may fail loudly, a green run
+          # must not be reddened by bookkeeping". `af_resolve` returns 1 when its
+          # dedupe search answers `__ERR__`, and these three calls used to be BARE
+          # under the runner's `bash -e`, so a transient `gh api search/issues`
+          # failure turned a GREEN drift check into a RED one. MEASURED 2026-12-02
+          # (run 46805587529, 03:51Z, `RC: 0` / `VERDICT: AGREE`):
+          #
+          #   ##[error]issue search failed — refusing to file a possible duplicate…
+          #   ##[error]ledger search failed — NOT claiming 'CONSENT_TOKEN_SECRET: the
+          #            consent bridge's key could not be verified (#10488)' is
+          #            resolved; the issue stays OPEN until a run can see the ledger
+          #   ##[error]Process completed with exit code 1.
+          #
+          # …the identical shape this workflow carried on 4 ticks (18:51–03:51Z) and
+          # the reaper driver carried on 3 (both recorded in #13192; the reaper's
+          # arm was fixed in #14953). A failed search CLOSES NOTHING — fail-closed,
+          # the issue stays OPEN and the next green run retries — so the red carried
+          # no information the warning below does not, and only put a phantom row on
+          # main's check surface.
+          # ⛔ The RED arm below stays loud on purpose: on a red reading the failing
+          # run IS the alert.
           if [ "${RC:-}" = "0" ]; then
-            bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title" \
-              --why "the two live deployments published the same key fingerprint (AGREE)"
-            bash .github/scripts/auto-file-issue.sh resolve --title "$split_title" \
-              --why "both halves are configured again and publish the same key fingerprint (AGREE)"
-            bash .github/scripts/auto-file-issue.sh resolve --title "$unknown_title" \
-              --why "the comparison now runs and both halves agree (AGREE)"
+            # ⛔ Each call's stderr is CAPTURED, because the substrate's diagnostics
+            # arrive as `::error::` WORKFLOW COMMANDS (`af_err`), and on THIS path a
+            # non-zero exit is bookkeeping, not a red reading — left on stderr they
+            # would annotate a GREEN run "Error: … this failing run IS the alert",
+            # which moves the phantom red from the check surface onto the
+            # ANNOTATIONS surface instead of removing it.
+            # ⛔ INDENTING THEM IS NOT ENOUGH: the runner TRIMS LEADING WHITESPACE
+            # BEFORE it matches a command (`ActionCommand.TryParseV2` does
+            # `message = message.TrimStart()`), so `    ::error::…` still annotates.
+            # TWO independent defences, and they are named for what each one does:
+            # the literal `[ledger]` MARKER is what keeps the annotation inert — the
+            # emitted line is `    [ledger] …`, so after the runner trims it, it begins
+            # with `[ledger]` and never with `::` — and the `${line#::error::}` STRIP is
+            # the second, keeping the log from printing `[ledger] ::error::…` with a
+            # doubled prefix. `[ledger]` also marks the line as the substrate's own
+            # diagnostic, so the log keeps the reason and loses the annotation.
+            # `::warning::` is passed through unchanged: on this path a warning IS a
+            # warning. (`af_note` writes to STDOUT and is untouched: notices still flow.)
+            resolve_ledger() { # <stable-title> <why-it-resolved>
+              local rc=0 errf line
+              # ⛔ `mktemp` here is a BARE command under the runner's `-e`, so a failure
+              # (unwritable/full `$TMPDIR`) would redden the very green reading this
+              # function exists to protect — the #13192 class arriving through its own
+              # fix. It SKIPS the resolve with a warning instead, which is safe for the
+              # same reason a failed search is: a skipped resolve closes nothing
+              # (fail-closed), so no issue is claimed resolved.
+              if ! errf="$(mktemp)"; then
+                echo "::warning::could not create a temp file for the ledger's stderr — the ledger resolve for '$1' was SKIPPED; it closes nothing, so nothing here claims the issue is resolved (#13192)" >&2
+                return 0
+              fi
+              bash .github/scripts/auto-file-issue.sh resolve \
+                --title "$1" --why "$2" 2>"$errf" || rc=$?
+              if [ -s "$errf" ]; then
+                while IFS= read -r line; do
+                  case "$line" in
+                    '::warning::'*) echo "$line" >&2 ;;
+                    '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;
+                    *)              echo "    [ledger] ${line}" >&2 ;;
+                  esac
+                done < "$errf"
+              fi
+              rm -f "$errf" || true
+              # A non-zero here is the LEDGER being unreadable, never the reading
+              # disagreeing: a failed search closes nothing (the issue stays OPEN
+              # and the next green run retries), so this is a warning on a green
+              # run (#13192). The paths that return 1 AFTER a successful close are
+              # the resolution COMMENT failing and the WRITE-AUTHOR assertion on it
+              # (`af_actor_ok`, the #2706 PAT case) — the state is then CORRECT, so
+              # the line names that class separately instead of claiming the issue
+              # is still open, and asserts no missing record the author check may
+              # not have cost.
+              if [ "$rc" -ne 0 ]; then
+                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failed search closes nothing (the issue stays OPEN), and a failure AFTER a close leaves it CLOSED (no resolution note, or a note whose author could not be verified) (#13192)" >&2
+              fi
+              return 0
+            }
+            resolve_ledger "$drift_title" "the two live deployments published the same key fingerprint (AGREE)"
+            resolve_ledger "$split_title" "both halves are configured again and publish the same key fingerprint (AGREE)"
+            resolve_ledger "$unknown_title" "the comparison now runs and both halves agree (AGREE)"
             exit 0
           fi
           body="$(mktemp)"

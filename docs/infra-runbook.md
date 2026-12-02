@@ -1904,6 +1904,14 @@ alone is not a rotation.** `.github/scripts/fly-managed-secrets.txt` declares
 value and silently reverts a hand-set Fly value — after you had seen `AGREE`. Rotate the **repo secret**
 first, then the Pages value, then redeploy Pages.
 
+⚠️ **A `[ledger]` warning on a GREEN reading is not a red.** When the run reads `RC: 0` / `AGREE` it
+resolves all three ledger titles; if GitHub's issue search is unavailable it cannot tell whether an
+alert issue is standing, so it **logs `[ledger] …` and warns instead of failing the run** — a failed
+search closes nothing, the issue (if any) stays OPEN, and the next green tick retries (#13192). Read
+the warning for the reason and ignore the check colour. ⛔ The opposite arm is deliberate: on a
+`MISMATCH` / `SPLIT` / `UNVERIFIABLE` reading a `file` that cannot search **fails the run**, because
+there the failing run IS the alert.
+
 ## 4.5 Local Development — Local Stays Local
 
 **Best practice: a self-hosted/local instance is intentionally local.** Do not

@@ -1,0 +1,264 @@
+"""#13192 — a failed LEDGER RESOLVE must not redden a GREEN drift reading.
+
+The drift monitor has three stable titles (one per finding: MISMATCH, HALF
+configured, could-not-verify) and a GREEN reading (`rc=0`, i.e. the two halves
+`AGREE`) resolves all three. The ledger substrate
+(`.github/scripts/auto-file-issue.sh`, `af_resolve`) returns 1 when its dedupe
+search can only answer `__ERR__`, and it states the contract the CALLER must
+apply:
+
+    "The CALLER decides severity: a red run may fail loudly, a green run must
+     not be reddened by bookkeeping."
+
+These tests execute the real step script as shell (offline: `gh` is a stub, the
+body is never posted) against three shapes that matter:
+
+1. **A green reading stays green** when the ledger search fails, and the failure
+   is still VISIBLE — `::warning::` on the run page, the substrate's own reason
+   preserved in the log.
+2. **The remaining titles are still attempted** after one fails. `af_resolve`
+   fail-closes per title, so a short-circuit leaves a *resolved* finding's issue
+   OPEN forever — the silent direction of the same bug.
+3. **A red reading still fails loudly**, because on that path the failing run IS
+   the alert. The fix must not be reachable from it.
+
+⛔ The runner invokes `run:` as `bash -e {0}` (this step body itself carries only
+`set -u`), so the harness below runs `bash -e -c` on purpose: modelling it with
+`bash -c` would let a BARE failing call pass, which is the very mutant these
+pins exist to kill.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from urllib.parse import unquote
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "consent-key-drift.yml"
+SUBSTRATE = ROOT / ".github" / "scripts" / "auto-file-issue.sh"
+
+#: The substrate refuses to run without `gh` AND `jq` (`af_have_gh`) — `gh` is stubbed
+#: below, `jq` is not. Without a skip guard a `jq`-less box makes these pins fail with
+#: messages that misdiagnose the cause ("never ran", "dropped entirely") when the true
+#: reason is a missing dependency. Same guard the repo's other substrate tests carry
+#: (`test_10951_population.py`, `test_fly_secret_declaration_report.py`).
+pytestmark = pytest.mark.skipif(
+    shutil.which("jq") is None,
+    reason="the ledger substrate parses `gh api` output with jq (af_have_gh)")
+
+STEP_PREFIX = "Auto-file the drift"
+
+# The three stable titles are the dedupe keys; a mutation that drops one is how
+# a resolved finding is left OPEN forever (the substrate fail-closes per title).
+TITLES = ("different keys (#10488)", "only HALF configured (#10488)",
+          "could not be verified (#10488)")
+
+
+def _doc() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _script() -> str:
+    for step in _doc()["jobs"]["check"]["steps"]:
+        name = step.get("name", step.get("uses", "?"))
+        if "run" in step and name.startswith(STEP_PREFIX):
+            return step["run"]
+    raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
+
+
+def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
+    """Run the step the way the RUNNER does: `bash -e -c` (see module docstring)."""
+    base = {k: v for k, v in os.environ.items()
+            if not k.startswith(("GH_", "GITHUB_", "RC", "VERDICT"))}
+    base["PATH"] = os.environ.get("PATH", "")
+    merged = {**base, **env}
+    return subprocess.run(["bash", "-e", "-c", script], cwd=str(cwd), env=merged,
+                          capture_output=True, text=True, timeout=120)
+
+
+def _stub(tmp_path: Path, exit_code: int) -> tuple[Path, Path]:
+    """A `gh` that always answers <exit_code> and records its own invocations."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    calls = tmp_path / "gh-calls.log"
+    gh = stub / "gh"
+    gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit {exit_code}\n')
+    gh.chmod(0o755)
+    return stub, calls
+
+
+#: A `search/issues` answer with NO machine-authored match — the substrate's own
+#: "nothing to resolve" arm (`af_resolve` finds `n` empty and returns 0).
+_NO_MATCH_JSON = '{"total_count": 0, "incomplete_results": false, "items": []}'
+
+
+def _healthy_stub(tmp_path: Path) -> tuple[Path, Path]:
+    """A `gh` whose ledger search WORKS and finds nothing, recording its calls.
+
+    A succeeding resolve is the arm the `if [ "$rc" -ne 0 ]` guard must stay silent on;
+    without this stub every green-path pin drives a FAILURE, so a fix that warns (or
+    skips) unconditionally would pass them all. Measured as a reviewer mutant: a
+    `if true;` replacement for that guard left all five original pins green.
+    """
+    stub = tmp_path / "stub-healthy"
+    stub.mkdir()
+    calls = tmp_path / "gh-calls-healthy.log"
+    gh = stub / "gh"
+    gh.write_text("#!/bin/sh\n"
+                  f'printf "%s\\n" "$*" >> "{calls}"\n'
+                  f"echo '{_NO_MATCH_JSON}'\n"
+                  "exit 0\n")
+    gh.chmod(0o755)
+    return stub, calls
+
+
+class TestAGreenReadingIsNeverReddenedByBookkeeping:
+    def test_the_substrate_still_states_the_contract(self):
+        """The caller's licence to downgrade comes from the substrate, so a
+        mutation of that docstring is a real change to the contract.
+
+        The comment is WRAPPED, so it is normalised before matching — a pin on an
+        exact physical line would fail on a re-wrap that changes nothing."""
+        text = SUBSTRATE.read_text(encoding="utf-8")
+        flat = re.sub(r"\s*\n\s*#\s*", " ", text)
+        assert "a green run must not be reddened by bookkeeping" in flat, (
+            "the substrate's caller-severity contract moved or was rewritten — the "
+            "licence this driver leans on must still be stated where it is read")
+
+    def test_a_failed_ledger_search_does_not_red_a_green_sweep(self, tmp_path):
+        """MEASURED 2026-12-02 (run 46805587529, 03:51Z, `RC: 0` / `VERDICT: AGREE`):
+
+            ##[error]issue search failed — refusing to file a possible duplicate…
+            ##[error]ledger search failed — NOT claiming 'CONSENT_TOKEN_SECRET: the
+                     consent bridge's key could not be verified (#10488)' is
+                     resolved; the issue stays OPEN until a run can see the ledger
+            ##[error]Process completed with exit code 1.
+
+        MUTANT that reverts this pin: the three BARE `bash … resolve` calls under
+        the runner's `bash -e` — observed red on 4 ticks of this workflow."""
+        stub, _calls = _stub(tmp_path, 1)          # the ledger cannot be read
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, (
+            "a GREEN drift reading was REDDENED by a ledger search failure — the "
+            f"exact #13192 shape; rc={done.returncode} out={done.stdout} "
+            f"err={done.stderr}")
+        # Silent-and-green is the other fail-open direction: the failure must
+        # still be VISIBLE on the run page.
+        assert "::warning::" in done.stderr and "ledger" in done.stderr, (
+            f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")        # …and the substrate's own reason must survive as evidence.
+        assert "issue search failed" in done.stderr, (
+            f"the substrate's diagnostic was dropped entirely: {done.stderr!r}")
+        # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
+        # `message = message.TrimStart()` BEFORE matching `::`, so a merely
+        # INDENTED line still annotates. This models `lstrip`, which is why an
+        # indentation-only "fix" fails here instead of certifying a no-op.
+        offenders = [ln for ln in done.stderr.splitlines()
+                     if ln.lstrip().startswith("::")
+                     and not ln.lstrip().startswith("::warning::")]
+        assert not offenders, (
+            f"the substrate's `::error::` annotations still arrive as WORKFLOW "
+            f"COMMANDS on a green run (they would annotate it 'Error: … this "
+            f"failing run IS the alert'): {offenders}")
+
+    def test_every_title_is_still_attempted_after_one_fails(self, tmp_path):
+        """`af_resolve` fail-closes PER TITLE: a short-circuit leaves the other
+        two findings' issues OPEN forever, and nothing in the log says so. This
+        is the silent direction of the same bug — so it is pinned."""
+        stub, calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        log = unquote(calls.read_text(encoding="utf-8")) if calls.is_file() else ""
+        for title in TITLES:
+            assert title in log, (
+                f"the resolve for {title!r} never ran — a failed ledger search "
+                f"short-circuited the remaining titles, leaving that finding's "
+                f"issue OPEN with no record; gh log={log!r}")
+
+    def test_a_failed_resolve_warns_once_per_title(self, tmp_path):
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        # ⛔ The runner's own rule again (`TrimStart()` then match), so a DEMOTED
+        # warning — `    [ledger] …` instead of an annotation — is not counted as a
+        # warning. A substring test would accept it, which leaves the one signal an
+        # operator sees unpinned (measured as a reviewer mutant).
+        warnings = [ln for ln in done.stderr.splitlines()
+                    if ln.lstrip().startswith("::warning::")]
+        assert len(warnings) == len(TITLES), (
+            f"expected one warning per unresolved title ({len(TITLES)}), got "
+            f"{len(warnings)}: {warnings}")
+
+    def test_the_substrate_own_warning_stays_an_annotation(self, tmp_path):
+        """⛔ The passthrough branch, driven by a REAL `::warning::` from the substrate
+        (`af_open_issue`'s forged-title line: the search matched a look-alike that is
+        neither ours nor the exact title). A warning on this path must stay an
+        ANNOTATION — demoting it to `    [ledger] …` would silence the one loud line
+        the substrate emits, and a substring/`splitlines` test cannot see the
+        difference: the reviewer's demote-mutant passed every pin before this one."""
+        stub = tmp_path / "stub-lookalike"
+        stub.mkdir()
+        body = ('{"total_count": 1, "incomplete_results": false, "items": '
+                '[{"number": 7, "title": "CONSENT_TOKEN_SECRET: a look-alike, not ours",'
+                ' "user": {"login": "someone-else"}, "state": "open"}]}')
+        gh = stub / "gh"
+        gh.write_text("#!/bin/sh\n" f"echo '{body}'\nexit 0\n")
+        gh.chmod(0o755)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        passthrough = [ln for ln in done.stderr.splitlines()
+                       if "matched" in ln and "look-alike" in ln]
+        assert passthrough, (
+            f"the substrate's warning never reached the log: {done.stderr!r}")
+        assert all(ln.lstrip().startswith("::warning::") for ln in passthrough), (
+            f"the substrate's warning was DEMOTED to a plain log line — on this path a "
+            f"warning IS a warning: {passthrough}")
+        assert not [ln for ln in passthrough if "[ledger]" in ln], (
+            f"the warning was re-marked as the error stream: {passthrough}")
+
+    def test_a_HEALTHY_ledger_search_warns_at_all(self, tmp_path):
+        """The false direction of the same guard: a resolve that SUCCEEDS on a green
+        reading must produce NO warning and NO annotation — three `::warning::` every
+        30 minutes on a healthy run is the noise the warning exists to avoid, and
+        `if true;` in place of the `rc` guard passed every other pin here."""
+        stub, calls = _healthy_stub(tmp_path)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        assert "::warning::" not in done.stderr, (
+            f"a HEALTHY ledger resolve warned — the guard is not reading `rc`: {done.stderr!r}")
+        assert not [ln for ln in done.stderr.splitlines() if ln.lstrip().startswith("::")], (
+            f"a healthy green run carried an annotation: {done.stderr!r}")
+        log = unquote(calls.read_text(encoding="utf-8")) if calls.is_file() else ""
+        for title in TITLES:
+            assert title in log, (
+                f"the successful resolve for {title!r} never ran; gh log={log!r}")
+
+
+class TestARedReadingStillFailsLoudly:
+    def test_a_red_reading_with_an_unreadable_ledger_is_still_red(self, tmp_path):
+        """⛔ The fix lives on the GREEN arm only. On a red reading the failing run
+        IS the alert, so a `file` that cannot search must fail the step — a
+        warning there would be the monitor going deaf (#2140)."""
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "1", "VERDICT": "MISMATCH", "GH_TOKEN": "stub",
+            "GITHUB_SERVER_URL": "https://example", "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_RUN_ID": "1",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode != 0, (
+            "a RED drift reading was swallowed — the monitor failed open: "
+            f"rc={done.returncode} out={done.stdout} err={done.stderr}")
