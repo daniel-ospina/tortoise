@@ -1642,16 +1642,16 @@ def _backup_graph(
     content_census_without_a_total = (
         prev_node_count == 0
         and any(label not in content_labels for label in prev_label_counts))
+    # ⛔ THE `Meta` SIGNAL IS EMITTED WHERE IT IS TRUE — inside the `steady-0`
+    # return below, never here (#12136 review round 13, P2). At this point the
+    # outcome is not decided: the 0-node arm may fire (a coerced/unknown prior
+    # total) and the per-label guard may still breach `Meta` and DELETE this
+    # run's archive. A warning emitted here said "does NOT accuse" on both of
+    # those paths.
     meta_census_without_a_total = (
-        prev_node_count == 0 and "Meta" in prev_label_counts)
-    if meta_census_without_a_total and not content_census_without_a_total:
-        logger.warning(
-            "baseline state for %s/%s carries node_count=0 with a `Meta` entry "
-            "(%r): a keyed FTS marker and a CONTENT Meta wiped while the census "
-            "was read are indistinguishable here, so this sweep does NOT "
-            "accuse — treat a `Meta` drop as POSSIBLY MASKED and re-baseline if "
-            "the graph ever held a keyless `Meta`", org_id, graph_id,
-            prev_label_counts)
+        node_count_usable and prev_node_count == 0
+        and "Meta" in prev_label_counts
+        and not content_census_without_a_total)
     # The prior TOTAL is unknown if any unreadable shape applies. Report it as
     # unknown (never a fabricated `0`) wherever the total is used.
     prior_total_unknown = (
@@ -1830,7 +1830,18 @@ def _backup_graph(
             )
             return {"p0_checked": p0_checked, "status": "data_loss_candidate", "org_id": org_id,
                     "graph_id": graph_id, "node_count": 0}
-        # Steady-0 (chronic empty org) is a signal, never an incident.
+        # Steady-0 (chronic empty org) is a signal, never an incident. This is
+        # the ONLY place the `Meta` trade can be stated truthfully: the 0-node
+        # arm did not fire, and the per-label guard is not reached (this return
+        # precedes it), so nothing on this sweep accuses anything.
+        if meta_census_without_a_total:
+            logger.warning(
+                "baseline state for %s/%s carries node_count=0 with a `Meta` "
+                "entry (%r): a keyed FTS marker and a CONTENT Meta wiped while "
+                "the census was read are indistinguishable, and this sweep "
+                "accepts the graph as steady-0 — treat a `Meta` drop as "
+                "POSSIBLY MASKED and re-baseline if the graph ever held a "
+                "keyless `Meta`", org_id, graph_id, prev_label_counts)
         return {"p0_checked": p0_checked, "status": "empty_skipped", "org_id": org_id,
                 "graph_id": graph_id, "node_count": 0}
     if prev_node_count > 0 and node_count < prev_node_count * 0.5:

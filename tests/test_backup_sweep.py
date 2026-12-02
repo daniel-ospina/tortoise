@@ -2023,7 +2023,7 @@ def test_sweep_meta_beside_a_zero_count_is_flagged_not_accused(shared_proj,
     hourly false incident on the chronic-empty legacy population. It therefore
     stays silent AND warns, so a possibly-masked loss is greppable.
     """
-    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+    with tempfile.TemporaryDirectory():
         if shared_proj is None:
             return
         proj = _make_env(None, shared_proj, seed_point=False)
@@ -2039,6 +2039,27 @@ def test_sweep_meta_beside_a_zero_count_is_flagged_not_accused(shared_proj,
             res["results"]["team_x"])
         assert [r for r in caplog.records
                 if "POSSIBLY MASKED" in r.getMessage()], (
+            [r.getMessage() for r in caplog.records])
+
+    # ⛔ …and NOT when the sweep accuses: the same baseline on a graph that has
+    # CONTENT breaches `Meta` 1 -> 0 through the per-label guard, which deletes
+    # this run's archive — a warning saying "accepts the graph as steady-0"
+    # would invert the signal in exactly that run (review round 13).
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        proj = _make_env(None, shared_proj)  # 1 content node -> Meta 1 -> 0
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"node_count": 0, "label_counts": {"Meta": 1}}).encode(),
+        )
+        caplog.clear()
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "data_loss_candidate", (
+            res["results"]["team_x"])
+        assert not [r for r in caplog.records
+                    if "POSSIBLY MASKED" in r.getMessage()], (
             [r.getMessage() for r in caplog.records])
 
 
