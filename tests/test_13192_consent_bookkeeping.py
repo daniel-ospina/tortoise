@@ -709,14 +709,21 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # promise; a pattern can.
         #: ⛔ A UNION, NOT A REPLACEMENT (#14969 review round 22, P1): the pattern that
         #: replaced these tuples DROPPED spellings the tuples accepted (`no resolution
-        #: note was ever POSTED`, `the note is already present`, `write no note`, `add
-        #: nothing`), so a reword that was green became RED. The literals are back
+        #: note was ever POSTED`, `the note is already present`, `add nothing`), so a reword that was green became RED. The literals are back
         #: alongside the patterns, and the residual class is declared below rather than
         #: chased: an English synonym set cannot be enumerated, and the file's own rule is
         #: that a false block is the unacceptable side.
+        #: ⛔ BOUND TO THE NOTE (#14969 review round 23, P1): the loose arms
+        #: `(?:never|not|no)\W+post\w*` matched the PRESENT arm's own REMEDY
+        #: (`do NOT post a second note`, the runbook's wording), so a correct clause
+        #: tripped the both-arms check and was reported as an arm swap. The denial is
+        #: graded only where its object is the note.
         absent = re.compile(
-            r"(?:never|not|no)\W+(?:been\s+)?post\w*|\bno\s+note\b|"
-            r"\bno\s+resolution\s+note\b|never\s+(?:made\s+it|posted|written)", re.I)
+            r"\b(?:resolution\s+)?note\b[^.;]{0,60}?\b(?:never|not|no)\W+"
+            r"(?:been\s+)?(?:post|writ)\w*"
+            r"|(?:never|not|no)\W+(?:been\s+)?(?:post|writ)\w*\s+"
+            r"(?:a\s+|the\s+)?(?:resolution\s+)?note\b"
+            r"|\bno\s+(?:resolution\s+)?note\b|never\s+(?:made\s+it|posted)", re.I)
         present = re.compile(
             r"\b(?:it|the note|a note)\s+(?:already\s+)?(?:exists?|is\s+(?:already\s+)?"
             r"present|is\s+there|present)\b|\bnote\s+(?:exists?|present)\b|"
@@ -784,7 +791,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #:     its CAUSE — the same parsing limit this file records for verb-binding
         #:     negators. An appended affirmative retry sentence therefore passes.
         #:   · THE SYNONYM GAP. Every family above is an English word set, and a set
-        #:     cannot be closed: `never made it`, `write no note`, `repair the credential`,
+        #:     cannot be closed: `never made it`, `post nothing`, `repair the credential`,
         #:     `a PATCH that PERMISSIONS refused` were each refused until it was added.
         #:     This is the class that makes a FALSE BLOCK the live risk on a reword, and it
         #:     is why every family was widened by UNION rather than replaced — the tuples
@@ -842,8 +849,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
+        # ⛔ THE LABEL IS MATCHED ONCE (#14969 review round 23, P1): this selector was a
+        # case-sensitive literal while the arm locator below is `re.I`, so a pure recase
+        # of the live label refused all three warnings and reported `got 0` — the same
+        # lie this file already records for the sibling arm. One pattern, both uses.
+        _BEFORE_LABEL = re.compile(r"before\s+the\s+close", re.I)
         before = [ln for ln in _streams(done).splitlines()
-                  if ln.lstrip().startswith("::warning::") and "BEFORE the close" in ln]
+                  if ln.lstrip().startswith("::warning::") and _BEFORE_LABEL.search(_plain(ln))]
         assert len(before) == len(TITLES), (
             f"expected one pre-close warning per title ({len(TITLES)}), got "
             f"{len(before)}: {before}")
@@ -855,8 +867,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # text made these pins depend on the ORDER of the three buckets, so a
         # content-identical reorder was refused (measured) — an ordering requirement no
         # comment declared. Each arm is located by its own label.
-        _BEFORE_LABEL = re.compile(r"before the close", re.I)
-        _AT_LABEL = re.compile(r"a close whose", re.I)
+        _AT_LABEL = re.compile(r"a\s+close\s+whose", re.I)
         _bm = _BEFORE_LABEL.search(low_all)
         _cm = _AT_LABEL.search(low_all)
         start = _bm.start() if _bm else -1
@@ -873,17 +884,33 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ The STATE the bucket leaves, on the surface an operator actually reads: no
         # sibling pin grades this (`§4.4`'s READ row is the runbook, not the warning), and
         # striking "leaves the issue OPEN" left every pin green until this line existed.
-        assert "open" in text, (
-            "the pre-close arm stopped saying what state it leaves the ledger in — an "
-            f"operator cannot tell OPEN from CLOSED: {before[0]!r}")
+        # ⛔ THE CLAIM, NOT THE WORD (#14969 review round 23, P2). A bare
+        # `"open" in text` grades the PRESENCE of a state word, so it admits a claim of
+        # the OPPOSITE state: `leaves the issue NOT OPEN` kept all 13 pins green
+        # (measured), and only a word that lacks the substring (`CLOSED`) red it. This
+        # file already owns the polarity-aware reader for exactly this, and the AT and
+        # AFTER arms use it — the BEFORE arm was the one place it was not applied.
+        assert "open" in unnegated_state_terms(text), (
+            "the pre-close arm stopped saying what state it leaves the ledger in (or "
+            "asserts the INVERSE of it) — an operator cannot tell OPEN from CLOSED: "
+            f"{before[0]!r}")
         # ⛔ And the CAUSES by name: "a credential or tool fault" is the abstraction that
         # hides which knob to turn, and dropping the concrete pair stayed green too.
         assert "token" in text and "gh/jq" in text, (
             "the pre-close arm stopped naming the concrete causes no tick can clear "
             f"(no token, no `gh`/`jq`): {before[0]!r}")
-        retried = ("retried by the next green tick", "next green tick retries")
-        assert any(r in text for r in retried), (
-            f"the retryable half (a transient search fault) is no longer named: {text!r}")
+        # ⛔ ONE DEFINITION, AS THE MODULE COMMENT ABOVE PROMISES (#14969 review round
+        # 23, P1). `_RETRY_PROMISE`/`_promises_a_retry` are module level precisely so
+        # the AT, BEFORE and AFTER arms read ONE rule; this arm read a two-literal
+        # substring tuple instead, and a substring test cannot see polarity. Measured
+        # both ways on the live text: the plainly-correct reword `is retried ON the next
+        # green tick` FALSE-RED this pin (`1 failed, 12 passed`) — the failure class this
+        # file exists to prevent — while the INVERTED `is NOT retried by the next green
+        # tick` kept it green (`13 passed`). The shared predicate rejects the second
+        # (a negator governs the retry) and accepts the first.
+        assert _promises_a_retry(text), (
+            f"the retryable half (a transient search fault) is no longer named as "
+            f"retried, or is stated as NOT retried: {text!r}")
         # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
         # refusal repeats every tick and the substrate discards the HTTP status, so
         # "the next tick retries" would be the same false promise as the token case.
@@ -1368,7 +1395,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # `a close whose RESPONSE did not confirm it`, so deleting the STATE word outright
         # still passed (measured). The state is graded on its own lexemes only.
         _AT_STATE = re.compile(
-            r"un(?:verified|confirmed|certain|known|determined|proven|clear|decided)", re.I)
+            r"un(?:verified|confirmed|certain|known|determined|proven|clear|decided)"
+            r"|\bnot\s+confirmed\b", re.I)
         assert _AT_STATE.search(unguarded), (
             "the AT-the-close response no longer STATES unverified/unconfirmed in its "
             f"own clause (only inside a conditional paren, or not at all): {at!r}")
