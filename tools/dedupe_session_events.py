@@ -55,8 +55,11 @@ stale index and skip exactly the records behind the dropped ones.
 
 **What it refuses.**  ``reflect-hook`` is appending to today's file right now, so
 a file modified within :data:`SETTLE_GRACE_SECONDS` is never touched — the same
-rule (and the same constant) ``tools/seal_session_events.py`` uses, because a
-torn append unlinked mid-write is the one loss that is unrecoverable.  A line
+rule (and the same VALUE) ``tools/seal_session_events.py`` uses, because a torn
+append unlinked mid-write is the one loss that is unrecoverable.  The constant is
+IMPORTED from :mod:`tortoise.session_events_drain` here rather than declared a
+third time; the seal tool holds its own copy (a pre-existing second declaration,
+not one this module adds).  A line
 that does not parse is never a candidate and is always preserved
 byte-identically; a file whose rewrite cannot be proven to preserve every
 non-dropped line is left alone rather than published.
@@ -100,11 +103,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-#: The settle grace, IMPORTED rather than re-spelled.  `reflect-hook` names its
-#: day file from `toISOString()` (UTC) while this tool reads the clock, so "today"
-#: on one clock can be "yesterday" on the other; the grace is the
-#: timezone-INDEPENDENT answer to "is a writer still on this file", and a second
-#: copy of the constant is how the two answers drift apart.
+#: The settle grace, IMPORTED from the drain rather than re-spelled.  `reflect-hook`
+#: names its day file from `toISOString()` (UTC) while this tool reads the clock,
+#: so "today" on one clock can be "yesterday" on the other; the grace is the
+#: timezone-INDEPENDENT answer to "is a writer still on this file".  A third
+#: declaration of the number is how the answers drift apart — the seal tool's own
+#: copy predates this module and is why the value is imported here, not restated.
 from tortoise.session_events_drain import (
     SETTLE_GRACE_SECONDS,
     default_session_events_dir,
@@ -180,12 +184,24 @@ def _turns(record: object) -> list:
 def fingerprint(record: object) -> tuple[str, str] | None:
     """``(session_id, content_digest)`` — the identity a duplicate shares.
 
-    ``None`` when the record carries no usable session id: an id-less record can
-    never be proven redundant, so it is not a candidate (the drain dead-letters
-    it; this tool must not eat it).
+    ``None`` — i.e. NEVER a candidate — in two cases, and the second one is a
+    real loss vector rather than a formality:
+
+    * **no usable session id.** The drain dead-letters those; this tool must not
+      eat them.
+    * **``conversation`` is not a list.** :func:`content_digest` has to map a
+      non-list to *something*, and mapping it to the digest of ``[]`` makes every
+      malformed record collide with every other malformed record AND with an
+      empty conversation — so a record whose turns are stored as, say, a JSON
+      string would be "proven redundant" against an unrelated one and dropped.
+      ⛔ The falsifiers cannot see that: ``_assert_nothing_lost`` and ``--verify``
+      recompute the invariant with the SAME collapsed key, so both would report
+      success over the loss. Refusing the record is the only fail-closed answer.
     """
     sid = _session_id(record)
-    if sid is None:
+    if sid is None or not isinstance(record, dict):
+        return None
+    if not isinstance(record.get("conversation"), list):
         return None
     return (sid, content_digest(_turns(record)))
 
@@ -315,6 +331,11 @@ class Report:
     same_session_same_turn_count_repeats: int = 0
     #: Records with no session id — never candidates, always reported.
     idless: int = 0
+    #: Records whose ``conversation`` is not a list — never candidates (see
+    #: :func:`fingerprint`), always reported.  Separate from ``idless`` because
+    #: the two need different remedies: one is a producer bug, the other is a
+    #: malformed payload.
+    malformed_turns: int = 0
     #: Duplicates whose FIRST copy is inside a sealed archive: the plain copy is
     #: still dropped (the archive copy is kept), but the archive is not rewritten,
     #: so the byte saving is real while the count of sealed copies is unchanged.
@@ -342,6 +363,8 @@ class Report:
             f"(the issue's weaker measure — not what this tool drops)",
             f"  unparsable (preserved verbatim) = {self.unparsable}",
             f"  no session id (never a candidate) = {self.idless}",
+            f"  conversation is not a list (never a candidate) = "
+            f"{self.malformed_turns}",
             f"  first copy sealed in {ARCHIVE_DIRNAME}/ = {self.across_archive}",
             f"  reclaimable (later copy in a plain file) = {self.redundant_in_plain}",
         ])
@@ -382,6 +405,9 @@ def measure(root: Path, *, include_archive: bool = True,
             sid = _session_id(line.record)
             if sid is None:
                 report.idless += 1
+                continue
+            if not isinstance(line.record.get("conversation"), list):
+                report.malformed_turns += 1
                 continue
             fp = line.fingerprint
             assert fp is not None  # sid is not None
@@ -480,7 +506,19 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
 
     stamp = stamp or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     target = _quarantine_dir(root, stamp)
-    target.mkdir(parents=True, exist_ok=True)
+    # ⛔ REUSING A STAMP IS NOT A NO-OP, IT IS AN ORPHANING.  The manifest is the
+    # only index `--restore` reads, so a second run writing it over an existing
+    # one leaves the first run's quarantined records on disk with nothing that
+    # names them — and `--restore` would report success while that run's records
+    # stayed missing. Refusing is the only reversible answer.
+    try:
+        target.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        raise RuntimeError(
+            f"the quarantine stamp {stamp!r} is already in use at {target} — "
+            "re-running it would overwrite the manifest that is the ONLY index "
+            "`--restore` reads, orphaning that run's records. Pick a new stamp "
+            "(or `--restore`/remove the existing one first).") from None
     notes: list[str] = []
     manifest: dict = {
         "issue": 3713,
@@ -588,6 +626,10 @@ def _assert_nothing_lost(before: Report, after: Report) -> None:
     if after.idless != before.idless:
         raise RuntimeError(
             f"id-less records changed: {before.idless} -> {after.idless}")
+    if after.malformed_turns != before.malformed_turns:
+        raise RuntimeError(
+            f"malformed-turn records changed: {before.malformed_turns} -> "
+            f"{after.malformed_turns}")
 
 
 # ── restore / verify ─────────────────────────────────────────────────────
@@ -652,8 +694,26 @@ def restore(root: Path, stamp: str) -> str | None:
             pending.append(line)
         if not pending:
             continue
+        # ⛔ AN UNTERMINATED TAIL IS A MERGE HAZARD, and it is the common case
+        # here: the substrate's last line can be a torn append (this box's real
+        # corpus carries 13 across 36 days), which `read_lines` preserves
+        # byte-for-byte BECAUSE the tool must not edit a line it cannot read.
+        # Appending straight onto it concatenates the restored record into the
+        # fragment — both become unreadable, and the record the restore exists to
+        # bring back is destroyed. A separator, and a terminator on every
+        # restored line, is the difference between appending and splicing.
+        needs_separator = False
+        if destination.exists() and destination.stat().st_size:
+            with open(destination, "rb") as fh:
+                fh.seek(-1, os.SEEK_END)
+                needs_separator = fh.read(1) != b"\n"
+        body = b"".join(
+            chunk if chunk.endswith(b"\n") else chunk + b"\n"
+            for chunk in pending)
         with open(destination, "ab") as fh:
-            fh.write(b"".join(pending))
+            if needs_separator:
+                fh.write(b"\n")
+            fh.write(body)
             fh.flush()
             os.fsync(fh.fileno())
         restored += len(pending)
@@ -771,13 +831,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.check:
             report = measure(root, today=day)
             print(report.render(str(root)))
-            if report.redundant_records:
-                print(f"\nVERDICT: {report.redundant_records} redundant "
-                      f"record(s) — {report.redundant_bytes} bytes renewable "
-                      f"without losing a capture", file=sys.stderr)
+            # ⛔ The EXIT CODE keys on what a run can actually RECLAIM, not on
+            # every repeat it can see.  A repeat whose later copy is inside a
+            # sealed archive is not something `--apply` rewrites (the seal tool
+            # owns that file's round-trip contract), so exiting 1 on it would
+            # make the documented `--check` → `--apply` → `--verify` loop
+            # non-convergent on such a box — an alarm that can never clear is a
+            # gate nobody trusts.
+            archive_only = report.redundant_records - report.redundant_in_plain
+            if report.redundant_in_plain:
+                print(f"\nVERDICT: {report.redundant_in_plain} reclaimable "
+                      f"redundant record(s) — {report.redundant_bytes} bytes "
+                      f"renewable without losing a capture", file=sys.stderr)
                 if args.reclaim:
                     _print_reclaim(root)
                 return EXIT_REDUNDANT
+            if archive_only:
+                print(f"VERDICT: nothing reclaimable; {archive_only} repeat(s) "
+                      f"live entirely inside {ARCHIVE_DIRNAME}/ and are not "
+                      f"rewritten (the seal tool owns that file)", file=sys.stderr)
+                if args.reclaim:
+                    _print_reclaim(root)
+                return EXIT_OK
             if args.reclaim:
                 _print_reclaim(root)
             print("\nVERDICT: the substrate holds no redundant copy")

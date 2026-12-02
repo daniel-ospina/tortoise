@@ -513,3 +513,131 @@ def test_a_corrupt_archive_is_an_error_not_a_clean_verdict(tmp_path):
         dedupe.measure(root, today=TODAY)
     assert dedupe.main(["--root", str(root), "--check", "--today",
                         TODAY.isoformat()]) == dedupe.EXIT_ERROR
+
+
+# ── regressions found in review (a finding is a CLAIM; each row cites the repro) ──
+
+
+def test_a_non_list_conversation_is_never_a_candidate(tmp_path):
+    """Review F1.  `content_digest` must map a non-list `conversation` to
+    SOMETHING, and mapping it to `[]` makes every malformed payload collide with
+    every other — so a record whose turns are stored as a JSON string would be
+    "proven redundant" against an unrelated one and DROPPED.  Both falsifiers
+    recompute the invariant with the same collapsed key, so neither can see it;
+    refusing the record is the only fail-closed answer.
+
+    Observed before the fix: three records (string / real turns / absent) produced
+    `distinct (session_id, turns) = 2` and `--apply` dropped one, reporting green.
+
+    Mutation: restore `content_digest(_turns(record))` unconditionally and the
+    drop count goes to 1 (and `malformed_turns` to 0).
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 30), [
+        {"session_id": "s", "conversation": "VERSION-A"},
+        {"session_id": "s", "conversation": "VERSION-B"},
+        {"session_id": "s"},
+        _record("s", _turns(2)),
+    ])
+    before = dedupe.measure(root, today=TODAY)
+    assert before.malformed_turns == 3, before.render("fixture")
+    assert before.redundant_records == 0, (
+        "the malformed records collided on the [] digest before the fix")
+    assert dedupe.fingerprint({"session_id": "s", "conversation": "VERSION-A"}) is None
+    assert dedupe.fingerprint({"session_id": "s"}) is None
+    assert dedupe.fingerprint(_record("s", _turns(2))) is not None
+
+    _b, after, target, _ = dedupe.apply(root, today=TODAY)
+    assert target is None, "a malformed payload may never be dropped"
+    assert after.malformed_turns == 3
+    assert after.records == 4
+
+
+def test_restore_does_not_merge_into_an_unterminated_tail(tmp_path):
+    """Review F2.  The substrate's last line can be a TORN append, which the tool
+    preserves byte-for-byte precisely because it cannot read it.  Appending a
+    restored record straight onto it splices the two: both become unreadable and
+    the record the restore exists to bring back is destroyed.
+
+    Observed before the fix: `b'{"session_id": "half-writ{"session_id": "a", ...}'`
+    — the restored record is inside the fragment.
+
+    Mutation: drop the separator/terminator and the restored line parses as
+    nothing.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    torn_day = _write_day(
+        root, date(2026, 11, 30),
+        [_record("a", _turns(2)), _record("a", _turns(2))],
+        extra_bytes=b'{"session_id": "half-writ')
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="tail")
+    assert target is not None
+    assert torn_day.read_bytes() == b'{"session_id": "half-writ', (
+        "the dedupe itself must leave the torn fragment alone")
+
+    assert dedupe.main(["--root", str(root), "--restore", "tail"]) == dedupe.EXIT_OK
+    body = torn_day.read_bytes()
+    assert b'{"session_id": "half-writ' in body
+    assert b'{"session_id": "half-writ{"session_id"' not in body, (
+        f"the restore spliced into the torn line: {body!r}")
+    # The restored capture is readable again, and it is still exactly one line.
+    recovered = [json.loads(line) for line in body.splitlines()
+                 if line.startswith(b'{"session_id": "a"')]
+    assert len(recovered) == 2, (
+        "both dropped copies must come back intact — they are the same record, "
+        "and a restore that loses one has lost the quarantine's evidence")
+
+
+def test_check_clears_when_the_only_repeats_are_sealed_in_the_archive(tmp_path):
+    """Review F3.  `--apply` never rewrites the sealed archive, so an exit code
+    that counts archive-only repeats makes `--check` → `--apply` → `--verify`
+    non-convergent: a permanently-red alarm is a gate nobody trusts.  The exit
+    keys on what a run can RECLAIM; the archive-only repeats are still reported
+    (as a line, not as a refusal).
+
+    Mutation: exit on `redundant_records` again and the post-apply `--check`
+    stays red forever.
+    """
+    root = tmp_path / "session-events"
+    (root / "archive").mkdir(parents=True)
+    same = _record("a", _turns(2))
+    with gzip.open(root / "archive" / "2026-11-01.jsonl.gz", "wb") as fh:
+        fh.write(json.dumps(same).encode() + b"\n")
+        fh.write(json.dumps(same).encode() + b"\n")
+    _write_day(root, date(2026, 11, 30), [_record("b", _turns(2))])
+
+    report = dedupe.measure(root, today=TODAY)
+    assert report.redundant_records == 1 and report.redundant_in_plain == 0
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_OK
+    assert dedupe.main(["--root", str(root), "--apply", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_OK
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_OK
+
+
+def test_apply_refuses_a_quarantine_stamp_already_in_use(tmp_path):
+    """Review F4.  The manifest is the only index `--restore` reads, so a second
+    run under an existing stamp OVERWRITES it and orphaning the first run's
+    quarantined records — `--restore` then reports success while those records
+    stay missing.  Refusing is the only reversible answer.
+
+    Mutation: `mkdir(exist_ok=True)` and the second run silently orphans the
+    first.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    assert dedupe.main(["--root", str(root), "--apply", "--stamp", "S",
+                        "--today", TODAY.isoformat()]) == dedupe.EXIT_OK
+
+    # A backfilled day carrying a NEW duplicate of the same session.
+    dup_day = _write_day(root, date(2026, 11, 28), [_record("a", _turns(2))])
+    assert dup_day.exists()
+    assert dedupe.main(["--root", str(root), "--apply", "--stamp", "S",
+                        "--today", TODAY.isoformat()]) == dedupe.EXIT_ERROR
+    manifest = json.loads(
+        (root / ".dedupe" / "S" / "manifest.json").read_text())
+    assert len(manifest["files"]) == 1, (
+        "the first run's manifest row was overwritten")
