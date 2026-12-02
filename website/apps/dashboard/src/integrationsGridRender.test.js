@@ -53,13 +53,12 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // the mount pins in the `§2` test), so no prop VALUE the LIVE mounts declare is
 // read through a text window any more: every LIVE mount's NAMED prop is read off
 // the element itself. What remains is graded as TEXT for a stated reason:
-//   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
-//     sibling's props — the `<MemorySources` CENSUS and the `.integration-tile-body`
-//     copy rows. A SPREAD's CONTENTS are the one thing the AST cannot resolve
-//     (`overriddenAfter()` says why); its PRESENCE, ARGUMENT NAME and POSITION are
-//     all readable, so every mount that spreads a bundle is selected and guarded
-//     off the element, never off its spelling (the Settings mount included — see
-//     `settingsMounts` below); the `.integration-modal` rows are AST-selected too;
+//   * the `<MemorySources` CENSUS — a POPULATION count, which names no prop and so
+//     cannot be satisfied from a sibling. A SPREAD's CONTENTS are the one thing the
+//     AST cannot resolve (`overriddenAfter()` says why); its PRESENCE, ARGUMENT
+//     NAME and POSITION are all readable, so every mount that spreads a bundle is
+//     selected and guarded off the element, never off its spelling (the Settings
+//     mount included — see `settingsMounts` below);
 //   * the dialog's `onKeyDown` HANDLER BODY (its Tab-containment and Escape
 //     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
 //     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
@@ -383,15 +382,18 @@ function doneBranch() {
 // the tag never was part of the contract.
 function jsxElementsWhere(predicate, root = mainAst()) {
   const found = []
+  const path = []
   const visit = (current) => {
     if (Array.isArray(current)) { for (const child of current) visit(child); return }
     if (!current || typeof current !== 'object') return
-    if (current.type === 'JSXElement' && predicate(current)) found.push(current)
+    if (current.type === 'JSXElement' && predicate(current, path)) found.push(current)
+    path.push(current)
     for (const key of Object.keys(current)) {
       if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments' || key === 'innerComments') continue
       const value = current[key]
       if (value && typeof value === 'object') visit(value)
     }
+    path.pop()
   }
   visit(root)
   return found
@@ -644,7 +646,7 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
   // Show-more control, so replacing a tile with `<div role="button">` — which no
   // keyboard can activate — left this row GREEN and the static suite 1206/0. The
   // tile is the element carrying its own `data-integration-key`, so it is selected
-  // from the AST and its SOURCE SPAN is what the text pins below read.
+  // from the AST.
   const tiles = jsxElementsWhere(
     (node) => namedAttributes(node, 'data-integration-key').length > 0, gridOpening())
   assert.ok(tiles.length > 0, 'the grid renders tiles — elements carrying `data-integration-key`')
@@ -858,10 +860,20 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // sets that) reddened this row with `found 0` — a message false about the tree,
   // and inconsistent with the `surface` allowance immediately below. Any explicit
   // prop is now checked by VALUE, not by absence.
-  const settingsMounts = jsxElementsNamed(mainAst(), 'MemorySources').filter(({ node }) =>
-    node.openingElement.attributes.some(
+  const settingsMounts = jsxElementsNamed(mainAst(), 'MemorySources').filter(({ node }) => {
+    const hasBundle = node.openingElement.attributes.some(
       (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
-    && namedAttributes(node, 'wizardHarness').length === 0)
+    // ⛔ `wizardHarness` BY VALUE, not by absence (#14960 review P2): an explicit
+    // `wizardHarness={null}` is IDENTICAL to what the bundle already sets
+    // (`main.jsx:9722`) and reddened this row with `found 0` — the same
+    // absence-as-a-test this hunk fixed twice for `order` and `surface`. The
+    // wizard mount passes a CONDITIONAL there, so it is still excluded.
+    const wizardOnly = namedAttributes(node, 'wizardHarness')
+    const wizardIsNull = wizardOnly.every((a) => a.value
+      && a.value.type === 'JSXExpressionContainer'
+      && a.value.expression.type === 'NullLiteral')
+    return hasBundle && wizardIsNull
+  })
   assert.equal(settingsMounts.length, 1,
     `exactly one <MemorySources> mount spreads the bundle and carries no \`wizardHarness\` — found ${settingsMounts.length}`
     + ' (the Settings mount; the wizard mount spreads it and adds the wizard-only props)')
@@ -1036,10 +1048,38 @@ test('#3513 review P2: the logo branch renders the descriptor it is handed, neve
   // Both anchors are code, so they index the stripped text unchanged.
   const start = mainCode.indexOf("mark.kind === 'logo'")
   assert.ok(start > -1, 'the tile mark must branch on the logo descriptor')
-  const mark = mainCode.slice(start, mainCode.indexOf('integration-tile-body', start))
-  assert.match(mark, /<img className="integration-mark" src=\{mark\.src\}/,
-    'the logo branch must render mark.src')
-  assert.doesNotMatch(mark, /'\?'/, "no literal '?' may replace the logo")
+  // ⛔ THE ELEMENT, NOT A WINDOW (#14960 review P2): the slice ran from
+  // `mark.kind === 'logo'` to the next `integration-tile-body`, so a decoy
+  // `{false && <img className="integration-mark" src={mark.src} />}` inside that
+  // window satisfied it while the REAL branch rendered the monogram fallback —
+  // the regression this row exists to catch, GREEN. And reordering `alt`/`src` on
+  // the real `<img>` reddened it with the logo rendered. Both directions close by
+  // reading the CONDITIONAL's own consequent off the AST.
+  const logoImgs = jsxElementsWhere((node, ancestors) => {
+    const parent = ancestors[ancestors.length - 1]
+    if (node.openingElement.name.type !== 'JSXIdentifier' || node.openingElement.name.name !== 'img') return false
+    if (!parent || parent.type !== 'ConditionalExpression' || parent.consequent !== node) return false
+    const test = parent.test
+    return Boolean(test) && test.type === 'BinaryExpression' && test.operator === '==='
+      && test.left && test.left.type === 'MemberExpression'
+      && test.left.object && test.left.object.name === 'mark'
+      && test.left.property && test.left.property.name === 'kind'
+      && test.right && test.right.value === 'logo'
+  })
+  assert.equal(logoImgs.length, 1,
+    `exactly one \`mark.kind === 'logo' ?\` branch — found ${logoImgs.length} (a decoy inside the window is not the branch)`)
+  const logoImg = logoImgs[0]
+  assert.ok(hasClass(logoImg, 'integration-mark'), 'the logo branch renders the mark image')
+  assert.ok(classNameIsStable(logoImg), 'no spread may FOLLOW the mark image\'s className')
+  const srcAttr = namedAttributes(logoImg, 'src').pop()
+  const srcExpr = srcAttr && srcAttr.value && srcAttr.value.type === 'JSXExpressionContainer'
+    ? srcAttr.value.expression : null
+  assert.ok(srcExpr && srcExpr.type === 'MemberExpression'
+    && srcExpr.object && srcExpr.object.name === 'mark'
+    && srcExpr.property && srcExpr.property.name === 'src',
+  'the logo branch must render mark.src — as an ATTRIBUTE of the <img>, whatever order the attributes are in')
+  assert.doesNotMatch(mainCode.slice(logoImg.start, logoImg.end), /'\?'/,
+    "no literal '?' may replace the logo")
 })
 
 test('#3513: a collapsed integration panel is ACTUALLY hidden (the [hidden] attribute must win over .toggle-row)', () => {
