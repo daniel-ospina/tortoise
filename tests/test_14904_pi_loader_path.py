@@ -235,11 +235,24 @@ def test_a_parent_stepping_token_disables_the_builtin(token, tmp_path, monkeypat
     `../builtin:mcp`. The disable here comes from the documented abstention
     (`_pi_override_spans_parent`: a token that steps out of its base directory may
     match at a cwd this module cannot know, and undecided is never evidence the
-    builtin runs), not from a match: with `cwd=<home>` and the agent dir
-    `<home>/.pi/agent`, pi's subject is `../../builtin:mcp`, which `!../**` matches
-    and `!../*`, `!../builtin:mcp` and `-../builtin:mcp` do NOT. Those three are
-    over-blocked on purpose — a fail-closed direction this suite states rather than
-    hides. The project-list measurement (`../builtin:mcp`, all four matching) is a
+    builtin runs), NOT from a match.
+
+    ⛔ MEASURED with pi's own bundled minimatch (v10, and identical with `{dot:true}`):
+    with `cwd=<home>` and the agent dir `<home>/.pi/agent`, pi's subjects are
+    `../../builtin:mcp` (the cwd-relative one), `builtin:mcp` and `builtin:mcp`
+    (basename and path) — and NONE of these four tokens matches ANY of them. pi leaves
+    the builtin ENABLED for all four, so this fixture pins FOUR over-blocks, not one
+    match plus three. `!../**` is ALSO over-matched by this module's own translator
+    (`_pi_override_matches('../**', '../../builtin:mcp')` is `True` where pi is `False`,
+    because `_glob_to_regex` has no `..`-segment rule); the other three are abstention
+    only. Both directions are fail-closed.
+
+    ⛔ AN EARLIER CUT OF THIS DOCSTRING ASSERTED "`!../**` matches and the other three
+    do NOT" — a mis-measurement that replaced the one it was written to correct. The
+    correction-of-the-correction is recorded here because a `⚠️ CORRECTED` marker
+    records that the text CHANGED, never that the change was right (#14933 round 22).
+
+    The project-list measurement (`../builtin:mcp`, where all four DO match) is a
     DIFFERENT list and is pinned by the project fixtures below.
 
     ⛔ `_pi_builtin_cwd_subject` does not make this list's answer cwd-INDEPENDENT: the
@@ -2354,6 +2367,17 @@ def test_a_BENIGN_extension_exclusion_does_not_disable_the_BUILTIN(
     # are not override tokens to pi at all (round 11, P2: pi never trims, so a padded
     # token is not an override there, while a stripped copy made it a disable and
     # `onboard` refused an install pi would load).
+    #
+    # ⛔ THE CWD IS PINNED, AND THAT IS NOT COSMETIC (round 22, P2). The GLOBAL list's
+    # builtin subject is `<cwd>/builtin:<name>` RELATIVE TO THE AGENT DIR, so
+    # `!extensions/**` really does disable the builtin when the session starts inside
+    # `<agentDir>/extensions` — the sibling test
+    # `test_a_GLOBAL_exclusion_matching_the_cwd_relative_subject_disables_the_builtin`
+    # pins that half. This loop asserts the OTHER half (a pattern that cannot match from
+    # THIS cwd decides nothing), so the cwd is set explicitly instead of inherited from
+    # the launcher: unpinned, the same assertion flipped depending on where pytest was
+    # started, which is the shape this suite exists to make impossible.
+    monkeypatch.chdir(tmp_path)
     for benign in (["!**/*.test.ts"], ["!extensions/**"], ["!old-*"],
                    ["!builtin:mcp "], [" -builtin:mcp"], ["!builtin: mc"],
                    ["!builtin:{mcp}"], ["/builtin:mcp"],

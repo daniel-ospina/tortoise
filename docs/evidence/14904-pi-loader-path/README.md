@@ -366,9 +366,16 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   undecided — `-./builtin:mcp` disabled it there and credited it here.
   ⛔ `!../**`, `!../*` and `!../builtin:mcp` are a PROJECT-list measurement (`baseDir =
   <cwd>/.pi`, subject `../builtin:mcp`, all four match), and a previous cut of this sentence
-  applied it to the GLOBAL fixture that pins them: on the global list with `cwd=<home>` pi's
-  subject is `../../builtin:mcp`, which `!../**` matches and the other three do NOT — there the
-  disable is the documented abstention, not a match (#14933 round 22 review, P2). And: a directory needs an entry file
+  applied it to the GLOBAL fixture that pins them. On the global list at `cwd=<home>` with the
+  agent dir `<home>/.pi/agent`, pi's subjects are `../../builtin:mcp`, `builtin:mcp` and
+  `builtin:mcp`, and MEASURED with pi's own bundled minimatch (v10, unchanged with
+  `{dot:true}`) NONE of the four matches ANY subject — pi leaves the builtin ENABLED for all
+  four, so that fixture pins four over-blocks by the `_pi_override_spans_parent` abstention,
+  and `!../**` additionally over-matches in this module's translator
+  (`_pi_override_matches('../**', '../../builtin:mcp')` is `True` where pi is `False`:
+  `_glob_to_regex` has no `..`-segment rule). Both are fail-closed; the paragraph that
+  claimed `!../**` matched was itself a mis-measurement, in the same direction
+  (#14933 round 22, P2). And: a directory needs an entry file
   (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves); a LOADABLE extensions
   ROOT shadows every subdirectory (pi resolves the directory first and returns early), so a nested
   `mcp-client/` is not credited while `<agentDir>/extensions/index.ts` exists; and a settings entry
