@@ -181,10 +181,14 @@ TORTISE_HOST_CHECK = os.environ.get("TORTISE_HOST_CHECK") == "1"
 #      product URL's own `200` + marker is asserted BEFORE the hop is probed, so
 #      its misses (not `200` after bounded retries, or a missing marker) red for
 #      a different reason: they are THIS deploy's artifact, not the host map.
-#      ⛔ The two 3xx/4xx halves also do not share a reason: a non-301 3xx
-#      carries a `Location` a stale CNAME cannot produce (deduction); a 4xx is a
-#      fail-closed judgement with an accepted false-red risk (unmeasured — no
-#      completed run has ever logged one).
+#      ⛔ Only a WRONG-TARGET 301 is deduction. The non-301 3xx and the 4xx are
+#      BOTH fail-closed judgements with an accepted false-red risk: a stale Pages
+#      target CAN answer a non-301 3xx carrying a Location (measured —
+#      `tortoise-landing-v2.pages.dev/index.html` → `308 → /`, and `/docs/` →
+#      `308 → /docs`), and it can answer a 4xx (unmeasured — no completed run has
+#      ever logged one). The 3xx arm is safe TODAY only because the probed path
+#      `/` answers `200` on both named targets, which is a measurement, not a
+#      proof.
 #   2. `tests/test_website_static.py::TestProductRootMarkerContract` — pinned so
 #      the two strings cannot drift, the marker still occurs in the committed
 #      page, and it stays structural.

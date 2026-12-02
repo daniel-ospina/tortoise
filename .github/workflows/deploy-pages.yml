@@ -712,8 +712,12 @@ jobs:
           # (`sed`'s status; `head` exits 0 and pipefail takes the rightmost
           # non-zero). `141` appears only when `sed` is SIGPIPEd MID-OUTPUT, which
           # a file with two matching lines does not produce; do not carry that
-          # number over from the `echo | grep -q` pipeline further down, where the
-          # early exit is real.
+          # number over from a `printf '%s' … | grep -q` pipeline (this workflow
+          # has several — the blog gate's `"unauthorized"` check and the
+          # legal-e2e content-type guards), where grep's early exit on the first
+          # match SIGPIPEs the writer and the number IS real. No line numbers on
+          # purpose: they drift, which is the class of error this comment is
+          # correcting.
           # `|| true` is correct under BOTH, which is why it stays: it keeps the
           # `EXTRACTOR fault` diagnosis below reachable in the one situation that
           # diagnosis was written for.

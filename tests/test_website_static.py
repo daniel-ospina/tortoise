@@ -6,7 +6,8 @@ product/pricing.json — single source", but a broken shape (missing key, NaN
 price, undefined popular) throws mid-map, the grid renders blank, and CI stays
 green (anti-#728).
 
-Repo-local, zero network, stdlib only (the test_waitlist_form.py pattern):
+Repo-local, zero network, stdlib only except `yaml` for the workflow CONFIG pins
+(the test_waitlist_form.py pattern):
 
 1. Parse the PRICING object out of website/product.html (lightweight JS-object
    → JSON normalizer; no JS engine).
@@ -3311,9 +3312,11 @@ def _deploy_preflight_marker() -> str:
 def _deploy_preflight_body() -> str:
     """The `verify-legal` host-preflight step's source, verbatim.
 
-    Sliced out of the committed workflow text rather than parsed as YAML: no
-    YAML library is imported here, and the shape this pin needs (line ORDER
-    inside one `run:` block) survives a 6-space step boundary.
+    Sliced out of the committed workflow text rather than parsed as YAML: this
+    pin needs the ORDER of statements inside one `run:` block, which a parsed
+    mapping does not preserve (`yaml` is imported here for the CONFIG-layer pins
+    that read the step's `continue-on-error` / `if:` keys — see
+    `_deploy_preflight_step()`).
     """
     lines = DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8").splitlines()
     start = next(
