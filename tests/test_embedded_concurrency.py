@@ -219,12 +219,28 @@ class _WriterProgress:
     Every terminal path KILLS a child that is still alive, so a timed-out
     writer can never outlive the failure and trip the tests' own
     "orphans remain" teardown assertion.
+
+    ⛔ THE FIRST READ IS NOT SILENCE. The child is a fresh `[sys.executable,
+    "-c", …]`, so ITS START-UP (interpreter import; for a real writer, once the
+    cold embedder load) lands before any line can exist, and that cost belongs
+    to the HOST. Charging it to `bound_s` is the defect this seam removes:
+    measured on one contended core, the first line arrived after 1.51 s at
+    60-way and 4.92 s at 150-way contention, while EVERY subsequent gap stayed
+    0.30-0.31 s at every level (a sleeping child wakes on time) — i.e. `bound_s`
+    bounds cadence, start-up is the only term that tracks load. Passing
+    `startup_s` gives that first read its own budget; the per-line bound is
+    unchanged for every read after it.
     """
 
-    def __init__(self, proc, label, bound_s=None):
+    def __init__(self, proc, label, bound_s=None, startup_s=None):
         self.proc = proc
         self.label = label
         self.bound_s = _WRITER_PROGRESS_BOUND_S if bound_s is None else bound_s
+        # `None` keeps the historical behaviour (first line bounded by
+        # `bound_s`), so every existing caller is unchanged; a caller with a
+        # tight cadence bound (`_WRITER_PROGRESS_BOUND_S` is 40 s for the real
+        # writers, 0.6 s for the fake one) passes this instead.
+        self.startup_s = self.bound_s if startup_s is None else startup_s
         self._lines: list[str] = []
         self._q: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -236,23 +252,45 @@ class _WriterProgress:
         finally:
             self._q.put(None)  # EOF sentinel
 
-    def _fail(self, why):
+    def _fail(self, why, note=None):
         self.kill()
         err = ""
         with contextlib.suppress(OSError, ValueError):
             err = (self.proc.stderr.read() or "").strip()
         seen = "".join(self._lines).strip() or "<none>"
+        if note is None:
+            note = f"bound {self.bound_s:g}s per line"
         raise AssertionError(
-            f"{self.label}: {why} (bound {self.bound_s:g}s per line). "
+            f"{self.label}: {why} ({note}). "
             f"lines seen: {seen!r}. stderr: {err or '<empty>'!r}"
         )
 
+    def _read(self):
+        """One bounded read: `startup_s` for the first line, `bound_s` after it.
+
+        Splitting the two is what keeps "a hang, not slowness" TRUE: a child
+        that has not printed yet may simply be starting on a loaded host
+        (#10045's remedy reddened `test-carve-out (b)` on 94e250da5a92 with
+        `lines seen: '<none>'` for exactly this reason), while a child that
+        stops talking AFTER a line really has stopped making progress.
+        """
+        if self._lines:
+            try:
+                return self._q.get(timeout=self.bound_s)
+            except queue.Empty:
+                self._fail(f"no progress for {self.bound_s:g}s — a hang, not slowness")
+        try:
+            return self._q.get(timeout=self.startup_s)
+        except queue.Empty:
+            self._fail(
+                "no first line within the start-up allowance — a child that "
+                "cannot start is not a hang",
+                note=f"start-up allowance {self.startup_s:g}s",
+            )
+
     def next_line(self):
         """The child's next stdout line; fails if it stays silent too long."""
-        try:
-            line = self._q.get(timeout=self.bound_s)
-        except queue.Empty:
-            self._fail(f"no progress for {self.bound_s:g}s — a hang, not slowness")
+        line = self._read()
         if line is None:
             self._fail("stdout closed with no further progress")
         self._lines.append(line)
@@ -261,10 +299,7 @@ class _WriterProgress:
     def drain(self):
         """All remaining lines up to EOF, then require a clean exit."""
         while True:
-            try:
-                line = self._q.get(timeout=self.bound_s)
-            except queue.Empty:
-                self._fail(f"no progress for {self.bound_s:g}s — a hang, not slowness")
+            line = self._read()
             if line is None:
                 break
             self._lines.append(line)
@@ -472,14 +507,32 @@ def test_every_writer_spawner_passes_the_bounded_env():
                 "every writer must be bounded to one intra-op thread (#10333)")
 
 
-def _fake_writer(lines=6, gap=0.3, tail_sleep=0):
+#: The fake writer's START-UP allowance (#10045's remedy, fixed here). A fresh
+#: `[sys.executable, "-c", …]` child pays the host's interpreter start-up before
+#: it can print its first line, and that cost belongs to the HOST, not to the
+#: writer's cadence. Measured on one core, first line: 0.01 s idle, 1.51 s at
+#: 60-way contention, 4.92 s at 150-way — against the 0.6 s per-line bound below,
+#: while every SUBSEQUENT gap stayed 0.30-0.31 s at every level. That is how
+#: `test-carve-out (b)` reddened on 94e250da5a92 with `lines seen: '<none>'`.
+#: Pinned on both sides in
+#: `test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is`, so it
+#: can neither drift to "no bound" (the pre-fix shape #10045 replaced) nor climb
+#: towards the harness's per-test `--timeout`, where a hang would come back as an
+#: unattributable pytest-timeout.
+_FAKE_WRITER_STARTUP_S = 30.0
+
+
+def _fake_writer(lines=6, gap=0.3, tail_sleep=0, start_sleep=0):
     """Spawn a stand-in writer that prints `lines` WROTE lines `gap` apart.
 
     Cheaper than the real writer by three orders of magnitude (no torch, no
     redislite, no graph) — it exists to exercise the BOUND, not the write path.
+    `start_sleep` models the HOST-side start-up cost a real interpreter pays
+    before its first line; it is a sleep so it is deterministic on an idle box.
     """
     code = (
         "import time\n"
+        f"time.sleep({start_sleep})\n"
         f"for i in range({lines}):\n"
         "    print('WROTE', i, flush=True)\n"
         f"    time.sleep({gap})\n"
@@ -505,6 +558,14 @@ def test_the_writer_wait_is_a_progress_bound_not_a_wall_clock():
     raises `TimeoutExpired` (the pre-fix semantics), while `_WriterProgress`
     with a 0.6 s per-line bound reads it to completion because the child never
     goes silent for 0.6 s.
+
+    ⛔ The progress half passes `startup_s`: the child's FIRST line cannot
+    exist until its interpreter has started, and that is the host's cost, not
+    the writer's cadence. Charged to this 0.6 s bound it reddened
+    `test-carve-out (b)` on 94e250da5a92 (`pi-runner-vm-4`, ARM64) with
+    `lines seen: '<none>'` — the first-line trip, reproduced out of pytest at
+    60-way core contention. The cadence half is untouched: the silent-writer
+    test below still trips at 0.5 s after the first line.
     """
     bound = 0.6
 
@@ -517,10 +578,51 @@ def test_the_writer_wait_is_a_progress_bound_not_a_wall_clock():
         flat.wait()
 
     progressing = _fake_writer()
-    seen = _WriterProgress(progressing, "progressing writer", bound_s=bound).drain()
+    seen = _WriterProgress(progressing, "progressing writer", bound_s=bound,
+                           startup_s=_FAKE_WRITER_STARTUP_S).drain()
     assert [ln for ln in seen if ln.startswith("WROTE")] == [
         f"WROTE {i}\n" for i in range(6)], seen
     assert seen[-1].startswith("DONE"), seen
+
+
+def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
+    """#10045: `startup_s` absorbs start-up and NOTHING else.
+
+    An allowance added to a hang detector is only safe if it cannot be spent
+    twice, so both ends are asserted on deterministic children (a sleep, not
+    contention — this pin must not flake on an idle box):
+
+    * a child that sleeps 1.5 s BEFORE its first line — 2.5x the 0.6 s bound
+      under test — reads to completion, which is the false red that
+      `test-carve-out (b)` recorded on 94e250da5a92;
+    * the same helper still trips at the per-line bound once a child has
+      started and then gone silent, so `startup_s` never buys a wedged child
+      30 s of grace after some progress.
+    """
+    # Bounded on both sides: below, the allowance must clear the host cost it
+    # exists for (measured 1.51 s at 60-way / 4.92 s at 150-way contention, and
+    # the ARM64 pool class is ~7.9x a hosted box); above, it must stay far below
+    # the smallest per-test `--timeout` the workflow declares (300 s), so a
+    # genuine start-up hang still reports by name instead of as a pytest-timeout.
+    assert 10.0 <= _FAKE_WRITER_STARTUP_S <= 120.0, (
+        f"_FAKE_WRITER_STARTUP_S={_FAKE_WRITER_STARTUP_S:g}s no longer sits "
+        "between the measured start-up cost and the suite's per-test timeout")
+
+    slow_start = _fake_writer(lines=2, gap=0.0, start_sleep=1.5)
+    seen = _WriterProgress(slow_start, "slow starter", bound_s=0.6,
+                           startup_s=_FAKE_WRITER_STARTUP_S).drain()
+    assert [ln for ln in seen if ln.startswith("WROTE")] == [
+        "WROTE 0\n", "WROTE 1\n"], seen
+    assert seen[-1].startswith("DONE"), seen
+
+    stalled = _fake_writer(lines=1, gap=0.0, tail_sleep=30)
+    prog = _WriterProgress(stalled, "silent after start", bound_s=0.6,
+                           startup_s=_FAKE_WRITER_STARTUP_S)
+    assert prog.next_line() == "WROTE 0\n"
+    with pytest.raises(AssertionError) as exc:
+        prog.next_line()
+    assert "no progress for 0.6s" in str(exc.value), str(exc.value)
+    assert stalled.poll() is not None, "the stalled writer was left alive to orphan"
 
 
 def test_a_silent_writer_is_a_named_hang_not_a_blank_timeout():
