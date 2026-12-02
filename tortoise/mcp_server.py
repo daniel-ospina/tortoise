@@ -1324,8 +1324,8 @@ def _declared_dry_run_default(name: str):
 #: ONLY the TRUE half is used below — see ``_coerces_to_true`` for why.
 _COERCES_TO_TRUE = frozenset({"true", "1", "yes", "on", "t", "y"})
 
-#: #10602: the `limit` the RETIRED `tortoise_query_points_by_tag` alias passes, so the new
-#: bound in `tortoise_query` cannot silently truncate it to the un-paginated default (100).
+#: #10602: the cap the RETIRED `tortoise_query_points_by_tag` alias applies as its OWN
+#: slice — the accessor it reads is unbounded, so the limit cannot be the container's.
 #: A population-sized cap, NOT a validated ceiling: no SDK limit guard runs on this path at
 #: all (`paginated_query` checks only `limit >= 1`, tortoise/sdk.py, and the `tag=` arm
 #: slices a list — `rows[:eff_limit]` — consulting no validator), so "within the SDK's max"
@@ -4882,10 +4882,9 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     included) — no `include_retracted=` is passed, and the container's `mode="tag"`
     default would exclude retracted points.
 
-    #10602: `limit` is passed explicitly because this alias's whole purpose is the
-    RAW, complete tag result set. Without it the bound in the container would silently
-    truncate this tool to the un-paginated default (100), turning an answer this
-    signature cannot page into an incomplete one that looks complete. The value is
+    #10602: the cap is this alias's own SLICE, because its whole purpose is the RAW,
+    complete tag result set and the accessor it reads is unbounded — no container
+    bound stands between the population and this response. The value is
     `_TAG_ALIAS_LIMIT` — a POPULATION-SIZED CAP, not a validated ceiling: no SDK limit
     guard runs on this path (see that constant's own comment, which this text must keep
     agreeing with), so it restores the pre-bound behaviour for any realistic tag and
@@ -4895,7 +4894,7 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
 
     ⛔ #11609 lane P12: the body used to delegate to `tortoise_query`, which that lane
     ARCHIVED; it now reads the ACCESSOR its `RETIRED_USE_INSTEAD` pointer's `mode="tag"`
-    arm reads (`_query_points_by_tag`), then slices and totals the list itself, because
+    arm reads (`_query_points_by_tag`), then slices the list itself, because
     this signature's callers were promised a bare list. ⛔ The accessor rather than the
     container METHOD: the container answers a page ({results, total, hasMore}) that this
     signature would have to unwrap, and an alias whose declared `sdk_method`/`risk="read"`
