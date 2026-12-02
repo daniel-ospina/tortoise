@@ -3187,11 +3187,15 @@ class TestMonospaceStackRendersAsAMonoFace:
 # workflow's grep, so it cannot see the preflight half drift; and until this PR
 # fixed the constant's ordering, its local-emulation canary was dead and the
 # tortoise-host tests skipped there too. Post-deploy, the preflight's marker is
-# read by no pre-merge leg at all. In BOTH legs a drifted marker SKIPS the
-# tortoise-host half green, so the change that breaks the marker is the one
-# whose verification quietly stops running (PR #8597 named this; PR #9652 hit it
-# again by replacing the hero `<h1>`, which WAS the marker) — which is why the
-# pin belongs here, graded at PR time on the committed files.
+# read by no pre-merge leg at all. The two legs' miss branches therefore differ,
+# and only the pre-merge one is fail-open: a drifted marker SKIPS the
+# tortoise-host half green in `legal-e2e` (the local canary cannot tell a stale
+# constant from a real one), while post-deploy a marker miss AFTER the canonical
+# 301 is an `::error::` — the deploy's own artifact, not propagation. That gap
+# is what the pre-merge leg lets through, so the change that breaks the marker is
+# the one whose PR-time verification quietly stops running (PR #8597 named this;
+# PR #9652 hit it again by replacing the hero `<h1>`, which WAS the marker) —
+# which is why the pin belongs here, graded at PR time on the committed files.
 #
 # This file is selected whenever `website/product.html` changes (the
 # `onboarding` surface in config/ci-surfaces.yml), AND also whenever
