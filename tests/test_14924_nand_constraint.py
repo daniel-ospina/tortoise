@@ -2289,14 +2289,18 @@ class TestTheVerbMustOwnTheNumber:
         # share-dense row, because `_digitise` and `period_tokens` were recomputed per
         # quantity and per pair. Both are pure functions of ONE side, so they are memoised
         # and this pin now walks the real entry point.
-        pair_row = " or ".join(f"fund {i} takes {i}% of the budget" for i in range(1500))
+        # ⛔ A SENTENCE ROW, NOT AN `or` ROW (#14978 review, P2): the `or` form makes
+        # `_alternatives_joined` TRUE, so `check_pair` returned BEFORE
+        # `_asserted_quantities` ran and the pin measured 0 calls to the per-quantity walk
+        # it was written for — it stayed green on the tree that still took 8.41 s.
+        pair_row = " ".join(f"Fund {i} takes {i}% of the 2027 budget." for i in range(1600))
         start = _time.perf_counter()
         check_pair(pair_row, "Sales takes 70% of the budget.")
         elapsed = _time.perf_counter() - start
         assert elapsed < 3.0, (
-            f"`check_pair` took {elapsed:.2f} s over {len(pair_row)} characters — a "
-            "per-quantity recomputation of a per-side fat is back (it was 39.8 s at this "
-            "size before the fix, ~0.2 s after)")
+            f"`check_pair` took {elapsed:.2f} s over {len(pair_row)} characters — the "
+            "per-quantity prefix slice/split is back (it was 8.41 s at 158 KB / 2.10 s at "
+            "78 KB before the fix, and this row is the shape that reaches the walk)")
 
     def test_a_range_that_repeats_its_unit_is_still_a_range(self) -> None:
         """Round 19, finding 3 (P1) — the connector had to touch the NUMBER.
@@ -2995,6 +2999,17 @@ class TestTheThirdReviewRound:
             "the budget.",
             "Marketing is not, subject to the approval of the board of directors, "
             "allocated 60% of the budget.",
+            # ⛔ EVERY DELIMITER PAIR, not only the comma (#14978 review, P1): the
+            # em-dash, parenthesis and bracket spellings of the SAME aside each minted
+            # 130 % while the comma version abstained.
+            "Marketing is not — under the current annual spending plan — allocated 60% "
+            "of the budget.",
+            "Marketing is not (under the current annual spending plan) allocated 60% of "
+            "the budget.",
+            "Marketing is not [under the current annual spending plan] allocated 60% of "
+            "the budget.",
+            # …and an aside carrying an ABBREVIATION, whose dot once defeated the strip
+            "Marketing is not, per the U.S. Treasury, allocated 60% of the budget.",
         ):
             assert check_pair(spelling, self.OTHER) is None, spelling
         # ⛔ AND A COORDINATED PREDICATE IS NOT AN ASIDE — it has no closing comma.
@@ -3012,9 +3027,15 @@ class TestTheThirdReviewRound:
                          "There is no chance that marketing takes 60% of the budget.",
                          "Marketing does not plan to take 60% of the budget."):
             assert check_pair(spelling, self.OTHER) is None, spelling
-        # `no doubt` / `no question` assert, they do not negate
+        # `no doubt` asserts. ⛔ `no question THAT` asserts but `no question OF` DENIES
+        # (#14978 review, P2) — exempting the noun wholesale made the denying spelling
+        # mint `130 %`. The preposition decides.
         assert check_pair("There is no doubt that marketing takes 60% of the budget.",
                           self.OTHER) is not None
+        assert check_pair("There is no question that marketing takes 60% of the budget.",
+                          self.OTHER) is not None
+        assert check_pair("There is no question of marketing taking 60% of the budget.",
+                          self.OTHER) is None
         # a FLOOR still fires — `no fewer than 60 %` is a stated minimum
         assert check_pair("Marketing takes no fewer than 60% of the budget.",
                           self.OTHER) is not None
@@ -3059,13 +3080,19 @@ class TestTheThirdReviewRound:
             "The travel budget is not approved: marketing takes 60% of the budget.",
             'The travel budget is not approved. "Marketing takes 60% of the budget."',
             "The travel budget is not approved. (Marketing takes 60% of the budget.)",
+            # ⛔ a sentence ENDING in a two-letter token still splits (the three-letter
+            # rule is about the token BEFORE the terminator, not the sentence's last word)
+            "The budget is not set, so it goes. Marketing takes 60% of the budget.",
         ):
             assert check_pair(spelling, self.OTHER) is not None, spelling
         # ⛔ …while these must stay INSIDE one clause (a decimal, an abbreviation, an
         # ellipsis): the negation governs, so the share is not asserted.
         for spelling in ("Marketing is not allocated 40.5% and 60% of the budget.",
                          "Marketing does not, i.e. never, take 60% of the budget.",
-                         "Marketing does not ... take 60% of the budget."):
+                         "Marketing does not ... take 60% of the budget.",
+                         # an ABBREVIATION is not a boundary: `U.S.` keeps its clause
+                         "Marketing is not, per the U.S. Treasury, allocated 60% of "
+                         "the budget."):
             assert check_pair(spelling, self.OTHER) is None, spelling
 
 

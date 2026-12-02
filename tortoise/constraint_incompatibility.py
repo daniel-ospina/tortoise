@@ -31,6 +31,7 @@ changes (that would be a reopen of a recorded decision, not a bug fix).
 """
 from __future__ import annotations
 
+import bisect
 import functools
 import itertools
 import re
@@ -244,7 +245,13 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     # BEFORE LOWER-CASING: the boundary test is "a capital or digit starts the new
     # sentence", and lowercasing first made `[A-Z]` unmatchable, so the split never
     # happened and a `not` two sentences earlier still suppressed the share.
-    pre = _CLAUSE_BREAK.split(haystack[:max(index, 0)])[-1].lower()
+    # ⛔ ONE SEGMENT, NOT A SPLIT OF THE WHOLE PREFIX (#14978 review, P2): see
+    # `_clause_segments`. `bisect_right` puts us in the segment that reaches `index`, and
+    # the slice is then bounded by that segment, so this is O(log n + segment).
+    cut = max(index, 0)
+    starts = _clause_segments(haystack)
+    seg = starts[bisect.bisect_right(starts, cut) - 1]
+    pre = haystack[seg:cut].lower()
     # ⛔ `not fewer/less than` IS A FLOOR, NOT A NEGATION (#14978 review cycle 5, P1).
     # `_LOWER_BOUND` deliberately KEEPS that spelling ("for a lower bound the total is at
     # least the sum … the answer must FIRE"), and this filter then discarded it, so
@@ -252,15 +259,15 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     # read before the negation, exactly as `_imprecise` reads it.
     if re.search(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", pre):
         return True
-    # ⛔ A COMMA-ENCLOSED PARENTHETICAL COSTS NO WORDS (#14978 review, P1). The window
-    # admits six words of filler, so a negation separated from the number by a longer
-    # aside was INVISIBLE and the share was read as asserted: *"Marketing is not, under
-    # the current annual spending plan, allocated 60 %"* beside *"…spending, allocated
-    # 60 %"* — one word apart, SIX-MILLION-percent apart in behaviour, and the longer
-    # spelling wrote `60 + 70 = 130 %` through `dispatch_connections`. An aside is not
-    # part of the predicate, so it is removed BEFORE the window is read; the closing
-    # comma is required, so a coordinated predicate (*"did not forecast this, and takes
-    # 60 %"*) is untouched, because it has no closing comma.
+    # ⛔ A PARENTHETICAL COSTS NO WORDS (#14978 review, P1). The window admits six words of
+    # filler, so a negation separated from the number by a longer aside was INVISIBLE and
+    # the share was read as asserted: *"Marketing is not, under the current annual
+    # spending plan, allocated 60 %"* beside *"…spending, allocated 60 %"* — one word
+    # apart, opposite answers, and the longer spelling wrote `60 + 70 = 130 %` through
+    # `dispatch_connections`. An aside is not part of the predicate, so it is removed
+    # BEFORE the window is read. The comma form requires its CLOSING comma, which is what
+    # keeps a coordinated predicate (*"did not forecast this, and takes 60 %"*, which has
+    # none) firing; a bracket/dash slash form is delimited by its own pair.
     pre = _PARENTHETICAL.sub(" ", pre)
     matched = _NEGATION_BEFORE_SHARE.search(pre)
     if matched is None:
@@ -312,7 +319,13 @@ def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
     # *"at least 60 %"* and *"more than 60 %"* fired, so ONE FACT decided two ways by
     # its spelling. The bound is stripped from the window's tail before the role test,
     # which is where it sits relative to the number.
-    _prefix = _BOUND_BEFORE_SHARE.sub("", haystack[:index].lower())
+    # ⛔ ONE SEGMENT AGAIN (#14978 review, P2): `haystack[:index]` is an O(index) copy
+    # per quantity, which is the other half of the row walk. Only the words before the
+    # number in ITS OWN clause can carry the role, so the segment bounds it for free.
+    _cut = max(index, 0)
+    _starts = _clause_segments(haystack)
+    _seg = _starts[bisect.bisect_right(_starts, _cut) - 1]
+    _prefix = _BOUND_BEFORE_SHARE.sub("", haystack[_seg:_cut].lower())
     before = _WORD.findall(_prefix)[-_ROLE_WINDOW_WORDS:]
     if set(before) & _ALLOCATION_VERBS:
         return True
@@ -337,7 +350,23 @@ def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
 #: A comma-enclosed aside — *"not, under the current plan, allocated"*. Bounded so a
 #: pathological row cannot make the substitution quadratic, and it REQUIRES the closing
 #: comma, which is what distinguishes an aside from a coordinated second predicate.
-_PARENTHETICAL = re.compile(r",\s*[^,;.!?]{1,160},\s*")
+#: ⛔ EVERY DELIMITER, NOT ONLY THE COMMA (#14978 review, P1). The first cut stripped
+#: `, … ,` and left the PARENTHESISED, BRACKETED, EM-DASHED and slashed spellings of the
+#: same aside overrunning the six-word window: *"is not — under the current annual
+#: spending plan — allocated 60 %"* and *"is not (under the current annual spending plan)
+#: allocated 60 %"* both minted `60 + 70 = 130 %` while the comma version abstained. One
+#: fact, four spellings — the class this module exists to decide ONCE.
+_PARENTHETICAL = re.compile(
+    r"\([^()]{1,160}\)"            # ( … )
+    r"|\[[^\[\]]{1,160}\]"          # [ … ]
+    r"|\u2014[^\u2014]{1,160}\u2014"  # — … —   (em dash)
+    r"|\u2013[^\u2013]{1,160}\u2013"  # – … –   (en dash)
+    r"|/[^/]{1,160}/"              # / … /
+    # ⛔ `.` IS ALLOWED INSIDE THE COMMA FORM: this substitution runs on ONE clause
+    # segment, so any genuine sentence boundary is already gone — a dot here is a DECIMAL
+    # or an ABBREVIATION (*", per the U.S. Treasury,"*), and excluding it left that aside
+    # unstripped and minting. `;`/`!`/`?` stay excluded (they end the clause themselves).
+    r"|,\s*[^,;!?]{1,160},\s*")  # , … ,   (the comma form; closing comma required)
 _NEGATION_BEFORE_SHARE = re.compile(
     # ⛔ BOTH APOSTROPHES (#14978 review cycle 6, P1): a typographic `\u2019` is what
     # every word processor and CMS produces, and reading only the ASCII one left the
@@ -349,12 +378,14 @@ _NEGATION_BEFORE_SHARE = re.compile(
     # ⛔ `no` IS A NEGATION (#14978 review, P1) — *"Marketing has no plans to take 60 %"*
     # minted `130 %` while *"does not plan to take 60 %"* abstained: one fact, two
     # spellings, opposite answers. The idioms that only LOOK negative (`no doubt`,
-    # `no question`, `no surprise`, `no wonder`) are excluded, as are the `no more than`
-    # / `no fewer than` BOUNDS, which are read as caps and floors elsewhere and must not
-    # be swallowed here.
+    # `no surprise`, `no wonder`) are excluded, as are the `no more than` / `no fewer
+    # than` BOUNDS, which are read as caps and floors elsewhere and must not be swallowed
+    # here. ⛔ `question` is NOT exempt wholesale: `no question THAT` asserts, but `no
+    # question OF` DENIES (#14978 review, P2) — the preposition decides.
     r"(?:\bnot\b|\bnever\b|\bneither\b|\bno\b"
-    r"(?!\s+(?:doubt|question|surprise|wonder|more|less|fewer|greater|earlier|later"
-    r"|sooner|longer)\b)|(?<=\w)n['\u2019]t|\bcannot\b)"
+    r"(?!\s+(?:doubt|surprise|wonder|more|less|fewer|greater|earlier|later|sooner"
+    r"|longer)\b)"
+    r"(?!\s+question\s+(?:that|whether|but)\b)|(?<=\w)n['\u2019]t|\bcannot\b)"
     r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
     r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
 
@@ -369,7 +400,18 @@ _NEGATION_BEFORE_SHARE = re.compile(
 #: *"Marketing is not allocated 40.5 % and 60 % of the budget."* wrote a NAND through
 #: `dispatch_connections`. A terminator only breaks the clause when it is followed by
 #: whitespace and a NEW sentence (an uppercase letter or a digit).
-_CLAUSE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[\"'(A-Z0-9]|$)|;|:")
+#: ⛔ A TERMINATOR AFTER A SHORT TOKEN IS AN ABBREVIATION, NOT A BOUNDARY (#14978
+#: review, P1). The boundary test was "punctuation, whitespace, capital", so `U.S.
+#: Treasury` — the `.` after `S`, one letter — split the clause, discarded the negation
+#: before it, and minted: *"Marketing is not, per the U.S. Treasury, allocated 60 %"*
+#: written `60 + 70 = 130 %`. A boundary now needs at least THREE letters before the
+#: terminator, which keeps `U.S.`/`e.g.`/`i.e.`/`Mr.`/`St.` inside one clause while
+#: `approved. Marketing` still splits. The residual is a sentence ending in a one- or
+#: two-letter word, which now abstains instead of minting — the safe direction.
+_CLAUSE_BREAK = re.compile(
+    r"(?<=[A-Za-z]{3}[.!?])\s+(?=[\"'(A-Z0-9]|$)"
+    r"|(?<=[0-9][.!?])\s+(?=[A-Z0-9])"
+    r"|;|:")
 #: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
 #: this number (*"did not forecast this, and takes 60 %"*) — UNLESS the coordinated
 #: clause carries its OWN negation (*"does not, and will not, take 60 %"*), which
@@ -396,8 +438,12 @@ _COORDINATION = re.compile(
 #: `60 + 70 = 130 %` because the only negative in the sentence was outside this set.
 _NEGATION_WORD = re.compile(
     r"(?:\bnot\b|\bnever\b|\bneither\b|\bno\b"
-    r"(?!\s+(?:doubt|question|surprise|wonder|more|less|fewer|greater|earlier|later"
-    r"|sooner|longer)\b)|n['\u2019]t|\bcannot\b)",
+    r"(?!\s+(?:doubt|surprise|wonder|more|less|fewer|greater|earlier|later|sooner"
+    r"|longer)\b)"
+    # ⛔ `no question THAT` asserts; `no question OF` DENIES (#14978 review, P2) — the
+    # preposition decides, and exempting the noun wholesale made the denying spelling
+    # mint: *"There is no question of marketing taking 60 %"* was summed to 130 %.
+    r"(?!\s+question\s+(?:that|whether|but)\b)|n['\u2019]t|\bcannot\b)",
     re.IGNORECASE)
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
@@ -569,6 +615,23 @@ _WORD_NUM = re.compile(
     r"\b(?:(?P<tens>" + "|".join(_TENS) + r")(?:[\s-](?P<unit>" + "|".join(_ONES) + r"))?"
     r"|(?P<alone>" + "|".join(_ONES) + r"))\b",
     re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=16)
+def _clause_segments(text: str) -> tuple[int, ...]:
+    """The offsets at which each CLAUSE SEGMENT of `text` begins.
+
+    ⛔ COMPUTED ONCE PER SIDE, NEVER PER QUANTITY (#14978 review, P2). The negation and
+    allocation tests each want "the clause that reaches this number", and the first cut
+    spelled that `_CLAUSE_BREAK.split(text[:index])]` — an O(index) copy plus a full split,
+    once per quantity, so the row walk was O(quantities x row length): measured on a
+    sentence-dense row, 39 KB 0.56 s, 78 KB 2.10 s, 158 KB **8.41 s** (x2 input, ~x4
+    time). `_digitise` is memoised on the same string, so this rides the same cache
+    boundary and turns the per-quantity cost into a bounded slice inside ONE segment.
+    """
+    starts = [0]
+    starts.extend(m.end() for m in _CLAUSE_BREAK.finditer(text))
+    return tuple(starts)
 
 
 @functools.lru_cache(maxsize=16)
