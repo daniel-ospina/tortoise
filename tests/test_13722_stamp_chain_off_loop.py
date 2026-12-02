@@ -471,10 +471,13 @@ def _unresolved_submissions(
         await _run_off_loop(_CAPTURE_EXECUTOR, self._stamp_chain)
 
     left the pin GREEN (`1 passed`). At run time the spelling raises at the CALLER's
-    own argument evaluation — `hosted_api.py` defines `_stamp_chain` only as a nested
-    local `def`, so no such attribute exists — and it raises BEFORE `_run_off_loop` is
-    entered, on the loop, inside the capture's stamp `try:`
-    (`hosted_api.py:25270-25289`). ⛔ WHERE IT SURFACES MATTERS, and this file said it
+    own argument evaluation — `hosted_api.py` binds no `self` anywhere at module scope
+    and the enclosing functions (`_report_capture` at `:25061`, `_capture_session_impl`
+    at `:23808`) take none, so `self` is UNBOUND and the raise is a `NameError`; in a
+    tree where a module-level `self` DID exist it would be an `AttributeError`. Either
+    way it raises BEFORE `_run_off_loop` is entered, on the loop, inside the capture's
+    stamp `try:` (`hosted_api.py:25270-25289`) — and BOTH are `Exception`, so the
+    mechanism below is the same. ⛔ WHERE IT SURFACES MATTERS, and this file said it
     wrong until a review measured it: the exception is caught by the caller's existing
     `except Exception`, which LOGS `session provenance stamp failed (non-fatal)` and
     appends to `extraction_warnings` — so a warning IS emitted; what is lost is the
@@ -508,15 +511,26 @@ def _unresolved_submissions(
       `def`/`lambda`/`@staticmethod` inside the class body, resolved against the enclosing
       class and was ACCEPTED while the run raised at the submission's argument evaluation
       (full checker GREEN, run `AttributeError`). `_receiver_is_bound` now walks the
-      function path from the class body to the submission and refuses each of those —
-      rows (27)/(28)/(29)/(30)/(31) pin the `@staticmethod` spelling, the nested rebinding,
-      a `self = …`/`for self in …` in the method body, a `match` capture and a
-      `global self` — so the binding is no longer an accepted fail-open. The forms that
-      COUNT as a binding are the ones `_own_bindings` collects (`Store`/`Del` names,
-      `import` aliases, `except … as`, `match` captures, `global`/`nonlocal`), and a
-      COMPREHENSION target is deliberately NOT one: it is its own scope, so collecting it
-      was a false RED (row (32)). The ARITY of the callable is still DECLARED, not analysed — see the
-      unbound-class-function paragraph below. ⛔ TWO OVER-BLOCKS, BOTH
+      function path from the class body to the submission and refuses each of those.
+      ⛔ EACH CLAUSE NAMES THE ROW THAT REDS IT (so a deletion is never silent):
+      `@staticmethod` → (27); a rebinding in a nested function → (28); `self = …` /
+      `for self in …` in the METHOD body, order-aware → (29) and (39); a `match` capture →
+      (30); `global self` → (31); the parameter must be POSITIONAL and FIRST → (35)/(36);
+      annotation-only `self: T` binds nothing → (34); and the collector's other forms
+      (`import … as`, `except … as`, `del`, walrus, `match {**rest}`, a nested `def`
+      named `self`) → (38). ⛔ `nonlocal self` is NOT a rebinding of the instance — it
+      re-binds to the ENCLOSING function's `self`, which IS the instance — so it is not
+      collected and row (37) pins it GREEN. The forms that COUNT as a binding are
+      therefore `_own_bindings`' set (`Store`/`Del` names, `import` aliases,
+      `except … as`, `match` captures, walrus, `global`, nested `def`/`class` names), MINUS
+      two deliberate exclusions: a COMPREHENSION target is its own scope (row (32)) and an
+      annotation without a value binds nothing (row (34)). The ARITY of the callable is
+      still DECLARED, not analysed — see the unbound-class-function paragraph below.
+      ⛔ ONE NAMED GAP REMAINS, DECLARED rather than papered over: a `lambda` parameter
+      named `self` is not inspected (`fn_info` records function nodes only), so a lambda
+      that shadows the receiver is resolved against the class — the property survives today
+      only because `await` cannot appear inside a lambda, and it is named here so a future
+      reader does not read this leg as total. ⛔ TWO OVER-BLOCKS, BOTH
       DELIBERATE (measured, round 16),
       and the boundary is the class's OWN BODY, not inheritance: (a) `class Impl(Base)`
       submitting `self._stamp_chain` REDs even though the MRO resolves it at run time,
@@ -784,38 +798,54 @@ def _unresolved_submissions(
     # `@staticmethod`, and no function nested between it and the submission may bind that
     # name at all. Everything here REFUSES on doubt — a rebound receiver is friction on a
     # pin, a false GREEN is the state the file exists to refuse.
-    def _param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-        a = fn.args
-        names = [p.arg for p in (*a.posonlyargs, *a.args)]
-        names.extend(p.arg for p in a.kwonlyargs)
-        if a.vararg is not None:
-            names.append(a.vararg.arg)
-        if a.kwarg is not None:
-            names.append(a.kwarg.arg)
-        return names
+    def _positional_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+        """The POSITIONAL parameters, in order — the only ones `self`/`cls` can be.
 
-    def _own_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-        """Names bound in THIS function's own scope — nested scopes and comprehensions out.
+        ⛔ NOT THE FULL PARAMETER LIST (round-22 finding, P2, measured): folding
+        `kwonlyargs`/`vararg`/`kwarg` into the same list let `async def handler(**self)` and
+        `async def handler(*, self, point)` satisfy "the receiver is the first parameter"
+        while at run time `self` is a `dict` (or a keyword) — a false GREEN, the direction
+        this file exists to refuse.
+        """
+        a = fn.args
+        return [p.arg for p in (*a.posonlyargs, *a.args)]
+
+    def _own_bindings(
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> dict[str, list[int]]:
+        """`name -> lines` bound in THIS function's own scope — nested scopes/comprehensions out.
 
         ⛔ THE COLLECTOR IS THE LIMIT OF WHAT `_receiver_is_bound` CAN SEE, so every form
         Python gives a name is loaded here: `Store`/`Del` names, `import` aliases,
         `except … as`, `match … as` (a `MatchAs`/`MatchStar`/`MatchMapping` capture is a
         STRING, not a `Store` Name — round-21 finding, P2, measured: `case _ as self:`
-        re-bound the receiver while the arm stayed GREEN), and a `global`/`nonlocal`
-        declaration (it does not bind, but it moves the name OFF this scope's instance —
-        round-21 finding, P3, measured). ⛔ A COMPREHENSION IS ITS OWN SCOPE and its target
+        re-bound the receiver while the arm stayed GREEN), and a `global` declaration (it
+        does not bind, but it moves the name OFF this scope's instance — round-21 finding,
+        P3, measured). ⛔ `nonlocal` IS NOT COLLECTED (round-22 finding, P3, measured): it
+        re-binds to the ENCLOSING function's `self`, which is the instance, so treating it
+        like `global` refused legal code. ⛔ A COMPREHENSION IS ITS OWN SCOPE and its target
         is NOT a binding here (round-21 finding, P3, measured: `[self for self in points]`
-        in a method left the method's `self` untouched, and collecting it was a false RED);
-        a walrus inside one DOES bind out here, so its target is collected anyway.
+        in a method left the method's `self` untouched); a walrus inside one DOES bind out
+        here, so its target is collected anyway. ⛔ AN ANNOTATION WITH NO VALUE BINDS
+        NOTHING (round-22 finding, P2, measured — the same PEP 526 rule the module-level
+        leg already applies at row (22)): `self: T` performs no assignment, so collecting
+        its `Store`-shaped target refused an idiomatic legal method. ⛔ THE LINES ARE KEPT
+        because the METHOD's own rebinding is ORDER-SENSITIVE (round-22 finding, P3): a
+        `self = …` AFTER the submission runs later and resolves at run time, so it must not
+        refuse (see `_receiver_is_bound`); a nested function's binding is not order-bounded
+        and is refused on any line.
         """
-        found: set[str] = set()
+        found: dict[str, list[int]] = {}
+
+        def add(name: str, line: int) -> None:
+            found.setdefault(name, []).append(line)
 
         def visit(node: ast.AST, in_comprehension: bool = False) -> None:
             for child in ast.iter_child_nodes(node):
                 if isinstance(
                     child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
                 ):
-                    found.add(child.name)  # a binding HERE; its body is another scope
+                    add(child.name, child.lineno)  # a binding HERE; its body is elsewhere
                     continue
                 if isinstance(
                     child,
@@ -823,31 +853,31 @@ def _unresolved_submissions(
                 ):
                     visit(child, True)
                     continue
+                if isinstance(child, ast.AnnAssign) and child.value is None:
+                    visit(child.annotation, in_comprehension)
+                    continue  # `self: T` binds nothing (PEP 526)
                 if isinstance(child, ast.NamedExpr) and isinstance(
                     child.target, ast.Name,
                 ):
-                    found.add(child.target.id)  # binds in the ENCLOSING function scope
+                    add(child.target.id, child.lineno)  # binds in the ENCLOSING scope
                 elif isinstance(child, ast.Name) and isinstance(
                     child.ctx, (ast.Store, ast.Del),
                 ) and not in_comprehension:
-                    found.add(child.id)
+                    add(child.id, child.lineno)
                 elif isinstance(child, ast.alias):
-                    found.add(child.asname or child.name.split(".")[0])
+                    add(child.asname or child.name.split(".")[0], child.lineno or 0)
                 elif isinstance(child, ast.ExceptHandler) and child.name:
-                    found.add(child.name)
-                elif isinstance(child, (ast.Global, ast.Nonlocal)):
-                    # ⛔ `.add` in a loop, NOT `set.update(…)`: `tools/sdk_privatise.py --check`
-                    # counts every untyped `.update(` receiver as a residue and that count is a
-                    # RATCHET — the receiver here is a `set`, so the sweep's reading is a false
-                    # positive, but the ratchet is the gate and "do not add one" is satisfied
-                    # by not spelling it that way (same fix this branch already carries on the
-                    # `module_level` import arm).
-                    for name in child.names:
-                        found.add(name)
+                    add(child.name, child.lineno)
+                elif isinstance(child, ast.Global):
+                    # ⛔ `.add`-in-a-loop, never `.update(…)`, keeps the SDK privatisation
+                    # sweep (`tools/sdk_privatise.py --check`) from counting a residue — the
+                    # same ratchet the `module_level` import arm is written around.
+                    for nm in child.names:
+                        add(nm, child.lineno)
                 elif isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
-                    found.add(child.name)
+                    add(child.name, child.lineno)
                 elif isinstance(child, ast.MatchMapping) and child.rest:
-                    found.add(child.rest)
+                    add(child.rest, child.lineno)
                 visit(child, in_comprehension)
 
         visit(fn)
@@ -859,11 +889,12 @@ def _unresolved_submissions(
         )
 
     fn_info: dict[
-        int, tuple[list[str], set[str], bool]
+        int, tuple[list[str], dict[str, list[int]], bool]
     ] = {}
 
     def _receiver_is_bound(
         path_ids: tuple[int, ...], receiver: str, owner_class: int | None,
+        submission_line: int,
     ) -> bool:
         """Is `receiver` the INSTANCE of `owner_class` at this submission?
 
@@ -872,8 +903,13 @@ def _unresolved_submissions(
         class nested inside a factory function — `def make_impl(): class Impl: def
         handler(self): …` — carries the factory FIRST on its path, and reading `fns[0]`
         graded the FACTORY's first parameter, so an ordinary legal tree was refused with
-        "resolves to NO definition" (the defect row (8) exists to refuse). Only the
-        functions nested INSIDE the method are checked for a rebinding of the receiver.
+        "resolves to NO definition" (the defect row (8) exists to refuse).
+        ⛔ AND THE METHOD'S OWN REBINDING IS ORDER-SENSITIVE (round-22 finding, P3):
+        `self = point` AFTER the submission runs later, so the submission still reads the
+        instance and must stay GREEN; a rebinding on or before its line refuses. A nested
+        function's binding has no such order — it shadows for its whole body — so it
+        refuses on any line. ⛔ AND `self` MUST BE A POSITIONAL PARAMETER (round-22, P2):
+        `**self` and `*, self` make the receiver a dict/keyword, not the instance.
         """
         if owner_class is None or owner_class not in path_ids:
             return False
@@ -882,14 +918,14 @@ def _unresolved_submissions(
         if not method_ids:
             return False
         method = method_ids[0]
-        params, body_only, is_static = fn_info[method]
-        if is_static or not params or params[0] != receiver:
+        positional, body_bindings, is_static = fn_info[method]
+        if is_static or not positional or positional[0] != receiver:
             return False
-        if receiver in body_only:
+        if any(line <= submission_line for line in body_bindings.get(receiver, ())):
             return False
         for inner in method_ids[1:]:
-            inner_params, inner_body, _ = fn_info[inner]
-            if receiver in inner_params or receiver in inner_body:
+            inner_positional, inner_body, _ = fn_info[inner]
+            if receiver in inner_positional or receiver in inner_body:
                 return False
         return True
     # ⛔ THE NESTING PATH IS ORDERED AND NODE-KEYED (round-6 finding F1, P2, measured). A
@@ -911,13 +947,13 @@ def _unresolved_submissions(
                 if id(child) in wanted:
                     submission_path[id(child)] = path
                     submission_class[id(child)] = cls_id
-                params = _param_names(child)
-                # ⛔ NOT `- set(params)`: `_own_bindings` never collects a parameter (an
-                # `ast.arg` is not a `Store` Name), so subtracting them erased exactly the
-                # REBINDING this set exists to catch — `self = point` inside the method was
-                # subtracted back out as if it were the parameter (measured in review).
+                # ⛔ `_own_bindings` NEVER COLLECTS A PARAMETER (an `ast.arg` is not a
+                # `Store` Name), so the recorded positional list is not "params minus
+                # bindings": subtracting them erased exactly the REBINDING the set exists
+                # to catch — `self = point` inside the method was subtracted back out as if
+                # it were the parameter (measured in review).
                 fn_info[id(child)] = (
-                    params,
+                    _positional_names(child),
                     _own_bindings(child),
                     _is_static(child),
                 )
@@ -984,7 +1020,7 @@ def _unresolved_submissions(
                             # own argument evaluation.
                             and _receiver_is_bound(
                                 submission_path.get(id(node), ()), receiver.id,
-                                owner_class))
+                                owner_class, node.lineno))
             else:
                 # A receiver whose type is not statically known (`holder`, `sdk`): the
                 # module-wide set is all this walk has, and that is what keeps row (2) GREEN.
@@ -3345,6 +3381,146 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         f"                await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
     ])
     assert _unresolved_submissions(class_in_a_method, {"_stamp_chain"}) == {}
+
+    # (34) AN ANNOTATION WITH NO VALUE BINDS NOTHING HERE EITHER (round-22 finding, P2,
+    #      measured RED before this row): `self: object` performs no assignment (PEP 526), so
+    #      collecting its `Store`-shaped target refused an idiomatic legal method. The rule is
+    #      the same one row (22) applies at module level; removing the `AnnAssign`-without-
+    #      value guard from `_own_bindings` reds this row.
+    def _sub_line(lines: list[str]) -> int:
+        return next(i for i, line in enumerate(lines, 1) if _OFF_LOOP in line)
+
+    annotated_only_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        self: object",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(annotated_only_receiver), {"_stamp_chain"}) == {}
+
+    # (35) THE RECEIVER MUST BE A POSITIONAL PARAMETER (round-22 finding, P2, measured GREEN
+    #      before this row): `*, self` and `**self` make `self` a keyword/`dict`, not the
+    #      instance, so the submission fails at run time while a full parameter list read the
+    #      name as "first". Narrowing the test to the POSITIONAL parameters reds both rows;
+    #      widening it back to every parameter greens them.
+    kwonly_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(*, self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(_tree(kwonly_receiver), {"_stamp_chain"}) == {
+        _sub_line(kwonly_receiver): "self._stamp_chain"}
+
+    kwargs_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(**self):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(_tree(kwargs_receiver), {"_stamp_chain"}) == {
+        _sub_line(kwargs_receiver): "self._stamp_chain"}
+
+    # (36) …AND THE "FIRST PARAMETER IS NOT THE RECEIVER" CLAUSE NEEDS ITS OWN ROW (round-22
+    #      finding, P2, measured: deleting that clause left the suite at 128 passed, because
+    #      row (27) had been re-pointed at the `@staticmethod` clause). A method whose first
+    #      parameter is something else cannot have the receiver bound by it.
+    first_param_is_not_the_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(holder, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(first_param_is_not_the_receiver), {"_stamp_chain"}) == {
+            _sub_line(first_param_is_not_the_receiver): "self._stamp_chain"}
+
+    # (37) …WHILE `nonlocal self` RE-BINDS TO THE ENCLOSING FUNCTION'S `self`, WHICH IS THE
+    #      INSTANCE (round-22 finding, P3, measured RED before this row): treating `nonlocal`
+    #      like `global` refused a legal shape. Collecting `Global` only reds nothing else —
+    #      row (31) still pins the `global` arm.
+    nonlocal_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        async def helper():",
+        "            nonlocal self",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        await helper()",
+    ]
+    assert _unresolved_submissions(_tree(nonlocal_receiver), {"_stamp_chain"}) == {}
+
+    # (38) EVERY COLLECTOR FORM THE DOCSTRING NAMES IS PINNED (round-22 finding, P3, measured:
+    #      deleting any ONE of these clauses left the suite at 128 passed). Each fixture binds
+    #      the receiver, so each must RED on the resolver alone.
+    collector_forms: list[list[str]] = [
+        [  # `import … as`
+            "        import os as self",
+        ],
+        [  # `except … as`
+            "        try:",
+            "            pass",
+            "        except Exception as self:",
+            f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ],
+        [  # `del`
+            "        del self",
+        ],
+        [  # walrus
+            "        (self := point)",
+        ],
+        [  # `match` mapping rest
+            "        match point:",
+            "            case {**self}:",
+            f"                await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ],
+        [  # a nested def NAMED `self`
+            "        def self():",
+            "            pass",
+        ],
+    ]
+    for body in collector_forms:
+        lines = [
+            "class Holder:",
+            "    def _stamp_chain(self, point):",
+            f"        {_STAMP_DOOR}(point)",
+            "",
+            "    async def handler(self, point):",
+            *body,
+        ]
+        if not any(_OFF_LOOP in line for line in lines):
+            lines.append(
+                f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)")
+        assert _unresolved_submissions(_tree(lines), {"_stamp_chain"}) == {
+            _sub_line(lines): "self._stamp_chain"}, body
+
+    # (39) …AND A REBINDING AFTER THE SUBMISSION DOES NOT REFUSE IT (round-22 finding, P3,
+    #      measured RED before this row): `self = point` below the submission runs LATER, so
+    #      the submission still reads the instance. Dropping the line-order test reds this
+    #      row; a rebinding ON or ABOVE the submission is row (29).
+    rebind_after_the_submission = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        self = point",
+    ]
+    assert _unresolved_submissions(
+        _tree(rebind_after_the_submission), {"_stamp_chain"}) == {}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
