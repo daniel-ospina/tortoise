@@ -117,7 +117,9 @@ not exist, and the worker raised `AttributeError` inside `_CAPTURE_EXECUTOR` so
 the chain ran nowhere (measured GREEN before `_unresolved_submissions` existed).
 The spelling must therefore RESOLVE to a definition before it counts: an
 attribute to a method of a class THIS module defines, a bare name to a binding
-outside a class body. The direction is deliberately conservative where the walk
+that is IN PLACE where the submission evaluates it — module level, or a `def` in
+the same or an enclosing function scope that has already executed. The direction is
+deliberately conservative where the walk
 cannot see (a method inherited from another module REDs) — friction on a pin,
 never a silent pass.
 
@@ -576,7 +578,15 @@ def _unresolved_submissions(
             # `c` (with no dot in `alias.name`), so it falls out of the same expression.
             for alias in stmt.names:
                 module_level.add(alias.asname or alias.name.split(".")[0])
-        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+        elif isinstance(stmt, ast.Assign) or (
+            isinstance(stmt, ast.AnnAssign) and stmt.value is not None
+        ):
+            # ⛔ AN ANNOTATION WITHOUT A VALUE BINDS NOTHING (round-13 finding 1, P2,
+            # measured): `x: T` performs no assignment (PEP 526 — `exec("x: T")` leaves an
+            # EMPTY namespace), so counting it INVENTED a module-level binding, exactly the
+            # defect `split(".")[-1]` was one arm above. It reaches a full PASS through the
+            # `self`/`cls` leg, which reads `receiver.id in module_level`: an annotation-only
+            # `self` beside a class that DOES define the method resolved, over a `NameError`.
             for target in (
                 stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             ):
@@ -2525,7 +2535,9 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     #      component, so a bare-name submission of `_stamp_chain` resolved GREEN while the
     #      name is not bound at all. Taking the ROOT (`split(".")[0]`) turns this row RED;
     #      row (14) still keeps `from somewhere import …` GREEN, and the `asname` case is
-    #      unchanged because the alias name is the binding in both spellings.
+    #      unchanged because an `asname` IS the binding (`import pkg._stamp_chain as sc`
+    #      binds `sc`, measured with `symtable`) — `alias.name` is the binding in NEITHER
+    #      dotted spelling, which is why the split has to pick the root.
     #      ⛔ ASSERTED ON THE RESOLVER ALONE, like row (14): a module with NO definition of
     #      the name trips the earlier "the stamp chain moved" arm instead, so the full
     #      checker's message here would grade that arm rather than this one.
@@ -2547,6 +2559,31 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
     ])
     assert _unresolved_submissions(dotted_import_aliased, {"_stamp_chain"}) == {}
+
+    # (22) AN ANNOTATED ASSIGNMENT BINDS, AN ANNOTATION ALONE DOES NOT (round-13 findings
+    #      1 and 2, P2/P3, measured): `x: T = v` is a module-level binding; `x: T` performs
+    #      no assignment (PEP 526 — `exec("x: T")` leaves an empty namespace), so it must not
+    #      resolve. BOTH halves are needed, and they pin different edits: deleting the
+    #      `AnnAssign` arm turns the WITH-value row RED, and dropping `and stmt.value is not
+    #      None` turns the annotation-only row RED. Before this row no fixture in the file
+    #      contained an annotated statement at all — which is how the annotation-only half
+    #      stayed green.
+    annotated_assignment = _tree([
+        "_stamp_chain: object = _build_chain()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(annotated_assignment, {"_stamp_chain"}) == {}
+
+    annotation_only = _tree([
+        "_stamp_chain: object",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        annotation_only, {"_stamp_chain"}) == {4: "_stamp_chain"}
 
     # (20) …AND SO IS A MODULE-LEVEL `class` (round-10 P3-1's stated reason was that no row
     #      could red the `ClassDef` arm; it is expressible — the submission lives in a
