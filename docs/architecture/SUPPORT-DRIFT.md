@@ -667,13 +667,18 @@ here; whether it arrives automatically on every read or only on request is §4.5
                                                                         //   (a band or a branch chosen here would be a design
                                                                         //   decision, not a wording fix).
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
+  "since_basis": "commitment" | "first-observation",   // what "since" dates — see below, and it is never
+                                                                      //   upgraded to "commitment" after the fact
   "moved":  -0.42,                             // the change in this node's confidence since "since"
   "chain": [                                    // the link that moved, and what it moved through
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:feature", "mean_then": 0.82, "mean_now": 0.31},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerProblem", "mean_then": 0.79, "mean_now": 0.28},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
   ],
-  "basis":  "measured" | "partial" | "baseline-only"   // what the numbers actually rest on (§4.2's ep_state rules)
+  "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers actually rest
+                                                    //   on (§4.2's ep_state rules). "unknown-chain" is §2.5.1's
+                                                    //   silently-defeated chain — report the finding, never
+                                                    //   "nothing moved".
 }
 ```
 
@@ -686,16 +691,18 @@ not anybody subscribed to anything** — it is a property of the answer, not a m
 **Cost, stated honestly.** It is a read-time computation over the commit's chain. That is **not** free, and it is
 why the numbers are carried in the read rather than recomputed per node: the chain is walked once per
 sweep, and the field is a lookup.
-  **`since_basis` is not a compromise — it is the only honest form of the field, and the requirement decides it.**
-  The value asked for is *"agents don't build on the consequences of assumptions no longer true"*. That is
-  impossible without a reading at the moment the commitment was made, so **we capture one at commit time** where
-  the write path allows it (`since_basis: "commitment"`), and where we cannot — every commitment that predates this
-  reader — we say **`"first-observation"`** and label the window. ⛔ **Never label the observation window
-  "commitment":** reporting movement that happened *before we ever looked* as movement *since the commitment* is
-  the false sentence this whole reframe exists to remove, and it is invisible to a reader. **This is decided here,
-  not escalated:** it is a technical consequence of the requirement, it is additive, it contradicts no recorded
-  ruling, and the fallback is honest rather than silent.
-  ⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
+
+**Baseline honesty — `since_basis` is decided here, not escalated.** `since_basis` is not a compromise; it is the
+only honest form of the field, and the requirement decides it. The value asked for is *"agents don't build on the
+consequences of assumptions no longer true"*. That is impossible without a reading at the moment the commitment
+was made, so **we capture one at commit time** where the write path allows it (`since_basis: "commitment"`), and
+where we cannot — every commitment that predates this reader — we say **`"first-observation"`** and label the
+window. ⛔ **Never label the observation window "commitment":** reporting movement that happened *before we ever
+looked* as movement *since the commitment* is the false sentence this whole reframe exists to remove, and it is
+invisible to a reader. This is a technical consequence of the requirement, it is additive, it contradicts no
+recorded ruling, and the fallback is honest rather than silent.
+
+⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
 degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
 reads as *"support is fine"*, which is the one inference this must never license.
 
@@ -837,7 +844,7 @@ and §4.2 records that too, because the log is inclusive).
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
-    "basis":           "measured",   // one of: measured | partial | baseline-only (§4.5.1)
+    "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§4.5.1)
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
