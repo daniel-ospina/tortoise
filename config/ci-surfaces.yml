@@ -2570,9 +2570,12 @@ surfaces:
   # case drove `mcp_server.tortoise_query`'s argument surface (`filters=`, `text=`,
   # `entity_type=`, a non-str `kind`) — `test_12500_query_args_dropped.py`,
   # `test_12455_text_filters_dropped.py`, `test_12372_entity_type_dropped.py`,
-  # `test_12582_kind_typeerror.py`. `tortoise_search_knowledge` does not accept those
-  # arguments, so the defect each forbade is no longer EXPRESSIBLE rather than fixed
-  # elsewhere and left untested; the invariants that were never about the spelling (the
+  # `test_12582_kind_typeerror.py`. TWO of those spellings (`text=`, `page=`) are gone with the
+  # door; `entity_type=` and `filters=` are NOT — the destination DECLARES both, which is why
+  # their refusals were CARRIED into `tortoise_search_knowledge` in the same change and are
+  # pinned at the destination below (a review round caught the earlier claim that the container
+  # "does not accept those arguments": it does, and unrefused it served the Points population
+  # to a non-Point request — #12372). The invariants that were never about the spelling (the
   # bounded accessor, the non-str `kind` refusal, one-hop pointers and alias dispatch) moved
   # to the destination pin below. Deleting a suite is only honest with that replacement in
   # the tree, which is why it is registered HERE (api) — it drives `mcp_server` and
@@ -3908,8 +3911,9 @@ surfaces:
   # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`; FOUR `core` registrations left with it
   # (`test_12372_entity_type_dropped`, `test_12455_text_filters_dropped`,
   # `test_12500_query_args_dropped`, `test_12582_kind_typeerror`). Each drove the archived
-  # door's ARGUMENT SURFACE, and the container does not accept those arguments, so the
-  # defect is unrepresentable rather than fixed elsewhere and left untested — the
+  # door's ARGUMENT SURFACE: `text=`/`page=` left with the door, while `entity_type=`/
+  # `filters=` are DECLARED by the container, so their refusals were CARRIED into it (not
+  # dropped) and are pinned there — the
   # invariants that outlived the spelling live in `test_11609_p12_query_destination.py`
   # (registered on `api`, where the `mcp_server`/`mcp_auth` arms reach it).
   # ⚠️ `test_12360_underscore_or_terms.py` sat between those rows and is NOT theirs — it
