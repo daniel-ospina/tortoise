@@ -704,8 +704,16 @@ jobs:
           # 46777882046 and 40916872873). Two consequences a future author must not
           # guess at: (a) `set -e` alone cannot see a mid-pipeline failure, and (b) a
           # pipeline's status is its LAST command's — so `sed | head` would report
-          # `head`'s 0 here, while a `sed | head` that gets a `shell: bash` /
-          # `defaults:` declaration added later would report 141 under `pipefail`.
+          # `head`'s 0 here, while the same pipeline under `pipefail` (a later
+          # `shell: bash` / `defaults:` declaration) reports `sed`'s own non-zero
+          # status. ⛔ MEASURED, and an earlier version of this comment said 141:
+          # with the input file ABSENT — the failed-checkout case this `|| true`
+          # exists for — the pipeline under `bash -eo pipefail` exits **2**
+          # (`sed`'s status; `head` exits 0 and pipefail takes the rightmost
+          # non-zero). `141` appears only when `sed` is SIGPIPEd MID-OUTPUT, which
+          # a file with two matching lines does not produce; do not carry that
+          # number over from the `echo | grep -q` pipeline further down, where the
+          # early exit is real.
           # `|| true` is correct under BOTH, which is why it stays: it keeps the
           # `EXTRACTOR fault` diagnosis below reachable in the one situation that
           # diagnosis was written for.
@@ -1494,8 +1502,12 @@ jobs:
       # The tortoise half is asserted exactly (one hop, the exact Location) but
       # WARN-only — a stale subdomain must never red this job (the suite's own
       # TORTISE_HOST_CHECK contract treats stale DNS as green-with-annotation,
-      # #677). --max-time prevents a transient connect failure from aborting
-      # the step under bash -e before the retry loop.
+      # #677). Each curl carries its own `|| true`, which is what keeps a
+      # transient connect failure from aborting the step under `bash -e`; the
+      # `--max-time` bounds the WAIT, so a blackholed connect or a stalled
+      # transfer cannot hold the retry loop. ⛔ An earlier version of this
+      # sentence credited `--max-time` with suppressing the abort — it bounds
+      # the clock, it does not change an exit status.
       - name: Poll deploy completion (company /docs 301 + /privacy 200 → tortoise 301)
         run: |
           MAX_ATTEMPTS=20
