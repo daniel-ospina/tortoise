@@ -22,9 +22,9 @@ import importlib.util
 import json
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
-from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 BUNDLE = REPO / "docs" / "evidence" / "14911-layered-eval"
