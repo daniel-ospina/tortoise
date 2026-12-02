@@ -192,8 +192,8 @@ version: 1
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry at this head —
-# `tests/test_14904_pi_loader_path.py`, from the single `core` registration this lane adds (the
-# pool is a SET, so a registration is one member) — and the
+# `tests/test_13192_consent_bookkeeping.py`, from the two registrations this lane adds (`core` and
+# `tier1`; the pool is a SET, so the pair is one member) — and the
 # REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
 # adds no test file" — `main`'s reading, true of `main` and FALSE here, and it contradicted the
 # emission sentence above, which counts "this PR's own registration". The rule
@@ -218,9 +218,10 @@ version: 1
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
 # `main`'s at this head — including the three #14858 pins, which landed on `main` (#14889) and are
 # therefore in BOTH pools, so no set difference can name them — and the only entry this lane adds is
-# `tests/test_14904_pi_loader_path.py`: one `core` registration, ONE pool member, and the
-# ONE `durations` row this tree carries that `main` does not. Reading any of `main`'s rows as this
-# lane's delta would credit the move to a row that did not cause it.
+# `tests/test_13192_consent_bookkeeping.py`: TWO registrations (`core` and `tier1`), ONE pool member,
+# and NO `durations` row — it is absent from BOTH maps, so it carries the header default rather than a
+# reading of its own (measured: the `durations` diff head-to-`main` is EMPTY). Reading any of
+# `main`'s rows as this lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
 # --merges` names it; the sha is deliberately NOT restated: it moves with every fold, nothing grades
