@@ -107,26 +107,21 @@ version: 1
 # `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py`, and this PR's own `tests/test_13094_graphevent_record_home.py`
-# (`core`, at the flat 2.0 s default) — the verb packs six shards at 790.9 s
-# (a, d, f, i, k, l) and six at 791.0 s (b, c, e, g, h, j), so `ceil(791.0/60 x 2)` = 27 m
-# `_pipeline_stages34.py` — the verb packs six shards at 790.9 s
-# (a, d, f, i, k, l) and six at 791.0 s (b, c, e, g, h, j), so `ceil(791.0/60 x 2)` = 27 m
+# (`core`, at the flat 2.0 s default), beside this PR's own `tests/test_record_verb.py`
+# registration (dual `core`+`api`, which added a pool member) — the verb packs ten shards at
+# 791.1 s (a, d, e, f, g, h, i, j, k, l) and two at 791.2 s (b, c), so `ceil(791.2/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 791.0 = 2.0480) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins AND this PR's own registration joined
-# the pool; the previous spellings of this sentence
-# were `six at 790.7 / ten at 790.8`, this branch's `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
-# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins, and RE-DERIVED AGAIN when this PR's own
-# `tests/test_record_verb.py` registration (dual `core`+`api`) added a pool member; the previous
-# spellings of this sentence
-# were the pre-registration `two at 790.7 / ten at 790.8`, this branch's
+# (1620 / 791.2 = 2.0475) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree, after
+# `#14858`'s, `#14860`'s, `#8694`'s and `#14938`'s rows and this PR's own registrations moved the
+# bins. The previous spellings of this sentence were `six at 790.9 / six at 791.0` (the
+# pre-`#14938` fold), the pre-registration `two at 790.7 / ten at 790.8`, this branch's
 # `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
 # branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
 # `six at 789.8 / two at 789.7`, and `main`'s pre-`#14911` `six at 789.9 / six at 790.0` — NONE of
 # which describes this tree, and a carried figure is the class
-# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
+# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS MERGED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
