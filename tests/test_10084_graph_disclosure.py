@@ -345,8 +345,9 @@ async def test_a_bound_credentials_omission_discloses_its_own_graph(probe):
 async def test_a_tool_that_does_not_target_a_graph_gets_no_disclosure(probe, monkeypatch):
     """`GRAPH_ARGUMENT_EXCLUDED` is the registry's own declaration that a tool
     "targets the WORKSPACE or names its graph explicitly" — and several of them
-    are WRITES (`tortoise_org_create`, `tortoise_graph_set_recording`, the
-    onboarding family). Disclosing the credential's graph on those would assert a
+    are WRITES (`tortoise_graph_set_recording`, the onboarding family; the third,
+    `tortoise_org_create`, was ARCHIVED in #11609 lane P12 and left this set with
+    it). Disclosing the credential's graph on those would assert a
     target the call never had: the wrong-graph claim, emitted by us."""
     monkeypatch.setattr(mcp_auth, "GRAPH_ARGUMENT_EXCLUDED", frozenset({PROBE}))
     with _workspace():
