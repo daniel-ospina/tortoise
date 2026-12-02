@@ -1017,8 +1017,9 @@ def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
     ⛔ THE MCP HALF ALREADY REFUSES THESE SHAPES; the capture half must not green
     them (#14904 review round, P2). `mcp_selfcheck._pi_agent_dir` answers
     ``Path.home()/".pi"/"agent"`` when `_pi_agent_dir_is_known()` is False — a
-    shape pi resolves by ITS own rules (`~user`, a relative value, `file://`),
-    none of which this code reproduces — and `active_loaders` therefore credits NO
+    shape pi resolves by ITS own rules (`~user`, a relative value, and a `file:`
+    value pi will not or cannot convert), none of which this code reproduces — and
+    `active_loaders` therefore credits NO
     pi loader, so `tortoise onboard --harness pi` refuses the MCP write. Measured
     before this guard, with `PI_CODING_AGENT_DIR='~weird'`: the MCP step refused
     correctly while `install_capture("pi")` reported ``changed=True`` and wrote
@@ -1046,7 +1047,7 @@ def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
         "NOTHING was written: the capture extension would land in a directory pi "
         "never loads. `--dir` does not help — the only directory this command "
         "accepts is derived from the same default, which pi does not read here. "
-        "Use an absolute path, `~`, or a `~/…` value.")
+        "Use an absolute path, `~`, a `~/…` value or a well-formed `file:///abs/path` URL.")
 
 
 def _merge_capture_hooks(data: dict, *, script_name: str, event: str,

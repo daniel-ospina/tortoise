@@ -369,20 +369,95 @@ def _pi_agent_dir() -> Path:
         # installer reported `OK … 26 tools registered`, exit 0 (review round 26).
         return Path(os.path.normpath(os.path.join(
             str(Path.home()), env[2:].lstrip("/"))))
+    file_url_dir = _pi_agent_dir_from_file_url(env)
+    if file_url_dir is not None:
+        return file_url_dir
     if _pi_agent_dir_is_known():
         # ⛔ pi normalises lexically (`join`/`resolvePath`) and never consults the
         # filesystem, so `/tmp/a/../b` is `b`'s sibling there; `normpath` answers the same
         # without the kernel resolving a symlink on the way.
         return Path(os.path.normpath(env))
     # ⛔ NOT REPRODUCIBLE → NOT USED. pi's `getAgentDir` expands ONLY `~` and `~/…`
-    # (`normalizePath`), converts `file://` through `fileURLToPath`, leaves `~user` literal
-    # and resolves anything relative against the PROCESS CWD — three different rules this
-    # module cannot reproduce together. It therefore never guesses: `_pi_agent_dir_is_known`
-    # is False for those shapes and `active_loaders` credits NO pi loader, so the installer
-    # refuses instead of writing somewhere pi may not look (review round 24: `~weird`,
-    # a relative value and `file:///tmp/x` each wrote a file no enabled loader read, with an
-    # `OK`/exit-0 verdict).
+    # (`normalizePath`), leaves `~user` LITERAL and resolves anything relative against the
+    # PROCESS CWD — the second half is a directory this process cannot name, because the
+    # reader's cwd is not pi's. `_pi_agent_dir_is_known` is therefore False for those two
+    # shapes and `active_loaders` credits NO pi loader, so the installer refuses instead of
+    # writing somewhere pi may not look (review round 24: `~weird` and a relative value
+    # each wrote a file no enabled loader read, with an `OK`/exit-0 verdict).
+    #
+    # ⛔ `file://` WAS IN THAT LIST AND DOES NOT BELONG TO IT (round 28, P2 — verified, then
+    # fired as a REOPEN of round 24 rather than as a silent edit). Round 24 measured
+    # `file:///tmp/x` writing a path no loader read, and the shape was refused with the two
+    # above. But pi does not guess there: `normalizePath` ends with
+    # `/^file:\/\//.test(value) ? fileURLToPath(value) : value`, an EXACT, absolute,
+    # cwd-independent rule — measured against pi's own `getAgentDir`: `file:///tmp/x` →
+    # `/tmp/x`, and the built-in's file is `/tmp/x/mcp.json`. The round-24 write landed in
+    # `<cwd>/file:/tmp/x/…` because `Path('file:///tmp/x')` collapses `//` — the reason the
+    # file was unread was THIS module's own spelling, not a shape it cannot reproduce. So the
+    # refusal produced a false `loader-ignores-file`/`no-loader` DOWN and an install refused
+    # with a remedy the box already satisfied, for a configuration pi supports.
     return Path.home() / ".pi" / "agent"
+
+
+def _pi_agent_dir_from_file_url(env: str) -> Path | None:
+    r"""`file://…` resolved the way pi does (`fileURLToPath`), or `None` if it cannot be.
+
+    ⛔ THIS IS NOT A GUESS, AND THAT IS THE WHOLE POINT (round 28, P2). `file://` is the one
+    `PI_CODING_AGENT_DIR` shape whose meaning in pi does NOT depend on the reader's cwd:
+    `normalizePath` converts it through `fileURLToPath` (POSIX: percent-decode the path),
+    which is exactly what Python's `url2pathname` does. Measured on pi's own
+    `dist/config.js::getAgentDir`: `file:///tmp/x` → `/tmp/x`, `file:///tmp/x/` → `/tmp/x`
+    (its `mcp.json` → `/tmp/x/mcp.json`).
+
+    ⛔ THE SHAPES THAT STAY UNKNOWN ARE THE ONES pi ITSELF DOES NOT CONVERT OR THROWS ON,
+    and there are five of them, each measured against pi's own `getAgentDir` (round 29,
+    P1/P2 — a lenient reading here is a FALSE GREEN, the worst outcome this module has):
+
+    * `normalizePath` gates the whole conversion on `/^file:\/\//`, so `file:/tmp/x` (ONE
+      slash) is never handed to `fileURLToPath` — pi keeps it as a RELATIVE literal. A
+      `urlsplit`-only reading would credit a directory pi never reads.
+    * Node's `fileURLToPath` THROWS on an ENCODED SLASH: `file:///tmp/%2f` and
+      `file:///tmp/a%2fb` raise `TypeError: File URL path must not include encoded /
+      characters`. Python's `unquote` happily turns them into `/tmp` and `/tmp/a/b`, so
+      without this check the verifier credits a loader that pi cannot even construct — and
+      WRITES the config into it.
+    * it THROWS on a MALFORMED ESCAPE (`file:///tmp/x%zz` → `URIError: URI malformed`),
+      which `unquote`'s default `errors="replace"` silently passes through.
+    * it THROWS on INVALID UTF-8 (`file:///tmp/%FF` → `URIError`), where a replacing decode
+      yields U+FFFD — a directory name pi would never open.
+    * the HOST must be empty or `localhost` — and WHATWG LOWERCASES it, so
+      `file://LocalHost/tmp/x` IS `/tmp/x` in pi (measured) while a case-sensitive
+      comparison refused it: a false DOWN for a config pi reads.
+
+    Two shapes that look like edge cases and are NOT refused, because pi answers them: an
+    empty path (`file://`, `file:///`, `file://localhost`) is `/` there, and trailing
+    slashes / `..` segments are normalised by WHATWG before `fileURLToPath` returns —
+    `os.path.normpath` answers the same.
+    """
+    if not env.startswith("file://"):
+        # pi's own test, verbatim: `/^file:\/\//.test(value)`. `file:` without `//` is not a
+        # URL to pi — it is a relative path with a colon in it.
+        return None
+    parts = urllib.parse.urlsplit(env)
+    if parts.scheme != "file" or parts.netloc.lower() not in ("", "localhost"):
+        return None
+    raw = parts.path
+    # Node's `fileURLToPath` validations, in its own order: an encoded slash is a TypeError,
+    # a malformed escape and invalid UTF-8 are URIErrors. All three make `getAgentDir()`
+    # RAISE, so pi has no directory and no loader runs.
+    if re.search(r"%2f", raw, re.IGNORECASE):
+        return None
+    if re.search(r"%(?![0-9A-Fa-f]{2})", raw):
+        return None
+    try:
+        path = urllib.parse.unquote(raw, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if not path:
+        path = "/"         # `file://` is `/` in pi (measured), not an error
+    if not path.startswith("/"):
+        return None
+    return Path(os.path.normpath(path))
 
 
 def _pi_agent_dir_is_known() -> bool:
@@ -392,7 +467,9 @@ def _pi_agent_dir_is_known() -> bool:
         return True
     if env == "~" or env.startswith("~/"):
         return True
-    return Path(env).is_absolute() and not env.startswith("file:")
+    if env.startswith("file:"):
+        return _pi_agent_dir_from_file_url(env) is not None
+    return Path(env).is_absolute()
 
 
 def pi_agent_dir_unresolvable() -> str | None:
@@ -413,12 +490,26 @@ def pi_agent_dir_unresolvable() -> str | None:
     if _pi_agent_dir_is_known():
         return None
     env = os.environ.get("PI_CODING_AGENT_DIR")
+    if env.startswith("file:"):
+        # ⛔ A `file:` VALUE THAT WAS REFUSED HAS A DIFFERENT CAUSE, AND SAYING "cwd" HERE
+        # WAS FALSE AND UNACTIONABLE (round 29, P2). pi does not anchor a `file:` value at
+        # any cwd — it either converts it to an absolute path or RAISES before any loader
+        # runs. The old sentence named the cwd cause and the old remedy said "set it to … a
+        # `file://` URL", which is precisely what this user already did: the "remedy already
+        # satisfied" dead end this text exists to remove, one shape over.
+        return (
+            f"PI_CODING_AGENT_DIR={env!r} is a `file:` value pi does not convert: "
+            f"`normalizePath` only calls `fileURLToPath` on a value that starts `file://`, "
+            f"and `fileURLToPath` THROWS on an encoded `/`, a malformed percent escape, "
+            f"invalid UTF-8, and a host other than `localhost` — pi has no agent "
+            f"directory here at all (`getAgentDir()` raises), so this verifier credits NO "
+            f"pi loader. Use `file:///` + an absolute path with no encoded `/`, or an "
+            f"absolute path, `~`, a `~/…` value")
     return (
-        f"PI_CODING_AGENT_DIR={env!r} is a shape pi resolves by its own rules "
-        f"(a `~user` is left literal and resolved against the process cwd, and a "
-        f"relative value or `file://` has no home to anchor) — this verifier cannot "
-        f"reproduce any of them, so it credits NO pi loader and cannot say which "
-        f"file pi reads")
+        f"PI_CODING_AGENT_DIR={env!r} is a shape pi resolves against ITS OWN process "
+        f"cwd (a `~user` is left literal, and a relative value is anchored where pi "
+        f"was started), so this verifier cannot name the directory — it credits NO pi "
+        f"loader and cannot say which file pi reads")
 
 
 def _resolve_layer(rel: str) -> Path:
@@ -3272,7 +3363,8 @@ def _classify(harness: str, *, project_dir: Path | None = None
                     detail=(f"{unresolvable}. No pi config layer can be named, so no "
                             f"loader can be credited"),
                     fix=("re-run with `PI_CODING_AGENT_DIR` set to an absolute path, "
-                         "`~`, or a `~/…` value (or unset it), then re-run "
+                         "`~`, a `~/…` value or a well-formed `file:///abs/path` URL "
+                         f"(or unset it), then re-run "
                          f"`tortoise onboard --harness {harness}`"),
                     configs_read=read)
             return Verdict(

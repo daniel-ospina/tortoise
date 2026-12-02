@@ -904,8 +904,8 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             out.refusals.append(
                 f"{harness}: {unresolvable}. No config file would be read, so "
                 f"NOTHING was written — set `PI_CODING_AGENT_DIR` to an absolute "
-                f"path, `~`, or a `~/…` value (or unset it), then re-run "
-                f"`tortoise onboard --harness {harness}`")
+                f"path, `~`, a `~/…` value or a well-formed `file:///abs/path` URL "
+                f"(or unset it), then re-run `tortoise onboard --harness {harness}`")
             return out
         out.refusals.append(
             # ⛔ NOT "no MCP loader is enabled" (round 26, P2): a global `!` token this

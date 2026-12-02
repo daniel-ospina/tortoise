@@ -1945,17 +1945,23 @@ def test_an_ABSOLUTE_agent_dir_does_NOT_widen_the_symlink_guard_to_the_ROOT(
 
 def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
         project, tmp_path, monkeypatch):
-    """`~user`, a relative value and `file://` are shapes pi resolves differently.
+    """`~user` and a relative value are shapes pi anchors at ITS cwd, not ours.
 
     ⛔ MEASURED: `PI_CODING_AGENT_DIR='~weird'` made the installer write
     `$HOME/weird/...` (string substitution) while pi resolves `<cwd>/~weird` (it expands
     ONLY `~` and `~/…`), so `onboard` printed `OK … 26 tools registered`, exit 0, and
     `pi mcp list` reported "No MCP servers configured". A relative value anchors the seam
-    at `$HOME` while pi anchors it at the cwd; `file:///tmp/x` became a literal relative
-    path here and a real path there. None of the three is reproduced, so none is credited.
+    at `$HOME` while pi anchors it at the cwd. Neither is reproduced, so neither is
+    credited.
+
+    ⛔ `file://` USED TO BE ASSERTED HERE AND IS NOT A MEMBER OF THIS CLASS (round 28,
+    P2): pi converts it through `fileURLToPath` to an ABSOLUTE path, so no cwd is
+    involved. It is asserted as CREDITED, with its own test below, and this test now
+    pins the refusal on the two shapes whose meaning really does depend on where pi was
+    started.
     """
     _home_without_extension(tmp_path, monkeypatch)
-    for value in ("~weird", "relagent", "file:///tmp/x"):
+    for value in ("~weird", "relagent"):
         monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
         assert mcp_selfcheck._pi_agent_dir_is_known() is False, value
         assert mcp_selfcheck.active_loaders("pi", project) == (), value
@@ -1976,6 +1982,88 @@ def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
     # `home / "/x"` discards the home and writes to `/x`, which pi never reads.
     monkeypatch.setenv("PI_CODING_AGENT_DIR", "~//sub")
     assert mcp_selfcheck._pi_agent_dir() == Path.home() / "sub"
+
+
+def test_a_FILE_URL_agent_dir_IS_reproduced_because_pi_resolves_it_exactly(
+        project, tmp_path, monkeypatch):
+    r"""`file://` is an ABSOLUTE agent dir in pi, so refusing it was a false DOWN.
+
+    ⛔ THE MEASURED FALSE DOWN (round 28, P2 — a REOPEN of round 24, argued in the code
+    comment where that decision lives). pi's `normalizePath` ends with
+    `/^file:\/\//.test(value) ? fileURLToPath(value) : value`, i.e. `file://` is converted
+    to a real absolute directory with no cwd involved — measured on pi's own
+    `dist/config.js::getAgentDir`: `file:///tmp/x` → `/tmp/x` and its built-in file →
+    `/tmp/x/mcp.json`. This module nonetheless refused the shape (round 24 had measured a
+    write no loader read, but that write went to `<cwd>/file:/tmp/x/…` because
+    `Path('file:///tmp/x')` collapses `//`), so the verdict printed `no-loader`/
+    `loader-ignores-file` DOWN for an installed, enabled loader and `onboard` refused with a
+    remedy the box already satisfied.
+    """
+    from tortoise import capture_install
+
+    _home_without_extension(tmp_path, monkeypatch)
+    agent = tmp_path / "url-agent"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", f"file://{agent}")
+
+    assert mcp_selfcheck._pi_agent_dir_is_known() is True
+    assert mcp_selfcheck._pi_agent_dir() == agent
+    assert mcp_selfcheck.pi_agent_dir_unresolvable() is None
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+        "pi-builtin"], "a `file://` agent dir must credit the loader pi reads"
+
+    # The write follows the URL, not `$HOME` and not the process cwd.
+    out = harness_onboard.write_config("pi", project, scope="auto")
+    assert out.wrote == [str(agent / "mcp.json")], out.wrote
+    assert not out.refusals, out.refusals
+    assert (agent / "mcp.json").exists(), "nothing was written where pi looks"
+
+    # …and the CAPTURE half follows the same declaration (its own guard asks the same
+    # predicate), so the seam cannot stay behind on the MCP half's fix.
+    seam = capture_install.install_capture(
+        "pi", root=project, dry_run=False, introduce_read_seam=False)
+    assert seam.ok and not seam.error, seam.error
+    assert (agent / "extensions" / "tortoise-capture.ts").exists(), (
+        "the capture seam did not land in the agent dir pi reads")
+    assert not (tmp_path / "home-plain" / ".pi" / "agent" / "extensions").exists()
+
+    # `fileURLToPath` SHAPES, pinned so the fix cannot be read as "any `file:` string".
+    # Each row was MEASURED against pi's own `getAgentDir` (round 29, reviewer findings
+    # 1/2/3 — three of the four refusals are pi RAISING, and a lenient reading here writes
+    # the config into a directory pi cannot even construct):
+    #   trailing slash        → `/tmp/x` in pi      → same dir here
+    #   `%20`                 → decoded by both
+    #   `LocalHost`           → WHATWG LOWERCASES the host, so pi answers `/tmp/x` here too
+    #                           (a case-sensitive compare refused it — a false DOWN)
+    #   `file://` (empty path) → `/` in pi, `/mcp.json` its file — matching beats guessing
+    #   `%2f`                 → pi THROWS (TypeError: must not include encoded /)
+    #   `%zz`, `%FF`          → pi THROWS (URIError: URI malformed)
+    #   `file:` without `//`  → pi keeps it a RELATIVE literal
+    #   a non-`localhost` host→ pi THROWS
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", f"file://{agent}/")
+    assert mcp_selfcheck._pi_agent_dir() == agent
+    spaced = tmp_path / "a b"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", f"file://{tmp_path}/a%20b")
+    assert mcp_selfcheck._pi_agent_dir() == spaced, "a percent-escape must be decoded"
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", f"file://LocalHost{agent}")
+    assert mcp_selfcheck._pi_agent_dir() == agent, (
+        "WHATWG lowercases the host, so `LocalHost` is `localhost` in pi")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "file://")
+    assert mcp_selfcheck._pi_agent_dir_is_known() is True
+    assert mcp_selfcheck._pi_agent_dir() == Path("/"), "pi answers `/` for an empty path"
+    for unknown in (f"file:{agent}", "file://elsewhere/share", "file:",
+                    f"file://{agent}/%2f", f"file://{agent}/a%2fb",
+                    f"file://{agent}/x%zz", f"file://{agent}/%FF"):
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", unknown)
+        assert mcp_selfcheck._pi_agent_dir_is_known() is False, unknown
+        assert mcp_selfcheck.pi_agent_dir_unresolvable() is not None, unknown
+
+    # ⛔ AND THE REFUSAL MUST NOT NAME A CAUSE THAT IS NOT THIS ONE (round 29, P2): a
+    # refused `file:` value is not "anchored at pi's cwd" — pi RAISES on it — and the old
+    # remedy ("set it to … a `file://` URL") prescribed what the user had already done.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "file://elsewhere/share")
+    sentence = mcp_selfcheck.pi_agent_dir_unresolvable()
+    assert "fileURLToPath" in sentence and "localhost" in sentence, sentence
+    assert "cwd" not in sentence, sentence
 
 
 def test_a_TILDE_value_with_DOTDOT_is_collapsed_LEXICALLY_like_pi(
@@ -2145,7 +2233,9 @@ def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
     from tortoise import capture_install
 
     home = _home_without_extension(tmp_path, monkeypatch)
-    for value in ("~weird", "relative/dir", "file:///tmp/x"):
+    # ⛔ `file://` IS NOT IN THIS LIST (round 28, P2): pi resolves it through
+    # `fileURLToPath`, so it is a credentialed shape and is covered by its own test.
+    for value in ("~weird", "relative/dir"):
         monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
         result = capture_install.install_capture(
             "pi", root=project, dry_run=True, introduce_read_seam=False)
