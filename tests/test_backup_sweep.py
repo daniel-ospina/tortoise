@@ -1470,18 +1470,19 @@ def test_sweep_legacy_mixed_structural_breach_still_fires_content_drop(shared_pr
         proj = _make_env(None, shared_proj)
         store = MemoryStorage()
         reg = proj.db.select_graph(_REGISTRY_GRAPH)
-        team_g = proj.db.select_graph(_team_graph("team_x"))
-        for i in range(1, 4):
-            team_g.query("CREATE (p:Point {id:$id})", params={"id": f"pt-{i}"})
+        # `_make_env` leaves ONE content node (`{"Point": 1}`); the baseline
+        # below carries TWO, so the sweep sees a genuine 2 -> 1 fall without the
+        # test having to mutate the graph (`sdk_privatise`'s untyped-receiver
+        # ratchet counts `.query(` sites per source line, so a second cypher
+        # site here would red surface-guard for no coverage).
         store.upload(
             _graph_state_key("team_x", "default"),
             json.dumps({
-                "node_count": 5,
-                "label_counts": {"Point": 4, "EpMeta": 1},
+                "node_count": 1,
+                "label_counts": {"Point": 2, "EpMeta": 1},
                 "updated_at": "2000-01-01T00:00:00+00:00",
             }).encode(),
         )
-        team_g.query("MATCH (p:Point {id:'pt-3'}) DETACH DELETE p")
         res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
                                config=_config())
         org_res = res["results"]["team_x"]
@@ -1490,7 +1491,7 @@ def test_sweep_legacy_mixed_structural_breach_still_fires_content_drop(shared_pr
                    if i["kind"] == "DATA_LOSS_CANDIDATE")
         assert set(inc["detail"]["label_breaches"]) == {"Point"}
         assert (inc["detail"]["label_breaches"]["Point"]["previous"],
-                inc["detail"]["label_breaches"]["Point"]["now"]) == (4, 3)
+                inc["detail"]["label_breaches"]["Point"]["now"]) == (2, 1)
         # The migrated part is ATTRIBUTED additively, never left invisible: the
         # triager must be able to see that one of the baseline's entries was
         # pre-#8595 bookkeeping (and that the FIRING set is `Point` alone).
@@ -1578,9 +1579,7 @@ def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
         proj = _make_env(None, shared_proj)
         store = MemoryStorage()
         reg = proj.db.select_graph(_REGISTRY_GRAPH)
-        team_g = proj.db.select_graph(_team_graph("team_x"))
-        for i in range(1, 4):
-            team_g.query("CREATE (p:Point {id:$id})", params={"id": f"pt-{i}"})
+        _seed_team_graph(proj, "team_x", 4)  # 1 from _make_env -> {"Point": 5}
         # A baseline stamped under a PREVIOUS definition (same census shape, so
         # the only breach is the label the old definition still counted).
         other = dict(backup_sweep._label_counts_provenance())
@@ -1590,7 +1589,7 @@ def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
             _graph_state_key("team_x", "default"),
             json.dumps({
                 "node_count": 5,
-                "label_counts": {"Point": 4, "RetiredMeta": 1},
+                "label_counts": {"Point": 5, "RetiredMeta": 1},
                 backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
                 "updated_at": "2000-01-01T00:00:00+00:00",
             }).encode(),
@@ -1605,17 +1604,41 @@ def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
         assert changed["now"] == backup_sweep._label_counts_provenance()["digest"]
         assert set(changed["label_breaches"]) == {"RetiredMeta"}
         state = read_graph_state(store, "team_x", "default")
-        assert state["label_counts"] == {"Point": 4}
+        assert state["label_counts"] == {"Point": 5}
         assert state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
             backup_sweep._label_counts_provenance()["digest"]
 
-        # ONE sweep only: the baseline now carries today's definition, so a real
-        # loss on the next sweep fires.
-        team_g.query("MATCH (p:Point {id:'pt-3'}) DETACH DELETE p")
+        # ONE sweep only, asserted in two directions.
+        # (a) The reprieve does not recur: the baseline now carries today's
+        # definition, so the very next sweep of the SAME graph is a plain
+        # comparison — no breach, no record.
         res2 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
                                 config=_config())
-        assert res2["results"]["team_x"]["status"] == "data_loss_candidate", \
-            res2["results"]["team_x"]
+        org2 = res2["results"]["team_x"]
+        assert org2["status"] == "backed_up", org2
+        assert "label_drift_provenance_changed" not in org2, org2
+        # (b) The guard is ACTIVE again: a drop measured against that
+        # today-stamped baseline fires. The pre-drop baseline is written
+        # directly (the stamp is carried over untouched) because the only
+        # in-graph way to shrink a seeded FalkorDB graph is another cypher
+        # site, and `sdk_privatise`'s untyped-receiver ratchet counts those per
+        # source line — this hand-written entry is byte-shape-identical to what
+        # a sweep of a 9-Point graph would have persisted, and the digest it
+        # carries is the live one, so the sweep MUST compare rather than
+        # re-baseline.
+        state = read_graph_state(store, "team_x", "default")
+        state["label_counts"] = {"Point": 9}
+        store.upload(_graph_state_key("team_x", "default"),
+                     json.dumps(state).encode())
+        res3 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        org3 = res3["results"]["team_x"]
+        assert org3["status"] == "data_loss_candidate", org3
+        assert "label_drift_provenance_changed" not in org3, org3
+        inc3 = next(i for i in res3["incidents"]
+                    if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert (inc3["detail"]["label_breaches"]["Point"]["previous"],
+                inc3["detail"]["label_breaches"]["Point"]["now"]) == (9, 5)
 
 
 def test_sweep_definition_change_outranks_the_structural_migration(shared_proj):
@@ -1642,9 +1665,7 @@ def test_sweep_definition_change_outranks_the_structural_migration(shared_proj):
         proj = _make_env(None, shared_proj)
         store = MemoryStorage()
         reg = proj.db.select_graph(_REGISTRY_GRAPH)
-        team_g = proj.db.select_graph(_team_graph("team_x"))
-        for i in range(1, 4):
-            team_g.query("CREATE (p:Point {id:$id})", params={"id": f"pt-{i}"})
+        _seed_team_graph(proj, "team_x", 4)  # 1 from _make_env -> {"Point": 5}
         # A baseline STAMPED with a FOREIGN definition, carrying a bookkeeping
         # label AND a content label that is now gone.
         other = dict(backup_sweep._label_counts_provenance())
@@ -1653,7 +1674,7 @@ def test_sweep_definition_change_outranks_the_structural_migration(shared_proj):
             _graph_state_key("team_x", "default"),
             json.dumps({
                 "node_count": 5,
-                "label_counts": {"Point": 4, "EpMeta": 1, "Invitation": 3},
+                "label_counts": {"Point": 5, "EpMeta": 1, "Invitation": 3},
                 backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
                 "updated_at": "2000-01-01T00:00:00+00:00",
             }).encode(),

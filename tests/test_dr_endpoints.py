@@ -1490,10 +1490,6 @@ class TestDrRebaseline:
         )
 
         _seed_team("team_x", nodes=3)
-        sdk = TortoiseSDK(namespace="registry")
-        _SEED_SDKS.append(sdk)
-        g = sdk._get_proj().db.select_graph("org_team_x")
-        g.query("MERGE (m:Meta {key:'point_fts_v2'})")
         # A pre-#12136 baseline: counts, no provenance.
         mem_storage.upload(
             "ops/teams/team_x/state.json",
