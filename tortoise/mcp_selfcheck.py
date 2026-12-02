@@ -340,10 +340,33 @@ def _pi_agent_dir() -> Path:
     environment variable over (review round 21).
     """
     env = os.environ.get("PI_CODING_AGENT_DIR")
-    if env:
-        expanded = env.replace("~", str(Path.home()), 1) if env.startswith("~") else env
-        return Path(expanded)
+    if not env:
+        return Path.home() / ".pi" / "agent"
+    if env == "~":
+        return Path.home()
+    if env.startswith("~/"):
+        return Path.home() / env[2:]
+    if _pi_agent_dir_is_known():
+        return Path(env)
+    # ⛔ NOT REPRODUCIBLE → NOT USED. pi's `getAgentDir` expands ONLY `~` and `~/…`
+    # (`normalizePath`), converts `file://` through `fileURLToPath`, leaves `~user` literal
+    # and resolves anything relative against the PROCESS CWD — three different rules this
+    # module cannot reproduce together. It therefore never guesses: `_pi_agent_dir_is_known`
+    # is False for those shapes and `active_loaders` credits NO pi loader, so the installer
+    # refuses instead of writing somewhere pi may not look (review round 24: `~weird`,
+    # a relative value and `file:///tmp/x` each wrote a file no enabled loader read, with an
+    # `OK`/exit-0 verdict).
     return Path.home() / ".pi" / "agent"
+
+
+def _pi_agent_dir_is_known() -> bool:
+    """Is `PI_CODING_AGENT_DIR` a shape this module resolves the way pi does?"""
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    if not env:
+        return True
+    if env == "~" or env.startswith("~/"):
+        return True
+    return Path(env).is_absolute() and not env.startswith("file:")
 
 
 def _resolve_layer(rel: str) -> Path:
@@ -820,6 +843,12 @@ def active_loaders(harness: str, project_dir: Path | None = None) -> tuple[Loade
         return ()
     if canonical_layer_harness(harness) != "pi":
         return loaders
+    if not _pi_agent_dir_is_known():
+        # ⛔ AN AGENT-DIR SHAPE WE DO NOT RESOLVE MEANS NO LOADER IS CREDITABLE. Every pi
+        # surface (both loaders' layers, the extension roots, settings, trust) hangs off
+        # it, so crediting anything here would green a file written to a directory pi may
+        # not read. Refusing is the only answer that cannot green.
+        return ()
     enabled: list[Loader] = []
     for loader in loaders:
         if loader.name == "mcp-client" and not pi_mcp_client_installed(project_dir):

@@ -1471,3 +1471,33 @@ def test_hooks_status_survives_an_agent_dir_OUTSIDE_home(tmp_path, monkeypatch):
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(outside))
     root = outside / "extensions"
     assert hook_install.artifact_home("pi", root) == Path(root.anchor)
+
+
+def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
+        project, tmp_path, monkeypatch):
+    """`~user`, a relative value and `file://` are shapes pi resolves differently.
+
+    ⛔ MEASURED: `PI_CODING_AGENT_DIR='~weird'` made the installer write
+    `$HOME/weird/...` (string substitution) while pi resolves `<cwd>/~weird` (it expands
+    ONLY `~` and `~/…`), so `onboard` printed `OK … 26 tools registered`, exit 0, and
+    `pi mcp list` reported "No MCP servers configured". A relative value anchors the seam
+    at `$HOME` while pi anchors it at the cwd; `file:///tmp/x` became a literal relative
+    path here and a real path there. None of the three is reproduced, so none is credited.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    for value in ("~weird", "relagent", "file:///tmp/x"):
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
+        assert mcp_selfcheck._pi_agent_dir_is_known() is False, value
+        assert mcp_selfcheck.active_loaders("pi", project) == (), value
+        assert harness_onboard.write_config("pi", project, scope="auto").wrote == [], (
+            f"`{value}` is not a shape we resolve, so nothing may be written")
+
+    # The shapes we DO reproduce all remain creditable.
+    for value in ("", "~", "~/sub", str(tmp_path / "abs-agent")):
+        if value:
+            monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
+        else:
+            monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+        assert mcp_selfcheck._pi_agent_dir_is_known() is True, value
+        assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
+            "pi-builtin"], value
