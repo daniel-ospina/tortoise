@@ -197,7 +197,7 @@ tortoise_issue_insight   tool_registry.py:1054  GET /v1/issue-insight  (-> dict)
 ```
 
 Paged destination: `tortoise_query`, `archive/mcp-tools/b12-last-three/tortoise_query.py:67`, `-> list[dict] | dict` — the only
-container-shaped door on main that already carries a pageable union.
+container-shaped door on main at that measurement, and it already carried a pageable union.
 
 Containers, measured: the **advertised (registry)** tools whose `output_schema` is `None` —
 `get_entity`, `graph_overview`, `search_knowledge`, `list_knowledge`, `check_confidence`,

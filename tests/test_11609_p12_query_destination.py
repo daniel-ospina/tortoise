@@ -278,7 +278,12 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         # `dropped += [k for k in ("text","page") …]` line deleted, all four `-tag`
         # cases stayed GREEN while the axis was ungraded (measured by the gate review).
         arg = next(iter(stale))
-        with pytest.raises(ValueError, match=rf"\b{arg}\b"):
+        # ⛔ THE HEAD CLAUSE, not the whole message: the remedy tail always spells
+        # `text=` and `page=` (`` `page=` -> `offset=`; `text=` -> hybrid `query=` ``),
+        # so a bare `\b{arg}\b` search is satisfied on EVERY refusal — measured: the
+        # deleted `dropped += [k for k in ("text","page") …]` left both `-tag` cases
+        # GREEN even after the first attempt at this fix.
+        with pytest.raises(ValueError, match=rf"search_knowledge: [^\u2014]*\b{arg}\b"):
             probe.search_knowledge(mode=mode, tag="t", **stale)
         assert reads == [], (
             f"{stale!r} on mode={mode!r} must be REFUSED before the read — it is a "
@@ -673,11 +678,16 @@ class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
         # begins `", {` — the first cut tested only for a LEADING `(`/`{`, so that
         # spelling returned "not an example" and an undeclared kwarg there shipped green
         # (measured by the gate review).
-        tail = excerpt.lstrip(" `'\"")
-        opens = [i for i in (tail.find("("), tail.find("{")) if i != -1]
-        if not opens:
+        # ⛔ ADJACENCY, not `find`-anywhere: a bare mention in a table cell
+        # (`| … | tortoise_search_knowledge | **PASS** | 915 ms | list[5] …`) would
+        # otherwise adopt whatever bracket comes next in the window and be graded as an
+        # example — the false-BLOCK twin of the false pass this parser was fixed for.
+        # An example is the name followed by `(`, `{`, or a quote/comma then either.
+        tail = excerpt
+        m = re.match(r"\s*[`'\"]?\s*[,:]?\s*[`'\"]?\s*([({])", tail)
+        if not m:
             return [], False
-        tail = tail[min(opens):]
+        tail = tail[m.start(1):]
         if tail.startswith("("):
             body = tail[1:].split(")", 1)[0]
             return re.findall(r"([a-z_][a-z0-9_]*)\s*=", body), "=" in body
