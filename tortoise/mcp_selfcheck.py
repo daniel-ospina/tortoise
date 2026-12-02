@@ -67,10 +67,15 @@ TIER_LAZY = "lazy"
 TIER_NONE = ""
 
 #: The harnesses whose loader has a lifecycle tier at all. Exactly one of the five
-#: `HARNESS_CONFIG_PATHS` covers: `pi` runs the third-party `mcp-client` extension
-#: (see `HARNESS_LOADER_NOTES`), which partitions declared servers into an eager
-#: core and lazy servers skipped at startup. Reading a `lazy` field out of Claude
-#: Code's or Cursor's config would invent a mechanism those harnesses do not have.
+#: `HARNESS_CONFIG_PATHS` covers, and only because of ONE loader: `mcp-client` — pi's
+#: third-party extension — declares a tier field and partitions its servers into an
+#: eager core and lazy servers skipped at startup (see `HARNESS_LOADER_NOTES`).
+#: ⛔ THE SENTENCE HERE USED TO SAY `pi` "RUNS THE THIRD-PARTY `mcp-client` EXTENSION",
+#: which is the bug's own premise (#14904): on a plain box pi's BUILT-IN loader is the
+#: one that runs, and it has NO tier field, so `lazy` in a built-in `mcp.json` is not a
+#: tier. This set is about the FIELD, not about which loaders pi has. Reading a `lazy`
+#: field out of Claude Code's or Cursor's config would still invent a mechanism those
+#: harnesses do not have.
 TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
 
 # ── The CLOSED class set ──────────────────────────────────────────────────

@@ -1565,6 +1565,48 @@ def test_hooks_status_survives_an_agent_dir_OUTSIDE_home(tmp_path, monkeypatch):
     assert hook_install.artifact_home("pi", root) == Path(root.anchor)
 
 
+def test_an_ABSOLUTE_agent_dir_UNDER_home_is_not_re_anchored(
+        tmp_path, monkeypatch):
+    """An absolute `PI_CODING_AGENT_DIR` under `$HOME` must not become home-relative.
+
+    ⛔ MEASURED BEFORE THIS GUARD (review round 6, P2): the relpath was
+    `resolved.relative_to(Path.home()) / "extensions"` for EVERY resolved dir, so
+    `PI_CODING_AGENT_DIR=<home>/custom/agent` produced the RELATIVE
+    `custom/agent/extensions`, and `artifact_root("pi", <other home>)` answered
+    `<other home>/custom/agent/extensions` — a directory pi never reads — while the SAME
+    value outside home stayed absolute and WAS honoured. Two halves of one documented
+    rule disagreeing is the #14904 shape: the seam lands where no running loader looks,
+    and the callers that supply a `home` (`install_capture(..., home=…)`,
+    `session_verify.resolve_install_root`) are exactly the ones that cannot see it.
+    """
+    from tortoise import hook_install
+
+    home = _home_without_extension(tmp_path, monkeypatch)
+    agent = home / "custom" / "agent"
+    agent.mkdir(parents=True)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+
+    assert hook_install._pi_extensions_relpath() == agent / "extensions"
+    other = tmp_path / "other-home"
+    # pi reads the env dir, period: no caller-supplied home may move the seam.
+    assert hook_install.artifact_root("pi", other) == agent / "extensions"
+    assert hook_install.artifact_root("pi", home) == agent / "extensions"
+    # …and the inverse (#5351 round-trip) agrees with it.
+    assert hook_install.artifact_home("pi", agent / "extensions") == Path(agent.anchor)
+
+    # A `~`-rooted value IS home-relative by definition — that must not regress.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/sub/agent")
+    assert hook_install._pi_extensions_relpath() == Path("sub/agent/extensions")
+    assert hook_install.artifact_root("pi", other) == (
+        other / "sub" / "agent" / "extensions")
+
+    # …and so is the unset default.
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    assert hook_install._pi_extensions_relpath() == Path(".pi/agent/extensions")
+    assert hook_install.artifact_root("pi", other) == (
+        other / ".pi" / "agent" / "extensions")
+
+
 def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
         project, tmp_path, monkeypatch):
     """`~user`, a relative value and `file://` are shapes pi resolves differently.

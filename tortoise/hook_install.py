@@ -900,7 +900,11 @@ class ArtifactContract:
 
 
 def _pi_extensions_relpath() -> Path:
-    """`getAgentDir()/extensions` as a relpath that expands to it (honours the env var).
+    """`getAgentDir()/extensions`, home-relative ONLY when the env value is.
+
+    A `~`-rooted (or unset, i.e. the documented default) value is home-relative by
+    definition, so the relpath is too. An ABSOLUTE `PI_CODING_AGENT_DIR` is
+    env-authoritative and the relpath stays absolute — see the guard below.
 
     ⛔ THIS RUNS AT IMPORT TIME and so it must NOT raise. The module builds
     `ARTIFACT_CONTRACTS` at module scope, i.e. before any command has decided it needs pi
@@ -918,7 +922,7 @@ def _pi_extensions_relpath() -> Path:
     cannot proceed reports it through its own populated error.
     """
     try:
-        from tortoise.mcp_selfcheck import _pi_agent_dir
+        from tortoise.mcp_selfcheck import _pi_agent_dir, _pi_agent_dir_is_known
     except Exception:            # pragma: no cover - import cycle would be a bug, not a path
         return Path(".pi") / "agent" / "extensions"
     try:
@@ -927,10 +931,25 @@ def _pi_extensions_relpath() -> Path:
         # `Path.home()` could not resolve: declare the documented default rather than
         # aborting the import of the whole module.
         return Path(".pi") / "agent" / "extensions"
-    try:
-        return resolved.relative_to(Path.home()) / "extensions"
-    except (ValueError, RuntimeError):
-        return resolved / "extensions"      # outside home: an absolute install path
+    # ⛔ AN ABSOLUTE `PI_CODING_AGENT_DIR` MUST STAY ABSOLUTE (round 6, P2). Relativising
+    # EVERY resolved dir against this process's home made the seam home-relative whenever
+    # the env value merely HAPPENED to sit under `$HOME`: measured with
+    # `PI_CODING_AGENT_DIR=<home>/custom/agent`, the relpath came back
+    # `custom/agent/extensions`, so `artifact_root("pi", <other home>)` answered
+    # `<other home>/custom/agent/extensions` — a directory pi never reads — while the SAME
+    # value outside home kept its absolute path and WAS honoured. Two halves of one rule
+    # disagreeing is the #14904 shape: the seam lands where no running loader looks, and
+    # the caller that supplies a home (`install_capture(..., home=…)`,
+    # `session_verify.resolve_install_root`) is exactly the caller that cannot see it.
+    # Only a `~`-rooted value (and the unset default) is home-relative by definition.
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    home_relative = not env or env == "~" or env.startswith("~/")
+    if home_relative or not _pi_agent_dir_is_known():
+        try:
+            return resolved.relative_to(Path.home()) / "extensions"
+        except (ValueError, RuntimeError):
+            pass
+    return resolved / "extensions"      # absolute: an env-authoritative install path
 
 
 def _pi_artifact_contract() -> ArtifactContract:

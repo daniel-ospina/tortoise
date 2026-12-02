@@ -125,8 +125,13 @@ EAGER_TIMEOUT_MS = 60000
 
 #: The same budget in SECONDS, which is the unit pi's BUILT-IN loader reads
 #: (`mcp.json` → `timeout`, "per-request timeout in seconds (default 60)").
-#: Written rather than omitted because the hosted endpoint's cold connect was
-#: measured at 35.4 s (#14897) — above the built-in default on a slow day.
+#: Written rather than omitted so the budget is EXPLICIT and greppable. ⛔ THE REASON
+#: THIS COMMENT USED TO GIVE WAS WRONG (a review caught it): it said 35.4 s was "above
+#: the built-in default on a slow day", but pi's built-in default IS 60 s
+#: (`docs/mcp.md`; `dist/extensions/mcp/runtime.js` `DEFAULT_TIMEOUT_SECONDS = 60`), so
+#: 35.4 s is BELOW it. The field is written because 60 s is the budget we mean — the
+#: endpoint's cold connect was measured at 35.4 s (#14897), leaving ~25 s of headroom —
+#: and because a written value is inspectable in the file we tell the user to read.
 EAGER_TIMEOUT_S = 60
 
 #: The exposure that makes pi's BUILT-IN loader DECLARE the server's tools to the
