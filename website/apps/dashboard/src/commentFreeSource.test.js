@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commentFreeSource } from './commentFreeSource.js'
+import { parseModule } from './wizardRenderedCopy.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const mainjsx = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -17,7 +18,9 @@ const mainjsx = readFileSync(join(here, 'main.jsx'), 'utf8')
 test('#14907: the strip is LENGTH-PRESERVING (offsets computed on the raw text stay valid)', () => {
   // The mount pins locate anchors in `src` and read `mountCode`; that is only
   // sound because the two strings share every offset. Dropping the
-  // `' '.repeat(end - start)` padding for `''` reds here and nowhere else.
+  // `' '.repeat(end - start)` padding for `''` reds here AND in every consumer
+  // pin, which locates an anchor in `src` and then slices `mountCode`
+  // (measured: 11 reds — the two in this file plus nine consumer pins).
   const out = commentFreeSource(mainjsx)
   assert.equal(out.length, mainjsx.length, 'one space per stripped byte')
   // and the file's own last lines survive at the same offset
@@ -25,11 +28,29 @@ test('#14907: the strip is LENGTH-PRESERVING (offsets computed on the raw text s
 })
 
 test('#14907: the strip changes NOTHING outside a comment', () => {
+  // ⛔ THIS ASSERTION COULD NOT FAIL (#14907 review round 10, measured). It used
+  // to check only that every byte that DIFFERS became a space — which the
+  // implementation satisfies by construction, so an `end + 1` over-blank (one
+  // LIVE byte eaten after EVERY comment) left it green: 1212/1212 and 102/102.
+  // The property is CONTAINMENT, so the ranges are derived here from the parser
+  // config, independently of the stripper, and every differing offset must fall
+  // inside one of them.
+  const ranges = (parseModule(mainjsx).comments ?? []).map((c) => [c.start, c.end])
+  assert.ok(ranges.length > 0, 'the parser must report the ranges this pin is about')
+  const insideComment = (i) => ranges.some(([s, e]) => i >= s && i < e)
   const out = commentFreeSource(mainjsx)
   for (let i = 0; i < mainjsx.length; i += 1) {
     if (out[i] !== mainjsx[i]) {
       assert.equal(out[i], ' ', `offset ${i} changed to something other than a space`)
+      assert.ok(insideComment(i),
+        `offset ${i} is OUTSIDE every comment — the strip blanked live code`)
     }
+  }
+  // and every reported range IS blanked — the other direction, so a stripper that
+  // skipped a range cannot pass by leaving it alone
+  for (const [start, end] of ranges) {
+    assert.ok(/^ *$/.test(out.slice(start, end)),
+      `the comment range ${start}..${end} must be blanked`)
   }
   // no comment marker survives, in any spelling the package uses
   assert.equal((out.match(/\{\/\*/g) || []).length, 0, 'no JSX comments left')

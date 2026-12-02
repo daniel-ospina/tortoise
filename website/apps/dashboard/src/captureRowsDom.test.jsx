@@ -338,10 +338,10 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // closed here): the announced half got one, and the label was pinned only
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
   // announcement (`:401` "the flash must still be up", `:325` "the label
-  // reverted"). Nothing failed if the visible flash never appeared, or held the
-  // outcome for ever, as long as the `role="status"` region still spoke: a
-  // sighted user's ONLY feedback is this label (the button's `aria-label` is
-  // deliberately constant), so it needs its own pin.
+  // reverted"). Both are LABEL assertions inside tests whose SUBJECT is the
+  // announcement: what was missing is a test whose subject is the visible
+  // control (the button's `aria-label` is deliberately constant, so this label is
+  // a sighted user's ONLY feedback — hence a pin of its own, below).
   // Mutations, both measured: delete `setLabel(shown)` in `copy` → the label
   // never flashes and this reds on the first assertion; delete
   // `setLabel(CAPTURE_COPY_LABEL)` from the revert timer → the label holds the
