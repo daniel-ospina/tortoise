@@ -1413,19 +1413,32 @@ def _scope_tree(tree: ast.AST, source: str,
                 # that module went from one correct row to `[]`.
                 _record(name, ast.Constant(value=None), scope)
 
-    def _binding_scope(scope: _Scope, name: str = "") -> _Scope:
-        """Where a walrus binds: the scope that ACTUALLY binds the name.
+    def _binding_scope(scope: _Scope) -> _Scope:
+        """The scope a walrus target belongs to BEFORE `_record` climbs out of it.
 
-        PEP 572's rule is "the containing scope", and an INLINED comprehension
-        (PEP 709, `synthetic`) has no block at all, so the climb must skip those.
+        PEP 572 binds a walrus target in the CONTAINING scope, and there are two
+        ways a comprehension is not it. ⛔ ONLY ONE OF THEM IS THIS FUNCTION'S
+        (review of this branch, F1):
 
-        ⛔ THE `free`/`nonlocal` HALF OF THIS CLIMB IS GONE: it is `_record`'s,
-        which now climbs while the symbol is `free`/`nonlocal`, so keeping a
-        second copy here was redundant AND unpinned — MEASURED: deleting this
-        climb reddened NO test and changed no verdict across a 113-shape probe
-        matrix, because `_record`'s climb already lands the value in the block
-        the read resolves from (review round 3, P3). One implementation, one
-        thing to keep true.
+        * an INLINED comprehension (PEP 709) has NO block at all — `symtable`
+          creates no child table for a list/set/dict comprehension (PEP 709's
+          own "What's New" entry; MEASURED here: `decide.get_children()` is
+          empty), so the walker mints a SYNTHETIC scope for it, whose `block` is
+          the ENCLOSING one. This climb is LOAD-BEARING and only the inlined
+          list/set comprehension fixtures exercise it: MEASURED, reducing this
+          function to `return scope` loses their row (1 → 0);
+        * a GENERATOR expression DOES have a block and reports the walrus target
+          `free`/`nonlocal` — and `_record` already climbs on exactly that
+          predicate, immediately after this function returns for every
+          `NamedExpr` (`_child_block` found no block, so nothing else is in the
+          way). A second, identical climb here was therefore DEAD CODE:
+          MEASURED, deleting it changes NONE of the fixtures, while deleting
+          `_record`'s reddens the genexpr row and both `nonlocal` shapes.
+          Keeping the duplicate let a later cut delete either half with the
+          suite still green — the mutant-that-reddens-no-row class
+          (agent-infra#3442).
+
+        One implementation of each climb, one thing to keep true.
         """
         while scope.parent is not None and scope.synthetic:
             scope = scope.parent
@@ -1524,8 +1537,7 @@ def _scope_tree(tree: ast.AST, source: str,
                 scope,
             )
         elif isinstance(node, ast.NamedExpr):
-            _record(node.target, node.value,
-                    _binding_scope(scope, getattr(node.target, "id", "")))
+            _record(node.target, node.value, _binding_scope(scope))
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name in _VOCABULARY_NAMES:
@@ -1678,10 +1690,16 @@ def _name_is_vocabulary(name: str, scope: _Scope,
     contradicts this file's own rule that a parameter is never the vocabulary and
     is a false block with no honest escape. So the walk answers first, and the
     spelling only decides when the name is bound NOWHERE (`_resolves_name`
-    returns None) — which is the ordinary `from … import TERMINAL_EXCLUDED_STATUSES`
-    case; a plain import now RECORDS that binding (`_vocabulary_marker`), and an
-    import left unrecorded in a local block was the fail-open this branch had to
-    fix.
+    returns None). ⛔ NOT the ordinary `from … import TERMINAL_EXCLUDED_STATUSES`
+    case (review of this branch, F3): a plain import RECORDS that binding
+    (`_vocabulary_marker`), and an import left unrecorded in a local block was
+    the fail-open this branch had to fix. The live route is a STAR import
+    (`from … import *`), for which `_scope_tree` records nothing — there is no
+    alias to bind and no local shadow to record — so the name is bound in no
+    block at all. MEASURED: `_resolves_name` answering False instead of None
+    collapses that row from 1 to 0 and moves nothing else, so the fixture in
+    `test_the_census_sees_a_vocabulary_membership` is what keeps this fallback
+    from being deleted with the suite green.
 
     ⛔ CONSEQUENCE, stated rather than left to be discovered later: a module that
     DEFINES the vocabulary (`tortoise/live.py:114` binds
@@ -2121,6 +2139,30 @@ class TestNoModuleSpellsAVocabularyMembership:
              "        return status in T\n"
              "    return False\n",
              "status in T"),
+            # ⛔ THE INLINED COMPREHENSIONS (PEP 709) — the ONLY shapes that
+            # exercise `_binding_scope`'s `synthetic` climb, and the reason the
+            # genexpr entry below is NOT its attribution (review of this branch,
+            # F2): `symtable` opens a real `genexpr` block, so `_record`'s own
+            # free/nonlocal climb resolves the genexpr target, while an inlined
+            # list/set/dict comprehension has no block at all and only the
+            # synthetic climb puts the binding where the later read looks.
+            # MEASURED: `_binding_scope -> return scope` loses BOTH rows (1 → 0)
+            # and changes nothing else; before these two entries it changed no
+            # fixture, so the guard was deletable with the suite green.
+            ("walrus in an inlined list comprehension",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "\n"
+             "def decide(status):\n"
+             "    [(T := TERMINAL_EXCLUDED_STATUSES) for _ in [1]]\n"
+             "    return status in T\n",
+             "status in T"),
+            ("walrus in an inlined set comprehension",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "\n"
+             "def decide(status):\n"
+             "    {(T := TERMINAL_EXCLUDED_STATUSES) for _ in [1]}\n"
+             "    return status in T\n",
+             "status in T"),
             ("augassign accumulation",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
              "T = set()\n"
@@ -2293,6 +2335,30 @@ class TestNoModuleSpellsAVocabularyMembership:
                 f"a {label} was not seen — {label} binds the name to the "
                 f"vocabulary in the block that READS it, so the membership is "
                 f"a word-only currency answer; got {hits!r}")
+
+        # ⛔ A STAR IMPORT is the ONE route to `_resolves_name`'s `None` answer
+        # (review of this branch, F3). `_scope_tree` records NOTHING for
+        # `from … import *` — there is no alias to bind and no local shadow to
+        # record — so the name is bound in NO block and the literal spelling is
+        # what answers. MEASURED: `_resolves_name` answering False instead of
+        # None collapses this row from 1 to 0 and moves NOTHING else, so without
+        # this fixture the fallback could be deleted with the suite green. It is
+        # NOT the ordinary plain-import route the docstring used to name: that
+        # one RECORDS its binding (`_vocabulary_marker`), as the four entries
+        # above demonstrate.
+        starred = tmp_path / "scratch_star_import.py"
+        starred.write_text(
+            "from tortoise.live import *\n"
+            "\n"
+            "def decide(status):\n"
+            "    return status in TERMINAL_EXCLUDED_STATUSES\n",
+            encoding="utf-8",
+        )
+        assert [h[2] for h in _vocabulary_memberships(str(starred))] == [
+            "status in TERMINAL_EXCLUDED_STATUSES"], (
+            "a `from … import *` module defeated the census: nothing is "
+            "recorded for a star import, so the name is bound nowhere and the "
+            "literal-spelling fallback is the only thing that answers")
 
     def test_a_REBOUND_alias_is_not_the_vocabulary(self, tmp_path):
         """The OTHER direction: a name resolves the way Python binds it.
