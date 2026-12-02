@@ -573,8 +573,17 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ STRUCTURAL, not a list of spellings: the claim is "no future run writes this
         # record", and a passive reword ("the record will never be written by a later
         # tick") carries it while matching no literal — measured as a false red.
-        assert any(neg in at for neg in ("no later", "no subsequent", "nobody", "never")) \
-            and "writ" in at and "record" in at, (
+        # ⛔ BOUND, not three INDEPENDENT tokens: `never` in a sentence about something
+        # else plus the words "write" and "record" anywhere in the clause satisfied the
+        # token test — including a warning that said a later tick DOES write the record
+        # and "never bother checking it" (measured GREEN). The negation must bind the
+        # write, and the write must be the record's.
+        consequence = re.search(
+            r"(?:no later|no subsequent)\s+\S+(?:\s+\S+)?[^.;]{0,24}?\bwrit\w*\b[^.;]{0,24}?\brecord\b"
+            r"|never\s+be\s+written"
+            r"|nobody\s+(?:ever\s+)?writ\w*"
+            r"|no one\s+writ\w*", at)
+        assert consequence, (
             "the AT-the-close clause stopped saying the record is never written by a "
             f"later tick — the reason an operator must check the issue itself: {at!r}")
 
