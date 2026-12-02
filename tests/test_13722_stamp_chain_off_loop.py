@@ -603,15 +603,18 @@ def _unresolved_submissions(
       ⛔ THE BINDING ITSELF IS NO LONGER ONE OF THESE LIMITS (round-20, P2, FIXED):
       `_receiver_is_bound` walks the function path and refuses a `@staticmethod` method
       spelling `self`/`cls`, a method whose first parameter is not the receiver, a
-      receiver re-bound in the method body, and a receiver re-bound in a nested function —
-      rows (27)–(31), ONE ROW PER CLAUSE. ⛔ THAT PER-CLAUSE PINNING IS NOT DECORATION
-      (review finding, P2, measured): the parameter test is
-      `if is_static or not params or params[0] != receiver:`, and row (27)'s fixture
-      (`@staticmethod` handler taking `point`) is refused by its PARAM clause, so before
-      rows (30)/(31) existed a fixer could drop `is_static` — or `params[0] !=
-      receiver` — and keep the suite at 128/128 while re-opening a measured `NameError` /
-      `AttributeError`. Each of those two clauses now has a row that reds alone. What
-      remains declared here is ARITY only.
+      receiver re-bound in the method body, and a receiver re-bound in a nested function.
+      ⛔ THE CLAUSE MAP IS PER-DISJUNCT, AND IT IS MEASURED RATHER THAN CLAIMED (review
+      finding, P2): the guard is `if is_static or not params or params[0] != receiver:`.
+      `is_static` is pinned by row (27) — its fixture spells `self` first, so ONLY that
+      disjunct refuses it, and dropping it reds (27) alone (1 failed / 127 passed);
+      `params[0] != receiver` is pinned by row (35) — dropping it reds (35) alone; the body
+      re-bind and the nested re-bind are rows (29) and (28). ⛔ ONE DISJUNCT IS
+      DELIBERATELY NOT PINNED: `not params` (a method that takes NO parameter at all). No
+      row exercises it, and it cannot be reached silently — dropping it makes
+      `params[0]` an `IndexError` on an empty list rather than a false PASS — so it is
+      recorded here as unpinned rather than claimed as covered. What remains declared here
+      is ARITY only.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -3191,36 +3194,16 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     assert _unresolved_submissions(
         rebound_for_target, {"_stamp_chain"}) == {7: "self._stamp_chain"}
 
-    # (30) THE `@staticmethod` CLAUSE HAS ITS OWN ROW (review finding, P2, measured). Row (27)'s
-    #      fixture is refused by its PARAMETER clause (its first parameter is `point`, not
-    #      `self`), so measured, dropping `is_static` from
-    #      `if is_static or not params or params[0] != receiver:` left the suite at 128/128
-    #      while THIS shape — a `@staticmethod` whose first parameter IS spelled `self` — ran
-    #      a measured `AttributeError` (`Impl.handler(object(), 1)` → `'object' object has no
-    #      attribute '_stamp_chain'`) with the pin GREEN. The reddening mutant is dropping the
-    #      `is_static` disjunct; this row is what makes that mutant red.
-    static_handler_named_self = _tree([
-        "class Impl:",
-        "    def _stamp_chain(self, point):",
-        f"        {_STAMP_DOOR}(point)",
-        "",
-        "    @staticmethod",
-        "    async def handler(self, point):",
-        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
-    ])
-    assert _unresolved_submissions(
-        static_handler_named_self, {"_stamp_chain"}) == {7: "self._stamp_chain"}
-    with pytest.raises(AssertionError, match="resolves to NO definition"):
-        _check_stamp_chain_off_loop(
-            static_handler_named_self, ast.unparse(static_handler_named_self),
-            "static-handler-named-self")
-
-    # (31) …AND SO DOES THE "FIRST PARAMETER IS NOT THE RECEIVER" CLAUSE (review finding, P2,
+    # (35) THE "FIRST PARAMETER IS NOT THE RECEIVER" CLAUSE HAS ITS OWN ROW (review finding, P2,
     #      measured). `async def handler(me)` with `self._stamp_chain` submitted is a measured
-    #      `NameError` at run time (`self` is not defined), and before this row the CLAUSE had
-    #      no reddening mutant of its own: dropping `not params or params[0] != receiver` left
-    #      the suite at 128/128 because every other fixture has `self` first. The mutant here is
-    #      that disjunct; this row is what reds it.
+    #      `NameError` at run time (`self` is not defined). Before this row the
+    #      `params[0] != receiver` disjunct had no reddening mutant of its own: every other
+    #      fixture spells `self` first, so reducing the guard to `if is_static:` left the suite
+    #      at 128 passed while this shape ran nowhere. The mutant here is that disjunct; this
+    #      row is what reds it (`assert {} == {6: 'self._stamp_chain'}`). ⛔ NUMBERED 35, NOT
+    #      30-34: those labels are already taken by other arms (that is why the first cut of
+    #      this row collided with two existing (30)/(31) rows and had to be renumbered) — the
+    #      placement here is by subject, not by number, exactly as (21)/(22) sit before (20).
     method_first_param_is_not_the_receiver = _tree([
         "class Impl:",
         "    def _stamp_chain(self, point):",
