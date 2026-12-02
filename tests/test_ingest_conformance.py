@@ -227,9 +227,13 @@ def test_doc_carries_canonical_enumeration_anchors():
 def _mcp_call_examples(doc: str) -> list[tuple[int, str, list[str]]]:
     """Every ``tortoise_<name>(...)`` call in the doc: (line, name, [kwarg, …]).
 
-    A balanced-paren scan rather than a flat regex — several examples carry
-    nested calls and ``<placeholders>`` inside their argument list, so
-    ``[^)]*`` would stop at the first inner paren and grade half a call.
+    A balanced-paren scan rather than a flat regex. ⛔ NO example in this tree
+    nests a call TODAY (measured: every ``tortoise_*(`` occurrence parses
+    identically under either scan), so this is FUTURE-PROOFING rather than a
+    present-tense measurement: a flat ``[^)]*`` would stop at the first inner
+    paren and silently drop every kwarg after it — a fail-open in the guard
+    itself. ``test_the_balanced_scan_reads_past_a_nested_call`` is the witness
+    that the scan is what makes that difference, since no document supplies one.
     """
     out: list[tuple[int, str, list[str]]] = []
     for m in re.finditer(r"\b(tortoise_[a-z_]+)\s*\(", doc):
@@ -241,6 +245,27 @@ def _mcp_call_examples(doc: str) -> list[tuple[int, str, list[str]]]:
         kwargs = re.findall(r"(?<![\w.])([a-z_][a-z0-9_]*)\s*=(?!=)", args)
         out.append((doc[:m.start()].count("\n") + 1, m.group(1), kwargs))
     return out
+
+
+def test_the_balanced_scan_reads_past_a_nested_call():
+    """⛔ THE SCAN ITSELF, with a subject no document supplies.
+
+    Measured by the gate review: reverting `_mcp_call_examples` to a flat
+    `[^)]*` scan left every test in this file GREEN, because no example in
+    INGEST_CONTRACT.md nests a call today — so the scan was hardening with no
+    witness, and a nested example would fail OPEN (its kwargs after the inner
+    paren silently ungraded) rather than red. This case is that witness: the
+    bad kwarg sits AFTER a nested call, which is exactly what a flat scan
+    cannot see.
+    """
+    doc = ('MCP: `tortoise_search_knowledge(mode="full_text", '
+           'query=build("x"), point_kind="statement")`\n')
+    (line, name, kwargs), = _mcp_call_examples(doc)
+    assert (line, name) == (1, "tortoise_search_knowledge")
+    assert kwargs == ["mode", "query", "point_kind"], (
+        "the balanced scan must read every kwarg of a call that nests one — a flat "
+        f"`[^)]*` scan stops at the inner paren and grades only {kwargs[:2]}, so an "
+        "undeclared argument after a nested call would ship unread")
 
 
 def test_every_live_mcp_call_example_names_a_real_parameter():
