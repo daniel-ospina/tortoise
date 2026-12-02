@@ -143,13 +143,17 @@ wrong. A marker records that the text CHANGED, never that the change was right; 
 kept here rather than tidied away because they are the record's only stated evidence for a residual,
 and because the section is worthless the moment a reader cannot tell which version was measured.
 
-⚠️ An extension WITH `mergeMcpLayers` is what `Loader(… merge_mode="field-delta")` models, and it
-is what the deployed path AND the source BOTH are — byte-identical, measured above. The OLDER shape
-is real in principle and was reported earlier in this record, but it is NOT measured on `cmux` and
-not on any box measured so far, so §5's residual is a HYPOTHESIS rather than a measured case.
-⛔ The sentence here previously said the opposite ("measured on `cmux` … the two shapes coexist in
-one fleet") — the claim the block above falsifies — and §5 has already been rewritten to agree with
-the measurement.
+⚠️ An extension WITH `mergeMcpLayers` is what `Loader(… merge_mode="field-delta")` models. On
+`cmux` it is the SOURCE build only: the deployed path is the OLDER single-path artifact, per the
+measured block above (`54537` bytes, `1376` lines, `9e21edd0…`, `resolveMcpJsonPath :580`, no
+`mergeMcpLayers`), so §5's residual IS a measured case and the two shapes coexist in one fleet.
+⛔ THIS SENTENCE HAS NOW BEEN FLIPPED THREE TIMES. It said "measured on `cmux`" (true), then
+"NOT measured on `cmux` … a HYPOTHESIS" on the strength of a block claiming the two files were
+byte-identical, then this. The byte-identity claim is false and was re-measured at
+`2026-12-02T11:20:01Z`, twenty minutes after the block's own clock: the two paths still differ in
+size (`54537` vs `108121`), line count (`1376` vs `2192`) and digest (`9e21edd0…` vs `c34d984b…`).
+A sentence that flips with each new transcription of the block above is why the block prints a
+clock and both digests: re-measure them before touching either.
 
 ### 1c · both run at once
 
