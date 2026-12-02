@@ -3083,3 +3083,80 @@ def test_a_non_regular_restore_destination_is_refused_not_blocked(tmp_path):
     day.unlink()
     _write_day(root, date(2026, 11, 30), [])
     assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
+
+
+def test_a_row_with_no_day_is_a_verdict_not_a_crash(tmp_path, capsys):
+    """Review cycle 4, P2 — a REGRESSION the destination arm introduced.
+
+    `quarantine_problems` was the only place in the module that SUBSCRIPTED the
+    row's `day` (`root / row["day"]`); `restore` and `_manifest_rows` both guard
+    the shape with `.get()` + `isinstance`, and `_manifest_rows` deliberately KEEPS
+    such a row so its shape problem is reported. Subscripting pre-empted that, and
+    `main` has no `KeyError`/`TypeError` arm, so a damaged index left the
+    interpreter at exit **1** — the value this tool documents as `EXIT_REDUNDANT`,
+    "a session was written twice" — while `--restore` answered rc 2 on the same
+    tree. Measured at the head that introduced it: rc 1 with a traceback; at its
+    parent, rc 3 plus the shape problem.
+
+    Mutation: `destination = root / row["day"]` again and every assertion below
+    reds (KeyError for the absent case, TypeError for `null`/`7`).
+    """
+    for label, value in (("absent", ...), ("null", None), ("int", 7)):
+        root = tmp_path / label / "session-events"
+        _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+        _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+        _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+        assert target is not None
+        manifest = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+        row = manifest["files"][0]
+        if value is ...:
+            row.pop("day", None)
+        else:
+            row["day"] = value
+        (target / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        code = dedupe.main(["--root", str(root), "--verify", "--stamp", "S"])
+        err = capsys.readouterr().err
+        assert code == dedupe.EXIT_VERIFY_FAILED, (
+            f"a row with a {label} day exited {code}, not EXIT_VERIFY_FAILED "
+            f"(exit 1 is EXIT_REDUNDANT — a crash read as a data finding): {err}")
+
+
+def test_restore_and_verify_agree_when_nothing_is_pending(tmp_path):
+    """Review cycle 4, P3 — the destination arm and the short-circuit disagreed.
+
+    `quarantine_problems` grades the destination for EVERY row, but `restore`
+    reached its destination probe only after `if not pending: continue`, so on a
+    tree where each dropped record was already present `restore` printed
+    "restore S complete" with exit 0 while `--verify --stamp` refused the SAME
+    tree (rc 3). That is the "one shape cannot be both clean and unrestorable"
+    contradiction the sibling bad-day row exists to prevent, reintroduced by this
+    commit's own short-circuit.
+
+    Mutation: move the probe back below `if not pending: continue` and the
+    disagreement assertions red (restore returns 0 while verify returns 3).
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+
+    # Nothing pending: the kept day already holds the record the purge dropped,
+    # and the destination is a SYMLINK — which `--verify` refuses.
+    holder = tmp_path / "holds-the-record.jsonl"
+    holder.write_bytes((root / "2026-11-29.jsonl").read_bytes())
+    day.unlink()
+    day.symlink_to(holder)
+
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+        dedupe.EXIT_VERIFY_FAILED)
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR, (
+        "restore reported `complete` over a destination verify refuses — the "
+        "verifier and the undo path disagreed about one on-disk state")
+
+    # Control: a healthy destination with nothing pending still restores cleanly,
+    # so this is agreement, not a blanket refusal.
+    day.unlink()
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK

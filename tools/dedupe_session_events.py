@@ -1584,6 +1584,30 @@ def restore(root: Path, stamp: str) -> str | None:
             if fp is not None and fp in present:
                 continue
             pending.append(line)
+        # ⛔ THE DESTINATION IS PROBED BEFORE THE SHORT-CIRCUIT (review cycle 4,
+        # P3). `if not pending: continue` skipped every destination check, so on a
+        # tree where each record was already present `restore` printed
+        # "restore S complete" with exit 0 while `--verify --stamp` refused the
+        # SAME tree (rc 3) — the "one shape cannot be both clean and unrestorable"
+        # contradiction the destination arm exists to prevent, reintroduced by
+        # this commit's own short-circuit. `os.lstat` (not `.exists()`) so a
+        # DANGLING symlink is probed too — `.exists()` follows the link, answers
+        # False, and would skip the very case `open_regular` refuses.
+        try:
+            os.lstat(destination)
+            destination_present = True
+        except FileNotFoundError:
+            destination_present = False
+        except OSError as exc:
+            return (f"cannot stat {destination} before restoring into it: {exc} "
+                    f"— {restored} record(s) from earlier rows were restored")
+        if destination_present:
+            try:
+                with open_regular(destination):
+                    pass
+            except OSError as exc:
+                return (f"cannot write into {destination}: {exc} — "
+                        f"{restored} record(s) from earlier rows were restored")
         if not pending:
             continue
         # ⛔ AN UNTERMINATED TAIL IS A MERGE HAZARD, and it is the common case
@@ -1980,19 +2004,36 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
             # not this check's question); what is asked is whether the restore
             # DESTINATION is a path the undo can write into. A missing day file is
             # fine (restore creates it); a symlink or a non-regular file is not.
-            destination = root / row["day"]
-            try:
-                dst = os.lstat(destination)
-            except FileNotFoundError:
-                dst = None
-            except OSError as exc:
-                problems.append(f"cannot stat {destination}: {exc}")
-                dst = None
-            if dst is not None and not stat.S_ISREG(dst.st_mode):
-                problems.append(
-                    f"{destination} is not a regular file, so `--restore` cannot "
-                    f"put this row's records back into it — the purge is not "
-                    f"proven reversible")
+            # ⛔ THE ROW'S `day` IS READ WITH `.get()`, NEVER SUBSCRIPTED (review
+            # cycle 4, P2). This arm is the ONLY place in the module that
+            # subscripted it; `restore` and `_manifest_rows` both guard the shape,
+            # and `_manifest_rows` deliberately KEEPS such a row so its shape
+            # problem can be reported. Subscripting here pre-empted that guard and
+            # crashed `--verify` with `KeyError: 'day'` / `TypeError` on a row whose
+            # day was absent or `null`, which `main` does not catch — so a damaged
+            # index left the interpreter at exit **1**, the value this tool
+            # documents as `EXIT_REDUNDANT` ("a session was written twice"), while
+            # `--restore` answered `rc 2 "a row is missing day/quarantine"` on the
+            # same tree. Measured at the head that introduced it: rc 1 with a
+            # traceback, against rc 3 + the shape problem at its parent.
+            day = row.get("day")
+            if not isinstance(day, str):
+                # Left to `_manifest_rows`' shape problem, which already names it.
+                pass
+            else:
+                destination = root / day
+                try:
+                    dst = os.lstat(destination)
+                except FileNotFoundError:
+                    dst = None
+                except OSError as exc:
+                    problems.append(f"cannot stat {destination}: {exc}")
+                    dst = None
+                if dst is not None and not stat.S_ISREG(dst.st_mode):
+                    problems.append(
+                        f"{destination} is not a regular file, so `--restore` "
+                        f"cannot put this row's records back into it — the purge "
+                        f"is not proven reversible")
             try:
                 with open_quarantine_member(path) as fh:
                     body = fh.read()
