@@ -989,3 +989,40 @@ def test_reclaim_does_not_report_an_unreadable_quarantine_as_empty(tmp_path):
                             "--today", TODAY.isoformat()]) == dedupe.EXIT_ERROR
     finally:
         os.chmod(root / ".dedupe", 0o755)
+
+
+def test_the_whole_created_quarantine_chain_is_fsynced(tmp_path, monkeypatch):
+    """Review F1, cycle 5 — the same class as cycle 4's manifest-rename fix, one
+    directory level up.  `_publish` fsyncs the day file's directory and
+    `_write_manifest` fsyncs the STAMP directory, but a new directory's dirent
+    lives in its PARENT: sync only the leaf and a crash can leave the day file's
+    destruction durable while `root/.dedupe/<stamp>/` is reachable only through
+    unsynced dirents — so `--restore` cannot resolve the stamp at all.
+
+    Observed before the fix (unmutated code, os.fsync traced): `root/.dedupe`
+    fsynced? False.
+
+    Mutation: call `_fsync_dir(target)` instead of `_fsync_dir_chain` and the
+    `.dedupe` assertion reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    synced: list[str] = []
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        try:
+            synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+        except OSError:                                    # pragma: no cover
+            synced.append("?")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    dedupe.apply(root, today=TODAY, stamp="chain")
+
+    assert str(root / ".dedupe") in synced, (
+        "the .dedupe directory itself was never fsynced, so the stamp's dirent "
+        f"is unproven: {synced}")
+    assert str(root / ".dedupe" / "chain") in synced

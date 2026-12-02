@@ -617,6 +617,15 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
             "re-running it would overwrite the manifest that is the ONLY index "
             "`--restore` reads, orphaning that run's records. Pick a new stamp "
             "(or `--restore`/remove the existing one first).") from None
+    # ⛔ THE WHOLE CREATED CHAIN MUST BE DURABLE, not just the leaf.  `_publish`
+    # fsyncs the day file's directory and `_write_manifest` fsyncs the STAMP
+    # directory — but the stamp directory's own dirent lives in `.dedupe/`, and
+    # `.dedupe`'s lives in the substrate root.  Sync only the leaf and a crash
+    # after the day file is replaced can leave the day file's destruction durable
+    # while `root/.dedupe/<stamp>/` is reachable only through unsynced dirents, so
+    # `--restore` cannot resolve the stamp at all (measured: `root/.dedupe`
+    # fsynced? False).  Same class as the manifest-rename fix, one level up.
+    _fsync_dir_chain(target, root)
     notes: list[str] = []
     manifest: dict = {
         "issue": 3713,
@@ -716,6 +725,22 @@ def _fsync_dir(directory: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _fsync_dir_chain(directory: Path, stop: Path) -> None:
+    """fsync ``directory`` and every parent up to (and including) ``stop``.
+
+    A newly created directory's dirent lives in its PARENT, so persisting the leaf
+    alone leaves the chain that names it unproven.  ``stop`` bounds the walk so a
+    tool run never fsyncs above the substrate it was pointed at.
+    """
+    stop = stop.resolve()
+    current = directory.resolve()
+    while True:
+        _fsync_dir(current)
+        if current == stop or current.parent == current:
+            return
+        current = current.parent
 
 
 def _write_manifest(target: Path, manifest: dict) -> None:
