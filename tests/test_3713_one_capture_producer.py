@@ -23,6 +23,7 @@ import gzip
 import importlib.util
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -2749,3 +2750,169 @@ def test_the_abort_message_names_a_discriminator_that_works(
     assert len(untouched_day.read_text(encoding="utf-8").splitlines()) == 1, (
         "fixture must still hold the copy the aborted purge would have dropped "
         "(a published row leaves that file with zero records)")
+def test_verify_refuses_a_non_regular_member_not_just_a_regular_one(tmp_path):
+    """Review cycle 16, P2 — a REGRESSION the stat-based sweep introduced.
+
+    Replacing the name-based sweep with `_walk_files` (which yielded only
+    `is_file()` entries) dropped every member whose `stat` could not confirm a
+    regular file: a DANGLING SYMLINK, a FIFO, a socket, a device node. Measured on
+    the parent head: a loose
+    `.dedupe/2026-11-30.jsonl.dropped.gz -> /nonexistent/target` went from
+    `--verify` rc 3 ("under NO stamp directory … its bytes were NOT read") to
+    rc 0 with `quarantine_problems == []` — a NEW false green over a member
+    sitting exactly where the bytes should be, in the state where the bytes are
+    unreachable. The no-follow rule means "do not descend through a symlinked
+    directory", not "ignore a symlink that IS a member".
+
+    Mutation: yield only `entry.is_file()` entries and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    base = root / ".dedupe"
+    base.mkdir()
+    (base / "2026-11-30.jsonl.dropped.gz").symlink_to("/nonexistent/target")
+
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok, "verify passed over a dangling quarantine member it never read"
+    assert "NO stamp" in message, message
+
+    os.mkfifo(base / "2026-11-29.jsonl.dropped.gz")
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok, "verify passed over a FIFO named like a quarantine member"
+
+
+def test_a_quarantine_path_with_a_nul_byte_is_an_error_not_a_crash(tmp_path, capsys):
+    """Review cycle 16, P2 — `ValueError: embedded null byte` escaped every
+    handler and the interpreter exited **1**, the documented `EXIT_REDUNDANT`
+    ("a session was written twice"), as a traceback.
+
+    `gzip.open` raises ValueError for a NUL-bearing path; `restore` caught
+    `(OSError, EOFError, zlib.error)` and `main` the same plus `RuntimeError,
+    UnicodeError`, so it was in neither. The row names a path that can never be a
+    quarantine member, which is also what the loader now refuses.
+
+    ⚠️ TWO GUARDS, and the row is honest about which one it exercises: today the
+    `_quarantine_rel_ok` loader guard refuses this path before `gzip.open` is ever
+    reached, so the `ValueError` arm in `main` is DEFENCE IN DEPTH and unreachable
+    through this input. Removing only the handler therefore leaves this row green
+    (measured) — do not claim otherwise.
+
+    Mutation that DOES red it (measured): remove the NUL arm from
+    `_quarantine_rel_ok` AND `ValueError` from `main`'s tuple TOGETHER. Either one
+    alone keeps this row green — which is the honest statement of what is being
+    pinned: the guarantee is the PAIR, one blocking the path and one refusing to
+    let any future `ValueError` escape as `EXIT_REDUNDANT`.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="nul")
+    assert target is not None
+    manifest = json.loads((target / "manifest.json").read_text())
+    # ⛔ THE PATH MUST PASS EVERY OTHER RULE IN `_quarantine_rel_ok` AND BE
+    # REJECTED BY THE NUL ARM ALONE. An earlier cut used `a\x00b`, which also
+    # fails the `len(parts) >= 2` / `parts[0] == QUARANTINE_DIRNAME` rule — so the
+    # row stayed GREEN with the NUL check removed (measured), i.e. it named a
+    # mutation it could not catch. `.dedupe/a\x00b` is the shape that isolates it.
+    manifest["files"][0]["quarantine"] = ".dedupe/a\u0000b"
+    (target / "manifest.json").write_text(json.dumps(manifest))
+
+    code = dedupe.main(["--root", str(root), "--verify", "--stamp", "nul",
+                        "--today", TODAY.isoformat()])
+    err = capsys.readouterr().err
+    # 2 or 3 are both honest ("could not read" / "not intact"); what must NEVER
+    # happen is 1, which the tool documents as "a session was written twice".
+    assert code in (dedupe.EXIT_ERROR, dedupe.EXIT_VERIFY_FAILED), (code, err)
+    assert code != dedupe.EXIT_REDUNDANT
+    assert "Traceback" not in err
+    assert dedupe.restore(root, "nul") is not None
+
+
+def test_the_stranded_refusal_names_the_verified_remedy(tmp_path, monkeypatch):
+    """Review cycle 16, P2 — the stranded refusal was correct but left the
+    operator wedged with no in-tool path, in the exact state it cites.
+
+    After a mid-run abort, the day file that WAS replaced stays unrestored and both
+    `--verify` branches also refuse, so `--restore` refusing without a remedy is a
+    dead end. The remedy was verified: move the unindexed member out of the stamp
+    dir, and the indexed rows then restore cleanly (rc 0).
+
+    Mutation: return the bare list of members with no remedy and this row reds.
+    """
+    root = tmp_path / "session-events"
+    shared = _record("a", _turns(2))
+    _write_day(root, date(2026, 11, 28), [shared])
+    _write_day(root, date(2026, 11, 29), [shared])
+    _write_day(root, date(2026, 11, 30), [shared])
+
+    real_write = dedupe._write_manifest
+    calls = {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError(28, "No space left on device")
+        return real_write(*a, **k)
+
+    monkeypatch.setattr(dedupe, "_write_manifest", flaky)
+    with pytest.raises(OSError):
+        dedupe.apply(root, today=TODAY, stamp="wedge")
+
+    problem = dedupe.restore(root, "wedge")
+    assert problem is not None
+    assert "not named by any row" in problem, problem
+    assert "mv " in problem, (
+        f"the refusal names no remedy, so the operator is wedged: {problem}")
+
+
+def test_reclaim_does_not_follow_symlinks_or_double_count_one_inode(
+        tmp_path, capsys):
+    """Review cycle 16, P3 — `--reclaim` followed links it documents as not
+    followed, and counted one inode twice.
+
+    `entry.is_dir()` FOLLOWS symlinks and `stat()` follows them, while the helper
+    it calls documents "Symlinked directories are NOT followed". Measured: a
+    10-byte member plus `link -> member` reported 10 + 10 ("deleting these frees
+    20" over 10 real bytes), and a symlinked stamp directory pointing OUTSIDE the
+    substrate had its 5000 bytes counted as retained.
+
+    ⛔ THE ASSERTION IS THE SUM, NOT ONE STRING. An earlier cut asserted
+    `"20 bytes" not in out`, which could never fail: the double count prints
+    `10 bytes` TWICE, never the string `20 bytes` (measured — that cut stayed
+    green under this very mutation, which is the misattributed-mutation defect
+    this PR keeps closing). The row now sums every figure the tool prints and
+    compares it to the sum of `lstat()` sizes, so a followed link changes the
+    total.
+
+    Mutations: `entry.is_dir()` (follows, walking a symlinked stamp dir) and
+    `stat()` instead of `lstat(follow_symlinks=False)` (one inode counted twice).
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    base = root / ".dedupe"
+    base.mkdir()
+    real = base / "real.dropped.gz"
+    real.write_bytes(b"0123456789")
+    (base / "link.dropped.gz").symlink_to(real)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big.dropped.gz").write_bytes(b"x" * 5000)
+    (base / "S").symlink_to(outside, target_is_directory=True)
+
+    dedupe.main(["--root", str(root), "--check", "--reclaim",
+                 "--today", TODAY.isoformat()])
+    out = capsys.readouterr().out
+    printed = sum(int(m) for m in re.findall(r"^(?:\s+)\S+: (\d+) bytes retained",
+                                             out, re.MULTILINE))
+    # `Path.is_dir()` gained `follow_symlinks` only in 3.13; the repo floor is
+    # 3.12, so the expectation is built through DirEntry (which has had it all
+    # along) rather than pinning this row to a newer interpreter.
+    expected = 0
+    with os.scandir(base) as entries:
+        for e in entries:
+            if not e.is_dir(follow_symlinks=False):
+                expected += e.stat(follow_symlinks=False).st_size
+    assert printed == expected, (
+        f"the retained figure is {printed}B but only {expected}B exist "
+        f"(lstat, no-follow) — a link was followed or an inode counted twice:\n{out}")
+    assert "5000" not in out, f"a symlinked stamp dir was walked: {out}"

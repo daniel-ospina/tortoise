@@ -794,13 +794,51 @@ def _walk_files(directory: Path) -> Iterator[Path]:
 
     Symlinked directories are NOT followed (they are not day files this tool
     publishes over), matching `_publish`'s no-follow stance.
+
+    ⛔ EVERYTHING THAT IS NOT A DIRECTORY IS YIELDED — not just regular files.
+    This walk replaced a NAME-based sweep, and yielding only `is_file()` entries
+    silently dropped every member whose `stat` could not confirm a regular file:
+    a DANGLING SYMLINK, a FIFO, a socket, a device node. Measured on the parent
+    head: a loose `.dedupe/2026-11-30.jsonl.dropped.gz -> /nonexistent/target`
+    went from `quarantine_problems = ["… under NO stamp directory …"]`, `--verify`
+    rc 3, to `quarantine_problems = []`, `--verify` rc 0 — a NEW false green over
+    a member sitting exactly where the bytes should be, which is reachable without
+    malice (move `.dedupe/` to another volume and leave symlinks behind, or a
+    mount goes away) and is precisely the state where the bytes are UNREACHABLE.
+    The intent of the no-follow rule is "do not descend through a symlinked
+    directory", not "ignore a symlink that IS a member".
     """
     with os.scandir(directory) as entries:
         for entry in entries:
             if entry.is_dir(follow_symlinks=False):
                 yield from _walk_files(Path(entry.path))
-            elif entry.is_file():
+            else:
                 yield Path(entry.path)
+
+
+def _quarantine_rel_ok(rel: str) -> bool:
+    """Is ``rel`` a plain path under the quarantine directory?
+
+    ⛔ A manifest row's `quarantine` was used as a path after only an
+    `isinstance(rel, str)` check, so a row could name ANY path under the root —
+    and a NUL byte in it raised `ValueError: embedded null byte` out of
+    `gzip.open`, which is not in `restore`'s or `main`'s handler, so the
+    interpreter exited **1** — the value this tool documents as
+    `EXIT_REDUNDANT`, i.e. "a session was written twice", for a crash. Same class
+    as the `TypeError`/`AttributeError`/`UnicodeEncodeError`/`zlib.error` arms
+    already fixed here, one input type over.
+
+    Rejecting it at the LOADER means `restore`, `verify` and
+    `quarantine_problems` cannot disagree about it, and a row can never point
+    outside the quarantine it claims to index.
+    """
+    if not rel or "\x00" in rel:
+        return False
+    parts = Path(rel).parts
+    return (not Path(rel).is_absolute()
+            and ".." not in parts
+            and len(parts) >= 2
+            and parts[0] == QUARANTINE_DIRNAME)
 
 
 _STAMP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -1295,9 +1333,20 @@ def restore(root: Path, stamp: str) -> str | None:
     # success tells the operator the purge is undone when part of it is not.
     stranded = _unindexed_members(target, files)
     if stranded:
+        # ⛔ NAME THE REMEDY, NOT JUST THE PROBLEM. Refusing before mutating is
+        # right, but in the exact state this arm cites (a mid-run abort: the day
+        # file that WAS replaced stays unrestored, and BOTH `--verify` branches
+        # also refuse) a bare refusal leaves the operator wedged with no in-tool
+        # path. The remedy below was verified end to end: with the unindexed
+        # member moved out, the indexed rows restore cleanly (rc 0), so the purge
+        # is undoable by hand and the tool says how.
         return (f"{manifest_path}: {len(stranded)} quarantine member(s) are not "
                 f"named by any row, so they cannot be restored: "
-                f"{'; '.join(stranded[:3])}")
+                f"{'; '.join(stranded[:3])}. "
+                f"Remedy (verified): move the unindexed member(s) out of the "
+                f"stamp directory — `mv '<member>' '{target.parent}/'` — then "
+                f"re-run `--restore {target.name}`; the rows that ARE indexed "
+                f"restore, and the moved member keeps the bytes it holds")
 
     restored = 0
     for row in files:
@@ -1322,6 +1371,9 @@ def restore(root: Path, stamp: str) -> str | None:
         rel = row.get("quarantine")
         if not isinstance(day, str) or not isinstance(rel, str):
             return f"{manifest_path}: a row is missing day/quarantine"
+        if not _quarantine_rel_ok(rel):
+            return (f"{manifest_path}: a row's quarantine path is not a plain "
+                    f"path under {QUARANTINE_DIRNAME}/ ({rel!r})")
         destination = root / day
         # ⛔ BOTH CHECKS, AND THE ORDER MATTERS (review P2, cycle 15).  The regex is
         # applied to the FULL string so a `../` cannot escape `root`; `day_of`
@@ -1546,10 +1598,11 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
             problems.append(
                 f"{manifest_path}: a row's day is not a day file name "
                 f"({day!r}) — its records cannot be restored")
-        if not isinstance(rel, str):
+        if not isinstance(rel, str) or not _quarantine_rel_ok(rel):
             problems.append(
-                f"{manifest_path}: a row names no quarantine path "
-                f"(got {type(rel).__name__}) — its records cannot be found")
+                f"{manifest_path}: a row's quarantine path is not a plain path "
+                f"under {QUARANTINE_DIRNAME}/ ({rel!r}) — its records cannot be "
+                f"read")
         dropped = row.get("dropped_fingerprints")
         claimed = row.get("dropped")
         line_hashes = row.get("dropped_line_sha256")
@@ -1751,8 +1804,10 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         problems.extend(shape_problems)
         for row in rows:
             rel = row.get("quarantine")
-            if not isinstance(rel, str):
-                problems.append(f"{manifest_path}: a row has no quarantine path")
+            if not isinstance(rel, str) or not _quarantine_rel_ok(rel):
+                problems.append(
+                    f"{manifest_path}: a row's quarantine path is not a plain "
+                    f"path under {QUARANTINE_DIRNAME}/ ({rel!r})")
                 continue
             path = root / rel
             try:
@@ -2009,7 +2064,15 @@ def main(argv: list[str] | None = None) -> int:
               f"skipped — a restore must not re-create the duplication it "
               f"removed)")
         return EXIT_OK
-    except (OSError, RuntimeError, EOFError, zlib.error, UnicodeError) as exc:
+    # ⛔ `ValueError` IS IN THIS TUPLE ON PURPOSE. `gzip.open`/`Path` raise
+    # `ValueError: embedded null byte` for a path a manifest row can name, and it
+    # was in NO handler — so a damaged index exited **1**, the documented
+    # `EXIT_REDUNDANT` ("a session was written twice"), as a traceback. The
+    # `_quarantine_rel_ok` loader guard refuses that path before it reaches here;
+    # this keeps any FUTURE `ValueError` (a closed file, a bad int, a bad mode)
+    # from escaping as a data finding.
+    except (OSError, RuntimeError, EOFError, zlib.error, UnicodeError,
+            ValueError) as exc:
         # ⛔ Say what may already have changed.  A mid-run abort is NOT "nothing
         # happened": day files are replaced one at a time, so an abort part-way
         # leaves the earlier ones rewritten (and indexed — the manifest is
@@ -2067,18 +2130,25 @@ def _print_reclaim(root: Path) -> None:
         # `chmod 000` .dedupe/ reported 0 bytes over 836 retained.
         raise OSError(f"cannot list {directory}: {exc}") from exc
     for entry in entries:
-        if not entry.is_dir():
+        # ⛔ NO-FOLLOW, and `lstat()` — the docstring this helper relies on says
+        # symlinks are not followed, but `entry.is_dir()` FOLLOWS: a symlinked
+        # stamp dir was walked and its bytes (outside the substrate) were counted,
+        # and a symlink to a sibling member was counted TWICE for one inode
+        # (measured: `link -> real.dropped.gz` of 10 bytes reported 10 + 10, so
+        # "deleting these frees 20" over 10 real bytes). `lstat()` also stops a
+        # DANGLING member from raising ENOENT here — it is counted as the link it
+        # is, which is exactly what deleting it frees.
+        if not entry.is_dir(follow_symlinks=False):
             # ⛔ A MEMBER DIRECTLY IN `.dedupe/` IS STILL RETAINED BYTES. Skipping
             # every non-directory here is the same false-clean as the one-level
             # walk below, on the other axis: `--reclaim` reported nothing while a
             # `.dropped.gz` sat in the directory it had just listed. Count it
             # under its own name so the figure the operator uses to decide
             # "may I delete this?" covers everything physically there.
-            if entry.is_file():
-                size = entry.stat().st_size
-                total += size
-                print(f"  {entry.name}: {size} bytes retained "
-                      f"(deleting it frees these)")
+            size = entry.stat(follow_symlinks=False).st_size
+            total += size
+            print(f"  {entry.name}: {size} bytes retained "
+                  f"(deleting it frees these)")
             continue
         size = 0
         # ⛔ RECURSIVE, not one level. Counting only direct-child files reported
@@ -2094,7 +2164,7 @@ def _print_reclaim(root: Path) -> None:
         # `chmod 000` fix closed, surviving one shape over (a directory, not a
         # permission error).
         for inner in _walk_files(Path(entry.path)):
-            size += inner.stat().st_size
+            size += inner.lstat().st_size
         total += size
         print(f"  {entry.name}: {size} bytes retained (deleting it frees these)")
     if not total:
