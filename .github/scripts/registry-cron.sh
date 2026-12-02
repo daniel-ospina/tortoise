@@ -56,9 +56,11 @@ STALE_MIN="${BACKUP_STALE_THRESHOLD_MIN:-90}"
 DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
 # The watcher's own staleness bound (minutes): ONE definition, shared by the §2
 # supervision leg that FILES WATCHER_DOWN and the §0-scope gate that decides
-# whether `per_team` is fresh enough to trust (#14981 review F1). One /status
-# payload is read twice in a run, and the same watcher must not be "not
-# reporting" to one leg and "demonstrably alive AND recent" to the other. The
+# whether `per_team` is fresh enough to trust (#14981 review F1). ONE BOUND is
+# shared by the two legs; each takes its OWN `/status` GET (§1 must not reuse a
+# cached body — an app that died between the two reads would hide an APP_DOWN),
+# so the same watcher must not be "not reporting" to one leg and "demonstrably
+# alive AND recent" to the other. The
 # daemon polls every 600 s (backup_watcher.py:1763, `interval_seconds`), so 30
 # is 3 missed polls —
 # the conventional 2-3x heartbeat "suspect" threshold. Deliberately NOT
@@ -1193,7 +1195,6 @@ else
     # clause), `true` is a classification this run cannot trust.
     SCOPE_REASON="watcher's last eligibility read was DEGRADED (a cached set, not this poll's census)"
   else
-    SCOPE_TRUSTED=1
     # Review P2: these KEYS are app-supplied, and the set is newline-delimited.
     # A key carrying a newline would fabricate TWO ids — one of which can be a
     # real team — and silently un-assert it. The shape filter therefore has to
@@ -1208,11 +1209,24 @@ else
     # eligible, stale id `teamA`, which the leg then measured and did NOT assert:
     # byte-for-byte the outcome this filter exists to prevent (#14981 review F2,
     # measured on jq-1.7).
-    NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_STATUS" | jq -r \
+    if NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_STATUS" | jq -r \
       'if (.per_team|type)=="object" then (.per_team|to_entries[]
          |select(.value=="not_eligible")
          |.key|select(test("\\A[A-Za-z0-9_-]+\\z"))) else empty end' \
-      2>/dev/null || true)"
+      2>/dev/null)"; then
+      SCOPE_TRUSTED=1
+    else
+      # #14981 round-7 review F2: the extraction is the LAST read of /status,
+      # and it used to run AFTER `SCOPE_TRUSTED=1` with its own failure masked by
+      # `|| true` — so a jq that could not evaluate the filter (an older build
+      # without `test()`, a partially-broken binary) left the id set EMPTY and
+      # this run logged "CONFIRMED — 0 org(s) outside the sweep's eligible set",
+      # which is the same "unknown reads as zero" shape the UNKNOWN arm already
+      # refuses for the pool counts. Gated on the read SUCCEEDING instead: a
+      # failed extraction falls through to UNKNOWN and fails OPEN (whole pool
+      # asserted, reason logged) — never to a confirmed empty exclusion set.
+      SCOPE_REASON="eligibility labels unreadable (the jq shape filter did not run) — its classification may be a frozen snapshot"
+    fi
   fi
 fi
 if [ "$SCOPE_TRUSTED" = "1" ]; then
@@ -1538,8 +1552,22 @@ fi
 # from the scope verdict instead of from the counter.
 if [ "$SCOPE_TRUSTED" = "1" ]; then
   POOL_SCOPE_NOTE="${SCOPED_OUT_COUNT} outside the sweep's eligible set (not DR-covered, not asserted)"
+  # The POPULATION a filing is stated over (#14981 round-7 review F5).
+  # `STALE_TEAM_COUNT` only ever counts an `org_scoped` team (:1430-1436), so on a
+  # scoped run a body saying "among ${R2_TEAM_COUNT} prefixes" overstates the
+  # finding by the excluded share — measured 77 measured / >= 49 outside at fleet
+  # scale, i.e. ~2.75x. Name the DR-covered population, and name the exclusions in
+  # the same sentence an operator reads.
+  SWEEP_OFF_POPULATION="${STALE_TEAM_COUNT} DR-covered team prefix(es) stale (a default archive older than ${DRIVER_DOWN_MIN}m, or none at all), out of the ${R2_TEAM_COUNT} measured — ${SCOPED_OUT_COUNT} lie outside the sweep's eligible set, measured and not asserted"
 else
-  POOL_SCOPE_NOTE="scope UNKNOWN, so the whole pool is asserted (nothing out of scope)"
+  # An UNKNOWN scope is not an empty exclusion set (#14981 round-7 review F1): the
+  # run never read a classification, so it must not claim there is nothing out of
+  # scope — on exactly these runs most of the measured prefixes normally ARE
+  # outside the eligible set. State that no exclusions were APPLIED instead.
+  POOL_SCOPE_NOTE="scope UNKNOWN — the whole pool is asserted (no exclusions applied)"
+  # Unscoped, every team is `org_scoped`, so `STALE_TEAM_COUNT` IS the whole-pool
+  # count and the body may say so.
+  SWEEP_OFF_POPULATION="${STALE_TEAM_COUNT} team prefix(es) stale (a default archive older than ${DRIVER_DOWN_MIN}m, or none at all) among the ${R2_TEAM_COUNT} measured"
 fi
 if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ]; then
   log "pool: ${R2_TEAM_COUNT} prefix(es) measured, ${POOL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale (> ${STALE_MIN}m)"
@@ -1818,7 +1846,7 @@ if [ "$ENABLED" != "true" ]; then
   if [ "$POOL_STALE" = "1" ]; then
     log "kill-switch while the R2 pool is stale (oldest > ${DRIVER_DOWN_MIN}m) — filing SWEEP_OFF_STALE (job red)"
     file_alert SWEEP_OFF_STALE "[DR] SWEEP_OFF_STALE — backups off and the pool is stale" \
-      "enabled=false with no config_error, but the direct-R2 leg found a default archive older than ${DRIVER_DOWN_MIN}m (or a team with none at all) among ${R2_TEAM_COUNT} team prefix(es). An intentional pause must not let the pool decay unnoticed: re-enable backups or declare a bounded pause." ""
+      "enabled=false with no config_error, but the direct-R2 leg found ${SWEEP_OFF_POPULATION}. An intentional pause must not let the pool decay unnoticed: re-enable backups or declare a bounded pause." ""
     fail "backups disabled while the R2 pool is stale (> ${DRIVER_DOWN_MIN}m)"
     exit 1
   fi
@@ -1833,7 +1861,7 @@ if [ "$ENABLED" != "true" ]; then
     fail "backups disabled and the R2 pool cannot be measured"
     exit 1
   fi
-  resolve_global SWEEP_OFF_STALE "Resolved — the R2 pool is measured fresh."
+  resolve_global SWEEP_OFF_STALE "Resolved — the WHOLE DR-covered pool is measured fresh (the same population the POOL_STALE resolve names)."
   # Review P2 (guidance): the app-storage R2_UNLISTABLE can only be filed from a
   # disabled path, so without this it would stay open (and its 412 dedup object
   # would swallow the next real recurrence) even after storage recovered.

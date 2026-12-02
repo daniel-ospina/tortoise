@@ -190,7 +190,7 @@ became eligible after that cached set is labelled `not_eligible` with nothing
 looking stale.
 
 Mechanism (ii) is **CLOSED here**, and it needed no producer redesign: the flag
-already existed on `_last_status` and in the R2 heartbeat (`:851`, `:920`) and
+already existed on `_last_status` and in the R2 heartbeat (`:960`, `:920`) and
 was simply never published, so the fix was two lines plus a gate — `/status`'s
 `watcher` block carries `eligible_degraded` (`hosted_api.py`, from
 `_last_status`, the SAME object `per_team` comes from) and this gate requires

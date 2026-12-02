@@ -585,6 +585,8 @@ chmod +x "$BIN/aws" "$BIN/date" "$BIN/curl"
 # The REAL PATH, captured before the stub dir is prepended: case 118 has to run
 # the driver on a PATH where `aws` genuinely does not exist.
 BASE_PATH="$PATH"
+# Case 134 needs the REAL jq to delegate to, resolved from the pre-stub PATH.
+JQ_REAL="$(PATH="$BASE_PATH" command -v jq)"
 export PATH="$BIN:$PATH"
 export STUB_LOG="$LOG"
 
@@ -4388,7 +4390,7 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' 
 # scope verdict, not the counter, decides which note is printed.
 assert_not_contains "$OUT" "0 outside the sweep's eligible set" \
   "129. … the summary never prints an unread scope as '0 outside'"
-assert_contains "$OUT" "scope UNKNOWN, so the whole pool is asserted (nothing out of scope)" \
+assert_contains "$OUT" "scope UNKNOWN — the whole pool is asserted (no exclusions applied)" \
   "129. … it names the scope as UNKNOWN on the same line as the counts"
 # (b) a watcher that reports a real boolean but no measurable age is the same
 # case: an unknown age is not a recent one.
@@ -4515,7 +4517,7 @@ unset BACKUP_WATCHER_STALE_MIN
 # healthy: every liveness arm above passes while `per_team` is a cached
 # classification, and an org that became eligible inside that window reads
 # `not_eligible` and is silently un-asserted. The producer put the flag on its
-# heartbeat long ago (:851) and in `_last_status` (:920) but never in /status's
+# heartbeat long ago (:960) and in `_last_status` (:920) but never in /status's
 # `watcher` block, so the driver could not require it — published now
 # (hosted_api.py) and required here. Absent is not degraded: a producer that
 # predates the publish must keep scoping exactly as before, or the gate would
@@ -4543,6 +4545,46 @@ run_driver
 assert_eq "$RC" 0 "133. a CONFIRMED eligibility read still scopes the leg"
 assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s) outside the sweep's eligible set" \
   "133. … so the clause is not a blanket disable"
+
+# ── 134. #14981 round-7 review F2: an UNREADABLE label read is not CONFIRMED-0 ──
+# The eligibility extraction is the LAST read of /status, and it used to run
+# AFTER `SCOPE_TRUSTED=1` with its own failure masked by `|| true`: a jq that
+# could not evaluate the filter left `NOT_ELIGIBLE_IDS` EMPTY and the run logged
+# "CONFIRMED — 0 org(s) outside the sweep's eligible set" — an UNKNOWN read
+# published as a measured zero, which is the exact shape the UNKNOWN arm already
+# refuses for the pool counts (round-5 F4), alive on the one arm that decides a
+# POPULATION. The gate is now the read's own exit status.
+#
+# The stub fails ONLY the filter containing `not_eligible` (the extraction is the
+# sole jq program in the driver that mentions it), so the three earlier `jq -e`
+# probes still SUCCEED — which is what makes the reason string discriminating: a
+# run that had failed earlier would report "/status unreadable" or "no per_team
+# object" instead, and a run that had kept the old ordering reports CONFIRMED-0.
+mkdir -p "$FIX/jqbroken"
+cat > "$FIX/jqbroken/jq" <<JQBROKEN
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in *not_eligible*) printf 'jq: error (stubbed) Cannot iterate over null\n' >&2; exit 5 ;; esac
+done
+exec "$JQ_REAL" "\$@"
+JQBROKEN
+chmod +x "$FIX/jqbroken/jq"
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+set +e
+OUT="$(PATH="$FIX/jqbroken:$PATH" "$DRIVER" 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" 1 "134. an UNREADABLE label read does not scope the leg"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (eligibility labels unreadable" \
+  "134. … the reason names the failed READ, not a dead watcher or a missing per_team"
+assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+  "134. … an unknown read is never published as a confirmed empty exclusion set"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "134. … so BOTH tenants stay asserted (fail-open, as everywhere in this gate)"
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
