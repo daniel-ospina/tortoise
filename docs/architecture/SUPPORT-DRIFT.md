@@ -357,18 +357,25 @@ says *"nothing moved"* while the business changed.
    include_draft) and not is_operator_shaped` (`ep.py:2307-2310`) with `include_draft` defaulting to `False`
    (`ep.py:1977`), so a **draft** input degenerates a 2-input operator exactly as a terminal one does — and draft
    is precisely the state an extraction write produces (`#14934`). ⛔ **And on a direct edge the loss is total:**
-   the endpoint is filtered out in Cypher (`_live_only`, `ep.py:2004-2007`, applied as a WHERE predicate at
+   the endpoint is filtered out in Cypher (`_live_only`, `ep.py:2005-2008`, applied as a WHERE predicate at
    `ep.py:2102`), so nothing is logged, nothing is recorded, and the edge is never returned — a stronger silence
    than the operator path, which is why the reading must report the finding rather than infer health from the
-   absence of a record. ⛔ **And one stage earlier there is no strip to record at all:** Batch 1's discovery
-   `WHERE` already drops an **ended operator** — and an ended target — before any factor is assembled (`live_o` /
-   `live_c` = `_live_only`, `ep.py:2025-2028`), so the operator never enters `op_info`, no `degenerate` or
-   `source_stripped` branch is ever reached, and there is **no `_last_skipped_factors` record and no warning** — the
-   *target* end this item's own headline names vanishes with no trace of either kind. So the propagation does not
+   absence of a record. ⛔ **And one stage earlier there is no strip to record at all — but that is true only of
+   an ENDED OPERATOR:** Batch 1's discovery `WHERE` drops it (`live_o`, `ep.py:2005`, `ep.py:2024-2028`) before any
+   factor is assembled, so it never enters `op_info`, Batch 2 never reads its inputs (`WHERE o.id IN $ids`,
+   `ep.py:2246-2248`), no `degenerate` or `source_stripped` branch is reached, and there is **no
+   `_last_skipped_factors` record and no warning**. ⚠️ **An ended TARGET is NOT that case, and this item must not
+   claim it is:** Batch 1's `live_c` filters an *(operator, affected-claim) pair* — an ended claim never reaches
+   `$ids` at all (`ep.py:1480-1484`) — while Batch 2 re-reads **every** input of a discovered operator with **no
+   status predicate** (`epistemic_disjunction` is label-only, `ep.py:2246-2253`), deliberately, so the strip can
+   name the ending; it is then stripped in Python (`ep.py:2308-2310`) and produces `degenerate` / `source_stripped`
+   **and** a warning. **The operator's ending is the only untraceable one.** So the propagation does not
    merely stop — **it stops silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case
    that matters most:** the commitment-state family this
    model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is the family whose nodes **go EP-dead once
-   ended** — so a superseded goal in the middle of a chain **freezes the fall silently**. ⚠️ **"Exactly" would
+   ended** — so a dead **operator** in the middle of a chain freezes the fall with no record at all, and a
+   superseded **goal** freezes it too, recorded as `degenerate` only when its strip leaves fewer than two
+   participants (the paragraph above). ⚠️ **"Exactly" would
    be wrong in the other direction too:** the vocabulary this arm applies is the **Point** family's
    (`ep.py:2292-2295`, `live.py:97-98`), so a `retracted`/`superseded` `:Point` input is equally EP-dead — the
    check must read the ending axes on **every** node in the chain, not on the Objects alone. A reader must therefore
@@ -414,8 +421,10 @@ reading cannot name a moved link, because nothing propagated. Item 2 → `basis:
 reason, when the link is inert (`-`) or reversed (`<-`). Item 3 → `basis: "measured"`, because the numbers *were*
 taken — so the reading must then **name the masked link**, not report the far end alone and let the reader conclude
 the chain is healthy. ⛔ **`unknown-chain` is a read-only verdict, and the design must say so:** §4.2's recording
-rule fires a log line only when the sweep produced a **change**, and a defeated chain produces none — so no
-`CommitmentSupportMoved` line can ever carry it. Giving it a log line is a change to §4.1's recording rule, not a
+rule fires a log line only when the sweep produced a **change**, and a **fully** defeated chain produces none — so
+no `CommitmentSupportMoved` line can carry it *for a fully-defeated chain*. (A **partly** defeated chain is a
+different case: one link moved, so a line is emitted, and its `basis` may legitimately read `unknown-chain`.)
+Giving a fully-defeated chain a log line is a change to §4.1's recording rule, not a
 wording fix.
 
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
@@ -732,8 +741,10 @@ here; whether it arrives automatically on every read or only on request is §4.5
                                                                          //   ep_state rules). "unknown-chain" is
                                                                          //   §2.5.1's silently-defeated chain —
                                                                          //   report the finding, never "nothing moved",
-                                                                         //   and it forces `state: "unknown"` (never
-                                                                         //   `within-noise`, the claim §2.5.1 forbids).
+                                                                         //   and it excludes `state: "within-noise"`
+                                                                         //   (the claim §2.5.1 forbids) — a constraint on
+                                                                         //   the derivation above, not the band, which stays
+                                                                         //   `#14404`'s open decision.
 }
 ```
 
