@@ -98,6 +98,13 @@ def _streams(done: subprocess.CompletedProcess) -> str:
     return f"{done.stdout}\n{done.stderr}"
 
 
+def _plain(s: str) -> str:
+    """Emphasis stripped before matching: the runbook bolds its load-bearing words
+    (`the note **EXISTS**`), and a pin defeated by a `**` would false-red on a
+    cosmetic edit while still missing a real revert."""
+    return s.replace("*", "").lower()
+
+
 #: The workflow commands that do NOT redden a run: `::warning::` (an annotation) and
 #: `::notice::` (what `af_note` writes to stdout on the happy path, "nothing to
 #: resolve"). Every OTHER `::`-command — `::error::` above all — reddens, and the
@@ -181,7 +188,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             ##[error]Process completed with exit code 1.
 
         MUTANT that reverts this pin: the three BARE `bash … resolve` calls under
-        the runner's `bash -eo pipefail` — the shape #13192 records and this lane OBSERVED on
+        the runner's `bash -e {0}` — NOT `-eo pipefail`, which is the `shell: bash`
+        form this workflow does not ask for (see the module docstring: no `shell:`
+        key ⇒ `sh`'s ARG FORMAT with bash's BINARY) — the shape #13192 records and
+        this lane OBSERVED on
         runs 46719517881, 46724969035, 46736952639, 46741544690 and 46805587529 (a
         count is not quoted: the list is what was read, and it does not go stale)."""
         stub, _calls = _stub(tmp_path, 1)          # the ledger cannot be read
@@ -309,12 +319,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         present = ("it exists", "note EXISTS", "the note exists")
         no_write = ("write nothing", "do not post a second", "do NOT add a second",
                     "nothing to add")
-        # ⛔ Emphasis is stripped before matching: the runbook bolds the load-bearing
-        # words (`the note **EXISTS**`), and a pin defeated by a `**` would false-red on
-        # a cosmetic edit while still missing a real revert.
-        def _plain(s: str) -> str:
-            return s.replace("*", "").lower()
-
+        # ⛔ Emphasis is stripped before matching (module-level `_plain`): the runbook
+        # bolds the load-bearing words (`the note **EXISTS**`), and a pin defeated by a
+        # `**` would false-red on a cosmetic edit while still missing a real revert.
         assert any(_plain(a) in _plain(text) for a in absent), (
             f"the no-note half (the POST failed) is no longer named: {text!r}")
         assert any(_plain(p) in _plain(text) for p in present), (
@@ -340,6 +347,73 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert not [ln for ln in author_rows if "add the `Resolved` note by hand" in ln], (
             "§4.4 tells the operator to add a `Resolved` note BY HAND on the "
             f"author-unverified arm — the note EXISTS, so that duplicates it: {author_rows}")
+
+    def test_the_BEFORE_close_arm_splits_the_retry_promise(self, tmp_path):
+        """⛔ NOT EVERY PRE-CLOSE CAUSE IS CLEARED BY "the next green tick".
+
+        The pre-close bucket is defined to include the exits that happen in
+        `auto-file-issue.sh` BEFORE the dedupe search is ever attempted: `GH_TOKEN`
+        unset (`af_resolve`) and `gh`/`jq` missing (`af_have_gh`). Those fail
+        IDENTICALLY on every tick, so a bare "the next green tick retries" sends an
+        operator to wait for a retry that cannot happen — and on a GREEN reading the
+        warning is the ONLY signal, so the wrong one leaves the ledger unclosed.
+
+        The same sentence also read "a failure BEFORE a refused close", which EXCLUDES
+        the refused close although it IS a pre-close failure with its own OPEN row, so
+        the fix names it among the retried causes.
+
+        MUTANT that reverts this pin (MEASURED: GREEN under every pin before this one):
+        restore "a failure BEFORE a refused close leaves the issue OPEN (nothing is
+        claimed resolved) and the next green tick retries, " — the first assertion
+        reds. Dropping §4.4's credential caveat reds the last one."""
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        before = [ln for ln in _streams(done).splitlines()
+                  if ln.lstrip().startswith("::warning::") and "BEFORE the close" in ln]
+        assert len(before) == len(TITLES), (
+            f"expected one pre-close warning per title ({len(TITLES)}), got "
+            f"{len(before)}: {before}")
+        # Scoped to the PRE-close arm: the AT/AFTER clauses carry their own claims.
+        text = _plain(before[0].split("BEFORE the close", 1)[1]
+                      .split(", a close whose", 1)[0])
+        assert ("the issue open (nothing is claimed resolved) and the next green "
+                "tick retries") not in text, (
+            "the pre-close clause is back to ONE retry promise for a bucket that "
+            "includes exits no tick can clear (a missing token, or no gh/jq) — that "
+            "sends an operator to wait for a retry that cannot happen: "
+            f"{before[0]!r}")
+        retried = ("retried by the next green tick", "next green tick retries")
+        assert any(r in text for r in retried), (
+            f"the retryable half (a transient search fault) is no longer named: {text!r}")
+        assert "refused patch" in text, (
+            "the refused PATCH is no longer named among the RETRIED causes, although it "
+            f"is a pre-close failure with its own OPEN row: {text!r}")
+        not_retried = ("every tick fails the same way", "every tick fails identically")
+        assert any(n in text for n in not_retried), (
+            "the credential/tool half is no longer named as NOT retried — a missing "
+            f"token or gh/jq fails on every tick: {text!r}")
+        remedy = ("until it is fixed", "restore the credential", "credential or the tool")
+        assert any(r in text for r in remedy), (
+            "the non-retried half lost its remedy (the credential/tool must be FIXED, "
+            f"not waited on), so 'not retried' is a dead end: {text!r}")
+
+        # ⛔ The same split one surface out: §4.4's READ row is what the operator
+        # actually reads, and "nothing — no re-run is needed" alone is the false
+        # reassurance this pin exists to refuse.
+        section = ((ROOT / "docs" / "infra-runbook.md").read_text(encoding="utf-8")
+                   .split("\n### 4.4 ", 1)[1].split("\n## ", 1)[0])
+        read_rows = [ln for ln in section.splitlines()
+                     if ln.startswith("|") and "could not be READ" in ln]
+        assert read_rows, "§4.4 no longer has the ledger-could-not-be-READ row"
+        row = _plain(read_rows[0])
+        assert "missing token" in row, (
+            f"§4.4's READ row no longer names the credential as a cause: {read_rows[0]!r}")
+        assert any(n in row for n in not_retried) or "fix that first" in row, (
+            "§4.4 tells the operator nothing is needed on a ledger it cannot read, "
+            f"including when the cause is a missing token or gh/jq: {read_rows[0]!r}")
 
     def test_a_TEMP_FILE_FAILURE_still_leaves_a_green_reading_green(self, tmp_path):
         """⛔ The fix's OWN new arm, pinned: `mktemp` is a bare command under the
