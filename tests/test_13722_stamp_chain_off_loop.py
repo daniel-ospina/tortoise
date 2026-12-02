@@ -2382,6 +2382,23 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(imported_chain, {"_stamp_chain"}) == {}
 
+    # (15) THE MODULE-WIDE ATTRIBUTE LEG HAS A REDDENING MUTANT (round-8 finding, P3, fail-open
+    #      direction). Every fixture that reached this branch was the row-(2) GREEN control, so
+    #      `resolves = True` there left the whole suite green. A non-`self` receiver whose name
+    #      NO class in the module defines is an `AttributeError` inside the capture worker.
+    receiver_unbacked = _tree([
+        "def _stamp_chain(point):",
+        f"    {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(holder, point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        receiver_unbacked, {"_stamp_chain"}) == {5: "holder._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            receiver_unbacked, ast.unparse(receiver_unbacked), "receiver-unbacked")
+
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
     """The submission CALLEE is a bare name — declared, and pinned in BOTH directions.
