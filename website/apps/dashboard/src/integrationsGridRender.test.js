@@ -54,11 +54,12 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // read through a text window any more: every LIVE mount's NAMED prop is read off
 // the element itself. What remains is graded as TEXT for a stated reason:
 //   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
-//     sibling's props — the `<MemorySources` CENSUS and the Settings mount's
-//     `<MemorySources {...memorySourcesProps} />` literal. A SPREAD is the case
-//     the AST cannot answer at all (`overriddenAfter()` says why), so the
-//     Settings mount's bundle is graded by its literal, and the two LIVE mounts
-//     that carry named props are graded on the element;
+//     sibling's props — the `<MemorySources` CENSUS, and the `.integration-modal`
+//     / `.integration-tile-body` presence rows. A SPREAD's CONTENTS are the one
+//     thing the AST cannot resolve (`overriddenAfter()` says why); its PRESENCE,
+//     ARGUMENT NAME and POSITION are all readable, so every mount that spreads a
+//     bundle is selected and guarded off the element, never off its spelling
+//     (the Settings mount included — `:707` below);
 //   * the dialog's `onKeyDown` HANDLER BODY (its Tab-containment and Escape
 //     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
 //     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
@@ -230,10 +231,19 @@ function attributeExpression(element, name) {
 function gridOpening() {
   const grids = jsxElementsNamed(mainAst(), 'ul').filter(({ node }) => {
     const opening = node.openingElement
-    return staticClassName(opening) === 'integrations-grid'
+    return hasClass(node, 'integrations-grid')
       && staticAttributeValue(opening, 'aria-label') === 'Memory sources'
   })
   return grids.length === 1 ? grids[0].node : undefined
+}
+
+// Does the element's className carry `name` as one of its TOKENS? Exact equality
+// grades spelling: `className="integration-modal integration-modal--wide"` — every
+// attribute and handler untouched — reddened the dialog row (#14960 review P2),
+// while `main`'s copy of this file had no className pin on it at all. A token
+// match asks the question every one of these selectors means.
+function hasClass(element, name) {
+  return (staticClassName(element.openingElement) || '').split(/\s+/).includes(name)
 }
 
 // A JSX CODE gate (`{… && (`), located by its CODE and tolerant of a prettier
@@ -362,8 +372,13 @@ function jsxElementsWhere(predicate, root = mainAst()) {
 // occurs SEVEN times in main.jsx, so a whole-file presence check stayed green
 // when THIS dialog alone lost `role`/`aria-modal` or had its Tab containment
 // emptied — only deleting all seven reddened.
+//
+// ⛔ A CLASS TOKEN, NOT THE WHOLE `className` (#14960 review P2): exact equality
+// reddened `className="integration-modal integration-modal--wide"` — every
+// attribute and handler untouched, and `main`'s copy of this file had no
+// className pin on the dialog at all. `hasClass()` asks what the selector means.
 function dialogNode() {
-  const dialogs = jsxElementsWhere((node) => staticClassName(node.openingElement) === 'integration-modal')
+  const dialogs = jsxElementsWhere((node) => hasClass(node, 'integration-modal'))
   assert.equal(dialogs.length, 1,
     'exactly one `.integration-modal` element must carry the coming-soon dialog contract')
   return dialogs[0]
@@ -521,7 +536,7 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   // the same contract `gridOpening()` states for its own selector: uniqueness is
   // the caller's to assert.
   const announcements = jsxElementsWhere((node) =>
-    staticClassName(node.openingElement) === 'sr-only'
+    hasClass(node, 'sr-only')
       && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}'))
   assert.equal(announcements.length, 1,
     "exactly one `.sr-only` region renders `{wizardStepAnnounce}`")
@@ -535,6 +550,15 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   assert.equal(staticAttributeValue(openingElement, 'role'), 'status',
     'role=status — an ATTRIBUTE of the element, so `data-role="status"` cannot satisfy it')
   assert.equal(staticAttributeValue(openingElement, 'aria-live'), 'polite', 'aria-live=polite')
+  // ⛔ A SPREAD AFTER EITHER ATTRIBUTE OVERRIDES IT, and `staticAttributeValue()`
+  // reads the last NAMED attribute — a spread is not one, so it cannot see it. In
+  // this region the consequence is a live region that announces nothing (#14960
+  // review P1, measured: appending `{...{ role: 'presentation', 'aria-live': 'off' }}`
+  // left the whole static suite 1206/0 GREEN while the runtime role was overridden).
+  for (const name of ['role', 'aria-live']) {
+    assert.ok(!overriddenAfter(announce, name),
+      `no spread may FOLLOW the sr-only region's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
+  }
   assert.match(spanEl, /\{wizardStepAnnounce\}/,
     'the sr-only region still renders the announced string')
 })
@@ -639,6 +663,15 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // caller's to assert, the same contract every other selector here states.
   assert.equal(namedAttributes(dialogNode(), 'onKeyDown').length, 1,
     'exactly one `onKeyDown` on the dialog — a SECOND one wins at runtime and no text pin can see it')
+  // ⛔ AND NO SPREAD MAY FOLLOW ANY OF THEM (#14960 review P1): `{...{ onKeyDown:
+  // () => {} }}` after the real handler is not a `JSXAttribute`, so the uniqueness
+  // count above and both body regexes pass — measured: the whole static suite
+  // 1206/0 GREEN with the Tab containment dead (`containTabFocus` for THIS dialog
+  // exists only in that handler; the document listener is Escape-only).
+  for (const name of ['onKeyDown', 'role', 'aria-modal', 'aria-labelledby']) {
+    assert.ok(!overriddenAfter(dialogNode(), name),
+      `no spread may FOLLOW the dialog's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
+  }
   assert.match(dialog,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?(?:else\s+)?if \(e\.key === 'Escape'\)\s*\{?\s*closeComingSoon\(\)/,
     'Escape closes')
@@ -751,7 +784,10 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   const settingsAttrs = settingsMounts[0].node.openingElement.attributes
   const bundleAt = settingsAttrs.findIndex(
     (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
-  assert.ok(bundleAt >= 0, 'the Settings mount spreads `{...memorySourcesProps}`')
+  // `bundleAt >= 0` needs no assert: `settingsMounts` was filtered by this exact
+  // predicate above, so asserting it here would be an assertion that can never
+  // fail (#14960 review P2 — an inert pin in the hunk whose message says an inert
+  // guard became real). The slice below is what carries the weight.
   assert.ok(!settingsAttrs.slice(bundleAt + 1).some((a) => a.type === 'JSXSpreadAttribute'),
     'no spread may FOLLOW `{...memorySourcesProps}` on the Settings mount — a later spread wins at runtime '
     + 'and can override the bundle (`surface`, `order`), and no static pin could resolve it')

@@ -277,6 +277,10 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   // IMMEDIATELY after the tag name refused a benign `data-testid` with both
   // mounts intact (measured 1 !== 2). `[^>]*?` cannot leave the opening tag, so
   // this still counts exactly the mounts that spread the bundle.
+  // ⚠️ DECLARED RESIDUAL: an attribute whose VALUE contains a `>` BEFORE the
+  // spread (`data-on={a > b}`) still defeats `[^>]*?` and reds this row with the
+  // mounts intact. Neither live mount carries one; a brace-aware parse would fix
+  // it, and this row's job is the population, not the formatting.
   assert.equal((src.match(/<MemorySources\b[^>]*?\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
     'exactly two live mounts, both spreading the shared prop bundle')
   for (const pos of sites) {
