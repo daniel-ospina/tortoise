@@ -427,10 +427,20 @@ def _estimate(
         # complement cause IS "resolution"), and `(1500,1)` against `(2,3)` still answers
         # `0.9999999929313823` (it is `7e-9` from the top, outside `tol`).
         if direct >= 1.0 - tol and why_complement != "resolution":
+            # \u26d4 THE TRADE, measured and stated rather than assumed. Over 200 near-certain
+            # pairs (candidate alpha,beta in {0.05,0.5,1,2,5} x {0.5,1,2,5}; baselines Beta(1,B)
+            # with B in {1e3..3e6} and Beta(A,1) with A in {50..1e4}) this refusal removes 25
+            # answers that were WRONG by up to 4.6e-01 — and also 27 that were right to 1e-9. It
+            # is NOT avoidable by asking the complement for a cheaper value: in exactly those
+            # cases the complement's GRID is what overflows (its belief has alpha+beta past
+            # ~1035), so `_at(baseline, candidate, ...)` is `None` there too — an attempt at
+            # that fix is why this comment exists. The module's doctrine decides the trade: a
+            # refusal is visible and a caller records the ABSENCE of a label, whereas a 1.0 that
+            # might be 0.567 is the defect class this whole lane exists for.
             return None, (
                 f"candidate-weighted only, at the TOP resolution limit (n={n_direct}) — the "
                 "estimate saturated at 1.0 and the other orientation gave no confirming "
-                "complement, so a saturated plateau cannot be told from a certainty"
+                "complement (its grid overflows, so the pair cannot be told from a certainty)"
             )
         return direct, f"candidate-weighted only (n={n_direct})"
     if complement is not None:
