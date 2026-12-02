@@ -273,7 +273,15 @@ test('DE2E-2/#3513: MemorySources is the SINGLE source-list presentation — Set
   // the component with a FABRICATED `surface`, so it can see the component's
   // use of the prop but never a mount site. ⛔ Nor here, which is why only the
   // two spread sites are counted below. The archived block stays dead.
-  assert.equal((src.match(/<MemorySources\s*\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
+  // ⛔ ANY OTHER ATTRIBUTE IS ALLOWED (#14960 review P2): requiring the spread
+  // IMMEDIATELY after the tag name refused a benign `data-testid` with both
+  // mounts intact (measured 1 !== 2). `[^>]*?` cannot leave the opening tag, so
+  // this still counts exactly the mounts that spread the bundle.
+  // ⚠️ DECLARED RESIDUAL: an attribute whose VALUE contains a `>` BEFORE the
+  // spread (`data-on={a > b}`) still defeats `[^>]*?` and reds this row with the
+  // mounts intact. Neither live mount carries one; a brace-aware parse would fix
+  // it, and this row's job is the population, not the formatting.
+  assert.equal((src.match(/<MemorySources\b[^>]*?\{\.\.\.memorySourcesProps\}/g) || []).length, 2,
     'exactly two live mounts, both spreading the shared prop bundle')
   for (const pos of sites) {
     // never inside the populated-Overview branch (between overview and settings)
@@ -297,7 +305,14 @@ test('DE2E-2/6: SettingsTab has all FOUR homes (P3: Setup guide, GitHub connect,
   assert.ok(tabText.includes('id="settings-memory-heading"'), 'Memory sources home')
   assert.ok(tabText.includes('id="settings-capture-heading"'), 'Captured sessions home (DE2E-11)')
   assert.ok(tabText.includes('SetupGuideCard state={state} loading={loading}'), 'Setup guide renders the graph-held state')
-  assert.ok(tabText.includes('<MemorySources {...memorySourcesProps} />'), 'Memory sources home renders the grid')
+  // ⛔ NOT A LAYOUT LITERAL (#14960 review P2): the exact string
+  // `'<MemorySources {...memorySourcesProps} />'` refused a correct edit —
+  // reflowing the spread onto its own line, or adding a benign `data-testid`,
+  // reddened this row with the mount intact (measured: 1205/1, the only red this
+  // row). Whitespace is flattened and any OTHER attribute is allowed; what the row
+  // is about is that the home renders the grid from the SHARED bundle.
+  assert.match(tabText.replace(/\s+/g, ' '), /<MemorySources\b[^>]*?\{\.\.\.memorySourcesProps\}/,
+    'Memory sources home renders the grid')
 })
 
 test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never workspace', () => {

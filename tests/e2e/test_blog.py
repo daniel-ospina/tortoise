@@ -12,6 +12,9 @@ deployed surface:
          #3080 return-to so login comes BACK to the console). Asserted on the
          APP origin — the console's home since #4171 (#4409); the marketing
          host's own `302 → app.*/admin` hand-off is asserted separately.
+         ⛔ The DOCUMENT paths only: an ASSET under `/admin/assets/` is
+         deliberately refused with 401, never redirected (#3955) — see
+         `test_admin_gate_return_to_is_scoped_to_admin`.
   E2E-8  agent API rejects bad actors (401 no/invalid key; no anonymous write)
   E2E-14 sanitized SSR (no <script> in rendered post bodies)
   robots.txt lists the blog sitemap
@@ -474,14 +477,53 @@ def test_admin_gate_return_to_is_scoped_to_admin() -> None:
     The marketing host answers `/admin*` with a bare `Location: <app>/admin` and
     no query, so probing it here could never satisfy `nxt.startswith("/admin")`
     (#4409).
+
+    ⛔ TWO ARMS, because the gate answers DOCUMENTS and ASSETS differently, and
+    asserting 302 for both was the assertion over-reaching — the verdict recorded
+    on #11041 (2026-11-09) after this test sat red on trunk from at least
+    2026-10-29 (the 401 arm landed 2026-10-03; `verify-blog` on run 40916872873,
+    job 123613173637, failed with the identical text):
+
+      - a DOCUMENT path gets the `next=` redirect; the return-to allowlist proof
+        lives here, and it is asserted for every document shape;
+      - an ASSET path must NEVER be answered with HTML or an HTML redirect:
+        #3955 measured that bouncing a module to `/auth` hands the browser HTML
+        where it expects JavaScript (MIME rejection → blank console).
+        `website/apps/dashboard/functions/admin/[[path]].ts` therefore returns
+        401 `Session required.` (text/plain, no-store) for it, and the DOCUMENT's
+        own gate still owns the navigation to `/auth`.
+
+    So the asset arm asserts the refusal — status, no `Location`, and a
+    NON-HTML body. It is not "accept 401 too": a 302 here, or any body that
+    parses as HTML, is the #3955 regression this arm exists to catch.
     """
-    for path in ("/admin", "/admin/", "/admin/blog", "/admin/assets/x.js"):
+    document_paths = ("/admin", "/admin/", "/admin/blog")
+    for path in document_paths:
         r = SESSION.get(f"{APP}{path}", timeout=20, allow_redirects=False)
         assert r.status_code == 302, f"{path} → {r.status_code}"
         loc = r.headers.get("location", "")
         nxt = parse_qs(urlparse(loc).query).get("next", [""])[0]
         assert nxt.startswith("/admin"), f"{path} → unsafe return-to {nxt!r}"
         assert not nxt.startswith("//"), f"{path} → protocol-relative {nxt!r}"
+
+    asset = SESSION.get(f"{APP}/admin/assets/x.js", timeout=20, allow_redirects=False)
+    assert asset.status_code == 401, (
+        f"/admin/assets/x.js → {asset.status_code}; an unauthenticated ASSET under "
+        "/admin/ must be refused with 401 (#3955), never redirected — a 302 hands "
+        "the browser HTML where it expects JavaScript"
+    )
+    assert "location" not in {k.lower() for k in asset.headers}, (
+        f"/admin/assets/x.js → Location {asset.headers.get('location')!r}; an asset "
+        "request must not redirect at all (#3955)"
+    )
+    assert asset.headers.get("content-type", "").startswith("text/plain"), (
+        f"/admin/assets/x.js → content-type {asset.headers.get('content-type')!r}; "
+        "the refusal must be plain text, never an HTML document (#3955)"
+    )
+    assert "Session required" in asset.text, (
+        f"/admin/assets/x.js → body {asset.text[:120]!r}; expected the gate's own "
+        "refusal sentence, not a page"
+    )
 
 
 def test_agent_api_rejects_bad_actors() -> None:

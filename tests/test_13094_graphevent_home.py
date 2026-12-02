@@ -197,8 +197,8 @@ CAPABILITY_CONTROLS = (
      "cypher:shortestpath"),
     # ⛔ BACKTICK-QUOTED PROCEDURE NAMES (`#14183` round-8 review, P2/P3). The engine
     # accepts ``CALL `algo.pageRank`(…)``, and this repo's own write gate documents
-    # that spelling as valid Cypher (`tortoise/projection/__init__.py:3572` carries
-    # the explicit `` `? `` in `_CALL_PROC_RE`; `:3594` states the validity). While
+    # that spelling as valid Cypher (`tortoise/projection/__init__.py:3626` carries
+    # the explicit `` `? `` in `_CALL_PROC_RE`; `:3648` states the validity). While
     # the match was whitespace-only a backticked graph
     # algorithm returned `None` — a capability reader past every check, the
     # FALSE-PASS direction this guard exists to close. These two rows are the pin
