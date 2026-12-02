@@ -63,7 +63,7 @@ No MCP servers configured. Add them to <HOME>/.pi/agent/mcp.json or .pi/mcp.json
 
 ### 1b · the `mcp-client` EXTENSION
 
-`~/.pi/agent/extensions/mcp-client/index.ts` → `resolveMcpConfigPaths` (`grep -n 'export function
+`agent-infra/extensions/mcp-client/index.ts` → `resolveMcpConfigPaths` (`grep -n 'export function
 resolveMcpConfigPaths' index.ts` → `:1247`):
 
 * **repo layer** — walk **up** from the cwd looking for `.mcp.json` (`:1268`), stopping at the git
@@ -72,6 +72,17 @@ resolveMcpConfigPaths' index.ts` → `:1247`):
 * merged **per server, then per field**, the more specific layer winning each field it SETS.
 
 Its eager mechanism is **`lazy`** (tested as `cfg.lazy === true`), plus `timeoutMs`.
+
+⛔ **THAT PATH IS THE CANONICAL SOURCE, NOT THE BUILD ON THIS BOX, AND THE FIRST SPELLING OF THIS
+SECTION SAID `~/.pi/agent/extensions/mcp-client/index.ts` — which does not contain the function at
+all** (`grep -n 'export function resolveMcpConfigPaths' index.ts` → rc=1; `:1247` is
+`type: "text" as const,`; `grep -c mergeMcpLayers index.ts` → 0). A reproducer that does not
+reproduce is the class this record exists to catch, so it is recorded rather than tidied away: the
+**deployed** extension here is a pre-`mergeMcpLayers` build whose `.mcp.json` resolution is
+`resolveMcpJsonPath` (`~/.pi/agent/extensions/mcp-client/index.ts:580`, `:617` — repo **or** home
+fallback, first match wins, no per-field merge). The two-layer, field-delta semantics above — and
+the `Loader(… merge_mode="field-delta")` that models them — are therefore a claim about the
+canonical source that agent-infra ships, **not** about the build installed on this box; see §5.
 
 ### 1c · both run at once
 
@@ -219,6 +230,20 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
 * **The dashboard's print-only config blocks** (`website/apps/dashboard/src/harnesses.js`) still emit
   the extension's shape for pi. They are a copy-paste surface, not the installer; same root, different
   surface, named here as OPEN rather than half-fixed.
+* **The extension build on this box is OLDER than the source the extension model is written
+  against.** `_entry` credit for a `url`-only repo entry that inherits a base-layer credential is a
+  claim about `agent-infra/extensions/mcp-client/index.ts` (two layers, per-field merge) — the
+  installed `~/.pi/agent/extensions/mcp-client/index.ts` has no `mergeMcpLayers` and resolves
+  `.mcp.json` first-match-wins (see §1b), so with that build the inherited credential is **not**
+  sent. The detector does not read the deployed build's version, so on such a box `--offline` can
+  report a credential that the running extension would not forward. Pre-existing (identical on
+  `origin/main`), named rather than fixed here: modelling the deployed build's single-path
+  resolution is its own change.
+* **`_other_active_declaration` walks only CREDITED loaders.** An "is it installed" answer this
+  module genuinely cannot decide (an ignore rule that could hide the extension, a settings spelling
+  it does not model) leaves that loader uncredited, and the duplicate warning then cannot see a live
+  declaration belonging to it. Round 15 narrowed the ignore-rule predicate so the measured fleet
+  shape no longer lands here (§6); the residual class is named, not absorbed.
 * **No MCP tool or public SDK surface change.**
 
 ---
