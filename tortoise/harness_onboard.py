@@ -883,7 +883,26 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
     loader_for_entry = loaders[0].name if loaders else None
     stale = _other_active_declaration(harness, loaders, loader_for_entry,
                                       project_dir)
-    if stale is not None:
+
+    def _announce_stale(mode: str) -> None:
+        """Name the OTHER live declaration — worded for what this run ACTUALLY did.
+
+        ⛔ NOT AT THE TOP OF THE FUNCTION (round 3, P2). Appended unconditionally
+        there, the advice "delete … if this box should use only the loader written
+        below" was printed on `--dry-run` (where nothing is written) and on a
+        REFUSED write (where the write did not happen) — telling a user to delete
+        the only live `tortoise` entry on the box in favour of a write that never
+        occurred. That is the same false-statement-under-a-mode class this module
+        refuses for `redumped`, so the message is emitted where the outcome is
+        already known, and never on a refusal.
+        """
+        if stale is None:
+            return
+        tail = {
+            "wrote": "written below",
+            "planned": "already on disk (this run changed nothing)",
+            "dry": "this run WOULD write (planned; nothing was written)",
+        }[mode]
         out.actions.append(
             f"ALSO DECLARED by {stale[0]} in {stale[1]} — both loaders read a live "
             f"`{mcp_selfcheck.SERVER_NAME}` entry, so the agent gets TWO connections "
@@ -891,7 +910,8 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             f"Nothing was removed (that loader may be the one another process "
             f"runs); delete the `{mcp_selfcheck.SERVER_NAME}` member of "
             f"`mcpServers` in that file if this box should use only the loader "
-            f"written below")
+            f"{tail}")
+
     entry = bridge_entry(url=url, python=python, harness=harness,
                          loader=loader_for_entry)
     if harness in mcp_selfcheck._TOML_HARNESSES:
@@ -990,6 +1010,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         # harness that answer is not visible in this file at all (#14897).
         _report_tier(out, harness, project_dir, entry,
                      dry_run=dry_run, path=path)
+        _announce_stale("planned")
         return out                      # idempotent: byte-identical, no write
     servers[mcp_selfcheck.SERVER_NAME] = entry
     spliced = _splice_entry(before, mcp_selfcheck.SERVER_NAME, entry) \
@@ -1049,6 +1070,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
                 f"{reason} — the whole document WILL be re-written "
                 f"(planned; nothing was written)")
         _report_tier(out, harness, project_dir, entry, dry_run=True, path=path)
+        _announce_stale("dry")
         return out
     if before and not _git_tracks(path):
         # A backup ONLY for a file git is not already keeping: in a repository
@@ -1086,6 +1108,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         out.actions.append(f"{reason} — the whole document was re-written")
     out.wrote.append(str(path))
     _report_tier(out, harness, project_dir, entry, dry_run=dry_run, path=path)
+    _announce_stale("wrote")
     return out
 
 

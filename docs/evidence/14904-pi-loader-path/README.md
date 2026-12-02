@@ -169,7 +169,7 @@ entry: type/command/args/env + "exposure": "direct", "timeout": 60
 
 ### 4c · red pre-fix, green post-fix (the test suite)
 
-`tests/test_14904_pi_loader_path.py` — 66 tests (47 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
+`tests/test_14904_pi_loader_path.py` — 70 tests (51 of them added by review rounds; the base run below covers the ORIGINAL 19). The **base-commit** run (a throwaway worktree at
 `c83f59b67d` with only the test file copied in) was measured on the 19-test file this paragraph was
 written against:
 
@@ -178,7 +178,7 @@ written against:
 ```
 
 The single pass is the unchanged-behaviour pin (`a_fleet_pi_install_still_writes_the_extension_project_layer`).
-At the fix's head: `66 passed`.
+At the fix's head: `70 passed`.
 
 ⛔ THE 47 TESTS ADDED SINCE ARE NOT PART OF THAT 18/1 RUN, and several are RED ON THE BASE BY
 CONSTRUCTION: they call helpers that do not exist at `c83f59b67d` (`pi_project_trust`,
@@ -190,10 +190,13 @@ PRE-FIX VERDICT, not that the measured 18/1 covers them. Re-measure both sides r
 ⛔ THE TRUST CLASS IS PROVEN THE SAME WAY, because it was the one place the first cut could not
 answer its own question: `pi_project_trust` reads `~/.pi/agent/trust.json`, so a repo `pi mcp list`
 reports as `connected … (direct, project)` must NOT come back `project-not-trusted`. Covered by
-`saved_trust_decision_greens_the_project_layer`, `a_saved_trust_decision_on_a_PARENT_covers_the_repo`,
-`a_DENIED_trust_decision_says_DENIED_and_names_the_remedy_that_clears_it`,
-`the_global_default_trust_setting_is_read_both_ways`, `ASK_and_an_unreadable_store_both_stay_ABSTENTIONS`
-and `project_scope_writes_the_instructions_once_the_project_is_trusted`.
+`test_a_SAVED_trust_decision_greens_the_project_layer`,
+`test_the_saved_trust_decision_is_resolved_by_NEAREST_ANCESTOR`,
+`test_a_DENIED_trust_decision_says_DENIED_and_names_the_remedy_that_clears_it`,
+`test_the_global_default_trust_setting_is_read_both_ways`,
+`test_a_BOOLEAN_defaultProjectTrust_is_NOT_a_decision`,
+`test_a_store_pi_would_REJECT_cannot_give_proven_trust`
+and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
 
 ---
 

@@ -1025,11 +1025,13 @@ def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
     ``tortoise-capture.ts`` / ``tortoise-volunteer.ts`` into the DEFAULT agent dir
     — a seam pi does not load, reported as installed, beside a correct refusal.
 
-    ⛔ CALLED ONLY WHEN `home` IS DERIVED FROM THE ENV, never when the caller
-    supplied one (round 2, P2): with an explicit `--dir`, `artifact_root` answers
-    the caller's own tree and round-trips, so the seam lands where pi is being
-    pointed and refusing there would dead-end the repair command `hooks status`
-    prints.
+    ⛔ CALLED UNCONDITIONALLY, and the refusal covers `--dir` too (rounds 2 and 3). A
+    supplied `home` is NOT evidence about where pi looks: `hooks upgrade`'s
+    no-`--dir` path passes `artifact_home(root)`, which for an un-creditable shape IS
+    `Path.home()`, so scoping the guard to `home is None` skipped it on the very
+    target it exists to refuse and `hooks upgrade` printed an unqualified success
+    over a directory pi never loads. The message states that `--dir` does not help,
+    because the only `--dir` this CLI accepts ends in `.pi/agent/extensions`.
 
     A POPULATED error, never a traceback: `install_capture`'s catch-all turns this
     into ``InstallResult.error`` and a non-zero exit.
@@ -1042,7 +1044,9 @@ def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
         f"PI_CODING_AGENT_DIR={os.environ.get('PI_CODING_AGENT_DIR')!r} is a shape "
         "pi resolves by its own rules and this installer cannot reproduce, so "
         "NOTHING was written: the capture extension would land in a directory pi "
-        "never loads. Use an absolute path, `~`, or a `~/…` value.")
+        "never loads. `--dir` does not help — the only directory this command "
+        "accepts is derived from the same default, which pi does not read here. "
+        "Use an absolute path, `~`, or a `~/…` value.")
 
 
 def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
@@ -3624,16 +3628,22 @@ def install_capture(
             return _install_failed(harness, e)
     else:
         try:
-            # ⛔ ONLY WHEN THE TARGET IS DERIVED FROM THE ENV (#14904 review round 2,
-            # P2). `home is not None` means the CALLER said where to install —
-            # `hooks upgrade --harness pi --dir <root>` passes it, precisely so
-            # `--dir` is honoured rather than ignored in favour of the process HOME
-            # (#5351). Refusing there dead-ends the very repair command
-            # `hooks status` prints, and the message's reason ("would land in a
-            # directory pi never loads") is false about that invocation — the seam
-            # lands exactly where the user pointed and where `status` just looked.
-            if home is None:
-                _refuse_if_pi_agent_dir_is_unresolvable()
+            # ⛔ UNCONDITIONAL, because on an un-creditable `PI_CODING_AGENT_DIR`
+            # EVERY reachable target is the default agent dir (#14904 review rounds 2
+            # and 3). Round 2 scoped this to `home is None` — reading a supplied
+            # `home` as "the caller knows where pi looks". It does not: the caller's
+            # `--dir` must end in `.pi/agent/extensions` to get past the CLI's own
+            # guard, and `hooks upgrade` on the NO-`--dir` path passes
+            # `artifact_home(root)`, which for these shapes IS `Path.home()`. So the
+            # scoped version skipped the guard on the env-derived default target and
+            # `hooks upgrade` printed `✅ pi capture seam upgraded` over a directory
+            # pi never loads — the false PASS this PR exists to close, one command
+            # over, with the MCP half refusing on the same box.
+            #
+            # A `--dir` therefore does not repair this either, and the message says
+            # so rather than leaving the reader to wonder why their explicit target
+            # was refused.
+            _refuse_if_pi_agent_dir_is_unresolvable()
             result = _install_pi(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run,

@@ -1154,9 +1154,16 @@ def test_a_NAMED_directory_with_no_loader_entry_is_not_credited(
     assert next(iter(mcp_selfcheck.active_loaders("pi", project))).name == "mcp-client"
 
 
-def test_the_AUTO_SCANNED_extension_is_not_descended_but_a_NAMED_one_is(
+def test_the_AUTO_SCANNED_extension_is_not_descended_and_NEITHER_is_a_NAMED_one(
         project, tmp_path, monkeypatch):
-    """pi descends a NAMED settings directory and NOT an auto-discovered child.
+    """pi descends NEITHER an auto-discovered child NOR a named settings directory.
+
+    ⛔ THE NAME AND THIS LINE USED TO SAY THE OPPOSITE (round 3, P2): the name read
+    `…_but_a_NAMED_one_is` and this docstring "pi descends a NAMED settings directory
+    and NOT an auto-discovered child", while the BODY asserts both are uncredited
+    (`pi_mcp_client_installed(project) is False`). `8b02bac4d168e` removed the descent
+    entirely and updated only the body, so `pytest -v` and every failure message
+    quoting the test id advertised the behaviour the file exists to forbid.
 
     ⛔ THE FALSE GREEN THIS CLOSES: `~/.pi/agent/extensions/mcp-client/` holding
     `package.json` (no `pi` block) + `src/index.ts` was credited here, while pi calls
@@ -1640,6 +1647,86 @@ def test_a_SECOND_active_loader_declaring_the_same_server_is_REPORTED(
     assert builtin_layer.exists(), (
         "reporting is not deleting: the other loader's declaration is the user's")
 
+    # ⛔ THE ADVICE MUST MATCH WHAT THE RUN DID (round 3, P2). Appended at the top of
+    # `write_config`, the message said "the loader written below" on `--dry-run` (where
+    # nothing is written) and on a REFUSED write (where the write did not happen) —
+    # telling a user to delete the only live entry on the box in favour of a write that
+    # never occurred.
+    # An idempotent re-run writes NOTHING, so "written below" would be false.
+    tidem = " ".join(a for a in harness_onboard.write_config(
+        "pi", project, dry_run=True).actions if "ALSO DECLARED" in a)
+    assert tidem and "written below" not in tidem, tidem
+    # A dry run with a real delta likewise promises nothing.
+    (project / ".mcp.json").unlink()
+    dry = " ".join(a for a in harness_onboard.write_config(
+        "pi", project, dry_run=True).actions if "ALSO DECLARED" in a)
+    assert dry and "nothing was written" in dry and "written below" not in dry, dry
+    assert not (project / ".mcp.json").exists(), "a dry run must not write"
+    (project / ".mcp.json").write_text("{not json", encoding="utf-8")
+    refused = harness_onboard.write_config("pi", project)
+    assert refused.refusals, "fixture precondition: the write must be refused"
+    assert not any("ALSO DECLARED" in a for a in refused.actions), (
+        f"a refused write must not advise deleting anything: {refused.actions}")
+    (project / ".mcp.json").unlink()
+
+
+def test_an_entry_the_other_loader_would_NOT_connect_is_not_a_duplicate(
+        project, tmp_path, monkeypatch):
+    """Two NEGATIVE gates: what the OTHER loader declares is not what it CONNECTS.
+
+    ⛔ ROUND 2's FIX, PINNED (round 3, P2). The first cut of
+    `_other_active_declaration` read the raw file, so it warned "the agent gets TWO
+    connections" beside a verdict saying otherwise — an `enabled: false` entry (the
+    module's own class is `entry-disabled`) and a trust-gated PROJECT layer pi has not
+    been trusted for (`entry-absent`). Both also prescribed deleting a committed,
+    correct `.pi/mcp.json`. Nothing in the suite asserted either gate, so the next
+    edit could re-open the false positive silently.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    harness_onboard.write_config("pi", project)
+    builtin_layer = home / ".pi" / "agent" / "mcp.json"
+    ext = home / ".pi" / "agent" / "extensions" / "mcp-client"
+    ext.mkdir(parents=True, exist_ok=True)
+    (ext / "index.ts").write_text("// installed\n", encoding="utf-8")
+
+    # (a) a retained but TURNED OFF entry connects nothing.
+    data = json.loads(builtin_layer.read_text(encoding="utf-8"))
+    data["mcpServers"]["tortoise"]["enabled"] = False
+    builtin_layer.write_text(json.dumps(data), encoding="utf-8")
+    assert mcp_selfcheck.check("pi", project_dir=project, live=False).status == (
+        mcp_selfcheck.ENTRY_DISABLED), "fixture precondition: pi connects nothing here"
+    off = harness_onboard.write_config("pi", project)
+    assert not any("ALSO DECLARED" in a for a in off.actions), (
+        f"`enabled: false` is NOT a second connection: {off.actions}")
+
+    # (b) a trust-gated PROJECT layer pi has not been trusted for is not read.
+    # ⛔ WRITE THE BUILT-IN'S PROJECT LAYER DIRECTLY. `write_config(scope="project")`
+    # would target the `mcp-client` loader now that the extension is installed, so the
+    # fixture must not go through it — a test that did would grade an empty subject and
+    # pass for the wrong reason.
+    builtin_layer.unlink()
+    (project / ".pi").mkdir(parents=True, exist_ok=True)
+    builtin_project = project / ".pi" / "mcp.json"
+    builtin_project.write_text(json.dumps({"mcpServers": {"tortoise": {
+        "command": "tortoise", "args": ["mcp"],
+        "exposure": "direct", "timeout": 60}}}), encoding="utf-8")
+    trust = home / ".pi" / "agent" / "trust.json"
+    trust.write_text(json.dumps({str(Path(project).resolve()): False}),
+                     encoding="utf-8")
+    den = harness_onboard.write_config("pi", project)
+    assert not any("ALSO DECLARED" in a for a in den.actions), (
+        f"a DENIED project layer is not a second connection: {den.actions}")
+
+    # (c) …and the SAME layer, once trusted, IS one — or the gate above would be a
+    # blanket silence rather than a read of the trust decision.
+    trust.write_text(json.dumps({str(Path(project).resolve()): True}),
+                     encoding="utf-8")
+    assert mcp_selfcheck.pi_project_trust(Path(project)) is True, (
+        "fixture precondition: the trust store must read as PROVEN")
+    trusted = harness_onboard.write_config("pi", project)
+    assert any("ALSO DECLARED" in a for a in trusted.actions), (
+        f"a TRUSTED project layer IS a live second declaration: {trusted.actions}")
+
 
 def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
         project, tmp_path, monkeypatch):
@@ -1668,11 +1755,26 @@ def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
         "pi", root=project, dry_run=True, introduce_read_seam=False)
     assert ok.ok and not ok.error, ok.error
 
-    # ⛔ AN EXPLICIT `home` IS THE CALLER'S ANSWER, NOT THE ENV'S (round 2, P2).
-    # `hooks upgrade --harness pi --dir <root>` passes it precisely so `--dir` is
-    # honoured; refusing there dead-ended the repair command `hooks status` prints.
+    # ⛔ A SUPPLIED `home` DOES NOT BYPASS IT (round 3, P1). Round 2 scoped the guard
+    # to `home is None`, reading a caller-supplied home as "the caller knows where pi
+    # looks". It is not: `hooks upgrade`'s NO-`--dir` path passes
+    # `artifact_home(root)`, which for these shapes IS `Path.home()`, so the scoped
+    # guard was skipped on the env-derived default target and `hooks upgrade` printed
+    # `✅ pi capture seam upgraded` over a directory pi never loads. Measured on the
+    # real CLI when that scoping was in place — the whole point of this arm is that
+    # it cannot come back.
     monkeypatch.setenv("PI_CODING_AGENT_DIR", "~weird")
-    explicit = capture_install.install_capture(
+    via_home = capture_install.install_capture(
         "pi", root=project, home=home, dry_run=True, introduce_read_seam=False)
-    assert explicit.ok and not explicit.error, (
-        f"an explicit --dir must be honoured: {explicit.error}")
+    assert not via_home.ok and via_home.error, (
+        f"a supplied home must not bypass the refusal: {via_home.error!r}")
+    assert "`--dir` does not help" in via_home.error, (
+        f"the refusal must say why the caller's explicit target does not repair "
+        f"this: {via_home.error}")
+
+    # …and a CREDITED shape with a supplied home installs where the env points.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "abs-agent"))
+    explicit = capture_install.install_capture(
+        "pi", root=project, home=home, dry_run=False, introduce_read_seam=False)
+    assert explicit.ok and not explicit.error, explicit.error
+    assert (tmp_path / "abs-agent" / "extensions" / "tortoise-capture.ts").exists()
