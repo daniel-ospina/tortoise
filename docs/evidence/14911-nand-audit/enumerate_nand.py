@@ -172,6 +172,11 @@ def dispatch_nand_rows(artifact: dict, verdict: str | None = "contradiction") ->
                 "subject": decision.get("subject"),
                 "answer_overlap": decision.get("answer_overlap"),
                 "evidence": decision.get("evidence"),
+                # #14924: the STRUCTURED record a constraint-derived NAND carries —
+                # never parsed out of the prose above. The classifier's class (d) is
+                # defined as *"must record WHICH constraint"*, so the id travels as a
+                # field; a row without one cannot be scored as (d).
+                "constraint": decision.get("constraint"),
             })
     return rows
 
@@ -233,6 +238,7 @@ def build() -> dict:
                     "rung": row["rung"], "band": row["band"], "cosine": row["cosine"],
                     "subject": row["subject"], "answer_overlap": row["answer_overlap"],
                     "evidence": row["evidence"], "doc_id": row["doc_id"],
+                    "constraint": row.get("constraint"),
                 })
 
             for op in graph_ops:

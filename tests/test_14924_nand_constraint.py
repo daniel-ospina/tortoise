@@ -2968,3 +2968,61 @@ class TestTheRestatementGuardReadsTheAssertedSet:
         assert check_pair("Marketing takes 60% of the budget, and does not take 45% of "
                           "the budget.",
                           "Marketing takes 60% of the budget.") is None
+
+
+class TestTheAuditHasAClassForTheCorrectAnswer:
+    """T-AUDIT-1 — the bar could not reward a correct constraint-derived NAND, because
+    the taxonomy had no class for it: a budget that cannot be spent twice is neither a
+    stated alternative nor a pair of options, so the RIGHT answer scored `spurious`."""
+
+    @staticmethod
+    def _classifier():
+        import importlib.util
+        from pathlib import Path
+
+        path = (Path(__file__).resolve().parent.parent
+                / "docs/evidence/14911-nand-audit/classify_nand.py")
+        spec = importlib.util.spec_from_file_location("classify_nand_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_a_constraint_derived_nand_is_class_d_and_names_its_constraint(self) -> None:
+        got = self._classifier().classify({
+            "tier": "T-nand", "a": "Fund A takes 60% of the budget.",
+            "b": "Fund B takes 70% of the budget.",
+            "constraint": {"constraint": "implicit:share_of_one_whole",
+                           "kind": "sumBound",
+                           "expression": "60% + 70% = 130% of one budget"},
+        })
+        assert got["class"] == "d", got
+        assert got["constraint"] == "implicit:share_of_one_whole"
+        assert "130%" in got["why"], got["why"]
+
+    def test_a_constraint_record_with_no_id_is_unclassified_not_class_d(self) -> None:
+        """The class is defined as *must record WHICH constraint*. An unnamed one is an
+        assertion, and scoring it as valid is how a bar rewards a claim it cannot
+        check."""
+        got = self._classifier().classify({
+            "tier": "T-nand", "a": "x", "b": "y",
+            "constraint": {"kind": "sumBound"},
+        })
+        assert got["class"] == "unclassified", got
+        assert got["subtype"] == "constraint-unnamed"
+
+    def test_a_row_with_no_constraint_record_is_classified_by_the_matrix(self) -> None:
+        got = self._classifier().classify({"tier": "T-nand", "a": "x", "b": "y"})
+        assert got["class"] != "d", got
+
+    def test_the_aggregate_CREDITS_class_d_and_reconciles(self) -> None:
+        """⛔ Adding the class without adding it to the accounting is this change's own
+        failure reproduced one level up: the row was counted in `total` and in NO class
+        column, so precision still read 0.0 for the only row — a CORRECT answer."""
+        module = self._classifier()
+        rows = [{"class": "d"}, {"class": "c"}, {"class": "a"}, {"class": "unclassified"}]
+        got = module.tally_of(rows, lambda row: True)
+        assert got["d"] == 1 and got["correct"] == 2, got
+        assert got["precision"] == 0.5, got
+        # and the aggregate RECONCILES with its own class columns
+        assert (got["a"] + got["b"] + got["c"] + got["d"]
+                + got["unclassified"]) == got["total"]
