@@ -711,20 +711,15 @@ jobs:
           # exists for — the pipeline under `bash -eo pipefail` exits **2**
           # (`sed`'s status; `head` exits 0 and pipefail takes the rightmost
           # non-zero). `141` appears only when the WRITER is SIGPIPEd mid-output,
-          # which a file with two matching lines does not produce. ⛔ WHICH writer
-          # that happens to is measured, and it is NOT the `printf '%s' … |
-          # grep -q` shape this workflow also uses (the blog gate's
-          # `"unauthorized"` check, the legal-e2e content-type guards): the
-          # `echo "$body" | grep -qF` marker check is the one that races — `echo`'s
-          # trailing-newline write lands after `grep -q` has already exited on the
-          # first match, so `pipefail` reports the writer's 141 (measured: non-zero
-          # in 22 of 60 runs on the real 43,517-byte document, 0 of 60 under
-          # `bash -e` alone, which is why that gate reds by SHELL MODE today). A
-          # `printf '%s' … | grep -q` pipeline did not reproduce it at all (0 of 40
-          # with the needle on line 2, 0 of 5 with a 400 KB body). Do not move the
-          # number from one shape to the other. No line numbers
-          # on purpose: they drift, which is the class of error this comment is
-          # correcting.
+          # which a file with two matching lines does not produce — and WHICH writer
+          # that happens to is not a property worth asserting from memory: two
+          # measurements of the `grep -q` shapes in this file disagreed (`echo` vs
+          # `printf '%s'`, 0/40 in one lane, 18/40 in a review), so this comment
+          # claims only the two facts that were reproduced on the committed
+          # bodies under both shells: the absent-file pipeline exits 2 under
+          # `pipefail` and 0 under `-e`, and `|| true` is required under both. No
+          # line numbers on purpose: they drift, which is the class of error this
+          # comment is correcting.
           # `|| true` is correct under BOTH, which is why it stays: it keeps the
           # `EXTRACTOR fault` diagnosis below reachable in the one situation that
           # diagnosis was written for.

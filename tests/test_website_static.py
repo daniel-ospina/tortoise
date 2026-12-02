@@ -4194,6 +4194,62 @@ class TestProductRootMarkerContract:
                 "because it is a static answer, and `if true; then` certifies "
                 "every deploy on attempt 1.")
 
+        # (10) The two REACHES the arm/message pins still could not see, plus the
+        # step's `env:`, all measured GREEN at `7a6f180d54` before this block:
+        #   - `if [ "$i" -eq "$MAX_ATTEMPTS" ]; then` → `if false; then`: the poll's
+        #     ONLY fail-closed arm becomes unreachable, 7 passed, and the driven
+        #     body certifies a retired-direction deploy after printing all 20
+        #     attempt lines (`exit 0`).
+        #   - `MAX_ATTEMPTS=20` → `MAX_ATTEMPTS=0`: `seq 1 0` is empty, the loop
+        #     body executes nothing at all, exit 0, 7 passed.
+        #   - a step-level `env: {GITHUB_ENV: /dev/null}` on `Host preflight`: the
+        #     export still runs, the line is live, the pin reads `>> "$GITHUB_ENV"`
+        #     — and nothing is written. 7 passed, and the tortoise half skips.
+        #   - widening the hop `case` arm to `200|5??|*)`: the warn arm swallows
+        #     every status, the fail-closed arm is unreachable, 7 passed.
+        # Each is one line in the guarded file, none touches a message or an
+        # `exit`, and each restores the #8605 false PASS — the same argument as
+        # every pin above, so they are pinned the same way: by the literal.
+        attempts = re.search(r"^\s*MAX_ATTEMPTS=(\d+)\s*$", poll_code, re.M)
+        assert attempts and int(attempts.group(1)) > 0, (
+            "the `Poll deploy completion` step's `MAX_ATTEMPTS` is not a positive "
+            f"integer literal (found {attempts.group(1) if attempts else None!r})."
+            " At 0, `seq 1 0` yields nothing, the loop body never runs, and the "
+            "step exits 0 without polling anything — a green deploy check that "
+            "checked nothing.")
+        assert 'if [ "$i" -eq "$MAX_ATTEMPTS" ]; then' in poll_flat, (
+            'the `Poll deploy completion` step no longer gates its exhaustion arm '
+            'on `if [ "$i" -eq "$MAX_ATTEMPTS" ]; then`. Any other condition '
+            "(`if false`, a variable that never matches) makes the ONLY fail-closed "
+            "arm unreachable while its `::error::` message and `exit 1` stay intact "
+            "for the pins above to read: the loop then answers every deploy with "
+            "`exit 0` after printing every attempt line.")
+        for pinned_step, label in ((poll, "Poll deploy completion"),
+                                   (_deploy_preflight_step(), "Host preflight")):
+            step_env = str((pinned_step or {}).get("env") or "")
+            assert "GITHUB_ENV" not in step_env, (
+                f"the `{label}` step binds `GITHUB_ENV` in its own `env:` "
+                f"({step_env!r}). The export line still runs and still LOOKS live, "
+                "but it writes wherever that binding points (`/dev/null` is one "
+                "line), so `TORTISE_HOST_CHECK=1` never reaches the suite, the "
+                "tortoise half skips green and nothing else fetches the product "
+                "URL — the #8605 false PASS, one `env:` key wide.")
+        assert 'if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then' in code, (
+            'the `Host preflight` step no longer classifies NO ANSWER with '
+            '`if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then`. Any other '
+            "condition turns the no-answer propagation arm into dead code: a "
+            "unreachable host then falls into the `case`, where `000` has no arm, "
+            "so `*)` reds a stale-DNS deploy that #677 says must not red.")
+        _pre = code.splitlines()
+        assert '            200|5??)' in _pre or '        200|5??)' in _pre, (
+            "the `Host preflight` step's warn arm no longer has the status set it "
+            "was measured against — `200|5??` and nothing else. Widening it "
+            "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
+            "the fail-closed `*)` arm below is unreachable while its `::error::` "
+            "message and `exit 1` keep the arm pins green: a 301 onto the wrong "
+            "target, a non-301 3xx and a 4xx all warn-and-skip, and the tortoise "
+            "half skips green.")
+
         # (9) The PREFLIGHT's two substantive conditions as well — the arms above
         # are pinned by their messages, which stay intact when the CONDITION dies
         # or the certified arm stops certifying. Measured with every arm pin green:
