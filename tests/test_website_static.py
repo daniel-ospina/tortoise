@@ -4426,6 +4426,49 @@ class TestProductRootMarkerContract:
                 "(measured: `C=…; P=\"200\"` inserted above the condition was "
                 "green with every other pin in this class).")
 
+    def test_the_effective_date_fetch_keeps_its_own_time_bound(self):
+        """The warn-only date step's `curl` carries `--max-time`, and it stays.
+
+        This one is not a fail-open hole — the step is warn-only by design, so a
+        slow fetch lands in the same `::warning::cannot compare … skipping` arm
+        with or without the bound. It is a HANG bound, and it needs a pin rather
+        than a comment because deleting the flag changes nothing any other pin
+        can see: `SERVED_DATE` appears nowhere else under `tests/`, so the flag
+        could be removed with every assertion in this class still green
+        (measured on the committed workflow: `--max-time 20` deleted from this
+        fetch left the whole `-k "ProductRootMarker or preflight"` selection
+        green).
+
+        What the bound buys: a stalled transfer holds the REQUIRED `verify-legal`
+        job open for GitHub's 360-minute default until the job timeout kills it,
+        and `|| true` cannot release that — it only runs once curl RETURNS. So
+        the flag is the only thing between a hung socket and a six-hour job.
+
+        Pinned on the `SERVED_DATE` assignment line specifically, not on the step
+        or the file: a `--max-time` elsewhere in `deploy-pages.yml` says nothing
+        about this fetch, and a bound on a different probe is exactly the
+        adjacent-green reading these pins exist to refuse.
+        """
+        step = _deploy_step("Effective-date comparison (warn-only)")
+        body = step.get("run")
+        assert isinstance(body, str) and body.strip(), (
+            "the `verify-legal` step 'Effective-date comparison (warn-only)' has "
+            "no `run:` body — the served-date comparison moved or was removed")
+        lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        fetch = [ln for ln in lines if ln.startswith("SERVED_DATE=$(curl")]
+        assert len(fetch) == 1, (
+            "the effective-date step no longer has exactly one "
+            f"`SERVED_DATE=$(curl …` assignment (found {len(fetch)}: {fetch}). "
+            "More than one is a second answer deciding whether the comparison "
+            "runs at all.")
+        assert "--max-time" in fetch[0], (
+            "the served-date `curl` has no `--max-time` bound: "
+            f"{fetch[0]!r}. Without it a stalled transfer holds the REQUIRED "
+            "`verify-legal` job open until GitHub's 360-minute job timeout; "
+            "`|| true` cannot release it, because it only runs once curl "
+            "RETURNS. The step is warn-only, so nothing else in this repo "
+            "notices the flag is gone.")
+
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
         marker = _product_root_marker()
