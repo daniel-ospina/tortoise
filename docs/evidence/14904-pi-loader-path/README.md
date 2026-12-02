@@ -132,10 +132,10 @@ and `tortoise mcp-status` greened the same config, because its live call probes 
 
 `tortoise/harness_onboard.py`:
 
-* `_config_path` (`:484`) — `--scope auto` (`:534`), `grep -n 'def _config_path\|if scope == "auto"' tortoise/harness_onboard.py` writes the layer the running loader reads
+* `_config_path` (`:540`) — `--scope auto` (`:591`), `grep -n 'def _config_path\|if scope == "auto"' tortoise/harness_onboard.py` writes the layer the running loader reads
   **unconditionally**: the project layer, except where that layer is KNOWN to be trust-gated, where the
   user layer is the one read on every session. Explicit `--scope project|user` is honoured exactly.
-* `bridge_entry` (`:404`) — `grep -n '^def bridge_entry' tortoise/harness_onboard.py` — the eager key is the **loader's**: `lazy: false` + `timeoutMs` for the
+* `bridge_entry` (`:461`) — `grep -n '^def bridge_entry' tortoise/harness_onboard.py` — the eager key is the **loader's**: `lazy: false` + `timeoutMs` for the
   extension; `exposure: "direct"` + `timeout: 60` (seconds) for the built-in.
 
 ---

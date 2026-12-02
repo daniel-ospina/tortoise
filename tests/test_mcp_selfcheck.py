@@ -47,9 +47,13 @@ def sandbox_home(tmp_path, monkeypatch):
     # `.mcp.json` is read by the `mcp-client` EXTENSION; without its marker pi has
     # only its BUILT-IN loader, which reads `mcp.json` — a different machine, and
     # the whole of #14904. These tests exercise the extension's semantics (the
-    # `lazy` tier, per-field merge, `timeoutMs`), so the sandbox declares it. The
-    # plain-pi box (extension absent) is exercised explicitly by
-    # `test_14904_a_plain_pi_box_*` below, which removes this marker.
+    # `lazy` tier, per-field merge, `timeoutMs`), so the sandbox declares it.
+    # ⛔ THE PLAIN-PI BOX IS EXERCISED IN ANOTHER FILE, not "below" (round 2, P2):
+    # this fixture declares the extension for EVERY test in this module, so no test
+    # here can reach the `pi-builtin` loader any more. The built-in arm lives in
+    # `tests/test_14904_pi_loader_path.py` (`test_a_plain_pi_box_*` and
+    # `test_a_value_pi_REJECTS_is_a_DOWN_not_a_green`), which is a `core` row
+    # beside this one — a regression in the built-in path is invisible from here.
     ext = home / ".pi" / "agent" / "extensions" / "mcp-client"
     ext.mkdir(parents=True)
     (ext / "index.ts").write_text("// test marker: declares the extension as INSTALLED\n",

@@ -248,20 +248,42 @@ def _other_active_declaration(harness: str, loaders, chosen: str | None,
     Reported, never silently deleted: removing an entry from a loader's layer is a
     user decision (that loader may be the ONLY one a different pi process uses), but
     leaving it unmentioned is how the duplicate goes unnoticed.
+
+    ⛔ "DECLARED" IS NOT "CONNECTED" (round 2, P2). Asking the raw file made this fire
+    on entries the other loader would NOT connect: an `enabled: false` user layer (the
+    module's own verdict for it is `entry-disabled` — "the tools are NOT present"),
+    and a trust-gated PROJECT layer pi has not been trusted for (verdict
+    `entry-absent`). Both produced "the agent gets TWO connections" beside a verdict
+    that says otherwise, and prescribed deleting a committed, correct project config.
+    The two gates below are the SAME ones `read_entry_ex` applies, so the warning and
+    the verdict cannot disagree.
     """
+    base = Path(project_dir).resolve()
     for loader in loaders:
         if loader.name == chosen:
             continue
         rels = (*loader.project, *loader.user)
+        if loader.trust_gated_project is True and \
+                mcp_selfcheck.pi_project_trust(base) is not True:
+            # pi skips this loader's project layer until the project is trusted, so an
+            # entry living only there is not a live connection.
+            rels = loader.user
         try:
             source, entry, _read, _status = mcp_selfcheck._read_entry_for_layers(
-                harness, Path(project_dir).resolve(), rels,
+                harness, base, rels,
                 walkup=loader.walkup_project is not False,
                 merge_mode=loader.merge_mode)
         except Exception:            # a layer we cannot read declares nothing
             continue
-        if source and entry is not None:
-            return loader.name, source
+        if not source or entry is None:
+            continue
+        # `enabled: false` is a retained entry pi does not connect, and an entry pi's
+        # validator rejects is dropped entirely — neither is a second connection.
+        if loader.disable_field and entry.get(loader.disable_field) is False:
+            continue
+        if mcp_selfcheck._entry_validation_error(entry) is not None:
+            continue
+        return loader.name, source
     return None
 
 

@@ -1025,6 +1025,12 @@ def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
     ``tortoise-capture.ts`` / ``tortoise-volunteer.ts`` into the DEFAULT agent dir
     — a seam pi does not load, reported as installed, beside a correct refusal.
 
+    ⛔ CALLED ONLY WHEN `home` IS DERIVED FROM THE ENV, never when the caller
+    supplied one (round 2, P2): with an explicit `--dir`, `artifact_root` answers
+    the caller's own tree and round-trips, so the seam lands where pi is being
+    pointed and refusing there would dead-end the repair command `hooks status`
+    prints.
+
     A POPULATED error, never a traceback: `install_capture`'s catch-all turns this
     into ``InstallResult.error`` and a non-zero exit.
     """
@@ -3618,7 +3624,16 @@ def install_capture(
             return _install_failed(harness, e)
     else:
         try:
-            _refuse_if_pi_agent_dir_is_unresolvable()
+            # ⛔ ONLY WHEN THE TARGET IS DERIVED FROM THE ENV (#14904 review round 2,
+            # P2). `home is not None` means the CALLER said where to install —
+            # `hooks upgrade --harness pi --dir <root>` passes it, precisely so
+            # `--dir` is honoured rather than ignored in favour of the process HOME
+            # (#5351). Refusing there dead-ends the very repair command
+            # `hooks status` prints, and the message's reason ("would land in a
+            # directory pi never loads") is false about that invocation — the seam
+            # lands exactly where the user pointed and where `status` just looked.
+            if home is None:
+                _refuse_if_pi_agent_dir_is_unresolvable()
             result = _install_pi(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run,

@@ -1667,3 +1667,12 @@ def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
     ok = capture_install.install_capture(
         "pi", root=project, dry_run=True, introduce_read_seam=False)
     assert ok.ok and not ok.error, ok.error
+
+    # ⛔ AN EXPLICIT `home` IS THE CALLER'S ANSWER, NOT THE ENV'S (round 2, P2).
+    # `hooks upgrade --harness pi --dir <root>` passes it precisely so `--dir` is
+    # honoured; refusing there dead-ended the repair command `hooks status` prints.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~weird")
+    explicit = capture_install.install_capture(
+        "pi", root=project, home=home, dry_run=True, introduce_read_seam=False)
+    assert explicit.ok and not explicit.error, (
+        f"an explicit --dir must be honoured: {explicit.error}")
