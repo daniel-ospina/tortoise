@@ -2441,10 +2441,11 @@ def test_a_BENIGN_extension_exclusion_does_not_disable_the_BUILTIN(
     home = _home_without_extension(tmp_path, monkeypatch)
     settings = home / ".pi" / "agent" / "settings.json"
 
-    # Patterns that cannot name the builtin contribute NO answer — INCLUDING ones that
-    # are not override tokens to pi at all (round 11, P2: pi never trims, so a padded
-    # token is not an override there, while a stripped copy made it a disable and
-    # `onboard` refused an install pi would load).
+    # Patterns that cannot name the builtin contribute NO answer — INCLUDING a padded one,
+    # which pi COLLECTS as an override (its RAW first character is the prefix) but whose
+    # untrimmed subject matches nothing (round 11, P2; wording corrected after a review
+    # finding: a stripped copy made the padded spelling a disable, and `onboard` refused an
+    # install pi would load).
     #
     # ⛔ THE CWD IS PINNED, AND THAT IS NOT COSMETIC (round 22, P2). The GLOBAL list's
     # builtin subject is `<cwd>/builtin:<name>` RELATIVE TO THE AGENT DIR, so

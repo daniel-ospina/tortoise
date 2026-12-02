@@ -596,10 +596,13 @@ def _pi_override_tokens(path: Path) -> list[str]:
     listed = data.get("extensions") if isinstance(data, dict) else None
     if not isinstance(listed, list):
         return []
-    # ⛔ NO TRIMMING (round 11, P2). pi reads the token with
-    # `pattern.startsWith("-")` and applies it through `normalizePath(pattern)` with
-    # `options.trim` falsy, so `"!builtin:mcp "` and `" -builtin:mcp"` are NOT overrides
-    # there — while a stripped copy made the first an exclusion and the second a
+    # ⛔ NO TRIMMING (round 11, P2 — wording sharpened after a review finding). pi decides
+    # whether a token IS an override from its RAW first character (`getOverridePatterns`:
+    # `pattern.startsWith("!") || …("+") || …("-")`) and then applies the SUBJECT through
+    # `normalizePath` with `options.trim` falsy — so the two padded spellings fail for
+    # DIFFERENT reasons: `"!builtin:mcp "` IS an override whose padded subject matches
+    # nothing (an exclusion that excludes nothing), while `" -builtin:mcp"` is not an
+    # override at all. A stripped copy made the first an exclusion and the second a
     # disable, and `onboard` refused the install on a box whose builtin pi runs.
     #
     # ⛔ AND THE SELECTOR MUST NOT TRIM EITHER (round 25, P1). Trimming the SUBJECT
