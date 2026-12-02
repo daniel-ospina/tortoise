@@ -1484,7 +1484,7 @@ def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
     at `$HOME` while pi anchors it at the cwd; `file:///tmp/x` became a literal relative
     path here and a real path there. None of the three is reproduced, so none is credited.
     """
-    home = _home_without_extension(tmp_path, monkeypatch)
+    _home_without_extension(tmp_path, monkeypatch)
     for value in ("~weird", "relagent", "file:///tmp/x"):
         monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
         assert mcp_selfcheck._pi_agent_dir_is_known() is False, value
