@@ -499,8 +499,20 @@ def _unresolved_submissions(
       finding 4, P2, measured): `self._stamp_chain` submitted from a class that does
       NOT define it was GREEN as long as a SIBLING class happened to define a method by
       that name, while at run time `self` has no such attribute. The module-wide leg is
-      kept for every OTHER receiver SPELLING; the `self`/`cls` leg is the one that CAN
-      be decided, so it is. ⛔ TWO OVER-BLOCKS, BOTH DELIBERATE (measured, round 16),
+      kept for every OTHER receiver SPELLING. ⛔ "THE `self`/`cls` LEG IS THE ONE THAT CAN
+      BE DECIDED" IS TRUE OF THE CLASS, NOT OF THE BINDING (round-19 finding, P2, measured):
+      the leg picks the class by SPELLING and by the INNERMOST ENCLOSING CLASS, and it does
+      not check that the name IS that class's own instance parameter — so a `self` REBOUND in
+      the method (`self = point`, `for self in …`), or a `self`/`cls` that is a parameter of a
+      nested `def`/`lambda`/`staticmethod` inside the class body, is resolved against the
+      enclosing class and ACCEPTED while the run raises `AttributeError` at the submission's
+      argument evaluation. Measured, full checker: resolver `{}`, checker GREEN, run
+      `AttributeError: '_Other' object has no attribute '_stamp_chain'`. Deciding it needs the
+      name's binding within its OWN function (parameter position plus "no store to it before
+      the submission"), which is the dataflow this walk declines wherever it does not collect
+      it — so the shape is DECLARED here rather than guessed closed, an accepted fail-open with
+      a contrived trigger, named so it is not re-derived as new. ⛔ TWO OVER-BLOCKS, BOTH
+      DELIBERATE (measured, round 16),
       and the boundary is the class's OWN BODY, not inheritance: (a) `class Impl(Base)`
       submitting `self._stamp_chain` REDs even though the MRO resolves it at run time,
       because bases are not walked; and (b) an attribute supplied some other way —
