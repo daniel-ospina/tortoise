@@ -239,15 +239,11 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     if index < 0:
         return True
     # The LAST clause segment only: a negation in a previous clause or sentence governs
-    # its own predicate, not this number (#14978 review cycle 6, P0).
-    # ⛔ THE SPLIT RUNS BEFORE THE LOWERCASE (#14978 review, P2). `_CLAUSE_BREAK` used to be
-    # `[.;:!?]`, so EVERY period was a boundary — an ellipsis and an abbreviation truncated
-    # the window and the negation was lost: *"Marketing does not ... take 60 %"* and
-    # *"Marketing does not, i.e. never, take 60 %"* each minted `60 + 70 = 130 %`, while the
-    # same sentences without the punctuation abstained. A boundary is now punctuation
-    # followed by whitespace and then a sentence-OPENER, which needs the case the old order
-    # had already destroyed.
-    pre = _CLAUSE_BREAK.split(haystack[:index])[-1].lower()
+    # its own predicate, not this number (#14978 review cycles 6 and 7, P0). ⛔ SPLIT
+    # BEFORE LOWER-CASING: the boundary test is "a capital or digit starts the new
+    # sentence", and lowercasing first made `[A-Z]` unmatchable, so the split never
+    # happened and a `not` two sentences earlier still suppressed the share.
+    pre = _CLAUSE_BREAK.split(haystack[:max(index, 0)])[-1].lower()
     # ⛔ `not fewer/less than` IS A FLOOR, NOT A NEGATION (#14978 review cycle 5, P1).
     # `_LOWER_BOUND` deliberately KEEPS that spelling ("for a lower bound the total is at
     # least the sum … the answer must FIRE"), and this filter then discarded it, so
@@ -258,9 +254,15 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     matched = _NEGATION_BEFORE_SHARE.search(pre)
     if matched is None:
         return True
-    # A coordination between the negation and the number means the negation governs the
-    # FIRST predicate, not this one (*"did not forecast this, and takes 60 %"*).
-    return bool(_COORDINATION.search(matched.group(0)))
+    # The clause that ACTUALLY reaches the number is the last segment of the filler: a
+    # coordination starts a new predicate, and it is that predicate's own negation (or
+    # absence of one) that decides (#14978 review cycle 7, P0).
+    last_clause = _COORDINATION.split(matched.group(0))[-1]
+    # An EMPTY tail means the coordination joined OBJECTS inside one negated predicate
+    # (*"not allocated 40.5 % and 60 %"*), so the negation still governs this number.
+    if not _NEGATION_WORD.sub("", last_clause).strip(" ,;%.-0123456789\t"):
+        return _NEGATION_WORD.search(matched.group(0)) is None
+    return not _NEGATION_WORD.search(last_clause)
 
 
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
@@ -326,12 +328,10 @@ _NEGATION_BEFORE_SHARE = re.compile(
     # every word processor and CMS produces, and reading only the ASCII one left the
     # commonest spelling of the shape summed (`isn\u2019t allocated 60 %` + 70 % -> 130 %).
     # ⛔ `not only` / `not surprisingly` / `not unexpectedly` negate nothing.
-    # ⛔ `never` AND `neither` ARE NEGATIONS (#14978 review, P2): the vocabulary was
-    # `not`/`n't`/`cannot` only, so *"Marketing NEVER takes 60 % of the budget."* beside a
-    # 70 % share minted `130 %`, and *"Neither marketing nor sales takes 60 % of the
-    # budget."* did the same. Both are ordinary business English and both are one fact
-    # stated as absent.
-    r"(?:\bnot\b|(?<=\w)n['\u2019]t|\bcannot\b|\bnever\b|\bneither\b)"
+    # ⛔ `never` AND `neither` ARE NEGATIONS TOO (#14978 review, P2): the vocabulary was
+    # `not`/`n't`/`cannot`, so *"Marketing NEVER takes 60 % …"* and *"Neither marketing nor
+    # sales takes 60 % …"* each minted `60 + 70 = 130 %` while `not` abstained.
+    r"(?:\bnot\b|\bnever\b|\bneither\b|(?<=\w)n['\u2019]t|\bcannot\b)"
     r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
     r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
 
@@ -340,30 +340,39 @@ _NEGATION_BEFORE_SHARE = re.compile(
 #: the six-word window with `\W*` filler reached across `.`/`;`, and *"The travel budget
 #: is not approved. Marketing takes 60 % of the budget."* stopped conflicting —
 #: measured, a regression against the parent head, on the share AND capacity surfaces).
-#: ⛔ A PERIOD IS NOT A BOUNDARY ON ITS OWN (#14978 review, P2): `[.;:!?]` split an ELLIPSIS
-#: (`does not ... take 60 %`) and an ABBREVIATION (`does not, i.e. never, take 60 %`) inside
-#: the clause, dropped the `not` with the truncated prefix, and minted `60 + 70 = 130 %` on
-#: both. A sentence boundary is punctuation + whitespace + a sentence-opener, which is why
-#: this pattern is applied BEFORE the text is lowercased.
-_CLAUSE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[\"'(A-Z0-9]|$)|;|:")
+#: ⛔ NOT EVERY PERIOD IS A CLAUSE BREAK (#14978 review cycle 7, P0). Splitting on
+#: every `[.;:!?]` cut a DECIMAL (`40.5 %`) and an ABBREVIATION (`e.g.`, `U.S.`) in two,
+#: discarded the negation that governed the share, and resurrected it as asserted:
+#: *"Marketing is not allocated 40.5 % and 60 % of the budget."* wrote a NAND through
+#: `dispatch_connections`. A terminator only breaks the clause when it is followed by
+#: whitespace and a NEW sentence (an uppercase letter or a digit).
+_CLAUSE_BREAK = re.compile(r"[.;:!?]\s+(?=[A-Z0-9]|$)")
 #: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
-#: this number (*"did not forecast this, and takes 60 %"*).
-#: ⛔ `however` IS NOT A SECOND PREDICATE (#14978 review, P1). It sat in this set, so
-#: *"Marketing does not, however, take 60 % of the budget."* was read as ASSERTED and summed
-#: with a 70 % share into `130 % of one budget` — a fabricated contradiction, through
-#: `question_scope` -> `triage_pairs` -> `writes_nand`, on the commonest spelling of a
-#: concessive adverb. The other four members stay, because they DO join clauses.
-#: ⛔ AND THE CONNECTIVE MUST INTRODUCE A NEW PREDICATE (#14978 review, P1): the coordinated
-#: span may share the negation's AUXILIARY (*"does not and will not take 60 %"*, *"is not,
-#: and has never been, allocated 60 %"*, *"do not, but should, allocate 60 %"*) — those are
-#: one predicate with one negation, so the lookahead refuses a connective followed by an
-#: auxiliary and the shape abstains, while *"did not forecast this, and takes 60 %"* still
-#: fires. Doctrine: where the two readings cannot be separated, silence beats a minted NAND.
+#: this number (*"did not forecast this, and takes 60 %"*) — UNLESS the coordinated
+#: clause carries its OWN negation (*"does not, and will not, take 60 %"*), which
+#: governs it and must still suppress (#14978 review cycle 7, P0: reading every
+#: coordination as an assertion wrote a NAND from that sentence).
+#: ⛔ `however` IS NOT IN THIS SET (#14978 review, P1). A comma-`however` is a PARENTHETICAL
+#: adverb, not a second predicate: *"Marketing does not, however, take 60 % of the budget."*
+#: was read as ASSERTED and summed to `60 + 70 = 130 %` while the same sentence without
+#: `however` abstained. A genuine second predicate after a contrast is joined by `;`/`.`
+#: (which `_CLAUSE_BREAK` already splits) or by `but`.
+#: ⛔ A CONNECTIVE FOLLOWED BY AN AUXILIARY IS ELLIPTICAL, NOT A SECOND PREDICATE
+#: (#14978 review, P2). *"We do not, but SHOULD, allocate 60 % …"* and *"did not, and HAS
+#: never been, allocated 60 % …"* omit the verb — the modal is the SAME predicate restated —
+#: so splitting there puts an auxiliary in the last segment and reads the share as
+#: asserted: both minted `60 + 70 = 130 %`. *"did not forecast this, and TAKES 60 %"* has a
+#: lexical verb after the connective and is still a second predicate.
 _COORDINATION = re.compile(
     r"\b(?:and|but|although|while)\b"
-    r"(?!\s+(?:will|would|shall|should|can|cannot|must|may|might|is|are|was|were|be|been"
-    r"|being|has|have|had|do|does|did|not)\b)",
+    r"(?!\s*,?\s*(?:will|would|shall|should|can|cannot|must|may|might|is|are|was|were|be"
+    r"|been|being|has|have|had|do|does|did|not)\b)",
     re.IGNORECASE)
+#: The negation vocabulary the last-clause test reads. ⛔ `neither … nor` BELONGS HERE
+#: (#14978 review, P2): *"Neither marketing nor sales takes 60 % …"* minted
+#: `60 + 70 = 130 %` because the only negative in the sentence was outside this set.
+_NEGATION_WORD = re.compile(r"(?:\bnot\b|\bnever\b|\bneither\b|n['\u2019]t|\bcannot\b)",
+                            re.IGNORECASE)
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
 #: captured because two shares are only comparable when they are shares of the
@@ -756,8 +765,7 @@ _RANGE_LOOKBEHIND = 96
 _RANGE_LOOKBEHIND_RAW = 1024
 #: How far AFTER a quantity its own modifier phrase is looked for (#14978 review, P2).
 #: Bounded for the same reason as `_RANGE_LOOKBEHIND`: the tail was sliced and scanned in
-#: full per quantity, which made the walk quadratic in the row length. Collapsed and raw
-#: for the same reason as above — padding must not eat the modifier's window.
+#: full per quantity, which made the walk quadratic in the row length.
 _TAIL_LOOKAHEAD = 256
 _TAIL_LOOKAHEAD_RAW = 1024
 #: A run of whitespace, collapsed before either window is matched (#14978 review, P2).
@@ -777,6 +785,7 @@ def _content_window(text: str, start: int, end: int, *, keep: int) -> str:
     if end <= start:
         return ""
     return _WHITESPACE_RUN.sub(" ", text[start:end])[-keep:]
+
 _RANGE_DIGITS = r"\d[\d.,]{0,40}"
 _RANGE_BEFORE = re.compile(
     rf"(?:{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s*(?:-|–|—|to)\s*|"
@@ -830,7 +839,7 @@ _BOUND_SYMBOL = re.compile(r"(?:≤|<=|≦|＜|<|~|≈|∼|—)\s*$")
 #: `less\s+than` matched INSIDE it; `at least` and `more than` were removed from the table
 #: for the same reason and `no fewer than`/`no less than` are protected here, by name,
 #: because a table cannot express "unless preceded by `no`".
-_LOWER_BOUND = re.compile(r"\b(?:no|not)\s+(?:less|fewer)\s+than\s*$", re.IGNORECASE)
+_LOWER_BOUND = re.compile(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", re.IGNORECASE)
 
 #: The postfix spellings. ⛔ These are matched against the MATCH and a SHORT window after
 #: it, never the whole clause (#14978 review round 16, finding 5): `_SHARE`'s greedy pool
