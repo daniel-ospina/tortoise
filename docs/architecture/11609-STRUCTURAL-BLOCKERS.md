@@ -196,7 +196,7 @@ tortoise_session_context tool_registry.py:994   GET /v1/context        (-> dict)
 tortoise_issue_insight   tool_registry.py:1054  GET /v1/issue-insight  (-> dict)
 ```
 
-Paged destination: `tortoise_query`, `mcp_server.py:4437`, `-> list[dict] | dict` — the only
+Paged destination: `tortoise_query`, `archive/mcp-tools/b12-last-three/tortoise_query.py:67`, `-> list[dict] | dict` — the only
 container-shaped door on main that already carries a pageable union.
 
 Containers, measured: the **advertised (registry)** tools whose `output_schema` is `None` —
@@ -415,7 +415,7 @@ containers is S1, gated on that approval.
 ### 2.1 Envelope doors — declare the list containers `list[dict] | dict`
 
 One design, applied to every list container. It is not invented here: it is
-`tortoise_query`'s shipped shape (`mcp_server.py:4437`). The property that makes it the
+`tortoise_query`'s shipped shape (`archive/mcp-tools/b12-last-three/tortoise_query.py:67`). The property that makes it the
 *smallest* change is precise, and it is narrower than "nothing changes": **for the list arms,
 the migrated caller's `structuredContent` envelope is byte-identical** — a retiring door was
 already `list[dict]`, so it already answered `{"result": [...]}`, and the container's list arm
