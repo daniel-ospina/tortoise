@@ -18375,7 +18375,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     for j in range(k):
         if lines[j][1] <= anchor_indent:
             graded.add(j)
-        elif _REACH_BLOCK_OPEN.search(lines[j][2]) and j + 1 < k:
+        # Not `elif`: a loop header can sit at the anchor's own level AND open a
+        # block, and its first body statement must be graded either way (an
+        # `elif` here left the preflight's retry-loop body ungraded — measured:
+        # an `exit 0` as its first statement redded only the PRE-EXISTING pin,
+        # so a step that lost that other pin would have lost the coverage too).
+        if _REACH_BLOCK_OPEN.search(lines[j][2]) and j + 1 < k:
             graded.add(j + 1)
     return [
         (lines[j][0], lines[j][2])
@@ -18412,9 +18417,10 @@ class TestGatedStepsAreReachable:
     - `exit 0` inserted as the poll step's first statement, which kills the poll
       → **259 passed, zero red**.
 
-    At this head (261 pins) each of the four mutant shapes below reds exactly one
-    pin (`1 failed, 260 passed`): the two above, the same `exit 0` typed as the
-    poll loop body's first statement, and the inline spelling `true; exit 0`. A
+    At this head (261 pins) each of the five mutant shapes below reds exactly
+    one pin (`1 failed, 260 passed`): the two above, the same `exit 0` typed as
+    the poll loop body's first statement, the same typed as the PREFLIGHT retry
+    loop's first body statement, and the inline spelling `true; exit 0`. A
     format-only edit (wrapping the poll's `curl` line with a backslash
     continuation) stays green (`261 passed`) — a false RED on a pure reflow would
     be its own defect here.
