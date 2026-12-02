@@ -1224,39 +1224,125 @@ _UrlParts = namedtuple(
     "_UrlParts", "scheme hostname port path query fragment")
 
 
-def _canonical_host(hostname: str) -> str:
-    """`new URL(...).hostname` for the shapes a loopback test cares about.
+#: WHATWG's FORBIDDEN HOST CODE POINTS, plus C0 and DEL. A host containing one is a URL
+#: `new URL()` THROWS ON — checked AFTER percent-decoding, so `ex%00ample` and
+#: `ex%2ftest` fail exactly as the raw characters do.
+_FORBIDDEN_HOST = frozenset(
+    ["\x00", "\t", "\n", "\r", " ", "#", "/", ":", "<", ">", "?", "@",
+     "[", "\\", "]", "^", "|", "%", "\x7f"]
+    + [chr(c) for c in range(0x20)])
+
+
+def _urlsplit_lenient(value: str):
+    """`urlsplit`, with `[`/`]` in the USERINFO percent-encoded on a retry.
+
+    ⛔ WHATWG percent-encodes them there and accepts (`https://]7AH@.T` is an ordinary
+    domain URL); `urlsplit` refuses the whole netloc with "Invalid IPv6 URL", so the
+    entry graded `entry-invalid` — a false block on a URL pi connects (round 7, P2).
+    `None` when neither attempt parses.
+    """
+    try:
+        return urllib.parse.urlsplit(value)
+    except ValueError:
+        pass
+    percent_encoded = _encode_userinfo_brackets(value)
+    if percent_encoded is None:
+        return None
+    try:
+        return urllib.parse.urlsplit(percent_encoded)
+    except ValueError:
+        return None
+
+
+def _encode_userinfo_brackets(value: str) -> str | None:
+    """Percent-encode `[`/`]` in a URL's USERINFO, or `None` when there is none.
+
+    WHATWG puts brackets in the userinfo through the query/fragment percent-encode set,
+    so `https://]7AH@.T` is an ordinary domain URL with the userinfo `%5D7AH`; Python's
+    `urlsplit` instead refuses the netloc outright.
+    """
+    scheme, sep, rest = value.partition("://")
+    if not sep:
+        return None
+    authority, slash, tail = rest.partition("/")
+    userinfo, at, hostport = authority.rpartition("@")
+    if not at or ("[" not in userinfo and "]" not in userinfo):
+        return None
+    userinfo = userinfo.replace("[", "%5B").replace("]", "%5D")
+    return f"{scheme}://{userinfo}@{hostport}{slash}{tail}"
+
+
+def _canonical_host(hostname: str, *, bracketed: bool = False) -> str | None:
+    """`new URL(...).hostname`, or `None` when `new URL()` would THROW.
 
     ⛔ JS CANONICALISES AN IPv4 HOST AND PYTHON DOES NOT (round 6, P2). pi compares
     `new URL(url).hostname` to `["localhost", "127.0.0.1", "[::1]"]`; the WHATWG parser
     rewrites the numeric shorthands first, so `127.1`, `0x7f.0.0.1`, `0177.0.0.1` and
     `2130706433` are ALL `127.0.0.1` there. Comparing the raw split graded every one of
     them `entry-invalid` for a config pi connects.
+
+    ⛔ AND THE HOST *GRAMMAR* IS PART OF THE MIRROR (round 7, P1). Falling through to
+    `return host` for anything unrecognised graded as LOADABLE a host `new URL()`
+    THROWS ON — measured 40 such shapes, all pi-REJECT / mirror-ACCEPT:
+    percent-encoded forbidden characters (`ex%20ample.test`, `ex%2ftest`, `ex%25`),
+    raw C0 controls and DEL, and a BRACKETED host that is not an IPv6 address
+    (`[v1.abc]`, and a zone id `[fe80::1%25eth0]`). Those graded `resolves-unprobed`
+    (exit 3) instead of the truthful `entry-invalid`, and under the `--live` default
+    the class became the ENDPOINT's verdict — a green for a session where pi registered
+    no server.
     """
     host = hostname.lower()
-    if host == "localhost":
-        return host
-    if ":" in host:
-        # `new URL` serialises IPv6 compressed and `urlsplit` strips the brackets
-        # already, so the comparison tuple is the bare `::1`: returning the bracketed
-        # spelling made every IPv6 loopback a false DOWN (round 6, P2).
+    if bracketed:
+        # `urlsplit` already stripped the brackets. WHATWG accepts an IPv6 address
+        # there and NOTHING else — no IPvFuture, no zone id.
+        # ⛔ A ZONE ID MUST BE REFUSED EXPLICITLY (round 7, P1): Python PARSES
+        # `IPv6Address("fe80::1%25eth0")` (scoped addresses are supported since 3.9),
+        # so `[fe80::1%25eth0]` sailed through a `try/except ValueError` that never
+        # fired — a measured pi-REJECT / mirror-ACCEPT, i.e. a green over an entry pi
+        # drops. WHATWG forbids `%` in a bracketed host outright.
+        if "%" in host:
+            return None
         try:
             packed = ipaddress.IPv6Address(host).packed
         except ValueError:
-            return host
+            return None
         return "::1" if packed == ipaddress.IPv6Address("::1").packed else host
+    if ":" in host:
+        return None              # a bare `:` outside brackets cannot be a host
+    try:
+        # ⛔ STRICT: WHATWG's percent-decode THROWS on a sequence that is not valid
+        # UTF-8, and `unquote` silently substitutes U+FFFD. Measured `http://2_%af3aa`
+        # and `https://%86._` — pi REJECTS both, the lenient decode accepted them.
+        decoded = urllib.parse.unquote(host, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if any(ch in _FORBIDDEN_HOST or ord(ch) < 0x20 or ord(ch) == 0x7F
+           for ch in decoded):
+        return None
+    if decoded == "localhost":
+        return decoded
+    host = decoded
     # ⛔ A NUMERIC-LOOKING HOST THAT IS NOT A VALID IPv4 IS a URL `new URL()` THROWS
     # ON (round 6, P2): `http://999.1.1.1/mcp` and `http://1.2.3.4.5/mcp` were graded
     # VALID here and REJECTED by pi — a false PASS on the class this module exists to
     # close. `None` means "not a host pi accepts".
     labels = host.split(".")
+    # ⛔ WHATWG'S "ENDS IN A NUMBER", plus the digit-only host (round 7, P1). MEASURED
+    # against `new URL`: `http://0198/` and `http://08/` THROW (their octal form does
+    # not parse) while `http://0bA/`, `http://0P/` and `http://0x/` are DOMAINS, and
+    # `abc.1` throws because its LAST label is a number. So the decision is not "does
+    # every label parse" — it is "does the last label parse, OR is the whole host
+    # digits-and-dots only", and only then must EVERY label parse.
+    digits_and_dots = all(not label or label.isdigit() for label in labels)
     numeric = [_ipv4_label(label) for label in labels]
-    if not all(n is not None for n in numeric):
-        # A domain name (or a mixed host). WHATWG only fails a MIXED host when its
-        # LAST label parses as a number — `abc.1` throws, `abc.def` does not.
-        if numeric[-1] is not None:
-            return None
-        return host
+    # ⛔ AN EMPTY LAST LABEL IS NOT "ENDS IN A NUMBER" — WHATWG says so explicitly, and
+    # a trailing dot is an ordinary FQDN: `new URL("https://.")` and
+    # `new URL("http://P-b9@.")` both ACCEPT, while treating the host as a digit-only
+    # IPv4 candidate rejected them (a false block).
+    if not labels[-1] or (numeric[-1] is None and not digits_and_dots):
+        return host                  # a domain name
+    if any(n is None for n in numeric):
+        return None                  # starts like IPv4, does not parse like one
     numbers = numeric
     if len(numbers) > 4:
         return None
@@ -1280,17 +1366,27 @@ def _canonical_host(hostname: str) -> str:
 
 
 def _ipv4_label(label: str) -> int | None:
-    """One WHATWG IPv4 part: decimal, `0x` hex, or a leading-`0` octal value."""
-    if label.startswith("0x"):
-        digits, base = label[2:] or "0", 16
+    """One WHATWG IPv4 part, or `None` when this label is not a number.
+
+    ⛔ `int(x, base)` IS NOT THIS PARSER (round 7, P1). It accepts a sign (`-4`), and it
+    returns a value for labels WHATWG calls FAILURE — `0198` is octal by its leading
+    zero and `9` is not an octal digit, which is why `new URL("http://0198/")` THROWS
+    while `new URL("https://-4")` is an ordinary domain. Both were graded the other way
+    round, one in each direction.
+    """
+    if label.startswith(("0x", "0X")):
+        digits, base, valid = label[2:], 16, "0123456789abcdefABCDEF"
     elif len(label) > 1 and label.startswith("0"):
-        digits, base = label[1:] or "0", 8
+        digits, base, valid = label[1:], 8, "01234567"
     else:
-        digits, base = label, 10
-    try:
-        return int(digits, base)
-    except ValueError:
+        if not label or not label.isdigit():
+            return None
+        return int(label, 10)
+    if not digits:
+        return 0                      # WHATWG: an empty remainder is 0, not a failure
+    if any(ch not in valid for ch in digits):
         return None
+    return int(digits, base)
 
 
 def _js_falsy(value: object) -> bool:
@@ -1337,11 +1433,15 @@ def _entry_validation_error(entry: dict) -> str | None:
     — the validator gap is not among them. `oauth` was the gap that mattered: see
     `_oauth_error` below, where its absence was a measured false PASS.
 
-    ⛔ WHAT IS STILL NOT MODELLED, stated rather than promised: a PROJECT-scope entry
-    carrying `auth` is rejected by `dist/extensions/mcp/config.js` (a project file may
-    not declare a credential provider) and this verifier does not grade that. Same
-    false-PASS direction as the `oauth` gap; recorded here so the next reader does not
-    have to rediscover it.
+    ⛔ WHAT IS STILL NOT MODELLED, stated rather than promised — a MEASURED residual,
+    not a guess. Differential runs against pi's real `validateMcpServerConfig` (node,
+    `dist/core/mcp-servers.js`) over ~2,150 adversarial shapes leave ONE divergence:
+    a host that WHATWG's IDNA step rejects while this mirror accepts
+    (`https://".0198/`). Everything else agrees, in both directions. The mirror also
+    does not grade a PROJECT-scope entry carrying `auth`, which
+    `dist/extensions/mcp/config.js` rejects (a project file may not declare a
+    credential provider); THAT one is graded, in the replacement arm of
+    `_read_entry_for_layers`.
     """
     exposures = ("codemode", "deferred", "direct", "hidden")
     aliases = {"codemode-deferred": "codemode"}
@@ -1377,14 +1477,19 @@ def _entry_validation_error(entry: dict) -> str | None:
         """
         if not isinstance(value, str):
             return None
+        # ⛔ WHATWG STRIPS LEADING/TRAILING C0-AND-SPACE BEFORE PARSING (round 7, P2):
+        # `new URL("https://api.example.test ")` keeps the host and loads, while
+        # `urlsplit` only lstrips, so the trailing space survived into `netloc` and the
+        # entry graded `entry-invalid` — a false block whose prescribed remedy was
+        # "fix the field" over an invisible character.
+        value = value.strip("".join(chr(c) for c in range(0x21)))
         # ⛔ A BACKSLASH IS A PATH SEPARATOR for a special scheme in WHATWG
         # (`new URL("https://h:8080\\mcp")` keeps port 8080 and path `/mcp`);
         # `urlsplit` leaves it in the netloc, where it made `.port` raise — a false
         # DOWN on a URL pi accepts (round 6, P2).
         value = value.replace("\\", "/")
-        try:
-            parts = urllib.parse.urlsplit(value)
-        except ValueError:
+        parts = _urlsplit_lenient(value)
+        if parts is None:
             return None
         if parts.scheme.lower() not in ("http", "https"):
             return None
@@ -1392,16 +1497,17 @@ def _entry_validation_error(entry: dict) -> str | None:
             # JS normalises `https:host/path` and `https:/host/path` to the authority
             # form; `urlsplit` reads them as an opaque path. Re-split with `//`.
             rest = value.split(":", 1)[1] if ":" in value else ""
-            try:
-                parts = urllib.parse.urlsplit(
-                    parts.scheme + "://" + rest.lstrip("/"))
-            except ValueError:
+            parts = _urlsplit_lenient(parts.scheme + "://" + rest.lstrip("/"))
+            if parts is None:
                 return None
         netloc = parts.netloc
         if not netloc or parts.hostname is None:
             return None
-        if any(ch.isspace() for ch in netloc):
-            return None          # `new URL("https:// example.test")` throws
+        # ⛔ THE WHITESPACE RULE IS ABOUT THE HOST, NOT THE WHOLE AUTHORITY (round 7,
+        # P2). `new URL("https:// f%d@cf7")` ACCEPTS — the space is in the USERINFO and
+        # is percent-encoded there — while a space in the HOST is a forbidden host code
+        # point. Testing `netloc` refused the first kind; the host check below covers
+        # the second.
         try:
             port = parts.port    # raises ValueError on a non-numeric/out-of-range port
         except ValueError:
@@ -1417,9 +1523,10 @@ def _entry_validation_error(entry: dict) -> str | None:
         #   `http://localhost:80/callback` → port "" (the scheme default is suppressed,
         #   so pi's `if (urlPort && …)` never compares it).
         default_port = {"http": 80, "https": 443}.get(parts.scheme.lower())
-        canonical = _canonical_host(parts.hostname)
+        canonical = _canonical_host(parts.hostname,
+                                    bracketed=netloc.startswith("["))
         if canonical is None:
-            return None          # a numeric host `new URL()` refuses
+            return None          # a host `new URL()` refuses
         return _UrlParts(
             scheme=parts.scheme.lower(),
             hostname=canonical,
@@ -1486,8 +1593,16 @@ def _entry_validation_error(entry: dict) -> str | None:
             # `entry-invalid`. A VERDICT, never a traceback, is this module's
             # deliverable, and neither command wraps `check` in a boundary.
             parts_cb = _url_parts(callback)
+            # ⛔ `is not None`, NOT TRUTHINESS (round 7, P1). pi's `urlPort` is the
+            # STRING `new URL(...).port`, so `"0"` is TRUTHY and the comparison runs;
+            # as an int here, `0` is falsy and the comparison was SKIPPED — measured,
+            # `callbackUrl: "http://localhost:0/callback"` with `callbackPort` 80 / 1 /
+            # 8080 is rejected by pi and accepted by the mirror. `None` is how
+            # `_url_parts` signals "the scheme default was suppressed", which is the
+            # only case pi's falsy `""` covers.
             callback_port = parts_cb.port if parts_cb is not None else None
-            if callback_port and port is not None and callback_port != port:
+            if callback_port is not None and port is not None \
+                    and callback_port != port:
                 return "oauth.callbackUrl and oauth.callbackPort name different ports"
         else:
             callback = None
@@ -1499,8 +1614,16 @@ def _entry_validation_error(entry: dict) -> str | None:
                 return ('oauth.clientRegistration "cimd" cannot be combined with '
                         'oauth.clientId or oauth.clientName')
             if isinstance(callback, str) and _loopback_redirect(callback):
-                parts = urllib.parse.urlsplit(callback)
-                if parts.hostname == "::1" or parts.path != "/callback":
+                # ⛔ THE CANONICALISER, NOT A RAW RE-SPLIT (round 7, P1): `urlsplit`
+                # does not compress IPv6, so only the already-canonical spelling of
+                # `::1` matched and `[0:0:0:0:0:0:0:1]`, `[::0:1]`, `[0::1]`,
+                # `[::0001]` and `[0:0::1]` all ESCAPED pi's `cimd` IPv6 rejection —
+                # 6 measured shapes pi DROPS, each with a WORKING `url`, so a `--live`
+                # run answered the endpoint and printed `OK`, exit 0, on an entry pi
+                # never registered. `_url_parts` is what round 6 added for exactly this.
+                parts = _url_parts(callback)
+                if parts is not None and (parts.hostname == "::1"
+                                          or parts.path != "/callback"):
                     return ('oauth.clientRegistration "cimd" requires oauth.callbackUrl '
                             'on localhost or 127.0.0.1 with path /callback')
         metadata = value.get("authServerMetadataUrl", _MISSING)

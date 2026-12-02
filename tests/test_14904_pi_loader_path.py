@@ -1858,12 +1858,42 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
         # (round 6, P2) — the mirror graded both VALID, a false PASS.
         {"url": "http://999.1.1.1/mcp"},
         {"url": "http://1.2.3.4.5/mcp"},
+        # ⛔ ROUND 7's classes, each measured against pi's real validator.
+        {"url": "http://[fe80::1%25eth0]/mcp"},      # a zone id — WHATWG forbids it,
+        #                                              and Python's IPv6Address ACCEPTS
+        #                                              it, so the try/except never fired
+        {"url": "http://0198/mcp"},                  # octal-by-leading-zero, `9` invalid
+        {"url": "http://08/mcp"},
+        {"url": "http://ex%20ample.test/mcp"},       # percent-decoded forbidden chars
+        {"url": "http://ex%2ftest/mcp"},
+        {"url": "http://ex%25/mcp"},
+        {"url": "http://2_%af3aa/mcp"},              # invalid UTF-8 in a percent escape
+        {"url": "https://%86._/mcp"},
+        {"url": "http://ex\x00ample/mcp"},           # raw C0
+        {"url": "http://ex\x7fample/mcp"},           # DEL
+        {"url": "http://[v1.abc]/mcp"},              # IPvFuture`
         # …and the `null` shapes, on the branch where `oauth` is validated at all.
         {"oauth": None},
         {"oauth": {"callbackPort": None}},
         {"oauth": {"callbackUrl": None}},
         {"oauth": {"clientRegistration": None}},
         {"oauth": {"authServerMetadataUrl": None}},
+        # ⛔ `:0` IS A TRUTHY PORT TO pi (its `urlPort` is the STRING `"0"`), so the
+        # callbackUrl/callbackPort comparison RUNS even though Python's `0` is falsy —
+        # and a `--live` run then answered the real endpoint and printed `OK` for an
+        # entry pi never registered.
+        {"oauth": {"callbackUrl": "http://localhost:0/callback",
+                   "callbackPort": 8080}},
+        {"oauth": {"callbackUrl": "http://localhost:0/callback",
+                   "callbackPort": 80}},
+        # ⛔ EVERY IPv6 SPELLING OF `::1` MATCHES pi's `cimd` rejection; a raw
+        # `urlsplit` only caught the canonical one, so these ESCAPED it.
+        {"oauth": {"clientRegistration": "cimd",
+                   "callbackUrl": "http://[0:0:0:0:0:0:0:1]/callback"}},
+        {"oauth": {"clientRegistration": "cimd",
+                   "callbackUrl": "http://[::0001]/callback"}},
+        {"oauth": {"clientRegistration": "cimd",
+                   "callbackUrl": "http://[0::1]/callback"}},
     ]
     for extra in rejected:
         entry = {**base, **extra}
@@ -1911,6 +1941,20 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
          "oauth": {"callbackUrl": "http://localhost:80/callback",
                    "callbackPort": 8080}},
         {"url": "https://example.test/mcp", "oauth": {"callbackPort": 8080.0}},
+        # ⛔ ROUND 7: a trailing dot is an ordinary FQDN, a signed label is a DOMAIN
+        # (`new URL("https://-4")` accepts, `0198` throws), and a bracket in the
+        # USERINFO is percent-encoded rather than refused.
+        {"url": "HTTPS://."},
+        {"url": "http://P-b9@."},
+        {"url": "http://77.\\T"},
+        {"url": "https://0bA"},
+        {"url": "https://0P"},
+        {"url": "https://-4"},
+        {"url": "https://0x"},
+        {"url": "https://]7AH@.T"},
+        {"url": "https:// f%d@cf7"},
+        # ⛔ A TRAILING SPACE IS STRIPPED BY WHATWG's PRE-PARSE TRIM.
+        {"url": "https://api.example.test "},
     ]
     for extra in legal:
         entry = {**base, **extra}
