@@ -410,6 +410,26 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # already exists, i.e. exactly the already-migrated container.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261117000001_record_object_subject_embedding.sql", None),
+    # #13094 steps 1–2 — the change feed's RECORD HOME (`public.graph_event`).
+    # NOT `creates`-conditional, and that is the point: every statement in it is
+    # idempotent by construction (`CREATE TABLE/INDEX IF NOT EXISTS`, `DROP POLICY
+    # IF EXISTS` before each `CREATE POLICY`, an unconditional `ENABLE ROW LEVEL
+    # SECURITY`, `COMMENT ON`, plus role-guarded `DO` blocks for the grants and the
+    # app-role policy), so re-applying is a no-op on a container that already took
+    # it. Two reasons it must be re-applied rather than skipped:
+    #
+    #   · the READERS PARSE THE FILES — `record_projection.table_columns()` now
+    #     reports the eight `graph_event` columns, and `event_record.INSERT_SQL`
+    #     binds seven of them by NAME, so a container without the table answers
+    #     every mirror with `42P01 UndefinedRelation` -> a REFUSED row -> a
+    #     coverage hole that a cutover must not cross;
+    #   · the app-role POLICY is what makes the write possible at all. Measured on
+    #     a real Postgres while building this: a grant WITHOUT a policy is
+    #     `InsufficientPrivilege: new row violates row-level security policy`, and
+    #     a `creates`-conditional entry would never re-reach it on a container
+    #     whose first pass ran the older file.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261201000001_record_graph_event.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

@@ -3226,11 +3226,16 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # the ORDINAL COUNTER, keyed `(org_id, graph_id)`), so there is no placement
     # for this checker to decide and an entry for it would be an empty map that
     # asserts nothing; and `embedding_vec` is a `public.vector(384)` column this
-    # file's deliberately narrow type vocabulary does not model. None of the three
+    # file's deliberately narrow type vocabulary does not model. `graph_event`
+    # (#13094) joins them for `record_cursor`'s reason one level over: it is the
+    # change feed's record home, NOT a node table — it carries no graph property
+    # mapped to a column — so a placement decision here would be an empty map that
+    # asserts nothing. None of the four
     # is the axis this pin exists for — the readers must agree on every table the
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
-    assert set(real) - set(independent) <= {"session_narrative", "record_cursor"}, (
+    assert set(real) - set(independent) <= {
+        "session_narrative", "record_cursor", "graph_event"}, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
         missing = independent[table] - real[table]

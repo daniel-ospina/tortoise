@@ -696,6 +696,15 @@ def test_the_migration_covers_every_record_table() -> None:
     _NARROW = {
         "journal_event": frozenset({"SELECT", "INSERT"}),
         "record_cursor": frozenset({"SELECT", "INSERT", "UPDATE"}),
+        # #13094 — the change feed's RECORD HOME. Append-only, for the
+        # `journal_event` reason one level over: this table is the feed's own
+        # history, and once the cutover lands (steps 3–5) it is the ONLY copy of
+        # those rows. The boundary role must not be able to erase them; a
+        # tenant erasure goes through the graph FK cascade, which is the
+        # applier's, not this role's. UPDATE is withheld for the same reason
+        # there is nothing to update: a row IS its event, and a re-written feed
+        # row is a different event wearing the same `event_id`.
+        "graph_event": frozenset({"SELECT", "INSERT"}),
     }
     granted: dict[str, set[str]] = {t: set() for t in rp.THE_RECORD_TABLES}
     for privileges, table, grantees in re.findall(

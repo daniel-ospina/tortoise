@@ -332,6 +332,17 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # `chk_subject_props_no_derived` still refuse `embedding` (and `status`) in the
     # props tail.
     "20261117000001_record_object_subject_embedding.sql",
+    # #13094 steps 1–2 — the change feed's RECORD HOME: `public.graph_event`,
+    # one row per `:GraphEvent` node, mirroring the node's five properties. It is
+    # listed for the registry reason this tuple's header states (the filename is
+    # the only total partition of "is this the record's schema"), AND because
+    # `table_columns()` must see the table: the mirror's INSERT binds `seq`, `ts`,
+    # `type`, `event_id` and `payload`, so a reader stuck on the CREATE TABLE
+    # before this file would hand the coverage census a column set the database
+    # does not have. ⛔ It is deliberately NOT a `NODE_TABLES` entry: this is a
+    # STORE, not a projection, and a record view of it would resurrect the shape
+    # on a rebuild — the `#4664` invariant the table's own COMMENT states.
+    "20261201000001_record_graph_event.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -379,8 +390,8 @@ TENANT_GUC_SQL = f"SELECT set_config('{TENANT_GUC}', %s, true)"
 #: 4. TABLE OWNERSHIP (or membership of the owning role). Owners bypass RLS
 #:    unless `FORCE ROW LEVEL SECURITY` is set, which is exactly why the
 #:    `postgres` DSN in R1's documented pre-change shape was rejected — it is
-#:    the owner of every record table (`THE_RECORD_TABLES` — eleven since #12894 added `record_cursor`,
-#:    ten before it from #9555).
+#:    the owner of every record table (`THE_RECORD_TABLES` — twelve since #13094 added `graph_event`,
+#:    eleven before it from #12894's `record_cursor`).
 #:
 #: `current_setting(...)` keeps the GUC read-back and the role posture in ONE
 #: statement rather than two round trips, so the seam executes exactly TWO
@@ -466,6 +477,16 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # names, and the narrative columns must be readable as COLUMNS (PRIMARY,
     # §3) rather than pushed into a props tail the schema does not keep.
     "session_narrative",
+    # NOT a node table either, and NOT a projection: the change feed's record
+    # home (#13094, migration 20261201000001). It is here because everything this
+    # tuple drives must know about it — the dump and the manifest column pin
+    # (`record_backup`), the RLS posture read, the pre-backup counts and the
+    # tenancy census (`TENANT_SCOPE_SQL`) — and because `table_columns()` parses
+    # `CREATE TABLE` only for the tables named here, while the mirror's INSERT
+    # binds its five columns by name. Leaving it out is the `#12894` round-1 B3
+    # shape one level over: a backup would return a tenant's record rows with the
+    # feed's home silently absent, and no reader would say so.
+    "graph_event",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins
