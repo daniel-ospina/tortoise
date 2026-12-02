@@ -187,8 +187,33 @@ _ROLE_WINDOW_WORDS = 3
 
 _WORD = re.compile(r"[A-Za-z][\w'\-]*")
 
+#: A bounding phrase that sits BETWEEN a verb and its number ("takes no fewer than
+#: 60 %"). Stripped from the role window's tail so the floor does not swallow the verb
+#: (#14978 review cycle 4, P2).
+_BOUND_BEFORE_SHARE = re.compile(
+    r"\b(?:no\s+fewer\s+than|no\s+less\s+than|at\s+least|more\s+than|"
+    r"no\s+more\s+than|not\s+more\s+than|up\s+to|at\s+most|"
+    r"fewer\s+than|less\s+than|max\.?|maximum\s+of)\s*$")
+
 #: Copulas/auxiliaries that introduce a PASSIVE verb ("is taken", "was allocated").
 _COPULAS = frozenset({"is", "are", "was", "were", "be", "been", "being", "gets", "get"})
+
+
+def _quantity_is_asserted(text: str, quantity: Quantity) -> bool:
+    """Whether this quantity is ASSERTED, rather than negated by the words before it.
+
+    *"Marketing is not allocated 60 % of the budget."* beside *"Sales takes 70 %"* was
+    summed to `130 % of one budget` — a fabricated NAND, and ordinary business English.
+    Measured through `check_pair` before this guard: FIRE. The window is the same
+    digitised haystack the role test uses, so a negated share written in number words is
+    read the same way.
+    """
+    needle = (quantity.verbatim or "").strip()
+    haystack = _digitise(text or "")
+    index = haystack.find(needle) if needle else -1
+    if index < 0:
+        return True
+    return not _NEGATION_BEFORE_SHARE.search(haystack[:index].lower())
 
 
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
@@ -221,13 +246,27 @@ def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
     index = haystack.find(needle) if needle else -1
     if index < 0:
         return False
-    before = _WORD.findall(haystack[:index].lower())[-_ROLE_WINDOW_WORDS:]
+    # ⛔ A BOUND PHRASE IS NOT THE SUBJECT OF THE VERB (#14978 review cycle 4, P2).
+    # The window is three words, so *"no fewer than 60 %"* put `no`/`fewer`/`than`
+    # between the allocation verb and the number and the role was lost — while
+    # *"at least 60 %"* and *"more than 60 %"* fired, so ONE FACT decided two ways by
+    # its spelling. The bound is stripped from the window's tail before the role test,
+    # which is where it sits relative to the number.
+    _prefix = _BOUND_BEFORE_SHARE.sub("", haystack[:index].lower())
+    before = _WORD.findall(_prefix)[-_ROLE_WINDOW_WORDS:]
     if set(before) & _ALLOCATION_VERBS:
         return True
     # The passive carries its verb INSIDE the phrase; nothing else after it counts.
     phrase = _WORD.findall(needle.lower())[1:]      # drop the number itself
     return any(left in _COPULAS and right in _ALLOCATION_VERBS
                for left, right in itertools.pairwise(phrase))
+
+#: A NEGATION immediately governing a number ("is not allocated 60 %", "will not
+#: spend 60 %") states that the share is ABSENT, so it is not a draw to add
+#: (#14978 review cycle 4, P1). `not only` is the idiom that negates nothing and is
+#: excluded; a bound phrase (`not more than 60 %`) is a CAP and already refused by
+#: `_imprecise`, which is why this test runs after it.
+_NEGATION_BEFORE_SHARE = re.compile(r"\b(?:not|n't)\s+(?!only\b)(?:\w+\s+){0,3}$")
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
 #: captured because two shares are only comparable when they are shares of the
@@ -909,12 +948,22 @@ def check_pair(a: str, b: str, *,
 
     * ``sumBound`` sums the terms of ``on``, so BOTH sides must be instances and the
       gate is the SHARED set (``kinds_a & kinds_b``);
-    * ``capacity`` is gated on the kinds of the side that STATES THE CAPACITY — the
+    * ``capacity`` is gated on the kinds of the ROW that STATES THE CAPACITY — the
       pack's ``on`` describes the licence, not the demand. Gating it on the pair's
       union made the rule fire when the ceiling was stated about something else
       entirely (measured: an auditorium's 200 seats against a licence permitting 250
       people, a fabricated NAND), and gating it on "either side" cannot tell which
       side stated it.
+
+      ⚠️ **ROW granularity is the limit, and it is measured rather than assumed.** A
+      row's kinds are the union over every entity it mentions, so a sentence that
+      states the ceiling about a venue AND mentions the licence supplies the declaring
+      kind itself: *"The auditorium at Acme HQ holds 200 seats, and the Acme licence
+      covers the venue."* beside *"The Acme licence permits 250 people on site."*
+      still writes a NAND when both entities resolve onto that row. Closing it needs
+      the capacity quantity bound to the ENTITY it is stated about — per-quantity
+      subject attribution, which the resolver does not supply today. It is pinned as a
+      limitation (`test_row_level_kind_union_permits_the_multi_entity_fabrication`) and recorded as remaining work on #14924, not claimed as solved.
 
     Passing the pair's UNION as ``subjects`` was measured letting one instance plus
     one unrelated claim fire a rule, so the per-side evidence is passed separately
@@ -955,7 +1004,8 @@ def check_pair(a: str, b: str, *,
             or _trails_with_alternative(a) or _trails_with_alternative(b)):
         return None
     allowed = None if kinds is None else frozenset(str(k) for k in kinds)
-    qa, qb = extract_quantities(a), extract_quantities(b)
+    qa = [q for q in extract_quantities(a) if _quantity_is_asserted(a, q)]
+    qb = [q for q in extract_quantities(b) if _quantity_is_asserted(b, q)]
     if not qa and not qb:
         return None
     # ⛔ One side is enough for a DECLARED capacity: "the licence" states no number,
@@ -1157,6 +1207,17 @@ def _pool_of(unit: str) -> str:
 #: share leg, the restatement arithmetic and the declared `sumBound` leg had none.
 _DISJUNCTIVE = re.compile(r"\b(?:or|either)\b", re.IGNORECASE)
 
+#: A percentage SHARE, as a token, whether or not the arithmetic leg would accept the
+#: number (a cap or a range is refused by `_imprecise`, but it is still a share in a
+#: disjunction). Used only by `_alternatives_joined`.
+_PERCENT_TOKEN = re.compile(r"\d+(?:[.,]\d+)?\s*(?:%|percent\b|per\s?cent\b)",
+                            re.IGNORECASE)
+
+
+def _mentions_share(text: str) -> bool:
+    """Whether ``text`` states a SHARE — an accepted quantity, or a percentage token."""
+    return bool(extract_quantities(text or "")) or bool(_PERCENT_TOKEN.search(text or ""))
+
 
 def _alternatives_joined(text: str) -> bool:
     """Whether `or` / `either` JOINS TWO QUANTITIES, rather than anything else.
@@ -1182,7 +1243,15 @@ def _alternatives_joined(text: str) -> bool:
         return False
     for match in _DISJUNCTIVE.finditer(text):
         left, right = text[:match.start()], text[match.end():]
-        if extract_quantities(left) and extract_quantities(right):
+        # ⛔ "HAS A QUANTITY" IS NOT "IS A SHARE" (#14978 review cycle 4, P0).
+        # `extract_quantities` deliberately REFUSES a capped, ranged or non-percentage
+        # number, so a disjunction whose second branch is bounded read as "no number
+        # here" and was summed: *"Marketing takes 60 % of the budget, or sales takes up
+        # to 70 % of the budget."* beside *"Sales takes 70 %"* wrote
+        # `60% + 70% = 130% of one budget`, and the `40-70%` spelling the same. The
+        # question here is whether a SHARE is stated, so a percentage token counts even
+        # when the arithmetic leg would refuse it.
+        if _mentions_share(left) and _mentions_share(right):
             return True
     return False
 
@@ -1619,8 +1688,13 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # NAND through `nand_candidates`. The dash spelling of the same fact was already
         # refused by `_RANGE_BEFORE`, so this is the one-fact-two-spellings class again.
         def _disjunctive(*texts: str) -> bool:
-            return any(re.search(r"\b(?:or|either)\b", t or "", re.IGNORECASE)
-                       for t in texts)
+            # ⛔ THE SAME SCOPED TEST AS THE SHARE LEG (#14978 review cycle 4, P1).
+            # A raw `\b(?:or|either)\b` search here vetoed on any `or` anywhere in the
+            # sentence, so *"the team needs 25 people and the auditors need 3 people, for
+            # support or training"* beside a 20-seat licence went SILENT — a genuine
+            # 28 > 20 recorded nowhere. The capacity branch had the blanket guard the
+            # cycle-3 fix removed one branch over.
+            return any(_alternatives_joined(t) for t in texts)
 
         if cap_a and not cap_b:
             if len(dem_b) > 1 and _disjunctive(b):

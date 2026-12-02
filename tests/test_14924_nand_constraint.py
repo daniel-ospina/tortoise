@@ -133,7 +133,7 @@ class TestTheNumbersDecide:
         """Round 16, finding 6 — two of the three branches were unpinned.
 
         Reverting branch 1's demand side to `dem_b[0]`, or branch 3's to `max(...)`,
-        left 145 tests green while changing the answer. Each pair below fails on the
+        left every arm green at that head (145 then; the suite has grown since). Each pair below fails on the
         wrong cut, which is what makes them pins.
         """
         # branch 1: capacity on A, demand on B, TWO demand quantities.
@@ -2504,7 +2504,7 @@ class TestTheDeclaredKindGateReadsTheRightSet:
         assert one_sided is None, one_sided
         assert both is not None and both.kind == "sumBound", both
 
-    def test_a_capacity_is_gated_on_the_any_set(self) -> None:
+    def test_a_capacity_reads_the_stating_sides_kind(self) -> None:
         """The documented asymmetry: the demand side states demand, not the kind."""
         licence = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
                                  bound=20, unit="seat",
@@ -2769,3 +2769,42 @@ class TestASplitConnectiveSurvivesCapturedPunctuation:
     def test_the_control_still_conflicts(self) -> None:
         assert check_pair("Marketing takes 60% of the 2027 budget",
                           "Sales takes 70% of the 2027 budget.") is not None
+
+
+class TestTheRowGranularityLimitIsPinnedNotClaimed:
+    """The one residual the capacity gate CANNOT close, pinned so it cannot be lost.
+
+    A row's `kinds` are the union over every entity the row mentions
+    (`connection_dispatch._rows_with_kinds`), so a sentence that states a ceiling about
+    a venue AND names the licence supplies the declaring kind itself. Closing it needs
+    the capacity quantity bound to the ENTITY it is stated about, which the resolver
+    does not supply — so this is a DOCUMENTED LIMIT of the seam and the `check_pair`
+    docstring says so. The arm is marked `xfail(strict=True)`: when per-quantity
+    attribution lands, this test turns into an XPASS and the marker must be removed
+    with it, rather than the limitation quietly surviving behind a green suite.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=200, unit="seat",
+                         capacity_by_unit={"seat": "person"})
+
+    @pytest.mark.xfail(strict=True, reason=(
+        "row-level kind attribution: a multi-entity row that mentions the declared "
+        "kind is read as stating the capacity about it; per-quantity subject binding "
+        "is the fix and is remaining work on #14924"))
+    def test_row_level_kind_union_permits_the_multi_entity_fabrication(self) -> None:
+        batch = _batch(
+            "The auditorium at Acme HQ holds 200 seats, and the Acme licence covers "
+            "the venue.",
+            "The Acme licence permits 250 people on site.",
+            entities=(("Acme HQ", "Auditorium", "Acme Licence"), ("Acme HQ", "Acme Licence")))
+        ents = [{"name": "Acme HQ", "kind": ""},
+                {"name": "Auditorium", "kind": "venue"},
+                {"name": "Acme Licence", "kind": "licence"}]
+        verdicts, _ = triage_pairs(
+            nand_candidates(batch, ents, constraints=[self.CAP]),
+            constraints=[self.CAP])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert written == [], (
+            "the 200-seat ceiling is stated about a VENUE, so the licence rule does "
+            f"not govern this pair; got {[v.get('constraint') for v in written]}")
