@@ -2575,11 +2575,20 @@ def test_state_object_probe_stops_at_a_truthy_graph_key():
     THE FIXTURE REACHES IT: a HEALTHY, non-empty per-graph `state.json` beside a
     TRUNCATED org mirror. `read_graph_state` returns the first key that parses to
     a truthy dict, so the read never consults the mirror — and the probe must
-    answer the same question. If it walks on, the corrupt mirror alone makes this
-    baseline read as "present but unparsable": a permanent hourly warning on a
-    clean graph, and (on a 0-node sweep) a `DATA_LOSS_CANDIDATE` with
-    `previous: null` that never closes, filed against a graph whose baseline is
-    perfectly readable.
+    answer the same question.
+
+    ⛔ WHAT WALKING ON WOULD COST IS NARROWER THAN "a never-closing incident",
+    and this docstring said the wider thing until review round 1: the ONE
+    production call site gates the probe on the prior being FALSY
+    (`state_object_unparsable = bool(not unusable_fields and not prior and
+    _state_object_present_but_unparsable(...))`), and `prior` is the very same
+    `read_graph_state` result. So on THIS fixture — a truthy per-graph key — the
+    sweep short-circuits and never calls the probe at all: no hourly warning and
+    no `DATA_LOSS_CANDIDATE` can come from this shape. The reachable cost is a
+    probe that DISAGREES with the read it is documented to mirror, which the
+    sweep would then consult the moment the prior is falsy (a re-read race
+    between the `prior` read and the call site). This is a parity /
+    defence-in-depth pin, not a pin of a sweep-level incident.
 
     The other half of the walk — a parsed-EMPTY per-graph object (`{}`), which
     contributes nothing and DOES fall through to the mirror — is pinned by
@@ -2596,7 +2605,10 @@ def test_state_object_probe_stops_at_a_truthy_graph_key():
     store = MemoryStorage()
     _write_json(store, _graph_state_key("team_x", "default"),
                 {"node_count": 7, "label_counts": {"Point": 7}})
-    store.upload("ops/teams/team_x/state.json", b"{")
+    # Derived, never hardcoded: a literal here would keep passing after a
+    # prefix change by landing the truncation on a key the probe never reads,
+    # so the pin would evaporate silently instead of reddening.
+    store.upload(f"{backup_sweep._TEAM_STATE_PREFIX}team_x/state.json", b"{")
     assert backup_sweep._state_object_present_but_unparsable(
         store, "team_x", "default") is False
 
