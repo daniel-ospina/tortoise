@@ -576,8 +576,8 @@ def _coerce_state_count(value: Any) -> tuple[int, bool]:
     return (count, True) if count >= 0 else (0, False)
 
 
-def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
-    """The usable previous per-label census, entry by entry.
+def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], list[str]]:
+    """The usable previous per-label census, and the entries that were DROPPED.
 
     Same corruption surface as :func:`_coerce_state_count`, one level deeper: a
     dict whose VALUES are not numbers (or are ``Infinity``) reaches
@@ -593,9 +593,18 @@ def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
       kept. One corrupt entry would buy silence for every other label.
 
     Dropping only the unusable entries keeps the healthy comparison intact. The
-    partial census does NOT look like a clean one: ``usable`` is ``False``
-    whenever anything was dropped, and the call site's WARNING names the dropped
-    labels — so "this sweep compared a subset" is stated, not inferred.
+    partial census does NOT look like a clean one: the returned ``dropped`` list
+    is non-empty whenever anything was dropped — INCLUDING the whole-value shape
+    (a ``label_counts`` that is not an object at all), which no set difference
+    over the raw value could name — and the call site's WARNING prints that list,
+    so "this sweep compared a subset" is stated, not inferred.
+
+    Returns ``(counts, dropped)``: an empty ``dropped`` means the census was
+    COMPLETE and is compared in full; anything else names what is missing from
+    the comparison. (The previous ``(counts, usable)`` shape made the call site
+    re-derive the names and print ``dropped: none`` for a non-object census,
+    contradicting the line the runbook tells operators to trust — review round
+    3.)
 
     ⚠️ THE COST that remains, stated because it is real: a dropped label is not
     compared on THIS sweep, and an accepted sweep re-stamps the post-drop census
@@ -603,26 +612,28 @@ def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
     residual). It is a strictly narrower blind spot than the whole-census drop it
     replaces.
 
-    Returns ``(counts, usable)``, where ``usable`` follows
-    :func:`_coerce_state_count`'s meaning-not-representation rule: a census whose
-    values are numeric strings is USABLE (it is compared in full), so the caller
-    must not claim the guards ran blind.
+    ``dropped`` follows :func:`_coerce_state_count`'s meaning-not-representation
+    rule: a census whose values are numeric strings is COMPLETE (every entry is
+    compared), so the caller must not claim the guards ran blind for it.
     """
     if not isinstance(value, dict):
-        return {}, False
+        # A non-object census cannot be enumerated, so the ONE honest spelling is
+        # a sentinel that says so. `[]` here would print `dropped: none` on the
+        # same line that reports 0 usable counts (review round 3).
+        return {}, ["<entire census: not an object>"]
     counts: dict[str, int] = {}
-    dropped = False
+    dropped: list[str] = []
     for label, count in value.items():
         if isinstance(count, bool) or count is None:
             # Mirrors `_coerce_state_count`: a bool coerces to 1/0 SILENTLY, so
             # `{"Point": true}` would otherwise be compared as a genuine baseline
             # of 1 with no warning at all (#12136 review P3).
-            dropped = True
+            dropped.append(str(label))
             continue
         try:
             coerced = int(count)
         except (TypeError, ValueError, OverflowError):
-            dropped = True
+            dropped.append(str(label))
             continue
         if coerced <= 0:
             # `query_label_counts` only ever emits counts > 0, so a
@@ -631,10 +642,10 @@ def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
             # continue`) with no warning — the invisible variant of the blind
             # spot this whole normalisation exists to make visible (#12136
             # review P3).
-            dropped = True
+            dropped.append(str(label))
             continue
         counts[str(label)] = coerced
-    return counts, not dropped
+    return counts, sorted(dropped)
 
 
 def _split_structural_label_breaches(
@@ -1373,15 +1384,13 @@ def _backup_graph(
     # nothing to compare, which is the conservative reading of a value the code
     # cannot interpret, and the next accepted sweep re-stamps a clean one.
     raw_census = prior.get("label_counts")
-    prev_label_counts, census_usable = _coerce_state_label_counts(raw_census)
-    # ⛔ NAME the entries coercion threw away (#12136 review round 2). A partial
-    # census still COMPARES (see the helper), so "the guards did not run" would
-    # be false — but which label is missing from the comparison is exactly what
-    # an operator has to know, and it is derivable here without a second return
-    # value: the usable keys are the ones that survived.
-    dropped_labels = (
-        sorted(set(map(str, raw_census)) - set(prev_label_counts))
-        if isinstance(raw_census, dict) else [])
+    prev_label_counts, dropped_labels = _coerce_state_label_counts(raw_census)
+    # ⛔ The DROPPED names come from the coercion itself (#12136 review round 3).
+    # Re-deriving them here by set difference could not name a non-object census
+    # — it printed `dropped: none` beside `0 usable label counts`, contradicting
+    # the one line the runbook tells operators to grep. The helper knows exactly
+    # what it refused, so it reports it.
+    census_usable = not dropped_labels
     # ⛔ Only a PRESENT-and-unusable field warns: `prior.get("node_count")` is
     # `None` for a graph with no baseline at all (every new org), and `None != 0`
     # would log the corruption warning on EVERY sweep of every chronic-empty org
