@@ -87,6 +87,13 @@ const actionLabelForMode = (mode) => (mode === 'off' ? CAPTURE_ACTION_STOP : CAP
  */
 function CaptureAction({ harness, mode }) {
   const [label, setLabel] = React.useState(CAPTURE_COPY_LABEL)
+  // The announced half. The button's accessible name is deliberately CONSTANT
+  // (`aria-label` below — four rows must not announce the same control), so a
+  // screen-reader user who presses it learns nothing from the name changing:
+  // the visual three-label contract is invisible to them. #14907 review P2
+  // measured exactly that, so the outcome is also spoken through a
+  // visually-hidden `role="status"` sibling (the #1841 pattern in index.css).
+  const [announce, setAnnounce] = React.useState('')
   const timerRef = React.useRef(null)
   const copy = async () => {
     let ok = false
@@ -98,6 +105,13 @@ function CaptureAction({ harness, mode }) {
     }
     const shown = ok ? CAPTURE_COPY_OK_LABEL : CAPTURE_COPY_FAILED_LABEL
     setLabel(shown)
+    // The announcement carries only the OUTCOME: which harness and which
+    // direction is already the pressed button's own accessible name, so naming
+    // it again would announce the row twice. `HARNESS_NAMES` is deliberately
+    // not read here — a new live read site of a copy constant is a pinned
+    // shipped change (the #3802 census in wizardArchived.test.js), and this
+    // line has no reason to move that pin.
+    setAnnounce(shown)
     // The timer is CANCELLED on unmount rather than merely value-guarded: this
     // row is reconciled in place across state changes, so a pending timer from
     // a previous mode would truncate the next flash (#2935 round 4).
@@ -122,6 +136,10 @@ function CaptureAction({ harness, mode }) {
       >
         {label}
       </button>
+      {/* The spoken outcome. Empty until the first press, so the region exists
+          (a live region inserted at announce time is not reliably announced)
+          but says nothing on mount. */}
+      <span className="sr-only" role="status" aria-live="polite">{announce}</span>
     </div>
   )
 }

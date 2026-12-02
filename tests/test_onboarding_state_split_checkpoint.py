@@ -573,6 +573,37 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
+    def test_a_complete_organization_cannot_defer_and_the_refusal_says_why(self):
+        """The class docstring's "a COMPLETE or COMPACT org cannot defer at all
+        (409 — its answer is final / it was never asked)" had NO test, which is
+        how the refusal kept the wrong message: the endpoint answered
+        ``fork_already_set`` on an arm where ``fork`` is still NULL (a
+        grandfathered Organization completed with no answer), so an agent read
+        "a fork is already set" about a value that does not exist.
+
+        Mutation: restore ``detail={"message": "fork_already_set"}`` on the
+        ``fork_unsure_at`` arm → the message assertion below reds.
+        """
+        tc, org_id = _registered_client()
+        try:
+            proj = _make_sdk(namespace=org_id)._get_proj()
+            onboarding_state.write_status(
+                proj, org_id, onboarding_state.STATUS_COMPLETE)
+            # the arm is reachable precisely because the fork is NULL
+            node = _read_node(org_id)
+            assert node.get("fork") is None, "the fork must be unset for this pin"
+            r = tc.post("/v1/onboarding/state/checkpoint",
+                        json={"fork_unsure_at": True})
+            assert r.status_code == 409, r.text
+            assert r.json()["detail"]["message"] == "answer_final", (
+                "a complete Organization's answer is FINAL — a fork is not set")
+            # and nothing was recorded: the marker needs an open question
+            after = _read_node(org_id)
+            assert not after.get("fork_unsure_at"), (
+                "a refused deferral must not stamp the marker")
+        finally:
+            tc.__exit__(None, None, None)
+
     def test_unsure_false_422(self):
         """fork_unsure_at is a MARKER op — only true is meaningful; a false
         body is a client error (422), never a silent no-op."""

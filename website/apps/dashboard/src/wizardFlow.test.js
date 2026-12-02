@@ -63,10 +63,14 @@ test('#3218: fork copy is first-person, names the SDK on the build branch, and n
   // ⛔ #14907 stage 6 — THE SET-ONCE CLAIM IS GONE, because the rule it stated is
   // gone: `state.py::write_fork` now accepts a different answer while the
   // Organization's setup is unfinished (`CHANGEABLE_WHILE_OPEN`, **OVERRIDES**
-  // the old `SET_ONCE` + 409 `fork_already_set`). The step sub therefore states
-  // the CHANGEABILITY, and the inverse pin below keeps the retired wording from
-  // creeping back — a "you choose once" sentence would now be a false claim
-  // about a server that accepts a second answer.
+  // the old `SET_ONCE` + 409 `fork_already_set`). The inverse pin below keeps the
+  // retired wording from creeping back — a "you choose once" sentence would now
+  // be a false claim about a server that accepts a second answer.
+  // ⛔ AND NOTHING REPLACES IT ON THE SUB (final review, P2): the changeability
+  // is stated on the CARD (`forkAnswerChangeable`), which is the only place that
+  // knows about a COMPACT Organization. THIS COMMENT said the sub states it —
+  // wrong, and a future editor following it would restore a claim the pin below
+  // forbids.
   // ⛔ AND THE LEDE MAKES NO CHANGEABILITY CLAIM AT ALL (final review, P2): it
   // renders for every Organization, and a COMPACT one cannot change its answer —
   // the CARD states the changeability where it applies (`forkAnswerChangeable`).

@@ -249,6 +249,23 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // and MemorySources must FORWARD it to the row that renders the recipe
   assert.match(src, /<HarnessStatusCard[^>]*\bsurface=\{surface\}/,
     'the row must be told its surface, or the recipe gate cannot fire')
+  // ── THE MOUNT-WIRING HALF (#14907 review, fresh context, mutation-proven) ──
+  // `harnessDisclosureTripwire.test.js` was deleted with the attribution it
+  // pinned, and it ALSO carried this half: "exactly one mount" and "the mount
+  // passes the LIVE state". Neither was moved, and `captureRowsDom.test.jsx`
+  // cannot replace them — it renders the COMPONENT with fabricated props, so it
+  // supplies `state` itself and is blind to the wiring. Both are needed because
+  // a mount without `state` resolves every row to `off` (`captureStatusForHarness
+  // (undefined, …)`), so the interface tells the user recording is off WHILE IT
+  // IS ON and offers no Copy control — the exact screen stage 4 exists to fix.
+  // Measured before these two lines existed: dropping `state={state}` from the
+  // mount left 210/210 dashboard tests green; adding a second
+  // `<HarnessStatusCard state={state} surface={surface} />` left 65/65 of the
+  // wiring suites green.
+  assert.equal((src.match(/<HarnessStatusCard\b/g) || []).length, 1,
+    'exactly one mount — a second one would render a second, unpinned card')
+  assert.match(src, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
+    'the mount must pass the LIVE state, or every row reads `off` with no action')
   // a mount that passes nothing falls back to 'wizard' (fail-closed): the
   // component default must not be 'settings', which would publish the manual
   // path from every undeclared mount — and, since #3514, would also attribute an

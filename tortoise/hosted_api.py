@@ -45425,9 +45425,17 @@ async def onboarding_checkpoint(body: OnboardingCheckpointRequest,
             outcome = _os.write_fork_unsure_at(
                 proj, org_id, at, status_from_mirror=legacy_mirror)
             if outcome == "conflict":
+                # ⛔ NOT ``fork_already_set`` (#14907 review, P2): this arm refuses
+                # BECAUSE THE ANSWER IS FINAL — the setup is COMPLETE (which is
+                # reachable with ``fork`` still NULL, e.g. an Organization
+                # grandfathered to complete), or the org is COMPACT and inherited
+                # its fork. Telling an agent "a fork is already set" about a null
+                # fork sends it looking for a value that does not exist, so the
+                # detail names the real condition. ``write_fork``'s own 409 keeps
+                # ``fork_already_set`` — there a fork genuinely is set.
                 raise HTTPException(
                     status_code=409,
-                    detail={"message": "fork_already_set"})
+                    detail={"message": "answer_final"})
         elif body.compact is not None:
             outcome = _os.write_compact(proj, org_id, bool(body.compact),
                                         status_from_mirror=legacy_mirror)

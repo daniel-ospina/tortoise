@@ -36,10 +36,18 @@
 // WHAT IT IS NOT. It renders the COMPONENT with fabricated props — it cannot
 // see that `main.jsx` still mounts it, nor CSS that only applies under a parent
 // the card does not render itself. The mount is pinned separately, by
-// `integrationsGridRender.test.js`'s mount assertions (it reads `main.jsx` and
-// matches `<HarnessStatusCard … surface={surface}>`) — NOT by
+// `integrationsGridRender.test.js`'s mount assertions (it reads `main.jsx`: the
+// ONE `<HarnessStatusCard …>` count, and that it carries BOTH `state={state}`
+// and `surface={surface}`) — NOT by
 // `wizardArchived.test.js`, whose census is over COPY-CONSTANT reads and which
 // never mentions this component (`grep -c HarnessStatusCard` → 0).
+//      ⛔ That sentence was FALSE once, and this comment is the record of it
+//      (#14907 review, fresh context, mutation-proven): the mount pins came
+//      from the deleted `harnessDisclosureTripwire.test.js` and nothing carried
+//      them, so `integrationsGridRender.test.js` pinned only `surface` — a
+//      mount that dropped `state={state}` rendered every row `off` with no
+//      Copy control and left 210/210 dashboard tests green. The two pins were
+//      added there; if one is ever removed, delete this claim with it.
 //
 // Runner: vitest + jsdom. The lane reaches CI THROUGH the package's primary
 // command — `src/domSuite.test.js` (a `node:test` file, inside
@@ -228,6 +236,37 @@ test('#14907: a refused clipboard write says so — a failure never reads as a s
   assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL)
 })
 
+test('#14907: the outcome is SPOKEN, not only painted (the accessible name never changes)', async () => {
+  // The button's `aria-label` is deliberately constant — four rows must not
+  // announce the same control — so a screen-reader user who presses it learns
+  // nothing from the label changing. This pins the visually-hidden
+  // `role="status"` sibling that carries the outcome (the #1841 pattern).
+  // Mutation: delete `setAnnounce(shown)` (the visual contract still passes),
+  // or let the announce region render before the press — both red here.
+  const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+  assert.ok(region, 'the row carries a live region for the copy outcome')
+  assert.equal(region.getAttribute('aria-live'), 'polite')
+  assert.equal(norm(region.textContent), '', 'it must say nothing until it has something to say')
+  const button = rowOf(container, SUPPORTED).querySelector('button')
+  const nameBefore = button.getAttribute('aria-label')
+  button.click()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
+    'the press announces its outcome')
+  assert.equal(button.getAttribute('aria-label'), nameBefore,
+    'and the accessible name stays the per-row identity it was')
+  // The failure arm speaks the failure, not the success — the same honesty rule
+  // the visible label keeps.
+  cleanup()
+  clipboardFails = true
+  const second = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const failRegion = rowOf(second.container, SUPPORTED).querySelector('[role="status"]')
+  rowOf(second.container, SUPPORTED).querySelector('button').click()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(norm(failRegion.textContent), CAPTURE_COPY_FAILED_LABEL)
+})
+
 test('#14907: four actionable rows announce four DISTINCT controls', () => {
   const state = { session_recording: true }
   const { container } = render(<HarnessStatusCard state={state} />)
@@ -304,6 +343,15 @@ test('#14907: the failure alert still renders, described by its row\'s name grou
 })
 
 test('#14907: the rendered rows are VISIBLE — no stylesheet rule hides them', () => {
+  // ⛔ THE NON-VACUITY GUARD COMES FIRST. The deleted
+  // `harnessDisclosureDom.test.jsx` opened with exactly this assertion for
+  // exactly this reason; the #14907 rewrite dropped it, which turned the gate
+  // into a no-op whenever the stylesheet does not reach jsdom (measured:
+  // flipping `vite.config.js`'s `test.css` to false leaves this test 17/17
+  // green while `document.styleSheets.length` is 0). A visibility assertion on
+  // an unstyled document certifies nothing.
+  assert.ok(document.styleSheets.length > 0,
+    'index.css must be loaded into the jsdom document — otherwise the computed-style assertions below are vacuous')
   const { container } = render(
     <HarnessStatusCard state={{ session_recording: true }} surface="settings" />)
   for (const el of [
@@ -311,8 +359,18 @@ test('#14907: the rendered rows are VISIBLE — no stylesheet rule hides them', 
     rowOf(container, SUPPORTED).querySelector('button'),
   ]) {
     assert.ok(el, 'the node must exist before its visibility means anything')
-    assert.notEqual(getComputedStyle(el).display, 'none', 'a CSS rule must not hide the row')
-    assert.notEqual(getComputedStyle(el).visibility, 'hidden')
+    // The whole ANCESTOR CHAIN, not only the leaf: a rule hiding
+    // `.harness-status` or `.harness-statuses` leaves the leaf's own computed
+    // style intact and would pass a leaf-only check while the user sees nothing.
+    for (let node = el; node && node !== container; node = node.parentElement) {
+      const style = getComputedStyle(node)
+      assert.notEqual(style.display, 'none',
+        `a CSS rule must not hide the row (${node.className || node.tagName})`)
+      assert.notEqual(style.visibility, 'hidden',
+        `a CSS rule must not hide the row (${node.className || node.tagName})`)
+      assert.notEqual(style.opacity, '0',
+        `a CSS rule must not hide the row (${node.className || node.tagName})`)
+    }
   }
 })
 

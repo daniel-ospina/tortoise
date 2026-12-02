@@ -230,9 +230,13 @@ export const WIZARD_FORK_OPTIONS = Object.freeze([
     id: 'unsure',
     label: 'Not sure yet — decide later',
     // #3218: 'unsure' is the ONLY path that does not consume the fork at all
-    // (it writes fork_unsure_at; fork stays NULL) — so the deferral affordance
-    // is stated here and the changeability is stated on the step sub, instead
-    // of one sentence asserting both. ⛔ "nothing is locked in" was FALSE before
+    // (it writes fork_unsure_at; fork stays NULL) — so the DEFERRAL affordance
+    // is stated here, and the changeability is stated on the CARD
+    // (`forkAnswerChangeable`), never on the step sub: the sub renders for every
+    // Organization, and a COMPACT one inherited its fork and cannot change it,
+    // so a changeability claim here would contradict the disabled options
+    // directly below it (final review, P2 — this comment claimed the sub).
+    // ⛔ "nothing is locked in" was FALSE before
     // #14907 stage 6 (a later self/build pick is changeable now; it was a 409
     // then) — the sentence is true for the first time.
     description: 'Skip for now — nothing is locked in. Answer any time from Settings → Setup guide.',

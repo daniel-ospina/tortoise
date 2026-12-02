@@ -641,9 +641,29 @@ def test_cli_refusal_exits_nonzero_with_the_reason(cli, root):
     assert "record off FAILED for claude" in res.stderr
 
 
-def test_cli_rejects_an_unknown_harness():
+def test_cli_rejects_an_unknown_harness(cli):
     """The parser's choices are the set the library can actually act on — a
-    harness accepted here but refused by `remove_capture` reads as a bug."""
+    harness accepted here but refused by `remove_capture` reads as a bug.
+
+    ⛔ THE CLI CALL IS THE TEST. This used to assert only the three module
+    constants below, which is unfalsifiable against the parser: adding `"cline"`
+    to `--harness`'s `choices` left every assertion green while producing exactly
+    the bug the docstring names. It now drives the real process in both
+    directions — rejected for a name outside the set, ACCEPTED for every name
+    inside it — so the parser and `RECORD_SEAMS` are pinned to each other by
+    behaviour rather than by a literal retyped here.
+    """
+    run, _env = cli
+    bad = run("record", "on", "--harness", "cline")
+    assert bad.returncode != 0, "an unknown harness must not be accepted"
+    assert "cline" in bad.stderr and "invalid choice" in bad.stderr, bad.stderr
+    # Every seam the library can act on is accepted by the parser, on BOTH
+    # directions of the toggle (`--dry-run` keeps it from touching disk).
+    for harness in sorted(capture_install.RECORD_SEAMS):
+        on = run("record", "on", "--harness", harness, "--dry-run")
+        assert on.returncode == 0, (harness, on.stderr)
+        off = run("record", "off", "--harness", harness, "--dry-run")
+        assert off.returncode == 0, (harness, off.stderr)
     assert set(capture_install.RECORD_SEAMS) == {"claude", "codex", "cursor", "pi"}
     # And every recordable seam is a real capture seam.
     assert set(capture_install.RECORD_SEAMS) <= set(capture_install.CAPTURE_SEAM)
@@ -651,6 +671,34 @@ def test_cli_rejects_an_unknown_harness():
     # on TORTOISE_CAPTURE (claude's hooks read it in bash; codex/cursor shell out
     # to the gated CLI primitive). Pinned so a new seam must decide.
     assert set(capture_install.CONSENT_GATED_SEAMS) == {"claude", "codex", "cursor"}
+
+
+def test_cli_dir_acts_on_the_named_directory_not_on_the_cwd(cli, root, tmp_path):
+    """`--dir` is advertised on the row's copied sentence, so it must be the
+    directory acted on — not the caller's cwd.
+
+    Mutation this catches: ignore `--dir` in `_cmd_record` (or drop
+    `root=_P(getattr(args, "dir", "."))`). Measured before this test: `grep -n
+    -- --dir tests/test_record_verb.py` → 0 matches, and the `cli` fixture always
+    runs with `cwd == root`, so `.` and the real project directory COINCIDED and
+    no assertion could tell them apart. With `--dir` ignored, an agent following
+    the copied sentence installs into (or, worse, uninstalls from) its own cwd,
+    silently, and every other test stays green.
+    """
+    _run_here, env = cli
+    other = tmp_path / "other"
+    other.mkdir()
+    on = _run(("record", "on", "--harness", "claude", "--dir", str(other)), env, root)
+    assert on.returncode == 0, on.stderr
+    assert (other / ".claude" / "hooks" / "session-end.sh").is_file(), (
+        "--dir must be the directory the recorder is installed into")
+    assert not (root / ".claude" / "hooks" / "session-end.sh").exists(), (
+        "the caller's cwd must be untouched when --dir names another directory")
+    # …and the destructive direction removes from `other`, not from the cwd.
+    off = _run(("record", "off", "--harness", "claude", "--dir", str(other)), env, root)
+    assert off.returncode == 0, off.stderr
+    assert not (other / ".claude" / "hooks" / "session-end.sh").exists()
+    assert not (root / ".claude" / "hooks" / "session-end.sh").exists()
 
 
 def test_cli_off_names_the_injection_half_only_where_the_seam_ships_one(cli):
