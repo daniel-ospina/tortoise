@@ -37,13 +37,18 @@ import { enclosingDeclarationName, jsxElementsNamed, parseModule } from './wizar
 
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
-// ⛔ EVERY MOUNT LITERAL below is matched against `mainCode`, never `src` — a
-// JSX comment quoting a mount satisfies a raw match, so a raw pin certifies a
-// tree with no card mounted at all (#14960; the wizard branch and the archived
-// mount were the last two raw readers, fixed in cycle 2). `src` is still what the
-// ONE comment-POSITIONED slice reads: `doneBranch` bounds itself on the
-// `⛔ ARCHIVED` marker, which IS comment text, so stripping first would delete the
-// bound — the two spellings are deliberate, not a half-conversion.
+// ⛔ EVERY MOUNT AND ELEMENT-BEHAVIOUR LITERAL below is matched against
+// `mainCode`, never `src` — a JSX comment quoting a mount or a `<ul>` satisfies a
+// raw match, so a raw pin certifies a tree with no such node in it at all
+// (#14960; the wizard branch and the archived mount converted in cycle 2, the
+// sr-only region and the grid in cycle 3). THREE raw readers survive on purpose,
+// and they are named here rather than left to be rediscovered:
+//   * `doneBranch()` — it bounds itself on the `⛔ ARCHIVED` marker, which IS
+//     comment text; stripping first would delete the bound;
+//   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
+//     fail-closed side there (a comment containing `of 4:` trips it);
+//   * the dialog-contract block's `src.match` arms, which assert on the same
+//     component and are converted with the rest when they next need touching.
 const mainCode = stripComments(src)
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
@@ -141,16 +146,16 @@ test('#3513: done names the incomplete GitHub setup and offers the grid again', 
 
 test('#3513: the sr-only announcement no longer hardcodes the step count', () => {
   assert.doesNotMatch(src, /of 4:/, 'no "of 4" literal may survive the renumber')
-  assert.match(src, /setWizardStepAnnounce\(wizardStepAnnouncement\(wizardStep,/,
+  assert.match(mainCode, /setWizardStepAnnounce\(wizardStepAnnouncement\(wizardStep,/,
     'the announcement is the one derived helper (count from WIZARD_STEPS)')
-  assert.match(src, /<span className="sr-only" role="status" aria-live="polite">\{wizardStepAnnounce\}<\/span>/,
+  assert.match(mainCode, /<span className="sr-only" role="status" aria-live="polite">\{wizardStepAnnounce\}<\/span>/,
     'the sr-only region still renders the announced string')
 })
 
 test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
-  assert.match(src, /<ul className="integrations-grid" aria-label="Memory sources">/,
+  assert.match(mainCode, /<ul className="integrations-grid" aria-label="Memory sources">/,
     'the grid is the list presentation')
-  assert.match(src, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
+  assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
   // (#3513 §2 — the surface decides whether the manual-install recipe renders —
@@ -166,6 +171,9 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
 // backwards into an empty window and every assertion below would pass over
 // nothing.
 function gridSlice(source) {
+  // called with `mainCode`: both anchors are code, so a commented-out grid cannot
+  // satisfy the slice (the cycle-3 finding — a JSX comment quoting the `<ul>`
+  // left three rows green).
   const start = source.indexOf('<ul className="integrations-grid"')
   assert.ok(start > -1, 'the integrations grid must render')
   // The panel that follows the grid bounds it. (#14907 moved the old
@@ -177,7 +185,7 @@ function gridSlice(source) {
 }
 
 test('#3513: every tile is a real button with a state-bearing aria-label and no disabled state', () => {
-  const grid = gridSlice(src)
+  const grid = gridSlice(mainCode)
   assert.match(grid, /<button/, 'a tile is a real interactive control')
   assert.match(grid, /aria-label=\{tileAriaLabel\(t, tileStatusInputs\)\}/,
     'the label names the integration AND its state')
@@ -186,7 +194,7 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
 })
 
 test('#3513: a coming-soon tile is full contrast with a badge and opens the demand dialog', () => {
-  const grid = gridSlice(src)
+  const grid = gridSlice(mainCode)
   assert.match(grid, /Coming soon/, 'the badge is the state signal')
   assert.match(grid, /isComingSoon \? openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')

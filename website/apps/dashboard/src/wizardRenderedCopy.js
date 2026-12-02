@@ -197,9 +197,13 @@ export function jsxElementsNamed(root, tag) {
  * This is the answer a CONTAINMENT pin needs: not "the literal occurs after the
  * component's header" (a slice to any convenient later anchor over-reaches past
  * the body, #14960 finding 1) but "the declaration that encloses this element IS
- * the component". Both spellings main.jsx uses for a component — `function
- * Name(props)` and `const Name = (props) => …` — resolve, so a benign refactor
- * between them cannot redden a pin that is not about spelling; a node inside a
+ * the component". Both spellings a component CAN use — `function Name(props)`
+ * and `const Name = (props) => …` — resolve, so a benign refactor between them
+ * cannot redden a pin that is not about spelling. ⛔ MEASURED, so the claim stays
+ * checkable: `main.jsx` declares all 18 of its top-level components with
+ * `function Name(props)` and has ZERO capitalised arrow/function-expression
+ * declarators, so the arrow arm is not exercised by main.jsx today — it is pinned
+ * directly in `wizardRenderedCopy.test.js`'s lifted-helper case. A node inside a
  * NESTED helper still resolves to the enclosing top-level component, while a
  * helper lifted to module scope resolves to itself (the corpse shape).
  */
