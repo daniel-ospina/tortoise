@@ -280,6 +280,16 @@ function stepGate(ancestors, step) {
     && a.left.right && a.left.right.type === 'NumericLiteral' && a.left.right.value === step) || null
 }
 
+// The FIRST JSX `{wizardStep === 3 && (…)}` gate, as a `mainCode` offset — the
+// coordinate space `mainAst()` parses, so AST node offsets are directly
+// comparable. The SECOND one is the dead ARCHIVED seed step, and `stepGate()`
+// cannot tell them apart: both are `wizardStep === 3 && (…)` LogicalExpressions.
+// A comment that quotes the gate cannot move this anchor (`mainCode` is stripped).
+function liveSourcesGateStart() {
+  const m = /\{\s*wizardStep\s*===\s*3\s*&&\s*\(/.exec(mainCode)
+  return m ? m.index + m[0].indexOf('wizardStep') : -1
+}
+
 // The wizard's `<MemorySources>` mount: the ONE mount ENCLOSED BY the live step-3
 // gate. Selecting the ELEMENT is what makes the prop pins below unfalsifiable
 // from a sibling — measured at `7c38dcf`, moving the mount's `wizardHarness` onto
@@ -290,7 +300,14 @@ function wizardMount() {
   const mounts = jsxElementsNamed(mainAst(), 'MemorySources')
     .filter(({ node, ancestors }) => {
       const gate = stepGate(ancestors, 3)
-      return Boolean(gate) && node.start > gate.start && node.end < gate.end
+      // ⛔ THE LIVE GATE, not any `wizardStep === 3` gate (#14960 cycle 12 P3):
+      // `main.jsx` has TWO — the live step (`:10915`) and the dead ARCHIVED seed
+      // step (`:11370`) — so a mount moved into the archived one satisfied this
+      // selector while the live step rendered no grid (measured 16/16).
+      // `overview.test.js` red only through the `#2361` 280-line canary, which an
+      // equal-length rewrite defeats, so this row may not lean on it.
+      const live = gate && gate.start === liveSourcesGateStart()
+      return Boolean(live) && node.start > gate.start && node.end < gate.end
     })
   assert.equal(mounts.length, 1,
     `exactly one <MemorySources> mount INSIDE the wizard step-3 gate — found ${mounts.length}`
@@ -652,6 +669,17 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // state with the row titled "the coming-soon dialog carries the pinned modal
   // contract" GREEN (#14960 cycle 8 P2, measured both ways).
   const dialogAttrs = dialogNode().openingElement
+  // ⛔ AND NO SPREAD AFTER ANY OF THEM (#14960 cycle 12 P2): a spread that follows a
+  // pinned attribute wins at the JSX fold, so the pin becomes a claim the test
+  // cannot check — the file's own `overriddenAfter()` doctrine, applied at the
+  // mounts and the Close button but not HERE. `{...{ onKeyDown: () => {} }}`
+  // appended after the handler left all 16 rows GREEN with Tab containment dead
+  // (measured; no other test imports main.jsx), and `{...{ role: undefined }}`
+  // appended after `aria-labelledby` left the same rows green with no role.
+  for (const name of ['role', 'aria-modal', 'aria-labelledby', 'onKeyDown']) {
+    assert.ok(!overriddenAfter(dialogNode(), name),
+      `no spread may FOLLOW the dialog's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
+  }
   assert.equal(staticAttributeValue(dialogAttrs, 'role'), 'dialog',
     'role=dialog — an ATTRIBUTE of the element, so `data-role="dialog"` cannot satisfy it')
   assert.equal(staticAttributeValue(dialogAttrs, 'aria-modal'), 'true',
