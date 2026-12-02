@@ -1365,7 +1365,17 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
                 f"{what} merges a non-Dict operand ({ast.dump(operand) if operand else None}"
                 ") — its keys cannot be read, so this scan cannot say which keys it adds; "
                 "spell the keys in a literal here or extend this pin deliberately")
-        return [k for k in operand.keys if k is not None]
+        # ⛔ …AND A `**` ENTRY IS AN UNREADABLE KEY TOO (round-37 review, P2). `ast.Dict.keys`
+        # holds `None` for every `**splat`, and the filter that dropped those dropped the
+        # FAIL-CLOSED promise with it: `verdict |= {**{"record_span": "…"}, …}` contributed
+        # "no keys and no complaint", so an undeclared key re-publishing round-30's
+        # `record_span` instruction shipped with 47 tests green (measured). A key this
+        # scan cannot read is a failure, never an empty contribution.
+        if any(key is None for key in operand.keys):
+            raise AssertionError(
+                f"{what} has a `**` entry, so some of its keys cannot be read — spell "
+                "the keys in the literal, or extend this pin deliberately")
+        return list(operand.keys)
 
     key_exprs: list[ast.expr] = []
     for node in ast.walk(record_tree):
@@ -1373,6 +1383,13 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
             key_exprs.append(node.slice)
         elif (isinstance(node, ast.Assign) and len(node.targets) == 1
               and _is_verdict(node.targets[0])):
+            # An ALIAS binding (`alias_v = verdict`) adds no keys of its own — the source
+            # dict's keys were scanned where it was built — so it is skipped rather than
+            # read as a literal. Without this the pin would refuse a legitimate alias with
+            # "merges a non-Dict operand" (fail-closed, but a false block; measured by a
+            # verifier). A mutation THROUGH the alias still lands on the subscript arm.
+            if _is_verdict(node.value):
+                continue
             key_exprs.extend(_dict_keys(node.value, "the initial verdict literal"))
         elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr) \
                 and _is_verdict(node.target):
@@ -1380,16 +1397,34 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
               and _is_verdict(node.func.value)
               and node.func.attr in {"update", "__setitem__", "setdefault"}
-              and node.args):
-            first = node.args[0]
-            if node.func.attr == "update":
-                key_exprs.extend(_dict_keys(first, "`verdict.update(…)`"))
-            else:
-                key_exprs.append(first)                      # positional key
-        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-              and _is_verdict(node.func.value) and node.func.attr == "update"
-              and node.keywords):
-            key_exprs.extend(ast.Constant(value=kw.arg) for kw in node.keywords)
+              and (node.args or node.keywords)):
+            # ⛔ BOTH HALVES, AND NEITHER IS CONDITIONAL ON THE OTHER (round-37 review, P2,
+            # twice). The first cut reached the keywords only from an `elif` that the
+            # positional arm pre-empted, so `verdict.update({…}, record_span=…)` dropped
+            # the keyword; folding the loop into the positional arm then made the keywords
+            # reachable ONLY when a positional argument existed, so the SIMPLEST spelling —
+            # `verdict.update(record_span="x")`, no positional at all — contributed zero
+            # keys and raised nothing (measured GREEN against a HEAD that raised). The arm
+            # is entered by EITHER shape now, and reads whichever it finds.
+            if node.args:
+                if node.func.attr == "update":
+                    if len(node.args) > 1:
+                        raise AssertionError(
+                            "`verdict.update()` with more than one positional argument — "
+                            "the extra operands' keys cannot be read")
+                    key_exprs.extend(_dict_keys(node.args[0], "`verdict.update(…)`"))
+                else:
+                    key_exprs.append(node.args[0])           # positional key
+            for kw in node.keywords:
+                if kw.arg is None:
+                    raise AssertionError(
+                        f"`verdict.{node.func.attr}(**kwargs)` passes keys this scan "
+                        "cannot read — spell them in the call, or extend this pin")
+                if node.func.attr != "update":
+                    raise AssertionError(
+                        f"`verdict.{node.func.attr}()` takes no keyword keys — this call "
+                        f"carries {kw.arg!r}, which the key scan cannot place")
+                key_exprs.append(ast.Constant(value=kw.arg))
     computed = [node for node in key_exprs
                 if not (isinstance(node, ast.Constant) and isinstance(node.value, str))]
     assert not computed, (
@@ -1776,24 +1811,55 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
 
 
 def _strip_sql_comments(source: str) -> str:
-    """`source` with every `--` comment removed, and nothing else touched.
+    """`source` with every comment removed, and nothing else touched.
 
     ⛔ A COMMENT IS A LEXICAL FACT, NOT A REGEX (round-36 review, P2). The first cut
     dropped whole lines that began with `--`, which let an INLINE comment hide a form
     from the DDL scan; the second cut stripped from the first `--` on every line, which
     CUT THROUGH string literals and `$tag$` bodies — so a migration whose notice text
     contained `--` lost the DDL that followed it on that line, turning a red into a
-    green (measured). This walks the text once, tracking `'…'` (with `''` doubling) and
-    `$tag$…$tag$` quoting, and only treats `--` as a comment outside both. Line ends are
-    preserved so the whitespace collapse downstream still sees word boundaries.
+    green (measured). This walks the text once, tracking the four quoting forms
+    PostgreSQL actually has, and only treats comment markers as comments outside all
+    of them:
+
+    * `'…'` with `''` doubling;
+    * `E'…'` (and `e'…'`), where a BACKSLASH escapes and `''` also doubles — miss it and
+      an escaped quote ends the literal early, so the NEXT `--` on the line deletes real
+      DDL (round-37 review, P3: measured);
+    * `$tag$…$tag$`, including an empty tag (`$$`) and distinct nested tags;
+    * `"…"` quoted identifiers, with `""` doubling — the same failure as `E'…'` was
+      measured for a `"--"` identifier (round-37 review, P3);
+    * `/* … */` block comments, WITH the subtlety that PostgreSQL nests them: an
+      apostrophe inside one must not open a literal (round-37 review, P3: measured).
+
+    Line ends are preserved so the whitespace collapse downstream still sees word
+    boundaries. The point of the walk is that the comment in this docstring — "nothing
+    inside a literal is ever cut" — is TRUE of every form the engine admits, not of the
+    two forms the first cut happened to think of.
     """
     out: list[str] = []
-    index, quote = 0, None
+    index, quote, escaped, block_depth = 0, None, False, 0
     while index < len(source):
+        if block_depth:
+            if source.startswith("/*", index):
+                block_depth += 1
+                index += 2
+            elif source.startswith("*/", index):
+                block_depth -= 1
+                index += 2
+            else:
+                if source[index] == "\n":
+                    out.append("\n")
+                index += 1
+            continue
         if quote is None:
             if source.startswith("--", index):
                 while index < len(source) and source[index] != "\n":
                     index += 1
+                continue
+            if source.startswith("/*", index):
+                block_depth = 1
+                index += 2
                 continue
             tag = re.match(r"\$[A-Za-z_0-9]*\$", source[index:])
             if tag:
@@ -1801,15 +1867,24 @@ def _strip_sql_comments(source: str) -> str:
                 out.append(quote)
                 index += len(quote)
                 continue
-            if source[index] == "'":
-                quote = "'"
-        elif quote == "'":
-            if source[index] == "'":
-                if source[index + 1:index + 2] == "'":
-                    out.append("''")
+            if source[index] in "eE" and source[index + 1:index + 2] == "'":
+                quote, escaped = "'", True
+                out.append(source[index:index + 2])
+                index += 2
+                continue
+            if source[index] in "'\"":
+                quote = source[index]
+        elif quote in {"'", '"'}:
+            if escaped and source[index] == "\\":
+                out.append(source[index:index + 2])
+                index += 2
+                continue
+            if source[index] == quote:
+                if source[index + 1:index + 2] == quote:
+                    out.append(quote * 2)
                     index += 2
                     continue
-                quote = None
+                quote, escaped = None, False
         elif source.startswith(quote, index):
             out.append(quote)
             index += len(quote)
@@ -1841,10 +1916,11 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # that line — including real DDL — and turned a RED into a GREEN for exactly the
     # trigger forms rounds 33-34 closed (measured: the OLD whole-line filter reported
     # `forms = ['trigger']`, the round-35 strip reported `[]`). The strip is a small
-    # scanner now: `--` is a comment only OUTSIDE a `'…'` literal (with `''` doubling)
-    # and outside a `$tag$…$tag$` body, so nothing inside a literal is ever cut and the
-    # separate `'--`/`--'` guard is unnecessary (it also fired on a COMMENT that merely
-    # mentioned the shape, which is a false positive with no DDL behind it).
+    # scanner now — `_strip_sql_comments`, whose docstring lists the FOUR quoting forms
+    # it tracks (`'…'` with `''` doubling, `E'…'` with backslash escapes, `"…"` with `""`
+    # doubling, `$tag$…$tag$`) plus nested `/* … */` blocks — so nothing inside a literal
+    # is ever cut, and the separate `'--`/`--'` guard is unnecessary (it also fired on a
+    # COMMENT that merely mentioned the shape, a false positive with no DDL behind it).
     raw = _strip_sql_comments(MIGRATION.read_text(encoding="utf-8")).lower()
     # ⛔ A LINE BREAK IS NOT A NEW STATEMENT (round-29 review, P2). Joining the lines
     # with `\n` left every MULTI-WORD token line-local, so a DDL-formatted
