@@ -1536,18 +1536,23 @@ jobs:
       #   - the OTHER shapes are `::error::` + exit 1: a `301` onto the wrong
       #     target, and a non-301 3xx / a 4xx. ⛔ THIS SET IS CLOSED, and the
       #     earlier wording ("ANY OTHER ANSWER") was false — the three stale
-      #     shapes above ARE other answers, and the `case` below gives them
-      #     warn+skip, so a complement framing claimed exactly what the code
-      #     refutes (a review finding; the stub matrix exits 0 on `200`, `5xx`
-      #     and `000`). ⛔ The 3xx and 4xx halves do NOT
-      #     share a proof, and an earlier version of this comment said they did:
+      #     shapes above ARE other answers, and they are warn+skip at two
+      #     different constructs: NO ANSWER at the `if` above, and `200` / `5xx`
+      #     in the `case` below (this sentence said "the `case` below" for all
+      #     three until a review cycle caught it — the `case` never sees the
+      #     no-answer arm). A complement framing claimed exactly what the code
+      #     refutes (the stub matrix exits 0 on `200`, `5xx` and `000`). ⛔ The 3xx
+      #     and 4xx halves do NOT share a proof, and an earlier version of this
+      #     comment said they did:
       #     a 3xx carries a `Location` that a stale CNAME cannot produce, so
       #     refusing it is deduction; a 4xx is a JUDGEMENT with an ACCEPTED
       #     FALSE-RED RISK. ⛔ The 4xx half is an UNMEASURED HYPOTHESIS, not a
       #     citation: a stale CNAME onto a Pages project with no root document
       #     COULD answer 4xx, and no such answer has ever been observed — the one
-      #     legacy target this file names (`tortoise-landing-v2`, the pre-#12031
-      #     CNAME target) answers `200` at `/`, measured, which is the WARN arm
+      #     legacy target this file names (`tortoise-landing-v2`, the stale
+      #     project the `Sync DNS` step moved the subdomain OFF in #540/#638 —
+      #     not a #12031 change: that PR touches no `deploy-pages.yml` and no
+      #     DNS) answers `200` at `/`, measured, which is the WARN arm
       #     above and NOT an instance of this one. An earlier version of this
       #     comment offered that project as the supporting example, which the
       #     measurement refutes. The 4xx stays refused because a deployed
@@ -1650,9 +1655,14 @@ jobs:
             echo "::warning::tortoise.premiselabs.co/ did not answer ('${HOP:-no response}') — stale DNS or propagation; tortoise.* tests skipped (#677: a stale subdomain never reds this job)"
             exit 0
           fi
-          # ⛔ ONLY TWO ANSWERS ARE PROPAGATION SIGNATURES, and the case below names
-          # them. (1) NO ANSWER. (2) A 200 from an older deployment — pre-inversion
-          # this root served product.html directly (`644a1558f0^`), and the runs
+          # ⛔ THREE SHAPES ARE PROPAGATION SIGNATURES, and they are split across
+          # two constructs: the `if` above names NO ANSWER (1), and the `case`
+          # below names a `200` from an older deployment (2) and a `5xx`
+          # edge/gateway failure (3). An earlier version of this comment said
+          # "only two" and then listed a third in the same block, and credited
+          # the `case` with the no-answer arm it never sees (a review finding).
+          # A 200 from an older deployment — pre-inversion this root served
+          # product.html directly (`644a1558f0^`), and the runs
           # sampled either side of that inversion log `tortoise:200` before it and
           # `tortoise:301` after it. A REDIRECT
           # status is therefore NOT propagation: a 3xx carrying a Location cannot be
