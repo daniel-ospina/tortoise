@@ -221,11 +221,11 @@ its text is in git history) refused to assume it and named the question. Here is
 answer, with the refutations executed rather than argued:
 
 1. **A payload-only emit writes NO journal record at all.** `_emit_event` returns before the JSONL
-   half when it carries no `point`, no `id`, and no `turns` (`sdk.py:16367`, the `return None` under the
-   comment at `:16365`, contract restated at `event_store.py:58` in its module docstring and again as a
+   half when it carries no `point`, no `id`, and no `turns` (`sdk.py:16378`, the `return None` under the
+   comment at `:16376`, contract restated at `event_store.py:58` in its module docstring and again as a
    comment at the append site (`:808`): *"a payload-only emit writes one with no JSONL record
    at all"*). This is not hypothetical: the turn hard-delete lane calls exactly that shape —
-   `sdk._emit_event("PointRetracted", _deleted_point_payload(tid))` (`sdk.py:3905`) — and the
+   `sdk._emit_event("PointRetracted", _deleted_point_payload(tid))` (`sdk.py:3906`) — and the
    surrounding comment states the split as a contract, *"Two stores, one meaning each"*.
    **Executed pin:** `tests/test_13094_graphevent_home.py::
    test_a_payload_only_emit_writes_the_store_and_no_journal_record` emits one, asserts the store holds
@@ -374,7 +374,7 @@ no longer carries a typed count or a typed file list, which is why the earlier r
 (a tree-level count and the two PRs it was attributed to) is DELETED rather than re-cut: both halves
 were true of the head they were measured at and neither is a claim about the tree now. Each block carries a
 count this PR re-derived
-(`10` distinct cite targets above the pivot from `491` in all, over `210` citing files —
+(`13` distinct cite targets above the pivot from `490` in all, over `210` citing files —
 `uv run python tools/hosted_api_cite_census.py --json` prints every one of those three, and
 `--check` grades the two note blocks against the same measurement, so none of them is a hand
 count), not a

@@ -40,7 +40,9 @@ import {
   LOCAL_LITERAL_NAMES,
   WORLD,
   describeNodes,
+  enclosingDeclarationName,
   extractNodes,
+  jsxElementsNamed,
   localLiteralSource,
   nodeIdentifiersRead,
   parseModule,
@@ -432,4 +434,51 @@ test('#4885: the AST enumerator ignores decoys and fails loud on malformed JSX',
     /exactly ONE declarator/, 'a literal the probe cannot find must fail loud')
   assert.deepEqual(FAMILIES.map((f) => f.className).sort(), ['snippet', 'wizard-caption', 'wizard-note'])
   assert.ok(base.ast.program, 'main.jsx must parse')
+})
+
+// #14960: `integrationsGridRender.test.js` pins that the Settings card is mounted
+// INSIDE `function MemorySources(props)`, and it asks THIS module which node
+// encloses the element. Those two properties are what make that arm fail-closed,
+// so they are pinned here too — the mutant below is the one the arm exists to
+// redden: a mount moved out of the component into a second one.
+//
+// The pin the arm replaced bounded a SLICE at the `createRoot` line, which sits
+// 70 lines past `MemorySources`'s closing brace and two components later; a mount
+// moved into `DocsIndexStatus` stayed green. Re-measured against this helper:
+// the enclosing declaration is `DocsIndexStatus`, so the arm reddens.
+test('#14960: jsxElementsNamed and enclosingDeclarationName answer containment, not proximity', () => {
+  const source = [
+    'function MemorySources(props) {',
+    '  return <div><HarnessStatusCard state={props.state} /></div>',
+    '}',
+    'function DocsIndexStatus() {',
+    "  return <p>{/* <HarnessStatusCard state={1} /> */}none</p>",
+    '}',
+  ].join('\n')
+  const mounts = jsxElementsNamed(parseModule(source), 'HarnessStatusCard')
+  // A JSX comment is a `JSXEmptyExpression`, never a `JSXElement`, so the
+  // commented-out copy is not a second mount — the reason this is an AST and not
+  // a text scan (the same evasion `extractNodes` refuses above).
+  assert.equal(mounts.length, 1, 'a JSX comment holding the element must not count as a mount')
+  assert.equal(enclosingDeclarationName(mounts[0].ancestors), 'MemorySources',
+    'the enclosing Program-level declaration is the component that renders it')
+
+  // The mutant: the SAME mount, moved into the next component, three lines later.
+  const moved = source.replace('  return <div><HarnessStatusCard state={props.state} /></div>', '  return <div></div>')
+    .replace('function DocsIndexStatus() {',
+      'function DocsIndexStatus() {\n  const inner = <HarnessStatusCard state={1} />')
+  const movedMounts = jsxElementsNamed(parseModule(moved), 'HarnessStatusCard')
+  assert.equal(movedMounts.length, 1, 'still exactly one mount — the count alone cannot see the move')
+  assert.equal(enclosingDeclarationName(movedMounts[0].ancestors), 'DocsIndexStatus',
+    'the enclosing declaration MOVED — this is the row the old slice bound could not redden')
+
+  // A nested helper inside the component still belongs to it (no over-block on a
+  // benign extraction), and a lifted one does not.
+  const nested = 'function MemorySources(props) {\n  const Row = () => <HarnessStatusCard state={props.state} />\n  return <Row />\n}'
+  assert.equal(enclosingDeclarationName(jsxElementsNamed(parseModule(nested), 'HarnessStatusCard')[0].ancestors),
+    'MemorySources', 'an unnamed arrow helper is still inside the component')
+  const lifted = 'function MemorySources() { return null }\nconst Row = () => <HarnessStatusCard state={1} />'
+  assert.equal(enclosingDeclarationName(jsxElementsNamed(parseModule(lifted), 'HarnessStatusCard')[0].ancestors),
+    'Row', 'a helper lifted to module scope resolves to itself — the corpse shape')
+  assert.equal(enclosingDeclarationName([]), null, 'no ancestors means no enclosing declaration')
 })

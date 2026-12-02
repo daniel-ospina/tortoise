@@ -108,6 +108,10 @@ version: 1
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py` — the verb packs ten shards at 791.1 s
 # (a, d, e, f, g, h, i, j, k, l) and two at 791.2 s (b, c), so `ceil(791.2/60 x 2)` = 27 m
+# `_pipeline_stages34.py`, plus THIS lane's `tests/test_14904_pi_loader_path.py` (`core`) and
+# `main`'s `tests/test_record_verb.py` registration (`core`+`api`, #14907) beside it — the verb
+# packs two shards at 791.2 s (b, c) and ten at 791.1 s
+# (a, d, e, f, g, h, i, j, k, l), so `ceil(791.2/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
 # (1620 / 791.2 = 2.0475) on every one of the twelve shards, so the two agree by construction
@@ -127,6 +131,17 @@ version: 1
 # registration keeps the file in the pool on its own) and the verb re-emits
 # `six at 790.9 / six at 791.0`, the emission this branch's base (`6311c4056d`) carries — so this
 # registration is the LAST movement, which is the only ordering claim made here. A carried figure is the class
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
+# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins, and RE-DERIVED AGAIN when `main`'s own
+# `tests/test_record_verb.py` registration (dual `core`+`api`, #14907) added a pool member; the previous
+# spellings of this sentence
+# were the pre-registration `two at 790.7 / ten at 790.8`, this branch's
+# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
+# branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
+# `six at 789.8 / two at 789.7`, `main`'s pre-`#14911` `six at 789.9 / six at 790.0`, and the
+# `two at 790.7 / ten at 790.8` this block stated BEFORE THIS LANE registered
+# `tests/test_14904_pi_loader_path.py` (`core`) — NONE of
+# which describes this tree, and a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
@@ -177,8 +192,8 @@ version: 1
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry at this head —
-# `tests/test_key_revocation_cascade_8694.py`, from the three registrations this PR adds on
-# `api`/`core`/`sdk` (the pool is a SET, so three registrations are one member) — and the
+# `tests/test_14904_pi_loader_path.py`, from the single `core` registration this lane adds (the
+# pool is a SET, so a registration is one member) — and the
 # REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
 # adds no test file" — `main`'s reading, true of `main` and FALSE here, and it contradicted the
 # emission sentence above, which counts "this PR's own registration". The rule
@@ -202,8 +217,8 @@ version: 1
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
 # `main`'s at this head — including the three #14858 pins, which landed on `main` (#14889) and are
-# therefore in BOTH pools, so no set difference can name them — and the only entry this PR adds is
-# `tests/test_key_revocation_cascade_8694.py`: three surface registrations, ONE pool member, and the
+# therefore in BOTH pools, so no set difference can name them — and the only entry this lane adds is
+# `tests/test_14904_pi_loader_path.py`: one `core` registration, ONE pool member, and the
 # ONE `durations` row this tree carries that `main` does not. Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
@@ -3490,6 +3505,7 @@ surfaces:
   - test_14858_register_owner_delete.py
   - test_14860_non_ulid_id_two_stores.py
   - test_14860_record_loss_vs_lag.py
+  - test_14904_pi_loader_path.py
   - test_14910_admission.py
   - test_14910_batch_normalisation.py
   - test_14910_connection_dispatch.py
@@ -6885,8 +6901,8 @@ surfaces:
   - test_8501_capture_path_anchor.py
   # #11808: the hosted capture receipt must carry the relation link's own
   # accounting (`relation_write`: written/dropped/folded, from
-  # `tortoise/relation_write.py`, returned by `sdk.py:17435-17442` and read by
-  # the SDK receipt at `sdk.py:16093-16094`) — and must NUDGE a session that
+  # `tortoise/relation_write.py`, returned by `sdk.py:22381-22388` and read by
+  # the SDK receipt at `sdk.py:20592-20593`) — and must NUDGE a session that
   # named >= 2 entities and connected none. This is the PRIMARY entry: the
   # subject is the capture WRITE path, and `tortoise/relation_write.py` selects
   # this surface while `tortoise/sdk.py` is a SHARED_MODULE (full matrix, so it
@@ -8099,7 +8115,7 @@ surfaces:
   # #10997's OTHER half (I3) — the run-level transaction — is ABSENT, and this
   # file is the call that can SEE the absence. §4.4 I3 says a committed run is
   # ALL-OR-NOTHING, while `_extract_session_v2` journals each phase as it
-  # succeeds AND its points loop is fail-soft (`sdk.py:17116-17125` continues),
+  # succeeds AND its points loop is fail-soft (`sdk.py:21935-21941` continues),
   # so the pin drives a capture whose POINT write fails and asserts the journal
   # gained TWO records: `ObjectRegistered` (entity phase, BEFORE the failure)
   # and `EventRecorded` (events phase, AFTER it — the run keeps writing).
@@ -16833,6 +16849,41 @@ durations:
   test_fly_secret_declaration_report.py: 3.4
   test_longmem_failure_record_coherence.py: 0.3
   test_mcp_selfcheck.py: 7.2
+  # #14904 (PR #14933): the pi loader-path suite, beside the sibling `test_mcp_selfcheck.py` above.
+  # The row must EXIST, not merely default ("a default is not a reading", #3400/#4348): the `core`
+  # registration is what puts the file in `fast_pool()`, and `--integrity` stays green over an
+  # absent row (the coverage check is a 0.90 RATIO with headroom), so only this row records the
+  # weight. ⛔ The value is the flat `DEFAULT_FAST_WEIGHT`, NOT a local reading — a file a PR ADDS
+  # cannot carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only),
+  # and a hand-picked sub-default figure has already been measured re-packing the `fast_shards`
+  # partition and moving the graded name sets (#13722 on #14504). Because it EQUALS the implicit
+  # default, adding this row moves no shard: `push_legs` packs `two at 791.2 s (b, c) / ten at
+  # 791.1 s` with the row, with the row deleted but the registration kept, and is unchanged in both
+  # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
+  # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
+  # produces emits — the row's own tree packs 791.1/791.2). `tools/ci_timing.py --refresh-durations`
+  # replaces it from the first push-to-main junit sweep that includes the file. What the weight
+  # covers,
+  # hermetic (tmp dirs + `monkeypatch` HOME / `Path.home`, JSON reads, no DB, no graph, no docker,
+  # no network, no model): loader DETECTION on a plain-pi box, a fleet box, a disabled-but-installed
+  # extension and a built-in disabled by name; the install writing the built-in's USER layer with
+  # its own eager key (`exposure`/`timeout`, no `lazy`/`timeoutMs`) and the extension's project
+  # layer on a fleet box; the three refusal/abstention verdict classes (`loader-ignores-file`,
+  # `project-not-trusted`, `no-loader`, `entry-disabled`, `entry-invalid`) with `Verdict.loader`
+  # naming the mechanism; the pi layer rules that decide the EFFECTIVE entry — replacement vs
+  # override, applied ATOMICALLY as `dist/extensions/mcp/config.js` applies them — and the cwd-join
+  # rule for all three `.pi` resources. ⛔ `test_every_harness_has_a_loader_model` used to compare
+  # `HARNESS_CONFIG_PATHS` with `HARNESS_LOADERS`, and the former is DERIVED from the latter
+  # (`_union_layers`), so it graded a derivation against itself and could not fail (#14933's review).
+  # It now crosses `harness_onboard.INSTRUCTION_FILES` — maintained separately — so it CAN fail, and
+  # does when a harness is added to the installer without a loader model.
+  # ⛔ No local seconds figure
+  # and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it
+  # came from, and the count moves with every review round (`tools/ci_selection.py --integrity` is
+  # the authority). ⚠️ The `push_legs` figures quoted ABOVE are the pack, not a per-file reading:
+  # they are the partition this row's presence/absence leaves unchanged, which is what that
+  # sentence claims.
+  test_14904_pi_loader_path.py: 2.0
   test_recall_neighborhood.py: 1.6
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
