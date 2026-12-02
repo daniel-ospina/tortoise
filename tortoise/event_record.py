@@ -833,11 +833,16 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             # the verdict (see the next comment).
             or len(graph_by_id) != len(graph_rows)
             # ⛔ WHY THE VERDICT IS SAFE even though a collapse is invisible to the
-            # `event_id` arms: the RECORD feed cannot collapse — `PRIMARY KEY (org_id,
-            # graph_id, event_id)` on `public.graph_event` — so a graph collapse forces
-            # `extra` non-empty and the verdict is `short` (measured on the round-4
-            # shape: `short` via `extra` and via `graph_max != record_max`, NOT via
-            # count). ⚠️ That reasoning is specific to the reachable data and NOT to
+            # `event_id` arms: on reachable data NEITHER side collapses — the RECORD by
+            # `PRIMARY KEY (org_id, graph_id, event_id)` on `public.graph_event` and
+            # the GRAPH by `tortoise_ge_uid` (`UNIQUE NODE GraphEvent PROPERTIES 1
+            # event_id`) — so a collapsed GRAPH population can only be a caller-supplied
+            # page, which is exactly the shape this arm is for. Where such a population
+            # meets a PK-legal record the verdict is still `short`, but by EITHER arm:
+            # `extra` non-empty (the round-4 shape, measured — `extra` AND
+            # `graph_max != record_max`) or the COUNT differing (measured: graph
+            # `[a@1, a@5, b@5]` against record `[a@5, b@5]` → 3 vs 2, `extra` 0). ⚠️ That
+            # reasoning is specific to the reachable data and NOT to
             # `compare()`'s free-form `Sequence[Mapping]` domain, where a collapsed
             # graph CAN certify `covered` (`[{a@1},{a@5}]` against `[{a@5},{a@5}]`) —
             # which is the second reason this arm exists, and the reason this comment
