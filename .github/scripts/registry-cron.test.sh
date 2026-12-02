@@ -1470,6 +1470,28 @@ run_driver
 assert_eq "$RC" 1 "43. APP_DOWN exits RED (1)"
 assert_filed "$(cat "$LOG")" APP_DOWN "43. APP_DOWN is filed"
 
+# ── 43b. #14981: a SIMULATED app-down must not consult /status at all ──────
+# The scope probe short-circuits on SIMULATE_APP_DOWN BEFORE it reads /status,
+# because the drill is the one rehearsal for "the app-independent leg still
+# asserts the pool when the app is down". During a drill the app IS up, so a
+# live watcher makes the labels look trustworthy — the drill would then assert
+# only the DR-covered population, while a REAL app-down run (no /status at all)
+# asserts the WHOLE pool, and the drill would report silence for an out-of-scope
+# stale prefix a real outage files. Deleting that short-circuit is invisible
+# unless a TRUSTWORTHY-LOOKING body is supplied here: case 43's stub is `{}`,
+# which is untrusted whatever the probe does (round-4 review finding 1).
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export SIMULATE_APP_DOWN=true
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+run_driver
+assert_eq "$RC" 1 "43b. a simulated app-down run is still RED"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (simulate_app_down)" \
+  "43b. … the drill never reads /status, so its labels cannot scope the leg"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "43b. … so BOTH tenants stay asserted, exactly as a real app-down run would"
+
 # ── 44. an index read failure is unmeasured, not "no index" ──────────────
 # STUB_INDEX_FAIL makes the classification-index get-object fail with a
 # non-404 error while the legacy-flat listing succeeds.
@@ -4211,6 +4233,27 @@ assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s) outside the sw
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
   "125. … so BOTH tenants are counted (pre-#14981 behaviour, byte for byte)"
 
+# 125 (b). #14981: an ABSENT `per_team` is UNKNOWN, never a CONFIRMED zero.
+# The probe's second arm exists so a /status payload without the object cannot
+# fall through to the id extraction and report "CONFIRMED — 0 org(s) outside the
+# sweep's eligible set": that is the "unknown reads as empty" shape the #3658
+# fail-open direction exists to prevent, and it is precisely what an operator
+# reads to decide the labels were verified. Round-4 mutation sweep: replacing
+# that jq test with `true` left the whole suite green before this case existed.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "125b. a /status with no per_team still reds on a stale pool"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (no per_team object in /status)" \
+  "125b. … the scope is reported UNKNOWN, never a CONFIRMED zero"
+assert_not_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
+  "125b. … so a never-read classification is never published as a verified one"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "125b. … and the whole pool is asserted (fail-open)"
+
 # ── 126. #14981: an out-of-scope ARCHIVE-LESS prefix is not a stale pool ────
 # `POOL_STALE=1` for an archive-less prefix exists so a DISABLED sweep cannot
 # read a dump-less pool as fresh (#2796 R5) — that flag is what files
@@ -4324,6 +4367,27 @@ run_driver
 assert_eq "$RC" 1 "129. an UNMEASURABLE watcher age is not a recent one"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
   "129. … so the labels are not trusted on it either"
+
+# 129 (c). A DEAD producer whose age still LOOKS recent — the exact window the
+# `watcher.running` test exists for, and the only fixture that isolates it: (a)
+# has running:false but age 900 (fails BOTH halves) and (b) has running:true but a
+# null age (fails the age halves), so dropping just the `running == true` conjunct
+# left every assertion green (measured, round-4 mutation sweep). It is load-bearing:
+# `age_minutes` is the LAST POLL's age, so a thread that died 10 minutes ago reports
+# running:false with age_minutes:10 — inside the 240m bound — and without this half
+# its frozen `not_eligible` labels would be trusted for up to four hours, silently
+# un-asserting a paying org on the one leg built to survive an app fault.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"stale","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":false,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "129. a dead watcher with a RECENT age is not trusted either"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably live" \
+  "129. … the liveness gate names itself as the reason"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
+  "129. … so BOTH tenants stay asserted (fail-open)"
 
 # ── 130. #14981 review P3: the scope disclosure SURVIVES a partial listing ──
 # Two sequential assignments to one note would drop the scope disclosure on
