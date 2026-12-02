@@ -235,6 +235,38 @@ _CLAUSE_BREAK = re.compile(
 #: The em dash is `\s*—\s*` precisely because the spaced-only form `\s+—\s+` missed the
 #: tight one. `though`/`although`/`since`/`because` join `however` for the same reason
 #: `but`/`so` did: each introduces a new assertion.
+#: ⛔ A RETRY PROMISE, AND THE TWO WAYS A CLAUSE LIES ABOUT ONE. Module level so the AT,
+#: BEFORE and AFTER arms all read ONE definition (#14969 review round 21).
+_RETRY_PROMISE = re.compile(
+    r"(?:next green tick|a later (?:run|tick|sweep)|wait for the next|the next tick)",
+    re.I)
+#: A negation bound to the FAILURE of the retry asserts the retry DOES happen, so it is
+#: not a denial — the same rule the file already applies to the record's write.
+_COUNTER_NEGATED = re.compile(r"\b(?:fail\w*\s+to|avoid\w*|neglect\w*)\b")
+
+
+def _promises_a_retry(segment: str) -> bool:
+    """A retry promise NOT denied in its own clause.
+
+    ⛔ THE DENIAL MUST GOVERN THE RETRY, NOT MERELY SIT NEAR IT (#14969 review rounds 20
+    and 21). A bare presence test refused the three correct forms that say what these arms
+    must say (`the next tick will not write it either`, `do not wait for the next green
+    tick`, `a later sweep cannot write it`), and a bare `_NEGATOR` test then ACCEPTED the
+    counter-negations that assert the opposite (`the next green tick will not fail to post
+    it`, `a later run cannot avoid writing the note`). So a negator in the clause excuses
+    the match only when it is not bound to the retry's own failure verb.
+    """
+    low = _plain(segment)
+    for m in _RETRY_PROMISE.finditer(low):
+        start = max((b.end() for b in _CLAUSE_BREAK.finditer(low, 0, m.start())), default=0)
+        nxt = _CLAUSE_BREAK.search(low, m.end())
+        win = low[start:nxt.start() if nxt else len(low)]
+        if _NEGATOR.search(win) and not _COUNTER_NEGATED.search(win):
+            continue                      # "will NOT write it": the guidance we want
+        return True
+    return False
+
+
 #: ⛔ `instead` IS HERE, NOT IN `_NEGATOR` (#14969 review round 8). It INTRODUCES a new
 #: assertion (`no note is recorded; instead the issue stays OPEN`) rather than denying
 #: one, so as a negator it excused the OPEN that follows it — the same shape `but` and
@@ -523,12 +555,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
+        # ⛔ A SELECTOR IS NOT A PIN ON THE ARTICLE (#14969 review round 21, P1): the
+        # literal `"AFTER a close"` refused the grammatical `AFTER the close` and reported
+        # "got 0" warnings — they were present, only the selector missed them, so the
+        # diagnostic itself lied (measured: three tests red).
+        _AFTER_LABEL = re.compile(r"after\s+(?:(?:the|a)\s+)?close", re.I)
         after = [ln for ln in _streams(done).splitlines()
-                 if ln.lstrip().startswith("::warning::") and "AFTER a close" in ln]
+                 if ln.lstrip().startswith("::warning::") and _AFTER_LABEL.search(_plain(ln))]
         assert len(after) == len(TITLES), (
             f"expected one AFTER-a-close warning per title ({len(TITLES)}), got "
             f"{len(after)}: {after}")
-        text = after[0].split("AFTER a close", 1)[1]
+        _am = _AFTER_LABEL.search(_plain(after[0]))
+        assert _am is not None, (
+            f"the AFTER-close arm is no longer identifiable in the warning: {after[0]!r}")
+        text = _plain(after[0])[_am.end():]
         # ⛔ THE AFTER ARM MUST NOT CLAIM A STATE EITHER (#14969 review round 18, P1).
         # Every other arm was graded for this — the AT segment, its bracket forms, the
         # skip arm — and the AFTER arm was graded only on its record/remedy families, so
@@ -569,22 +609,6 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # either)`, `(write nothing; do not wait for the next green tick)`, `(write nothing
         # — a later sweep cannot write it)` — all measured PASS → RED. The denial must be
         # read in the SAME clause as the match, the way `unnegated_state_terms` reads one.
-        _RETRY_PROMISE = re.compile(
-            r"(?:next green tick|a later (?:run|tick|sweep)|wait for the next|"
-            r"the next tick)", re.I)
-
-        def _promises_a_retry(segment: str) -> bool:
-            """A retry promise NOT denied in its own clause."""
-            low = _plain(segment)
-            for m in _RETRY_PROMISE.finditer(low):
-                start = max((b.end() for b in _CLAUSE_BREAK.finditer(low, 0, m.start())),
-                            default=0)
-                nxt = _CLAUSE_BREAK.search(low, m.end())
-                if _NEGATOR.search(low[start:nxt.start() if nxt else len(low)]):
-                    continue                 # "will NOT wait for the next tick": guidance
-                return True
-            return False
-
         assert not _promises_a_retry(text), (
             "the AFTER-close clause promises a RETRY — the close already landed, so no "
             "later tick will write the note (the resolve finds nothing open and returns); "
@@ -594,7 +618,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # blanket `(the next green tick retries the resolve; only if the PATCH landed is it
         # CLOSED …)` passes every AT pin (measured). Negation-aware, so the correct
         # `no later tick writes the record` form stays green.
-        _at_segment = after[0].split("a close whose", 1)[1].split("AFTER a close", 1)[0]
+        _at_pre = _plain(after[0])[:_am.start()]
+        _at_segment = _at_pre.split("a close whose", 1)[1] if "a close whose" in _at_pre else ""
         assert not _promises_a_retry(_at_segment), (
             "the AT-the-close arm promises a RETRY — the retry applies only when the close "
             f"did NOT land, and this arm is the unconfirmed one: {_at_segment!r}")
@@ -610,19 +635,26 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # one where it does — so the fix cannot drift into 'delete the half that was
         # wrong'. Alternatives are listed because the pin is on the MEANING; a reword
         # inside one family stays green, dropping an arm does not.
-        absent = ("never POSTED", "no note", "no resolution note")
-        present = ("it exists", "note EXISTS", "the note exists")
-        no_write = ("write nothing", "do not post a second", "do NOT add a second",
-                    "nothing to add")
+        # ⛔ FAMILIES, NOT SPELLINGS (#14969 review round 21, P1). These were three
+        # literal tuples, so the plainly-correct `the note is PRESENT`, `the note was not
+        # posted` and `post it manually` were REFUSED — by an assertion whose own comment
+        # promises that a reword inside one family stays green. A list cannot keep that
+        # promise; a pattern can.
+        absent = re.compile(r"(?:never|not|no)\W+(?:been\s+)?post\w*|\bno\s+note\b", re.I)
+        present = re.compile(r"\b(?:it|the note)\s+(?:exists|is present|is there)\b"
+                             r"|\bnote\s+exists\b", re.I)
+        no_write = re.compile(r"write\s+nothing|do\s+n(?:o|')t\s+(?:post|add)|"
+                              r"nothing\s+to\s+add", re.I)
+        _by_hand = re.compile(r"by\s+hand|manual\w*|hand-?writ\w*", re.I)
         # ⛔ Emphasis is stripped before matching (module-level `_plain`): the runbook
         # bolds the load-bearing words (`the note **EXISTS**`), and a pin defeated by a
         # `**` would false-red on a cosmetic edit while still missing a real revert.
-        assert any(_plain(a) in _plain(text) for a in absent), (
+        assert absent.search(_plain(text)), (
             f"the no-note half (the POST failed) is no longer named: {text!r}")
-        assert any(_plain(p) in _plain(text) for p in present), (
+        assert present.search(_plain(text)), (
             f"the unattributable-note half is no longer named as a note that EXISTS — "
             f"that is the half an operator must not write a second copy of: {text!r}")
-        assert any(_plain(w) in _plain(text) for w in no_write), (
+        assert no_write.search(_plain(text)), (
             f"the unattributable-note half lost its remedy (write NOTHING), so the "
             f"operator's only alternative to a duplicate note is guesswork: {text!r}")
         # ⛔ PRESENCE IS NOT PAIRING (#14969 review round 19, P2). The three families
@@ -643,18 +675,38 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # warning's own voice. Sentence punctuation and `or` separate the arms; a dash
         # inside one arm does not.
         _clauses = re.split(r"[.;]|\bor\b", _plain(text))
-        for _arm, _remedy, _label in (
-                (present, ("write nothing", "do not post a second", "do NOT add a second",
-                           "nothing to add"), "note-EXISTS"),
-                (absent, ("by hand", "write it"), "no-note")):
-            _hit = next((c for c in _clauses
-                         if any(_plain(a) in c for a in _arm)), None)
-            assert _hit is not None and any(_plain(r) in _hit for r in _remedy), (
+        for _arm, _remedy, _label in ((present, no_write, "note-EXISTS"),
+                                      (absent, _by_hand, "no-note")):
+            _hit = next((c for c in _clauses if _arm.search(c)), None)
+            assert _hit is not None and _remedy.search(_hit), (
                 f"the {_label} arm no longer carries ITS OWN remedy — the remedies were "
                 f"found somewhere in the clause but not beside the arm they belong to, "
                 f"so a swap tells the operator to hand-write a note that already exists "
                 f"(the duplicate) or to write nothing where nothing was written: {text!r}")
+        # ⛔ AND NO CLAUSE MAY CARRY BOTH ARMS (#14969 review round 21, P1). Dropping the
+        # em dash from the split (round 20) let the two arms collapse into ONE clause when
+        # joined by a dash and `and`, so a swap passed again (measured). Keeping the dash
+        # out of the split AND refusing a clause that holds both families covers both
+        # spellings: a dash INSIDE an arm is fine, a dash BETWEEN arms is not.
+        assert not any(absent.search(c) and present.search(c) for c in _clauses), (
+            f"both record arms are named in ONE clause — an arm swap keeps every word and "
+            f"switches which arm owns the remedy: {text!r}")
 
+        #: ⛔ THREE DECLARED MISSES ON THIS ARM, EACH WITH ITS COST (#14969 review round
+        #: 21). Stated rather than discovered again, and stated rather than chased: each
+        #: needs per-cause binding this pin does not do, and every attempt to add it has
+        #: false-blocked a correct reword.
+        #:   · BUCKET ORDER. The three arms are located by their own labels, but the
+        #:     BEFORE segment still ends at the AT label, so a reorder that puts AFTER
+        #:     first is refused. Content-identical, and no operator ever reads it that way.
+        #:   · THE BEFORE ARM'S RETRY PROMISE. `a transient search fault is retried by the
+        #:     next green tick` is CORRECT there and `a missing token … is cleared by the
+        #:     next green tick` is not, and separating them means binding the promise to
+        #:     its CAUSE — the same parsing limit this file records for verb-binding
+        #:     negators. An appended affirmative retry sentence therefore passes.
+        #:   · PRESENCE, NOT EXHAUSTION. A clause ADDED beside the two remedies
+        #:     (`the drift reading itself is RED`, `… so no action`) is not refused; only
+        #:     the arms' own content is graded.
         # ⛔ THE SAME DEFECT ONE SURFACE OUT: §4.4's table is what the operator actually
         # reads, and a merged row there tells the author-unverified arm to 'add the
         # `Resolved` note by hand' — the duplicate again, this time as a remedy.
@@ -665,7 +717,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert author_rows, (
             "§4.4 no longer gives the author-unverified arm its own row — merged into "
             "the no-note row, it reads as 'add the note by hand'")
-        assert all(any(_plain(p) in _plain(ln) for p in present) for ln in author_rows), (
+        assert all(present.search(_plain(ln)) for ln in author_rows), (
             f"§4.4's author-unverified row no longer says the note EXISTS, although "
             f"`af_actor_ok` runs after the POST: {author_rows}")
         assert not [ln for ln in author_rows if "add the `Resolved` note by hand" in ln], (
@@ -712,8 +764,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # parenthetical contains semicolons, so clause-splitting grades only its head
         # (measured — the state and cause claims below then survive on the wrong side).
         low_all = _plain(before[0])
-        start = low_all.find("before the close")
-        end = low_all.find("a close whose")
+        # ⛔ LABELS, NOT OFFSETS (#14969 review round 21, P1): `find()` on the literal
+        # text made these pins depend on the ORDER of the three buckets, so a
+        # content-identical reorder was refused (measured) — an ordering requirement no
+        # comment declared. Each arm is located by its own label.
+        _BEFORE_LABEL = re.compile(r"before the close", re.I)
+        _AT_LABEL = re.compile(r"a close whose", re.I)
+        _bm = _BEFORE_LABEL.search(low_all)
+        _cm = _AT_LABEL.search(low_all)
+        start = _bm.start() if _bm else -1
+        end = _cm.start() if _cm else -1
         assert start != -1 and end > start, (
             f"the pre-close arm is no longer delimited where this pin reads it: {before[0]!r}")
         text = low_all[start:end]
@@ -840,7 +900,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         head = text.split("a close whose", 1)
         assert len(head) == 2, (
             f"the AT-the-close clause is no longer identifiable in the warning: {text!r}")
-        tail = head[1].split(", and a failure after", 1)
+        # ⛔ THE DELIMITER IS THE WORDS, NOT THE PUNCTUATION (#14969 review round 21,
+        # P1): the literal `", and a failure after"` refused a correct em-dash join of the
+        # same two clauses, and the message blamed the artifact for a comma.
+        tail = re.split(r"[,;—]?\s*and (?:a |the )?failure (?:after|AFTER)\b",
+                        head[1], maxsplit=1)
         assert len(tail) == 2, (
             "the AT arm is no longer TERMINATED where this pin reads it — without the "
             "end delimiter `at` silently spans the AFTER arm and every later warning, so "
@@ -1198,8 +1262,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # Alternatives, not one spelling: UNCONFIRMED is the same state under another
         # name and must not red a true warning (a synonym reword did, measured) — the
         # SLICE above is what makes this assertion falsifiable, not the exact word.
-        named = ("unverified", "unconfirmed")
-        assert any(n in unguarded for n in named), (
+        # ⛔ THE STATE, WITH ITS NEGATED SPELLINGS (#14969 review round 21, P1): the
+        # two-element tuple refused `leaves its state NOT CONFIRMED` and `UNCERTAIN`,
+        # which state exactly what this clause states — the false-block-on-a-correct-
+        # artifact class, in the assertion whose own comment promised alternatives.
+        _AT_STATE = re.compile(
+            r"un(?:verified|confirmed|certain|known)|(?:not|never)\s+confirm\w*", re.I)
+        assert _AT_STATE.search(unguarded), (
             "the AT-the-close response no longer STATES unverified/unconfirmed in its "
             f"own clause (only inside a conditional paren, or not at all): {at!r}")
         # ⛔ THE STATE WORD, via the shared predicate. After the true sub-case is
