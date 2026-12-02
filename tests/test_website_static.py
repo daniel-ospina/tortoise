@@ -3180,7 +3180,10 @@ class TestMonospaceStackRendersAsAMonoFace:
 # shapes, and they are a `::warning::` + skip of the host-map comparison alone —
 # #677's rule (a stale subdomain never reds the job; WHICH answers count as
 # stale is this gate's own measured judgement, not the decision's text, since
-# #677 names no HTTP status). Any OTHER answer — a non-301 3xx, a 4xx — carries
+# #677 names no status for THIS host — its tortoise preflight is a `dig` CNAME
+# check plus a root-marker curl, and the one status that issue does name is the
+# `200` of the apex `/privacy` deploy-completion poll). Any OTHER answer — a
+# non-301 3xx, a 4xx — carries
 # the deployed map and is an `::error::`, because a stale CNAME cannot produce
 # one. The product URL's OWN 200 + marker, though, is
 # asserted BEFORE either warn-and-skip arm, unconditionally: it is THIS deploy's
