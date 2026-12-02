@@ -1450,8 +1450,10 @@ jobs:
       # 301 from the host that now correctly answers 200, retried twenty times
       # and reddened the job (`attempt 1/20: company:200 tortoise:301` repeated —
       # ×19, because the 20th iteration takes the `::error::` branch instead of
-      # printing an attempt line; measured `grep -c` on runs 46777882046 and
-      # 45916527768).
+      # printing an attempt line). Measured on runs 46777882046 and 45916527768
+      # with `grep -cE 'attempt [0-9]+/20: company'` → 19, plus one `::error::`.
+      # A bare `grep -c 'attempt '` over-counts to 21, because the log echoes the
+      # script's own `echo "attempt $i/$MAX_ATTEMPTS: …"` line.
       # Measured identical on every `Deploy Landing Pages` run since the
       # inversion, including the two that PRECEDE the ace9ddaf9498 merge
       # (runs 46777882046 / 46680075818), so the red is the assertion's age, not
