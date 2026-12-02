@@ -146,9 +146,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
     # it was green under every mutant of the code under review, and a harmless reword
     # of the rationale would have redded it — the false-block-on-TRUE-prose class this
     # repo already records (`test_ci_selection.py`'s ratio reader). The licence is
-    # better carried by BEHAVIOUR, which the pins below do carry: `af_resolve` returns
-    # 1 when its search fails, so if that ever changed to 0 the warning-count,
-    # title-attempt and evidence pins would all red.
+    # better carried by BEHAVIOUR, which the pins below do carry — MEASURED on a copy
+    # by flipping `af_resolve`'s `__ERR__` arm from `return 1` to `return 0`: the
+    # warning-count pin reds AND the not-red pin reds at its warning assertion. ⛔ Not
+    # the other two, and the earlier cut of this comment claimed they would: the
+    # title-attempt pin stays green (the stub logs every call whatever `rc` is), and
+    # the evidence assertion is satisfied by `af_open_issue`'s own line whenever
+    # `af_resolve`'s is silenced — which is why that assertion now names BOTH lines.
 
     def test_a_failed_ledger_search_does_not_red_a_green_sweep(self, tmp_path):
         """MEASURED 2026-12-02 (run 46805587529, 03:51Z, `RC: 0` / `VERDICT: AGREE`):
@@ -160,7 +164,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             ##[error]Process completed with exit code 1.
 
         MUTANT that reverts this pin: the three BARE `bash … resolve` calls under
-        the runner's `bash -e` — observed red on 4 ticks of this workflow."""
+        the runner's `bash -e` — the shape #13192 records and this lane OBSERVED on
+        runs 46719517881, 46724969035, 46736952639, 46741544690 and 46805587529 (a
+        count is not quoted: the list is what was read, and it does not go stale)."""
         stub, _calls = _stub(tmp_path, 1)          # the ledger cannot be read
         done = _bash(_script(), cwd=ROOT, env={
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
@@ -173,9 +179,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # still be VISIBLE on the run page.
         assert "::warning::" in done.stderr and "ledger" in done.stderr, (
             f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")
-        # …and the substrate's own reason must survive as evidence.
-        assert "issue search failed" in done.stderr, (
-            f"the substrate's diagnostic was dropped entirely: {done.stderr!r}")
+        # …and the substrate's own reason must survive as evidence. ⛔ BOTH lines:
+        # `issue search failed` is `af_open_issue`'s, `ledger search failed` is
+        # `af_resolve`'s, and asserting only the first left the resolver's line
+        # UNPINNED (measured: silencing just that one stayed green, because the
+        # first line alone satisfied the assertion) — the class where an evidence
+        # claim is checked by a sibling's evidence.
+        for marker in ("issue search failed", "ledger search failed"):
+            assert marker in done.stderr, (
+                f"the substrate's `{marker}` diagnostic was dropped entirely — the "
+                f"log must keep the reason: {done.stderr!r}")
         # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
         # `message = message.TrimStart()` BEFORE matching `::`, so a merely
         # INDENTED line still annotates. This models `lstrip`, which is why an
