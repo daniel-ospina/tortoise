@@ -344,7 +344,7 @@ What is missing is exactly two things, and neither is a new mechanism:
 one can silently defeat the chain, and a silently-defeated chain is this feature's worst failure mode: the reading
 says *"nothing moved"* while the business changed.
 
-1. **Neither end may be an ENDED node.** A node whose status is in the terminal vocabulary (`superseded`,
+1. **Neither end may be ENDED — or DRAFT.** A node whose status is in the terminal vocabulary (`superseded`,
    `retracted`, …), or whose `outdated` is set, or `isClosed`, or whose `pipelineSlot` is terminal, is **dead for
    EP** — and the mechanism is worse than exclusion: `ep.py`'s own comment says *"a flag-dead input shows status
    'live' but is **EP-dead**"*, and the consequence is not one uniform "dropped": the strip can skip the factor
@@ -352,26 +352,42 @@ says *"nothing moved"* while the business changed.
    when the dead node held a non-mutual operator's source slot — recorded in `_last_skipped_factors` **and**
    logged as a warning that names the ending), or leave it to **run** on its survivors (any strip leaving two or
    more, e.g. a 3-input operator that loses one), with **no record and no log line at all**. (Below two inputs,
-   nothing is priced either way — `_update_factor` returns.) So the propagation does not merely stop — **it stops
-   silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case that matters most:** the
-   commitment-state family this model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is exactly the family
-   whose nodes **go EP-dead once ended** — so a superseded goal in the middle of a chain **freezes the fall
-   silently**. A reader must therefore treat *"an ended node sits in this chain"* as a **finding**
-   (`basis: "unknown-chain"`), never as *"nothing moved"*.
-2. **The arrow must be wired as the SOURCE, and exactly one.** An `IMPL` is operator-mediated and **directional**:
-   `(source)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(target)`. Inputs are ordered by `idx`, so
-   `input_ids[0]` **is** the source — a segment wired at any other index is not refused, it is simply a **target**.
-   What *is* refused is the repair: when the `idx:0` end is stripped (draft, terminal, or operator-shaped), the
-   direction is **not** bidirectional, and **every** input edge carries an `idx`, the `source_stripped` guard drops
-   the whole factor rather than renumber a live target into the source slot and invert the arrow
-   (`ep.py:2348-2369`). ⛔ **All three qualifiers are load-bearing.** A mutual `<->` operator — `IMPL`'s
-   absent-direction default, the shape a bare `create_operator("IMPL", src, targets)` writes — has no direction to
-   invert and simply renumbers 2-of-3 live inputs: it runs, with **no record at all**. And **one** legacy `idx`-less
-   input edge stands the guard down entirely, so the factor RUNS with a survivor renumbered into the source slot
-   (`audit.py`'s measured note: 3 confidences, no skip record) — the silent inversion the guard exists to prevent,
-   on exactly the pre-existing graphs this section addresses. And a **direct** `:Object`→`:Object` `IMPL` edge — no
-   operator at all — additionally requires `op_type IS NULL` on both endpoints (the strict `_non_op` predicate,
-   `ep.py:2087-2088`). So *"I linked them"* is not sufficient — **the link must be the first input of an operator**.
+   nothing is priced either way — `_update_factor` returns.) ⛔ **Draft is the same silence arriving through a
+   second condition rather than an ending**: the participation test is `not is_terminal and (status != "draft" or
+   include_draft) and not is_operator_shaped` (`ep.py:2307-2310`) with `include_draft` defaulting to `False`
+   (`ep.py:1977`), so a **draft** input degenerates a 2-input operator exactly as a terminal one does — and draft
+   is precisely the state an extraction write produces (`#14934`). ⛔ **And on a direct edge the loss is total:**
+   the endpoint is filtered out in Cypher (`_live_only`, `ep.py:2004-2007`, applied as a WHERE predicate at
+   `ep.py:2102`), so nothing is logged, nothing is recorded, and the edge is never returned — a stronger silence
+   than the operator path, which is why the reading must report the finding rather than infer health from the
+   absence of a record. So the propagation does not merely stop — **it stops silently, and the node keeps
+   reporting a plausible status**. ⛔ **This bites the case that matters most:** the commitment-state family this
+   model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is exactly the family whose nodes **go EP-dead once
+   ended** — so a superseded goal in the middle of a chain **freezes the fall silently**. A reader must therefore
+   treat *"an ended node sits in this chain"* as a **finding** (`basis: "unknown-chain"`), never as *"nothing
+   moved"*.
+2. **The arrow must be wired as the SOURCE, and must flow the right way.** An `IMPL` is operator-mediated and
+   **directional**: `(source)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(target)`. Inputs are
+   ordered by `idx`, so `input_ids[0]` **is** the source — a segment wired at any other index is not refused, it is
+   simply a **target**, and the forward message then originates from whatever sits at `idx 0`. What *is* refused is
+   the repair: when the `idx:0` end is stripped (draft, terminal, or operator-shaped), the direction is **not**
+   bidirectional, and **every** input edge carries an `idx`, the `source_stripped` guard drops the whole factor
+   rather than renumber a live target into the source slot and invert the arrow (`ep.py:2348-2369`). ⛔ **All
+   three qualifiers are load-bearing.** A mutual `<->` operator — `IMPL`'s absent-direction default, the shape a
+   bare `create_operator("IMPL", src, targets)` writes — has no direction to invert and simply renumbers 2-of-3
+   live inputs: it runs, with **no record at all**. And **one** legacy `idx`-less input edge stands the guard down
+   entirely, so the factor RUNS with a survivor renumbered into the source slot (`audit.py`'s measured note: 3
+   confidences, no skip record) — the silent inversion the guard exists to prevent, on exactly the pre-existing
+   graphs this section addresses. ⛔ **And the `direction` token must itself carry the chain**, because its two
+   remaining values are the strongest silences here: `-` contributes **nothing** — not even a skipped-factor record
+   — (`ep.py:1186-1196`, `live.py:1571`), and `<-` swaps the slots so flow runs `idx 1 → idx 0`. Both are reachable
+   from an ordinary extraction write: `_direction_from_semantics` maps the neutral `related` / `transacts` to `-`
+   and `produces` to `<-` (`sdk.py:32494-32512`). Finally a **direct** `:Object`→`:Object` `IMPL` edge needs no
+   operator at all — it is a binary factor of its own (`ep.py:2050-2063`), provided both endpoints are
+   non-operators with `op_type IS NULL` (the strict `_non_op` predicate, `ep.py:2087-2088`) and both are live. So
+   *"I linked them"* is not sufficient — and it is not uniformly insufficient either: **an operator-mediated link
+   must be the operator's `source_id` with a `direction` that carries the chain, while a direct link has no source
+   slot to pin at all — its direction comes from the edge and defaults to bidirectional.**
 3. **Level-matching is symmetric in the potential but direction-gated in the message.** `phi_impl =
    exp(-w·(c_a − c_b)²)` pulls the target toward the source's **level** — which §3.5 already uses to explain why a
    `Beta(1,1)` source drags a 0.9 target *down*. The factor charges **both** corners, so a strong downstream node
@@ -379,7 +395,18 @@ says *"nothing moved"* while the business changed.
    only, `<-` backward only, `<->` and an **absent** direction both ways, `-` neither (`direction_flows`,
    `live.py:1561-1578`). So a one-way chain does **not** damp the fall from its strong end and a bidirectional one
    does; *"the feature's confidence fell"* is therefore a **measurement**, not a deduction, and **which** of the
-   two you get is a property of the wiring. That is why §7 must measure it rather than infer it.
+   two you get is a property of the wiring. This is why it must be measured rather than inferred — and the
+   measurement belongs to the **D4 corpus** (§2.6 item 2), **not** to §7, whose nine steps measure the
+   option-ranking case only and state explicitly that the chain case is not demonstrated there.
+
+**Each precondition carries a verdict — and one of them is read-only.** Item 1 → `basis: "unknown-chain"`: the
+reading cannot name a moved link, because nothing propagated. Item 2 → `basis: "unknown-chain"` for the same
+reason, when the link is inert (`-`) or reversed (`<-`). Item 3 → `basis: "measured"`, because the numbers *were*
+taken — so the reading must then **name the masked link**, not report the far end alone and let the reader conclude
+the chain is healthy. ⛔ **`unknown-chain` is a read-only verdict, and the design must say so:** §4.2's recording
+rule fires a log line only when the sweep produced a **change**, and a defeated chain produces none — so no
+`CommitmentSupportMoved` line can ever carry it. Giving it a log line is a change to §4.1's recording rule, not a
+wording fix.
 
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
 leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
@@ -694,7 +721,9 @@ here; whether it arrives automatically on every read or only on request is §4.5
   "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on (§4.2's
                                                                          //   ep_state rules). "unknown-chain" is
                                                                          //   §2.5.1's silently-defeated chain —
-                                                                         //   report the finding, never "nothing moved".
+                                                                         //   report the finding, never "nothing moved",
+                                                                         //   and it forces `state: "unknown"` (never
+                                                                         //   `within-noise`, the claim §2.5.1 forbids).
 }
 ```
 
@@ -711,12 +740,17 @@ sweep, and the field is a lookup.
 **Baseline honesty — `since_basis` is decided here, not escalated.** `since_basis` is not a compromise; it is the
 only honest form of the field, and the requirement decides it. The value asked for is *"agents don't build on the
 consequences of assumptions no longer true"*. That is impossible without a reading at the moment the commitment
-was made, so **we capture one at commit time** where the write path allows it (`since_basis: "commitment"`), and
-where we cannot — every commitment that predates this reader — we say **`"first-observation"`** and label the
-window. ⛔ **Never label the observation window "commitment":** reporting movement that happened *before we ever
-looked* as movement *since the commitment* is the false sentence this whole reframe exists to remove, and it is
-invisible to a reader. This is a technical consequence of the requirement, it is additive, it contradicts no
-recorded ruling, and the fallback is honest rather than silent.
+was made, so the baseline must be a reading taken **when the commitment was made**. `since_basis` is therefore tied
+to the **emission site**, never guessed from timing: `"commitment"` **iff** the `CommitmentSupportObserved` line
+was emitted by the commitment's own creation path — a trigger §6 must list — and `"first-observation"` otherwise.
+⛔ **As specified today, §6's `CommitmentSupportObserved` triggers are *first sighting*, *membership change*,
+*unreadable baseline* and *previous leader no longer rankable* — none of which is "when the commitment is
+created"** — so until that trigger exists **every reading is `"first-observation"`**, and the schema's first value
+is declared **unreachable-for-now** rather than assumed. Never infer `"commitment"` from proximity in time, and
+never label the observation window "commitment": reporting movement that happened *before we ever looked* as
+movement *since the commitment* is the false sentence this whole reframe exists to remove, and it is invisible to a
+reader. This is a technical consequence of the requirement, it is additive, it contradicts no recorded ruling, and
+the fallback is honest rather than silent.
 
 ⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
 degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
