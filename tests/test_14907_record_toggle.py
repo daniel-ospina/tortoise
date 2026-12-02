@@ -1644,3 +1644,54 @@ def test_read_hook_registered_never_raises_on_an_unreadable_document(root, raw):
     path.write_bytes(raw)
 
     assert read_hook_registered("claude", root) is None
+
+
+def test_read_hook_registered_accepts_the_flat_entry_shape_it_owns(root):
+    """`--uninstall`'s `_cmd_dict` reads a FLAT entry (the entry IS the command
+    dict) as well as the nested matcher group, so this reader must too —
+    otherwise a registration Tortoise provably wrote is reported as "nothing
+    registered here", the false-absence direction of the same defect.
+
+    Mutation: drop the flat-entry arm — this REDs."""
+    from tortoise.__main__ import read_hook_registered
+
+    path = root / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"hooks": {"UserPromptSubmit": [
+        {"command": "/gone/volunteer-turn.sh claude"}]}}), encoding="utf-8")
+
+    assert read_hook_registered("claude", root) is True
+
+
+def test_claude_off_claims_no_removal_it_did_not_perform_and_prescribes_nothing(
+        cli, root):
+    """Two claims the report must not make (#14935 review cycle 4, P2s).
+
+    `record off` on a box whose hook scripts are already gone still subtracts the
+    registrations, so `changed` is true while nothing was unlinked: the report's
+    own first sentence says so, so this arm may not then say "only the recorder
+    was removed". And it must NOT advise `tortoise install <harness>` — that
+    command installs BOTH halves, so the advice would tell a user who just
+    stopped recording to put the recorder back.
+
+    Mutation: restore the unconditional clause, or the install advice — REDs."""
+    assert install_capture("claude", root=root).ok
+    for script in (root / ".claude" / "hooks").iterdir():
+        script.unlink()
+
+    result = cli("record", "off", "--harness", "claude")
+
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout
+    assert "no recorder files were present to remove" in combined, (
+        "precondition: this run unlinked nothing")
+    accounting = [ln for ln in combined.splitlines()
+                  if "per-turn memory READ hook" in ln]
+    assert accounting, combined
+    assert "only the recorder was removed" not in accounting[0], (
+        f"this run removed no recorder files — the clause contradicts its own "
+        f"report; got: {accounting[0]}")
+    assert "no recorder files were present either" in accounting[0]
+    assert "tortoise install" not in accounting[0], (
+        "`tortoise install <harness>` re-installs the capture seam this run just "
+        f"removed — the advice has the wrong blast radius; got: {accounting[0]}")

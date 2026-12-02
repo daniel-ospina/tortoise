@@ -9439,7 +9439,9 @@ function claimIntentInFlight() {
   // an answer — i.e. an unrecoverable screen, reachable from the done page's own
   // Back chain. The server's predicate is
   // `SET n.fork = … WHEN n.fork IS NULL OR NOT $os_wire_complete`
-  // (`tortoise/onboarding/state.py:1027-1034`): a FIRST answer on a complete org
+  // (`tortoise/onboarding/state.py`, `write_fork`'s CASE — no line number: it
+  // moved inside this PR and a typed range rots, #14935 review cycle 4 P3): a
+  // FIRST answer on a complete org
   // is ACCEPTED. The lock
   // is `wizardForkLocked && !!wizardFork` — exactly that predicate. `wizardForkLocked`
   // keeps its own meaning ("setup is finished"); the answer half is applied where
@@ -10073,7 +10075,9 @@ function claimIntentInFlight() {
                           // ⛔ #14935 review (P1): `wizardForkLocked && !!wizardFork`, never
                           // `wizardForkLocked` alone — a change is refused only when an answer
                           // EXISTS and the org is complete, which is the server's own condition
-                          // (`tortoise/onboarding/state.py:1027-1034`). Without the `!!wizardFork` half, a complete
+                          // (`tortoise/onboarding/state.py`, `write_fork`'s CASE — cited
+                          // by name, not by line: the block moved inside this PR).
+                          // Without the `!!wizardFork` half, a complete
                           // org with `fork = NULL` — which the server still accepts a first
                           // answer from — got three disabled buttons and no Continue: a card with
                           // no way forward. `wizardForkCardEscapable.test.js` executes this card

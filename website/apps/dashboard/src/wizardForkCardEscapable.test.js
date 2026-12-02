@@ -189,7 +189,7 @@ test('#14935 P1: the ANSWERED complete org is locked, and Continue is on screen'
   const options = card.buttons.filter((b) => b.isOption)
   assert.deepEqual(options.map((b) => b.disabled), [true, true, true],
     'a complete org WITH an answer locks every option — the server refuses a change there '
-    + '(tortoise/onboarding/state.py:1027-1034)')
+    + '(tortoise/onboarding/state.py, `write_fork`\'s CASE — named, not line-numbered)')
   const continueControl = card.buttons.find((b) => b.label.startsWith('Continue'))
   assert.ok(continueControl && !continueControl.disabled,
     'Continue must be enabled for an answered org — it is the ONLY forward control once the options lock')

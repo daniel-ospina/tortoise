@@ -7515,12 +7515,18 @@ def read_hook_registered(harness: str, root: str | Path) -> bool | None:
         if not isinstance(entries, list):
             continue
         for entry in entries:
+            handlers: list[dict] = []
             inner = entry.get("hooks") if isinstance(entry, dict) else None
-            if not isinstance(inner, list):
-                continue
-            for handler in inner:
-                command = (handler.get("command")
-                           if isinstance(handler, dict) else None)
+            if isinstance(inner, list):
+                handlers.extend(h for h in inner if isinstance(h, dict))
+            # ⛔ `--uninstall`'s `_cmd_dict` also accepts the FLAT entry shape (the
+            # entry IS the command dict), so this reader must too — otherwise a
+            # registration it provably owns reads as "nothing registered here"
+            # (#14935 review cycle 4, P3).
+            if isinstance(entry, dict) and isinstance(entry.get("command"), str):
+                handlers.append(entry)
+            for handler in handlers:
+                command = handler.get("command")
                 if not isinstance(command, str):
                     continue
                 if command == desired:
@@ -9031,10 +9037,23 @@ def _cmd_record(args) -> int:
                   "prompt and files nothing, so stopping recording does not "
                   "remove it.")
         elif read_half is False:
+            # ⛔ "ONLY THE RECORDER WAS REMOVED" IS A CLAIM ABOUT THIS RUN
+            # (#14935 review cycle 4, P2 — the defect the Cursor arm was fixed for
+            # in round 7, reintroduced here): when the recorder files were already
+            # gone, the run's own first sentence says so, and this one contradicted
+            # it two lines later. `changed_artifacts` answers "what did this run
+            # REMOVE", so the clause follows it.
+            # ⛔ And NO "run `tortoise install {harness}`" ADVICE: that command
+            # installs BOTH halves (it calls `install_capture`, #2080/#2123), so a
+            # user who just ran `record off` would be told to put the recorder
+            # back — `capture_install._removal_refusal`'s blast-radius rule, and the
+            # mirror of `_upgrade_artifact_seam`'s `introduce_read_seam=False`.
             print("Nothing else to remove: the per-turn memory READ hook "
                   f"({READ_HALF_SCRIPT_NAME}) was not registered in "
-                  f"{read_document}, so only the recorder was removed. Run "
-                  f"`tortoise install {harness}` if you want it.")
+                  f"{read_document}"
+                  + (", so only the recorder was removed."
+                     if result.changed_artifacts
+                     else ", and no recorder files were present either."))
         else:
             # UNMEASURABLE (the document is unreadable, not valid JSON, or in a
             # shape the installer itself refuses). Claim NOTHING about this

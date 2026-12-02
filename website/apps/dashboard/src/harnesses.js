@@ -830,8 +830,9 @@ export const HARNESS_CAPTURE_STATUS_LABEL = {
   // installed, or the machine may not export `TORTOISE_CAPTURE` — which is a
   // per-machine opt-in this derivation says nothing about (`captureStatus.js`
   // header). It also contradicted Settings for the same state, where
-  // `captureRecordSentenceForHarness` offers START (no recorder was ever observed,
-  // `captureStatus.js:164`): the done page told the user to wait for a session
+  // `captureRecordSentenceForHarness` offers START (no recorder was ever observed —
+  // its else branch, named rather than line-numbered: the line moved inside this
+  // PR, #14935 review cycle 4 P3): the done page told the user to wait for a session
   // while the row told them to start the recorder. So the sentence now states only
   // what WAS observed and points at the row that carries the action.
   'install-pending': 'on, but there are no sessions yet — nothing has been observed from this machine, so the Settings row is where to start the recorder',

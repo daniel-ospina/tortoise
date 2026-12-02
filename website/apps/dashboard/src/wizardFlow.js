@@ -240,8 +240,10 @@ export function forkChangeabilityNote(onboardingComplete) {
 //: ⛔ #14935: this answers HALF the question and must not be read as the whole
 //: lock. The rendered lock is `forkAnswerLocked(...) && !!wizardFork` — completion
 //: AND an answer existing — because that is exactly what the server refuses
-//: (`tortoise/onboarding/state.py:1027-1034`: `SET n.fork = … WHEN n.fork IS NULL
-//: OR NOT $os_wire_complete`), and a complete org may legally carry `fork = NULL`.
+//: (`tortoise/onboarding/state.py`, `write_fork`'s own CASE: `SET n.fork = …
+//: WHEN n.fork IS NULL OR NOT $os_wire_complete`), and a complete org may
+//: legally carry `fork = NULL`. ⛔ No line number: the block moved once already
+//: inside this PR and a number typed here rots (#14935 review cycle 4, P3).
 //: Completion alone disables the options of a card `Continue` cannot advance,
 //: which is the dead end #14935 repaired.
 export function forkAnswerLocked(onboardingComplete) {

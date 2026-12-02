@@ -417,17 +417,22 @@ test('#3700/#14907: the failure sub-line is the alert alone, and renders only fo
     Object.entries(HARNESS_CAPTURE_STATUS_LABEL).filter(([, v]) => v.includes(complaint)), [],
     'the owner\'s complaint string must not survive in the done sentence table')
   // ⛔ THE CROSS-TABLE PIN (#14935 review P3). `main.jsx` renders the label for
-  // the install-pending claim (`main.jsx:11021`, through
-  // `captureStatusLabelForHarness` — indexing either table from that file is
-  // forbidden) and Settings renders
+  // the install-pending claim (the `doneCaptureClaim === 'install-pending'`
+  // clause, through `captureStatusLabelForHarness` — indexing either table from
+  // that file is forbidden; cited by expression, not by line, because the line
+  // moved twice inside this PR) and Settings renders
   // `CAPTURE_ROW_STATE_WORD['install-pending']` for the same state. So the "one
   // phrase, two homes" claim in that comment is only true if a test HOLDS the
   // two homes together — and until this assertion existed, none did.
-  // ⛔ MEASURED, because the finding that asked for this pin named the wrong
-  // direction: re-wording `CAPTURE_ROW_STATE_WORD['install-pending']` does NOT
-  // leave every test green (it reds three assertions, one of them pre-existing),
-  // and re-wording the SENTENCE reds only this pin. Each table was pinned to its
-  // own literal; the JOIN between them was what nobody held.
+  // ⛔ WHAT THIS PIN IS, measured, because two earlier comments here got it
+  // backwards (the cycle-2 finding named the wrong direction; my first fix then
+  // named a wrong one too): each table was ALREADY pinned to its own literal —
+  // re-wording `CAPTURE_ROW_STATE_WORD['install-pending']` reds three
+  // pre-existing tests, and re-wording either SENTENCE reds the exact-value pin
+  // above, which aborts this test before these lines run. So this is not the
+  // first line of defence; it is the JOIN: it fires when someone updates those
+  // literals correctly to a NEW wording but lets the two tables diverge, which is
+  // the state no other assertion can see.
   const pendingRowWord = CAPTURE_ROW_STATE_WORD['install-pending']
   assert.ok(
     HARNESS_CAPTURE_STATUS_LABEL['install-pending'].toLowerCase().includes(pendingRowWord.toLowerCase()),
