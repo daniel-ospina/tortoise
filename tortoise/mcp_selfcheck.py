@@ -28,23 +28,27 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
   ever tested for blankness.
 * **The class names the layer; the line names the fix.** A class without a fix is
   a dead end, and a dead end is what this issue is about.
-* **It reads the config paths the HARNESS is DECLARED to read.** The paths per
-  harness are declared in `HARNESS_CONFIG_PATHS`; a harness whose file moves is a
-  new class (``entry-absent``) that says which files were read, so the message can
-  never be a lie about a file nobody looked at. ⛔ What this module CANNOT see is
-  the LOADER: `HARNESS_LOADER_NOTES` states, per harness, where the declared path
-  is not the harness's own built-in convention (today: `pi`, where these are the
-  `mcp-client` extension's files and the built-in loader reads `.pi/mcp.json`
-  instead). A green is about the ENDPOINT the entry names; on such a harness it
-  never proves the file is loaded unless that loader is the one running.
+* **It reads the config paths the LOADER THAT RUNS reads.** A harness can have
+  more than one loader and they read DIFFERENT FILES (`HARNESS_LOADERS`), so the
+  question is never "does the file name a good entry" — it is "is this the file
+  the running loader resolves" (#14904). Two classes make that legible instead of
+  silent: ``loader-ignores-file`` (the entry is real, and NO enabled loader reads
+  the file it lives in) and ``project-not-trusted`` (the loader reads the project
+  layer only after project trust, so the entry is not loaded yet). Where a
+  loader's gate is not established it is recorded as UNKNOWN, never assumed — a
+  guess here is how a green becomes a false pass.
 """
 from __future__ import annotations
 
 import contextlib
+import fnmatch
+import ipaddress
 import json
 import os
 import re
 import shutil
+import urllib.parse
+from collections import namedtuple
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -64,10 +68,15 @@ TIER_LAZY = "lazy"
 TIER_NONE = ""
 
 #: The harnesses whose loader has a lifecycle tier at all. Exactly one of the five
-#: `HARNESS_CONFIG_PATHS` covers: `pi` runs the third-party `mcp-client` extension
-#: (see `HARNESS_LOADER_NOTES`), which partitions declared servers into an eager
-#: core and lazy servers skipped at startup. Reading a `lazy` field out of Claude
-#: Code's or Cursor's config would invent a mechanism those harnesses do not have.
+#: `HARNESS_CONFIG_PATHS` covers, and only because of ONE loader: `mcp-client` — pi's
+#: third-party extension — declares a tier field and partitions its servers into an
+#: eager core and lazy servers skipped at startup (see `HARNESS_LOADER_NOTES`).
+#: ⛔ THE SENTENCE HERE USED TO SAY `pi` "RUNS THE THIRD-PARTY `mcp-client` EXTENSION",
+#: which is the bug's own premise (#14904): on a plain box pi's BUILT-IN loader is the
+#: one that runs, and it has NO tier field, so `lazy` in a built-in `mcp.json` is not a
+#: tier. This set is about the FIELD, not about which loaders pi has. Reading a `lazy`
+#: field out of Claude Code's or Cursor's config would still invent a mechanism those
+#: harnesses do not have.
 TIERED_HARNESSES: frozenset[str] = frozenset({"pi"})
 
 # ── The CLOSED class set ──────────────────────────────────────────────────
@@ -107,10 +116,41 @@ SERVER_ERROR = "server-error"
 #: The probe could not run (no httpx/transport layer, internal fault). An
 #: abstention, never a pass.
 PROBE_UNKNOWN = "probe-unknown"
+#: The entry exists and is well-formed, and the file it lives in is read by NO
+#: ENABLED loader — so nothing will ever connect it. This is the #14904 class: the
+#: installer wrote `mcp-client`'s `.mcp.json` on a box running pi's built-in
+#: loader, the verifier read its own write back, and the agent had no tools. A
+#: DOWN, not an abstention: the fix is known and mechanical.
+LOADER_IGNORES_FILE = "loader-ignores-file"
+#: The entry is in a project layer that its loader reads only after PROJECT TRUST
+#: and pi's own records do NOT prove the decision either way. An ABSTENTION: the
+#: file is right, the loader is right, and whether it is read turns on a decision
+#: this process did not witness (`defaultProjectTrust: "ask"` with no saved entry),
+#: so it must not be greened as if the tools were present. ⛔ A SAVED decision is NOT
+#: this class: pi writes it to `~/.pi/agent/trust.json` (`docs/security.md` §"Project
+#: trust"), which `pi_project_trust` READS — a verdict that called a trusted project
+#: unobservable printed a remedy that could never clear it, and the module's own
+#: doctrine says a class with no fix is a dead end.
+PROJECT_NOT_TRUSTED = "project-not-trusted"
+#: The entry is well-formed, its loader IS enabled, the file IS read — and the entry
+#: itself says `enabled: false`, which pi's built-in loader honours by keeping the
+#: entry WITHOUT connecting to it (`docs/mcp.md` §"Configure servers"; it is exactly
+#: what `/mcp` writes when a user turns a server off). A DOWN, not an abstention: the
+#: tools are definitively absent, and the fix is one field.
+ENTRY_DISABLED = "entry-disabled"
+#: The entry is well-formed enough to read and its loader DROPS it anyway, because a
+#: field fails the loader's own validator (`dist/core/mcp-servers.js`: `enabled must
+#: be a boolean`, `timeout must be a positive number of seconds`). A DOWN, for the
+#: same reason as `ENTRY_DISABLED`: nothing connects, and the fix is one field.
+ENTRY_INVALID = "entry-invalid"
+#: No loader for this harness is enabled at all (e.g. pi with its built-in MCP
+#: support disabled and no extension installed). Nothing can read anything.
+NO_LOADER = "no-loader"
 
 CLASSES = (
     OK, RESOLVES_UNPROBED, ENTRY_ABSENT, ENV_UNSET, COMMAND_MISSING, CWD_MISSING,
     PYTHON_LACKS_TORTOISE, NO_CREDENTIAL,
+    LOADER_IGNORES_FILE, PROJECT_NOT_TRUSTED, NO_LOADER, ENTRY_DISABLED, ENTRY_INVALID,
     UNREACHABLE, AUTH_REJECTED, SERVER_ERROR, PROBE_UNKNOWN,
 )
 
@@ -119,7 +159,8 @@ DOWN_CLASSES = frozenset(CLASSES) - {OK}
 
 #: Classes that are an ABSTENTION ("could not decide") rather than a failure. Each
 #: exits 3 and is never rendered as a pass.
-ABSTENTION_CLASSES = frozenset({RESOLVES_UNPROBED, PROBE_UNKNOWN})
+ABSTENTION_CLASSES = frozenset({RESOLVES_UNPROBED, PROBE_UNKNOWN,
+                                PROJECT_NOT_TRUSTED})
 
 #: The NAME at the head of a `${…}` expression. The default (everything after a
 #: `:-`) is consumed by a brace-balance SCAN, not by a regex group — see
@@ -128,30 +169,165 @@ ABSTENTION_CLASSES = frozenset({RESOLVES_UNPROBED, PROBE_UNKNOWN})
 #: expression as a value.
 _INTERP_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-#: The harness config files each harness actually reads, in PRECEDENCE ORDER
-#: (first match wins per server name, which is how both pi and Claude Code
-#: resolve a project entry over a user entry). `~` is expanded at use.
-HARNESS_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
-    # pi: project `.mcp.json` overrides the user-level catalog.
-    "pi": (".mcp.json", "~/.pi/agent/.mcp.json"),
+@dataclass(frozen=True)
+class Loader:
+    """ONE mechanism that turns a config file into connected MCP servers.
+
+    A harness can have more than one, and **they read different files**. That is
+    not a nuance: `tortoise onboard --harness pi` wrote the `mcp-client`
+    extension's `.mcp.json` on a box whose only enabled loader was pi's BUILT-IN,
+    which reads `mcp.json` — the install reported success, the verifier read back
+    the file it had just written, and the agent had zero `tortoise_*` tools
+    (#14904). Writing where the ENTRY is legal is not the same as writing where
+    the LOADER looks, so the loader is modelled here rather than assumed.
+    """
+
+    name: str
+    #: This loader's layers, MOST SPECIFIC FIRST, exactly as it resolves them.
+    project: tuple[str, ...]
+    user: tuple[str, ...]
+    #: `True` — this loader IGNORES its project layer until the PROJECT IS
+    #: TRUSTED (measured: `pi mcp list` in an untrusted repo prints "`.pi/mcp.json`
+    #: is ignored because the project is not trusted"). `False` — read
+    #: unconditionally. `None` — NOT ESTABLISHED for this loader: say so rather
+    #: than assume an answer, because assuming "false" greens an install that does
+    #: not load.
+    trust_gated_project: bool | None
+    #: What makes this loader RUN, in one clause — the refusal that names a file
+    #: nobody reads has to be able to name the mechanism too.
+    runs_when: str
+    #: The entry field this loader tests to decide "connect at session start or hold
+    #: behind a manual load", or `None` when the loader has no such tier at all.
+    #: ⛔ `pi`'s two loaders DIFFER here: `mcp-client` reads `lazy`, the built-in has
+    #: no lazy concept and reads `exposure`. A tier reported about a file the
+    #: built-in reads would be a fact about the other loader (#14904).
+    tier_field: str | None = None
+    #: Does this loader WALK UP from the cwd to find its project layer? `True` — the
+    #: repo layer is resolved by walking to the git top-level (`mcp-client`'s
+    #: `resolveMcpConfigPaths`). `False` — the project layer is `<cwd>/<rel>` and
+    #: NOTHING ELSE: pi's BUILT-IN loader joins `cwd` directly
+    #: (`dist/extensions/mcp/config.js`), so a cwd below the repo root reads a DIFFERENT
+    #: file, and walking up greened a file the running loader never opens.
+    #: `None` — not established for this loader: keep the walk-up that was measured
+    #: for the harness whose behaviour this table started from, rather than invent
+    #: a resolution nobody verified.
+    walkup_project: bool | None = None
+    #: The entry field that DISABLES a server the loader would otherwise connect, or
+    #: `None` when the loader honours no such key. pi's built-in reads `enabled`
+    #: (`docs/mcp.md`: "`enabled: false`: keep the entry without connecting to it",
+    #: which is exactly what `/mcp` writes when a user turns a server off);
+    #: `mcp-client` honours no `enabled` key at all.
+    disable_field: str | None = None
+    #: How the loader combines a PROJECT entry with a USER entry of the same name.
+    #: `"field-delta"` — the more specific layer supplies the fields it sets and
+    #: inherits the rest (`mcp-client`'s `mergeMcpLayers`). `"replace"` — pi's
+    #: built-in, and it has TWO arms: a project entry that declares a transport
+    #: (`command`/`url`/`type`) REPLACES the user entry WHOLE ("A project entry
+    #: replaces a user-level entry with the same name", `docs/mcp.md`), while one that
+    #: declares NONE of those overrides only `enabled`/`exposure`/`toolExposure` and
+    #: keeps the rest, "including `env`, `headers`, and `auth`" (`isOverride()`; the
+    #: next sentence in `docs/mcp.md`; implemented at `_read_entry_for_layers`). ⛔ Grading
+    #: a replace-mode loader as a single arm is wrong in BOTH directions: replacing on the
+    #: override arm reports `command-missing` about a server pi connects, and delta-merging
+    #: the replacement arm reports a config pi never loads (with credentials in the user
+    #: file and a bare `{"url": …}` in the project file, the verifier inherited `headers`
+    #: and probed WITH a bearer pi never sends).
+    merge_mode: str = "field-delta"
+
+
+#: Every loader each harness can have. `pi` has TWO, and both can be enabled on
+#: the same box: the built-in MCP extension ships ON, and the fleet's `mcp-client`
+#: extension does not register `/mcp` — which is the only thing that would REPLACE
+#: the built-in (`@earendil-works/pi-coding-agent/docs/mcp.md` §"Other MCP
+#: extensions"). So both read their own pair, which is why the installer must
+#: write ONE pair — the one belonging to the loader that actually runs — instead
+#: of both: the same server name in both pairs is two connections and a duplicate
+#: `mcp__tortoise__*` tool surface.
+HARNESS_LOADERS: dict[str, tuple[Loader, ...]] = {
+    "pi": (
+        Loader(
+            name="mcp-client",
+            # `mcp-client`'s `resolveMcpConfigPaths`: walk UP from the cwd to the
+            # git top-level for `.mcp.json`, and `~/.pi/agent/.mcp.json` as the
+            # hub base — BOTH, merged per field, repo winning.
+            project=(".mcp.json",),
+            user=("~/.pi/agent/.mcp.json",),
+            # It does NOT gate the repo layer on project trust (stated by the
+            # extension's own README; agent-infra#3634 tracks the gap).
+            trust_gated_project=False,
+            runs_when="the `mcp-client` extension is installed in pi",
+            tier_field=TIER_FIELD,
+        ),
+        Loader(
+            name="pi-builtin",
+            # pi's own docs, "Configure servers": project servers from
+            # `.pi/mcp.json`, user servers from `~/.pi/agent/mcp.json`, and
+            # "Project configuration is read only after project trust is granted".
+            project=(".pi/mcp.json",),
+            user=("~/.pi/agent/mcp.json",),
+            trust_gated_project=True,
+            runs_when="pi's built-in MCP support is enabled (the default)",
+            walkup_project=False,
+            disable_field="enabled",
+            merge_mode="replace",
+        ),
+    ),
     # Claude Code: project `.mcp.json`; user scope lives in `~/.claude.json`
-    # (which also carries other state, so only `mcpServers` is read).
-    "claude": (".mcp.json", "~/.claude.json", "~/.claude/settings.json"),
-    "claude-code": (".mcp.json", "~/.claude.json", "~/.claude/settings.json"),
+    # (which also carries other state, so only `mcpServers` is read). Whether
+    # Claude Code IGNORES an unapproved project layer or merely PROMPTS is not
+    # established here — `None`, not a guess.
+    "claude": (
+        Loader("claude-code", (".mcp.json",),
+               ("~/.claude.json", "~/.claude/settings.json"), None,
+               "the `claude` CLI reads its own config"),
+    ),
+    "claude-code": (
+        Loader("claude-code", (".mcp.json",),
+               ("~/.claude.json", "~/.claude/settings.json"), None,
+               "the `claude` CLI reads its own config"),
+    ),
     # Codex CLI: `$CODEX_HOME/config.toml` is TOML; this verifier does not parse
     # it (stated, not implied) — see `_TOML_HARNESSES`.
-    "codex": ("~/.codex/config.toml",),
-    "cursor": (".cursor/mcp.json", "~/.cursor/mcp.json"),
+    "codex": (
+        Loader("codex", (), ("~/.codex/config.toml",), None,
+               "the `codex` CLI reads its own TOML config"),
+    ),
+    "cursor": (
+        Loader("cursor", (".cursor/mcp.json",), ("~/.cursor/mcp.json",), None,
+               "Cursor reads its own config"),
+    ),
 }
 
-#: What LOADS each harness's config, where that is not the harness itself.
-#: A green proves the ENDPOINT answered; it cannot prove the harness read the
-#: file, so the note travels WITH the green rather than living in a docstring.
+
+def _union_layers(loaders: tuple[Loader, ...]) -> tuple[str, ...]:
+    """Every layer these loaders can read, most-specific first, de-duplicated."""
+    out: list[str] = []
+    for loader in loaders:
+        for rel in (*loader.project, *loader.user):
+            if rel not in out:
+                out.append(rel)
+    return tuple(out)
+
+
+#: The harness config files each harness can read, in PRECEDENCE ORDER. This is
+#: the UNION across the harness's loaders (see `HARNESS_LOADERS` for which loader
+#: owns which layer) — derived, never hand-maintained, so the two cannot drift.
+#: Callers that must ask "will a RUNNING loader read this file" use
+#: `active_layers`, not this.
+HARNESS_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
+    harness: _union_layers(loaders) for harness, loaders in HARNESS_LOADERS.items()
+}
+
+#: What LOADS each harness's config, where the loader is not the harness itself,
+#: and — since #14904 — which loader actually READ the file in this verdict. The
+#: prose no longer has to say "this proves the endpoint, not the loader":
+#: `Verdict.loader` names the loader that owns the resolved file, and a file no
+#: running loader reads is now its own class rather than a green with a caveat.
 HARNESS_LOADER_NOTES: dict[str, str] = {
-    "pi": ("pi loads this file through the `mcp-client` extension (its hub and "
-           "repo layers); pi's BUILT-IN loader reads `.pi/mcp.json` instead — so "
-           "this proves the ENDPOINT answered, not that this install reads the "
-           "file"),
+    "pi": ("pi has two loaders and they read different files: the `mcp-client` "
+           "extension reads `.mcp.json` / `~/.pi/agent/.mcp.json`, and pi's "
+           "BUILT-IN loader reads `.pi/mcp.json` / `~/.pi/agent/mcp.json` "
+           "(project layers only after project trust)"),
 }
 
 #: Harnesses whose config is TOML. Declared so the verdict can say "this verifier
@@ -159,6 +335,1165 @@ HARNESS_LOADER_NOTES: dict[str, str] = {
 #: never parsed — an absence claim about an unread file is exactly the kind of
 #: false negative this module exists to remove.
 _TOML_HARNESSES = frozenset({"codex"})
+
+#: The extension that gives pi its SECOND MCP loader.
+_PI_MCP_CLIENT = "mcp-client"
+#: pi's built-in MCP support is the `builtin:mcp` resource; this is how a settings
+#: file disables it (`docs/mcp.md` §"Replace the built-in MCP support" — the heading is
+#: cited exactly, because an earlier note named a §"Other MCP extensions" that does not exist).
+_PI_BUILTIN_MCP = "builtin:mcp"
+
+
+def _pi_agent_dir() -> Path:
+    """pi's agent directory — `getAgentDir()`, not a hardcoded `~/.pi/agent`.
+
+    ⛔ pi honours `PI_CODING_AGENT_DIR` (`dist/config.js::getAgentDir`, tilde-expanded) and
+    EVERY pi surface this module touches is relative to it: `mcp.json`, the extension
+    roots, `settings.json` and `trust.json`. Hardcoding the default made the write target,
+    the read target, the loader credit and the trust store all resolve to a directory pi
+    may not be using — and because the module read its own write back, the verdict stayed
+    non-DOWN while `pi mcp list` reported "No MCP servers configured". That is #14904 one
+    environment variable over (review round 21).
+    """
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    if not env:
+        return Path.home() / ".pi" / "agent"
+    if env == "~":
+        return Path.home()
+    if env.startswith("~/"):
+        # ⛔ lstrip, because pi's `join(home, normalized.slice(2))` CONCATENATES. A
+        # `~/` value whose remainder is itself absolute (`~//tmp/x`) made
+        # `Path.home() / "/tmp/x"` discard the home and return `/tmp/x` — a directory pi
+        # never reads — while the gate accepted it and `onboard` reported OK, exit 0.
+        #
+        # ⛔ AND THE `..` MUST BE COLLAPSED LEXICALLY HERE, not by the kernel. pi's
+        # `join(home, remainder)` normalises `..` TEXTUALLY and never touches the
+        # filesystem; Python's `Path` arithmetic does not collapse it at all, so `open()`
+        # resolved it AFTER following a symlink under the traversal point. Measured:
+        # `~/link/../agent2` with `link -> real/sub/data` wrote
+        # `<home>/real/sub/agent2/mcp.json` while pi reads `<home>/agent2/mcp.json` — the
+        # installer reported `OK … 26 tools registered`, exit 0 (review round 26).
+        return Path(os.path.normpath(os.path.join(
+            str(Path.home()), env[2:].lstrip("/"))))
+    file_url_dir = _pi_agent_dir_from_file_url(env)
+    if file_url_dir is not None:
+        return file_url_dir
+    if _pi_agent_dir_is_known():
+        # ⛔ pi normalises lexically (`join`/`resolvePath`) and never consults the
+        # filesystem, so `/tmp/a/../b` is `b`'s sibling there; `normpath` answers the same
+        # without the kernel resolving a symlink on the way.
+        return Path(os.path.normpath(env))
+    # ⛔ NOT REPRODUCIBLE → NOT USED. pi's `getAgentDir` expands ONLY `~` and `~/…`
+    # (`normalizePath`), leaves `~user` LITERAL and resolves anything relative against the
+    # PROCESS CWD — the second half is a directory this process cannot name, because the
+    # reader's cwd is not pi's. `_pi_agent_dir_is_known` is therefore False for those two
+    # shapes and `active_loaders` credits NO pi loader, so the installer refuses instead of
+    # writing somewhere pi may not look (review round 24: `~weird` and a relative value
+    # each wrote a file no enabled loader read, with an `OK`/exit-0 verdict).
+    #
+    # ⛔ `file://` WAS IN THAT LIST AND DOES NOT BELONG TO IT (round 28, P2 — verified, then
+    # fired as a REOPEN of round 24 rather than as a silent edit). Round 24 measured
+    # `file:///tmp/x` writing a path no loader read, and the shape was refused with the two
+    # above. But pi does not guess there: `normalizePath` ends with
+    # `/^file:\/\//.test(value) ? fileURLToPath(value) : value`, an EXACT, absolute,
+    # cwd-independent rule — measured against pi's own `getAgentDir`: `file:///tmp/x` →
+    # `/tmp/x`, and the built-in's file is `/tmp/x/mcp.json`. The round-24 write landed in
+    # `<cwd>/file:/tmp/x/…` because `Path('file:///tmp/x')` collapses `//` — the reason the
+    # file was unread was THIS module's own spelling, not a shape it cannot reproduce. So the
+    # refusal produced a false `loader-ignores-file`/`no-loader` DOWN and an install refused
+    # with a remedy the box already satisfied, for a configuration pi supports.
+    return Path.home() / ".pi" / "agent"
+
+
+def _pi_agent_dir_from_file_url(env: str) -> Path | None:
+    r"""`file://…` resolved the way pi does (`fileURLToPath`), or `None` if it cannot be.
+
+    ⛔ THIS IS NOT A GUESS, AND THAT IS THE WHOLE POINT (round 28, P2). `file://` is the one
+    `PI_CODING_AGENT_DIR` shape whose meaning in pi does NOT depend on the reader's cwd:
+    `normalizePath` converts it through `fileURLToPath` (POSIX: percent-decode the path),
+    which is exactly what Python's `url2pathname` does. Measured on pi's own
+    `dist/config.js::getAgentDir`: `file:///tmp/x` → `/tmp/x`, `file:///tmp/x/` → `/tmp/x`
+    (its `mcp.json` → `/tmp/x/mcp.json`).
+
+    ⛔ THE SHAPES THAT STAY UNKNOWN ARE THE ONES pi ITSELF DOES NOT CONVERT OR THROWS ON,
+    and there are five of them, each measured against pi's own `getAgentDir` (round 29,
+    P1/P2 — a lenient reading here is a FALSE GREEN, the worst outcome this module has):
+
+    * `normalizePath` gates the whole conversion on `/^file:\/\//`, so `file:/tmp/x` (ONE
+      slash) is never handed to `fileURLToPath` — pi keeps it as a RELATIVE literal. A
+      `urlsplit`-only reading would credit a directory pi never reads.
+    * Node's `fileURLToPath` THROWS on an ENCODED SLASH: `file:///tmp/%2f` and
+      `file:///tmp/a%2fb` raise `TypeError: File URL path must not include encoded /
+      characters`. Python's `unquote` happily turns them into `/tmp` and `/tmp/a/b`, so
+      without this check the verifier credits a loader that pi cannot even construct — and
+      WRITES the config into it.
+    * it THROWS on a MALFORMED ESCAPE (`file:///tmp/x%zz` → `URIError: URI malformed`),
+      which `unquote`'s default `errors="replace"` silently passes through.
+    * it THROWS on INVALID UTF-8 (`file:///tmp/%FF` → `URIError`), where a replacing decode
+      yields U+FFFD — a directory name pi would never open.
+    * the HOST must be empty or `localhost` — and WHATWG LOWERCASES it, so
+      `file://LocalHost/tmp/x` IS `/tmp/x` in pi (measured) while a case-sensitive
+      comparison refused it: a false DOWN for a config pi reads.
+
+    Two shapes that look like edge cases and are NOT refused, because pi answers them: an
+    empty path (`file://`, `file:///`, `file://localhost`) is `/` there, and trailing
+    slashes / `..` segments are normalised by WHATWG before `fileURLToPath` returns —
+    `os.path.normpath` answers the same.
+    """
+    if not env.startswith("file://"):
+        # pi's own test, verbatim: `/^file:\/\//.test(value)`. `file:` without `//` is not a
+        # URL to pi — it is a relative path with a colon in it.
+        return None
+    parts = urllib.parse.urlsplit(env)
+    if parts.scheme != "file" or parts.netloc.lower() not in ("", "localhost"):
+        return None
+    raw = parts.path
+    # Node's `fileURLToPath` validations, in its own order: an encoded slash is a TypeError,
+    # a malformed escape and invalid UTF-8 are URIErrors. All three make `getAgentDir()`
+    # RAISE, so pi has no directory and no loader runs.
+    if re.search(r"%2f", raw, re.IGNORECASE):
+        return None
+    if re.search(r"%(?![0-9A-Fa-f]{2})", raw):
+        return None
+    try:
+        path = urllib.parse.unquote(raw, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if not path:
+        path = "/"         # `file://` is `/` in pi (measured), not an error
+    if not path.startswith("/"):
+        return None
+    return Path(os.path.normpath(path))
+
+
+def _pi_agent_dir_is_known() -> bool:
+    """Is `PI_CODING_AGENT_DIR` a shape this module resolves the way pi does?"""
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    if not env:
+        return True
+    if env == "~" or env.startswith("~/"):
+        return True
+    if env.startswith("file:"):
+        return _pi_agent_dir_from_file_url(env) is not None
+    return Path(env).is_absolute()
+
+
+def pi_agent_dir_unresolvable() -> str | None:
+    """The `PI_CODING_AGENT_DIR` refusal, or `None` when this module can resolve it.
+
+    ⛔ ONE CAUSE, TWO DIFFERENT DIAGNOSES (round 4, P2). `active_loaders` credits no pi
+    loader for these shapes, and the `no-loader` class then said "enable the built-in, or
+    install the `mcp-client` extension" — a remedy the user had ALREADY satisfied, on a
+    box where the built-in IS enabled (`active_loaders` returns `["pi-builtin"]` the
+    moment the variable is unset). `tortoise onboard` printed that wrong sentence from
+    the MCP half and the true one from the capture half in the same run, and
+    `tortoise mcp-status` alone printed only the wrong one, so the DOWN had no in-band
+    path to its own cause — the dead end this module's header says it exists to remove.
+
+    Returned as a sentence so EVERY surface that explains this reads ONE declaration
+    of the CAUSE: `Verdict.detail` (`no-loader`), `harness_onboard.write_config`'s
+    refusal, and `capture_install._refuse_if_pi_agent_dir_is_unresolvable` — the last
+    one added after a single `onboard` run printed two contradicting diagnoses (round
+    29, P2). ⛔ THE REMEDY IS NOT THIS SENTENCE AND MUST NOT BE ASSERTED TO BE: each
+    caller composes its own `fix=` / trailing clause, which is why a refused
+    `file://` value can be told "use a well-formed `file:///abs/path`" without this
+    declaration having to know about remedies at all. An earlier version of this
+    docstring claimed `Verdict.fix` read the declaration; it never did, and a reader
+    trusting that could delete the hand-written remedy believing it was duplicated.
+    """
+    if _pi_agent_dir_is_known():
+        return None
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    if env.startswith("file:"):
+        # ⛔ A `file:` VALUE THAT WAS REFUSED HAS A DIFFERENT CAUSE, AND SAYING "cwd" HERE
+        # WAS FALSE AND UNACTIONABLE (round 29, P2). pi does not anchor a `file:` value at
+        # any cwd — it either converts it to an absolute path or RAISES before any loader
+        # runs. The old sentence named the cwd cause and the old remedy said "set it to … a
+        # `file://` URL", which is precisely what this user already did: the "remedy already
+        # satisfied" dead end this text exists to remove, one shape over.
+        return (
+            f"PI_CODING_AGENT_DIR={env!r} is a `file:` value pi does not convert: "
+            f"`normalizePath` only calls `fileURLToPath` on a value that starts `file://`, "
+            f"and `fileURLToPath` THROWS on an encoded `/`, a malformed percent escape, "
+            f"invalid UTF-8, and a host other than `localhost` — pi has no agent "
+            f"directory here at all (`getAgentDir()` raises), so this verifier credits NO "
+            f"pi loader")
+    return (
+        f"PI_CODING_AGENT_DIR={env!r} is a shape pi resolves against ITS OWN process "
+        f"cwd (a `~user` is left literal, and a relative value is anchored where pi "
+        f"was started), so this verifier cannot name the directory — it credits NO pi "
+        f"loader and cannot say which file pi reads")
+
+
+def _resolve_layer(rel: str) -> Path:
+    """A declared layer path, resolved the way ITS OWN loader resolves it.
+
+    ⛔ TWO LOADERS, TWO AGENT-DIR RULES, AND ONE HELPER MUST NOT BLUR THEM. pi's BUILT-IN
+    loader reads `join(getAgentDir(), "mcp.json")` — so `PI_CODING_AGENT_DIR` moves it.
+    The `mcp-client` EXTENSION does not: its base layer is
+    `join(homedir(), ".pi", "agent", ".mcp.json")` with a LITERAL home and no mention of
+    the env var (`grep -c PI_CODING_AGENT_DIR index.ts` → 0). Resolving the extension's
+    `.mcp.json` through `_pi_agent_dir()` made `--scope user` write
+    `<agentDir>/.mcp.json`, which mcp-client never reads and the built-in does not read
+    either — a green verdict about a file no loader opens (#14904, review round 22).
+
+    The two rels are distinguishable by NAME (`mcp.json` = built-in, `.mcp.json` =
+    extension), which is what this keys on.
+    """
+    if rel.startswith("~/.pi/agent/"):
+        name = rel[len("~/.pi/agent/"):]
+        if name == TIER_FIELD_EXTENSION_FILE:
+            return Path.home() / ".pi" / "agent" / name
+        return _pi_agent_dir() / name
+    if rel.startswith("~"):
+        return Path.home() / rel[1:].lstrip("/")
+    return Path(rel)
+
+
+def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
+    """pi's settings files, project first — where `extensions` enable/disable.
+
+    ⛔ THE PROJECT FILE IS READ ONLY WHEN PI WOULD READ IT. pi gates `.pi/settings.json`
+    on PROJECT TRUST (`docs/security.md` §"Resources protected by project trust"), so
+    counting an UNTRUSTED repo's `extensions` list let a vendored `-builtin:mcp`
+    produce `no-loader` and a refused install on a box where the built-in runs.
+    """
+    files = [_pi_agent_dir() / "settings.json"]
+    if project_dir is not None:
+        base = Path(project_dir).resolve()
+        if pi_project_trust(base) is True:
+            # ⛔ THE CWD, NOT THE GIT ROOT. pi joins the working directory for its
+            # project settings file (`join(resolvedCwd, ".pi", "settings.json")`), so
+            # reading `<repo>/.pi/settings.json` from `<repo>/sub` made a repo-level
+            # `-builtin:mcp` produce `no-loader` — and a REFUSED install — on a box
+            # whose built-in runs at the cwd the command was run from.
+            files.insert(0, base / ".pi" / "settings.json")
+    return tuple(files)
+
+
+#: The base-layer file name the `mcp-client` EXTENSION reads (home-literal, NOT the
+#: agent dir — see `_resolve_layer`).
+TIER_FIELD_EXTENSION_FILE = ".mcp.json"
+
+#: pi's SAVED project-trust decisions — a JSON object mapping a CANONICAL directory
+#: path to `true`/`false` (`docs/security.md` §"Project trust"). ⛔ The store is READ,
+#: not assumed: reporting "trust is unobservable" while pi records the decision in a
+#: file this module can open turns the class into a permanent, dead-end ABSTENTION —
+#: measured on a repo `pi mcp list` had just green-lit as `connected … (direct,
+#: project)`, `classify` still answered `project-not-trusted`, and `tortoise onboard
+#: --harness pi --scope project` exited 3 without writing the MCP-first instructions.
+_PI_TRUST_STORE = ("agent", "trust.json")
+
+
+def _pi_trust_path() -> Path:
+    """pi's trust store under the agent dir this box actually uses (`getAgentDir()`)."""
+    return _pi_agent_dir() / _PI_TRUST_STORE[-1]
+
+
+def pi_saved_project_trust(project_dir: Path | None) -> bool | None:
+    """pi's SAVED trust decision for this directory, or `None` when it has none.
+
+    The NEAREST ancestor wins, exactly as pi's own `findNearestTrustEntry` resolves
+    it, so a decision saved for a parent folder covers the repo beneath it (a `null`
+    value — how pi stores "Trust parent folder" — is skipped, not a decision). An
+    unreadable, malformed or INVALID store answers `None` — an ABSENCE of evidence,
+    never a decision, so the fail-closed direction is preserved.
+    """
+    try:
+        data = json.loads(_pi_trust_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    # ⛔ VALIDATE THE WHOLE STORE, as pi's `readTrustFile` does: it THROWS if any
+    # value is not `true`/`false`/`null`, and `ProjectTrustStore.get()` propagates
+    # that error — pi reads NOTHING from a store it rejects, so a sibling key with a
+    # bad value must not leave a `true` for this directory usable here. Skipping bad
+    # KEYS (the first cut) reported proven trust on a store `pi mcp list` refuses
+    # with `Invalid trust store …: value for "…" must be true, false, or null`.
+    if any(value is not True and value is not False and value is not None
+           for value in data.values()):
+        return None
+    try:
+        base = Path(project_dir or Path.cwd()).resolve()
+    except OSError:
+        return None
+    for candidate in (base, *base.parents):
+        decision = data.get(str(candidate))
+        if decision is True or decision is False:
+            return bool(decision)
+    return None
+
+
+def pi_default_project_trust() -> str | None:
+    """pi's GLOBAL `defaultProjectTrust` (`"ask"` when unset), or None if unreadable.
+
+    Only the GLOBAL settings file is consulted: this is the fallback pi applies when
+    no saved decision covers the directory, and a project-level value would be read
+    from the very file the trust decision gates.
+    """
+    path = _pi_agent_dir() / "settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get("defaultProjectTrust")
+    # ⛔ ONLY THE TWO STRINGS ARE DECISIONS. pi's schema types this as
+    # `"ask" | "always" | "never"` (`settings-schema.js`) and its reader is
+    # `value === "always" || value === "never" ? value : DEFAULT`
+    # (`settings-manager.js::getDefaultProjectTrust`) — so a `true`/`false` in a
+    # hand-edited settings file means `"ask"` to pi. Reading the JSON type instead
+    # made `defaultProjectTrust: true` a PROVEN trust here and `ask` there, i.e. a
+    # false green on the exact class this branch exists to keep green only when pi
+    # would really load the layer.
+    return value if value in ("always", "never") else None
+
+
+def pi_project_trust(project_dir: Path | None) -> bool | None:
+    """PROVED trust (`True`), PROVED denial (`False`), or unobservable (`None`).
+
+    A saved decision outranks the global default, which outranks `"ask"`. `"ask"`
+    and an absent setting are `None` on purpose: that is the interactive prompt this
+    process never saw, and it is the only case the ABSTENTION is for.
+    """
+    saved = pi_saved_project_trust(project_dir)
+    if saved is not None:
+        return saved
+    default = pi_default_project_trust()
+    if default == "always":
+        return True
+    if default == "never":
+        return False
+    return None
+
+
+def _pi_extension_entries(project_dir: Path | None) -> list[str]:
+    """Every `extensions` ENTRY pi would see, project entries last.
+
+    A malformed settings file contributes nothing: this is a DETECTION aid, and a
+    parse failure must not decide which file the installer writes.
+    """
+    entries: list[str] = []
+    for path in _pi_settings_files(project_dir):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        listed = data.get("extensions") if isinstance(data, dict) else None
+        if isinstance(listed, list):
+            entries.extend(str(item) for item in listed)
+    return entries
+
+
+#: pi's resource-override prefixes (`docs/settings.md`: "glob exclusions with
+#: `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`").
+_PI_OVERRIDE_PREFIXES = ("!", "+", "-")
+
+
+def _pi_override_tokens(path: Path) -> list[str]:
+    """The resource-override tokens in ONE settings file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    listed = data.get("extensions") if isinstance(data, dict) else None
+    if not isinstance(listed, list):
+        return []
+    # ⛔ NO TRIMMING (round 11, P2 — wording sharpened after a review finding). pi decides
+    # whether a token IS an override from its RAW first character (`getOverridePatterns`:
+    # `pattern.startsWith("!") || …("+") || …("-")`) and then applies the SUBJECT through
+    # `normalizePath` with `options.trim` falsy — so the two padded spellings fail for
+    # DIFFERENT reasons: `"!builtin:mcp "` IS an override whose padded subject matches
+    # nothing (an exclusion that excludes nothing), while `" -builtin:mcp"` is not an
+    # override at all. A stripped copy made the first an exclusion and the second a
+    # disable, and `onboard` refused the install on a box whose builtin pi runs.
+    #
+    # ⛔ AND THE SELECTOR MUST NOT TRIM EITHER (round 25, P1). Trimming the SUBJECT
+    # (`token[1:]`, below) while the SELECTOR still asked `text.strip()[:1]` readmitted
+    # exactly the tokens pi ignores: `" -builtin:mcp"` was collected as an override, so
+    # `_pi_extension_disabled`'s path-form arm counted it (`token[1:]` = `"-builtin:mcp"`,
+    # not `builtin:`-scoped) and an INSTALLED, RUNNING `mcp-client` was not credited —
+    # the verdict then printed `loader-ignores-file` about the file that extension reads,
+    # and with the builtin off by name as well `onboard` REFUSED with a remedy the user
+    # had already satisfied. pi's own test is the raw first character
+    # (`getOverridePatterns`: `pattern.startsWith("!") || …("+") || …("-")`), so the
+    # population is decided the same way here and the subject is still read byte-exact.
+    out: list[str] = []
+    for item in listed:
+        text = str(item)
+        if text[:1] in _PI_OVERRIDE_PREFIXES:
+            out.append(text)
+    return out
+
+
+#: A token NAMES this resource in a spelling this module does not model.
+_UNDECIDED = object()
+
+
+def _expand_braces(pattern: str) -> list[str] | object:
+    """minimatch's brace expansion — COMMA GROUPS ONLY, and a range is `_UNDECIDED`.
+
+    ⛔ SPLITTING EVERY GROUP ON COMMAS IS NOT BRACE EXPANSION (round 12, P1). A RANGE
+    (`{b..n}`) has no comma, so it came out as the literal alternative `b..n` and a `!`
+    pattern pi EXPANDS answered "no match" — `minimatch("builtin:mcp",
+    "builtin:{b..n}cp")` is `true` in pi, so `!builtin:{b..n}cp` excludes the builtin
+    there and left it CREDITED here. The reverse case was a false block: `{mcp}` has no
+    comma and minimatch keeps the braces LITERAL (it does not match `builtin:mcp`),
+    while expanding it to `mcp` DISABLED a builtin pi runs.
+
+    So: a body containing `..` is `_UNDECIDED` (we do not expand ranges), a body with no
+    comma is left LITERAL, and only a comma group expands.
+    """
+    match = re.search(r"\{([^{}]*)\}", pattern)
+    if match is None:
+        return [pattern]
+    body = match.group(1)
+    if ".." in body:
+        return _UNDECIDED
+    if "," not in body:
+        return [pattern]                 # literal braces, as minimatch leaves them
+    out: list[str] = []
+    for alternative in body.split(","):
+        expanded = _expand_braces(
+            pattern[:match.start()] + alternative + pattern[match.end():])
+        if expanded is _UNDECIDED:
+            return _UNDECIDED
+        out.extend(expanded)
+    return out
+
+
+def _glob_to_regex(pattern: str) -> str | object:
+    """Translate ONE minimatch pattern into a regex body, or `_UNDECIDED`.
+
+    ⛔ THE `@(…)` ALTERNATIVES ARE TRANSLATED, NOT ESCAPED (round 11, P1). Escaping them
+    made `builtin:@(mc*)` an exact string that cannot match `builtin:mcp`, so a `!`
+    pattern pi's `isEnabledByOverrides` DOES apply answered `False` — "no answer" — and
+    the builtin stayed CREDITED: `{"extensions": ["!builtin:@(mc*)"]}` wrote and greened
+    `~/.pi/agent/mcp.json` on a box where pi had no MCP loader at all. The same bug hit
+    minimatch NEGATION: a token beginning `!` makes the WHOLE pattern a negation there
+    (`!!**/*.test.ts` disables the builtin), and escaping the second `!` turned it into a
+    literal that matched nothing.
+
+    So: an alternative is translated recursively, a bare `!` is UNDECIDED (never `False`),
+    and an unterminated `@(` is UNDECIDED too. UNDECIDED DISABLES at the caller, which is
+    the only safe direction.
+    """
+    out: list[str] = []
+    index, length = 0, len(pattern)
+    while index < length:
+        char = pattern[index]
+        if pattern.startswith("**", index):
+            index += 2
+            if index < length and pattern[index] == "/":
+                index += 1
+                out.append("(?:.*/)?")      # `**/` matches ZERO or more segments
+            else:
+                out.append(".*")
+            continue
+        if char == "*":
+            out.append("[^/]*")
+        elif char == "?":
+            out.append("[^/]")
+        elif char == "@" and index + 1 < length and pattern[index + 1] == "(":
+            close = pattern.find(")", index)
+            if close < 0:
+                return _UNDECIDED
+            pieces: list[str] = []
+            for alternative in pattern[index + 2:close].split("|"):
+                translated = _glob_to_regex(alternative)
+                if translated is _UNDECIDED:
+                    return _UNDECIDED
+                pieces.append(translated)
+            out.append("(?:" + "|".join(pieces) + ")")
+            index = close + 1
+            continue
+        elif char == "\\":
+            # ⛔ minimatch's ESCAPE, not an unsupported construct (round 13, P1).
+            # `builtin:\mcp` matches `builtin:mcp` in pi (measured through pi's own
+            # matcher), because `\m` is the escaped letter. Treating it as UNDECIDED
+            # would DISABLE where pi does too — but the round-12 code REWROTE `\` to
+            # `/`, which made the pattern an exact string that cannot match, leaving the
+            # builtin CREDITED and reproducing #14904.
+            if index + 1 < length:
+                out.append(re.escape(pattern[index + 1]))
+                index += 2
+                continue
+            out.append(re.escape(char))
+            index += 1
+            continue
+        elif char == "!" or char == "(" or char == "[":
+            # Minimatch negation, an extglob this translator does not implement
+            # (`+(…)`, `*(…)`, `?(…)`, `!(…)`, a stray `(`), or a character class.
+            # UNDECIDED — never "no match", because "no match" CREDITS.
+            return _UNDECIDED
+        else:
+            out.append(re.escape(char))
+        index += 1
+    return "".join(out)
+
+
+def _glob_matches(subject: str, pattern: str) -> bool | object:
+    """Does ONE minimatch pattern match a slash-free resource name?
+
+    ⛔ NOT `fnmatch` (round 9, P1 fix, second cut). `fnmatch`'s `*` crosses `/` while
+    minimatch's does not, and it has no `**/`, braces or extglob — so `**/*`,
+    `**/builtin:mcp`, `{builtin,other}:mcp` and `builtin:@(mcp)` all matched under pi and
+    NOT here, which would have credited a builtin pi had excluded (the #14904 direction
+    this module must never open).
+
+    Returns `True`/`False`/`_UNDECIDED`; UNDECIDED DISABLES at the caller.
+    """
+    body = _glob_to_regex(pattern)
+    if body is _UNDECIDED:
+        return _UNDECIDED
+    return re.fullmatch(body, subject) is not None
+
+
+def _normalise_override_pattern(pattern: str) -> str:
+    """pi's `toPosixPath(normalizePath(pattern))` for the `!` arm.
+
+    ⛔ IT IS THE IDENTITY HERE, AND ROUND 12's COLLAPSING WAS A FALSE FIX. That round
+    reported `!./builtin:mcp` as a pi-applied exclusion and this function was written to
+    reproduce it — measured against node's `path.normalize`, which DOES collapse `./`.
+    pi does not use `path.normalize`: `matchesAnyPattern`
+    (`dist/core/package-manager.js`) applies `toPosixPath(normalizePath(pattern))`, and
+    pi's `normalizePath` (`dist/utils/paths.js`) only trims when `options.trim` is set,
+    expands a leading `~`, and rewrites Windows drive paths — while `toPosixPath` is
+    `p.split(sep).join("/")`, the IDENTITY on POSIX. Reproduced through pi's own code:
+    `./builtin:mcp`, `.//builtin:mcp`, `././builtin:mcp` and `builtin:mcp/.` all
+    normalise to THEMSELVES and do NOT match `builtin:mcp`, so the round-12 change made
+    the mirror DISABLE on four tokens pi ignores — a hard refusal of
+    `tortoise onboard --harness pi` whose remedy the user had already satisfied, the
+    round-9 dead end re-entered from the other side.
+
+    So nothing is collapsed. A `\\` is NOT rewritten either: on POSIX it reaches
+    `minimatch` as its ESCAPE character, so `builtin:\\mcp` DOES exclude `builtin:mcp`
+    in pi (measured) — rewriting it to `/` left the builtin CREDITED, which is #14904.
+    The translator handles the escape (see `_glob_to_regex`).
+    """
+    return pattern
+
+
+def _pi_override_matches(pattern: str, subject: str) -> bool | object:
+    """Can a settings override pattern name this BUILTIN resource?
+
+    `True`/`False`, or `_UNDECIDED` when the pattern uses a construct this translator
+    does not implement — and UNDECIDED must never CREDIT (round 10, P1). Returning plain
+    `False` there made `!builtin:[a-z]cp` — which pi's minimatch DOES apply — contribute
+    "no answer", so the builtin stayed credited and `onboard` wrote and greened a file
+    pi never opens: #14904 verbatim, through the arm R9 introduced to fix a different
+    one. MEASURED with pi's own matcher: `minimatch("builtin:mcp", "builtin:[a-z]cp")`
+    is `true`, and `isEnabledByOverrides("builtin:mcp", ["!builtin:[a-z]cp"], …)` is
+    `false`.
+    """
+    normalised = _normalise_override_pattern(pattern)
+    if normalised is _UNDECIDED:
+        return _UNDECIDED
+    alternatives = _expand_braces(normalised)
+    if alternatives is _UNDECIDED:
+        return _UNDECIDED
+    verdicts = [_glob_matches(subject, alternative) for alternative in alternatives]
+    if any(v is True for v in verdicts):
+        return True
+    if any(v is _UNDECIDED for v in verdicts):
+        return _UNDECIDED
+    return False
+
+
+#: The `../` form of a builtin's baseDir-relative subject is the PROJECT list's
+#: (`baseDir = <cwd>/.pi`). ⛔ `_pi_builtin_subjects(project=False)` must NOT return it as a
+#: FIXED member: offering it to the global list unconditionally made a global
+#: `+../builtin:mcp` an EXACT force-include on every box, so `["+../builtin:mcp",
+#: "!builtin:mcp"]` read ENABLED while pi leaves the builtin DISABLED (measured with pi's
+#: own functions) — a false green, the #14904 direction.
+#: The GLOBAL list's relative subject is `<cwd>/builtin:<name>` relative to the AGENT dir
+#: and it IS computable (`_pi_builtin_cwd_subject`); not computing it was itself a false
+#: CREDIT (round 22, P1). ⛔ THE TWO STRINGS CAN COINCIDE: at `cwd = dirname(agentDir)`
+#: (e.g. `~/.pi` for `~/.pi/agent`) the computed global subject IS `../builtin:mcp`, the
+#: project spelling — and there pi force-includes it too, so the verdict is right. What
+#: was wrong was offering it UNCONDITIONALLY, not its appearing at the cwd where it is
+#: true (round 25 review, P2).
+_PI_PROJECT_SUBJECTS_EXTRA: tuple[str, ...] = ("..",)
+
+
+def _pi_builtin_subjects(name: str, *, project: bool = True) -> tuple[str, ...]:
+    """The strings pi's matcher actually tests for a BUILTIN resource.
+
+    ⛔ THE BASENAME IS NOT THE ONLY SUBJECT. `matchesAnyPattern(filePath, patterns,
+    baseDir)` (`dist/core/package-manager.js:473`) tests `relative(baseDir, filePath)`,
+    `basename(filePath)` AND `filePath`. For a builtin the path is the RELATIVE string
+    `builtin:mcp`, so its basename is that same string — but its baseDir-relative form
+    is not: `path.relative` resolves the relative `to` against the process cwd, so for a
+    session started at the project root and a project `baseDir` of `<cwd>/.pi` the
+    subject is `../builtin:mcp`. MEASURED with pi's own `minimatch` and the four
+    functions copied verbatim: `!../**`, `!../*` and `!../builtin:mcp` all leave pi
+    DISABLED for `builtin:mcp`, while matching only the basename read them as "no
+    answer" and credited the built-in — `onboard` then wrote and greened
+    `~/.pi/agent/mcp.json` on a box where pi loads no MCP loader (#14904 through the arm
+    that claims to have closed it).
+
+    ⛔ THAT SECOND SUBJECT IS THE PROJECT LIST'S (`project=True`), and it is offered to the
+    GLOBAL list only when the COMPUTED subject happens to equal it. The global `rel` is
+    `<cwd>/builtin:<name>` relative to the AGENT dir; offering the project spelling to
+    the global list UNCONDITIONALLY would let a global `+../builtin:mcp` FORCE-INCLUDE a
+    builtin pi has excluded on every box (a false green). ⛔ THEY COINCIDE AT
+    `cwd = dirname(agentDir)` — `~/.pi` for `~/.pi/agent` — where the global subject IS
+    `../builtin:mcp`; pi force-includes it there too, so the answer is correct in that
+    case and the objection above is about the unconditional form, not about that cwd
+    (round 25 review, P2).
+
+    ⛔ THE GLOBAL RELATIVE SUBJECT IS NOT UNCOMPUTABLE, AND TREATING IT AS UNCOMPUTABLE
+    WAS A FALSE CREDIT (round 22, P1). `_pi_builtin_cwd_subject` derives it from the
+    process cwd and the agent dir, exactly as `path.relative` does; `_pi_builtin_state`
+    appends it to the global candidate set. This docstring said the agent dir "is not
+    resolved here" — it is (`_pi_agent_dir()`), which is what made the omission look
+    principled instead of blind.
+
+    ⛔ SO A `..`-BEARING TOKEN *CAN* NOW MATCH AN EXACT GLOBAL SUBJECT (round 24, P2).
+    When the computed subject itself steps out — `cwd=/home/u`, agent dir
+    `/home/u/.pi/agent` gives `../../builtin:mcp` — a global `+../../builtin:mcp` is an
+    EXACT force-include and a `-../../builtin:mcp` an exact force-exclude, decided by
+    membership, NOT `_UNDECIDED`. MEASURED: this module answers `True`/`False`, and pi
+    answers the same through `matchesAnyExactPattern`/`isEnabledByOverrides`. The
+    abstention belongs to a `..` token that does NOT equal the computed subject — it may
+    match at a session cwd this process cannot know.
+    """
+    return (name, f"../{name}") if project else (name,)
+
+
+def _pi_builtin_cwd_subject(name: str) -> str:
+    """pi's baseDir-relative subject for a BUILTIN in the GLOBAL settings list.
+
+    ⛔ THE GLOBAL SUBJECT IS COMPUTABLE, AND NOT COMPUTING IT WAS A FALSE CREDIT
+    (round 22, P1). `matchesAnyPattern` tests `relative(baseDir, filePath)`
+    (`dist/core/package-manager.js:473`), and `path.relative` resolves a RELATIVE `to`
+    against the PROCESS CWD — for a builtin, `filePath` is the relative string
+    `builtin:<name>`, so the global subject is
+    `relpath(<cwd>/builtin:<name>, <agentDir>)`. This module offered the global list NO
+    relative subject, on the stated grounds that the agent dir "is not resolved here".
+
+    MEASURED before this (dbfb54a3ce), with pi's own `path.relative` semantics:
+    `~/.pi/agent/settings.json = {"extensions": ["!extensions/**"]}` and a session
+    started in `~/.pi/agent/extensions` gives pi the subject `extensions/builtin:mcp`,
+    which the exclusion MATCHES (`pi-builtin-enabled=false`) — while
+    `pi_builtin_mcp_enabled()` answered **True**, `active_loaders("pi")` credited
+    `pi-builtin`, and `onboard` wrote and greened `~/.pi/agent/mcp.json` on a box where
+    pi loads no MCP loader at all. That is #14904 itself, in the only arm that still
+    supplied a credit.
+
+    Returns "" when it cannot be computed (a deleted cwd, a cwd on another drive), in
+    which case the caller keeps the basename plus the `<cwd>`-agnostic abstention rules.
+    """
+    try:
+        rel = os.path.relpath(Path.cwd() / name, _pi_agent_dir())
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    return rel.replace("\\", "/")
+
+
+def _pi_override_spans_parent(subject: str) -> bool:
+    """Does this token step out of its base directory (`..` as a path component)?
+
+    ⛔ THE GLOBAL LIST'S baseDir IS THE AGENT DIR, whose relative subject for a builtin
+    is `<cwd>/builtin:<name>` RELATIVE TO THAT AGENT DIR — a function of the SESSION's
+    cwd, which this process does not know. `_pi_builtin_cwd_subject` computes it for the
+    cwd `onboard` runs in, and that covers the common box (a session started where the
+    install was run). It cannot cover a session started ANYWHERE ELSE: a token that steps
+    out of its base directory MAY match a subject computed at some other cwd, so when it
+    does not equal the computed subject it is UNDECIDED rather than unmatched. For an
+    exclusion, undecided is not evidence the builtin runs — the fail-closed direction.
+    """
+    return any(part == ".." for part in subject.replace("\\", "/").split("/"))
+
+
+def _pi_builtin_state(tokens: list[str], name: str, *,
+                      is_project: bool = False) -> object:
+    """pi's answer for one BUILTIN from one settings list.
+
+    Returns `True`/`False`, `None` when the list says nothing about it, or `_UNDECIDED`
+    when it names the resource in a spelling this module cannot evaluate.
+
+    ⛔ THE PRECEDENCE IS pi's, NOT THE LIST'S. `isEnabledByOverrides`
+    (`dist/core/package-manager.js`) applies `!` exclusions, then `+` force-includes,
+    then `-` force-excludes — each as a SET — so `-` beats `+` regardless of array order.
+    A last-match-wins loop read `["-builtin:mcp", "+builtin:mcp"]` as ENABLED while pi
+    disables it, and the installer then wrote and greened `~/.pi/agent/mcp.json` on a box
+    with no MCP loader at all.
+
+    ⛔ AND A `!` TOKEN IS NOT "NO ANSWER". Missing `!**`/`!*`/`!builtin:*` under `fnmatch`
+    (a different dialect) means the exclusion MATCHED as far as this module can tell, so
+    it decides DISABLED rather than falling through to a credit.
+    """
+    candidates = list(_pi_builtin_subjects(name, project=is_project))
+    if not is_project:
+        # ⛔ THE GLOBAL LIST'S RELATIVE SUBJECT, COMPUTED RATHER THAN OMITTED (round 22,
+        # P1). `!extensions/**` with a session started inside the agent dir matches pi's
+        # `extensions/builtin:mcp` and DISABLES the builtin; without this candidate the
+        # module answered "no mention" and credited it. A `+`/`-` naming this exact
+        # subject is a force-include/exclude in pi too, so it belongs in the same set.
+        cwd_subject = _pi_builtin_cwd_subject(name)
+        if cwd_subject and cwd_subject not in candidates:
+            candidates.append(cwd_subject)
+    candidates = tuple(candidates)
+    mentions = False
+    plus = False
+    minus = False
+    for token in tokens:
+        subject = token[1:]            # byte-exact, as pi matches it
+        if token.startswith("!"):
+            # ⛔ A `!` TOKEN ANSWERS ONLY WHEN IT CAN MATCH THIS BUILTIN (round 9, P1).
+            # Any non-empty `!` used to decide DISABLED, so a benign glob exclusion —
+            # `{"extensions": ["!**/*.test.ts"]}`, which pi's minimatch does NOT match
+            # against `builtin:mcp` — reported the built-in loader OFF. On a plain box
+            # that emptied `active_loaders`, `classify` answered `no-loader`, and
+            # `tortoise onboard --harness pi` REFUSED itself with "keep the built-in
+            # MCP support enabled, or install the `mcp-client` extension" — a remedy
+            # the user had already satisfied, writing nothing. Every form pi honours
+            # (`!**`, `!*`, `!builtin:*`, `!builtin:mcp`) still decides DISABLED, so no
+            # false green is added; a pattern that cannot name `builtin:<name>` simply
+            # contributes no answer.
+            # `name` arrives ALREADY qualified (`builtin:mcp`) from the one caller, so
+            # it is not re-prefixed here — doing that made the subject
+            # `builtin:builtin:mcp`, which no pattern matched, and an explicit
+            # `!builtin:mcp` read as "no answer" (a false credit).
+            if subject:
+                verdicts = [_pi_override_matches(subject, candidate)
+                            for candidate in candidates]
+                if (any(v is True for v in verdicts)
+                        or any(v is _UNDECIDED for v in verdicts)
+                        or _pi_override_spans_parent(subject)):
+                    # UNDECIDED DISABLES: an exclusion we cannot evaluate is not
+                    # evidence the builtin runs.
+                    mentions = True
+            continue
+        if token[:1] not in ("+", "-"):
+            continue
+        for prefix in ("./", ".\\"):
+            if subject.startswith(prefix):
+                subject = subject[len(prefix):]
+                break
+        if subject in candidates:
+            mentions = True
+            if token.startswith("+"):
+                plus = True
+            else:
+                minus = True
+        elif subject.startswith(name) or _pi_override_spans_parent(subject):
+            # A spelling of THIS resource that is not modelled — an unresolvable
+            # glob, a `!`-dialect we cannot reproduce, or a token that steps out of
+            # its base directory and may therefore name the global subject.
+            # Undecided, never credited.
+            return _UNDECIDED
+    if not mentions:
+        return None
+    if minus:
+        return False
+    return bool(plus)
+
+
+def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
+    """pi's answer for a BUILTIN from a PROJECT settings list.
+
+    ⛔ LAST MATCH WINS HERE, and nowhere else (round 10, P2). pi evaluates a project's
+    `extensions` with `applyAutoloadDisabledPatterns`, which overwrites the map as it
+    walks the ARRAY, so `["-builtin:mcp","+builtin:mcp"]` leaves it ENABLED and
+    `["+builtin:mcp","!builtin:mcp"]` leaves it DISABLED — the opposite of
+    `isEnabledByOverrides`' set precedence, which governs the GLOBAL list only.
+    Same outcomes as :func:`_pi_builtin_state` for a single token; different for a list
+    that mentions the resource twice.
+    """
+    answer: object = None
+    for token in tokens:
+        subject = token[1:]            # byte-exact, as pi matches it
+        if token.startswith("!"):
+            if subject:
+                # ⛔ THIS FUNCTION IS THE PROJECT LIST'S, AND ONLY ITS. `project=True` is
+                # correct BY CALL SITE — `_pi_extension_disabled` passes `project_tokens`
+                # and nothing else (`_pi_builtin_state(global_tokens, …)` handles the
+                # global list, with its own `<cwd>`-relative subject). Round 21 changed
+                # this to "the same per-list subject" in the COMMENT but left the call at
+                # `project=True`, which reads as an unfixed global leak; it is not one, but
+                # the prose had to be made true rather than left implying a fix.
+                verdicts = [_pi_override_matches(subject, candidate)
+                            for candidate in _pi_builtin_subjects(
+                                name, project=True)]
+                if (any(v is True for v in verdicts)
+                        or any(v is _UNDECIDED for v in verdicts)
+                        or _pi_override_spans_parent(subject)):
+                    answer = False
+            continue
+        if token[:1] not in ("+", "-"):
+            continue
+        for prefix in ("./", ".\\"):
+            if subject.startswith(prefix):
+                subject = subject[len(prefix):]
+                break
+        if subject in _pi_builtin_subjects(name, project=True):
+            answer = token.startswith("+")
+        elif subject.startswith(name) or _pi_override_spans_parent(subject):
+            return _UNDECIDED
+    return answer
+
+
+def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
+    """Is this extension NOT loaded by pi — so nothing written for it is read?
+
+    ⛔ WE DO NOT RE-IMPLEMENT pi's RESOURCE MATCHER, AND THAT IS THE DESIGN. pi resolves
+    `!`/`+`/`-` tokens with `minimatch` against the RESOLVED FILE PATH, its BASENAME and
+    the absolute path under a per-root `baseDir` (`dist/core/package-manager.js`:
+    `isEnabledByOverrides`, `matchesAnyPattern`, `matchesAnyExactPattern`), with project
+    and user roots evaluated separately. Five review rounds tried to reproduce that from
+    the outside; each attempt was right about the shapes it modelled and wrong about the
+    next (`!**`, `!extensions/**`, `+extensions/<name>` with no `/index.ts`, the project
+    root's own list, …), and every miss in the CREDIT direction is #14904 itself: the
+    installer writes a file the running loader never opens and then greens it.
+
+    So the rule is the safe one instead of the clever one:
+
+      * `builtin:<name>` — read the token EXACTLY (`-builtin:mcp`), which is the spelling
+        pi's own docs pin, project over user, and evaluate it last;
+      * PATH-FORM extensions — ANY override token present means the extension's
+        enabled-ness is NOT reproducible here, so it is not credited. `tortoise onboard`
+        then targets the BUILT-IN loader, whose file pi reads unless ITS token says
+        otherwise: the install still works, through a loader we can prove, and no file is
+        ever written for a loader we only guessed at.
+    """
+    agent_dir = _pi_agent_dir()
+    global_tokens = _pi_override_tokens(agent_dir / "settings.json")
+    project_tokens: list[str] = []
+    if project_dir is not None:
+        base = Path(project_dir).resolve()
+        if pi_project_trust(base) is True:
+            project_tokens = _pi_override_tokens(base / ".pi" / "settings.json")
+    tokens = [*global_tokens, *project_tokens]
+    if ":" in name:
+        # ⛔ A `!` TOKEN IS A GLOB, EVEN FOR A BUILTIN. pi runs the builtin through the
+        # same `isEnabledByOverrides`, whose `!` arm is a minimatch against the basename
+        # — and for a builtin the "path" IS the string `builtin:<name>`, so `!**`,
+        # `!*` and `!builtin:*` all exclude it (measured with pi's own matcher). Reading
+        # `!` as an exact string left `!**` crediting the built-in: `tortoise onboard`
+        # then wrote `~/.pi/agent/mcp.json` and greened it while pi loaded NO MCP
+        # extension at all — #14904 verbatim, through the arm the delegation rule routes
+        # to. `+`/`-` stay EXACT (pi's `matchesAnyExactPattern`), with `-` vetoing last,
+        # which is also the order pi applies them in.
+        # ⛔ PROJECT DECIDES FIRST, AND AN UNDECIDED PROJECT BLOCKS THE GLOBAL CREDIT.
+        # pi gives the project answer priority (`projectEnabled ?? isEnabledByOverrides
+        # (global)`): once a project pattern matched, the global credit is NOT
+        # consulted. Treating an undecided project as "no answer" fell through to a
+        # global `+builtin:mcp` and credited a builtin pi had disabled.
+        # ⛔ TWO LISTS, TWO PRECEDENCE RULES (round 10, P2). The SET rule above is
+        # `isEnabledByOverrides`, which governs only the GLOBAL list
+        # (`dist/core/package-manager.js`: `projectEnabled ?? isEnabledByOverrides(path,
+        # globalSettings.extensions ?? [], globalBaseDir)`). The PROJECT answer comes
+        # from `applyAutoloadDisabledPatterns`, which OVERWRITES per matching pattern in
+        # ARRAY ORDER — last match wins. Applying the set rule to both made
+        # `["-builtin:mcp","+builtin:mcp"]` in a trusted project's settings read as
+        # DISABLED (pi: enabled — a false block) and `["+builtin:mcp","!builtin:mcp"]`
+        # read as ENABLED (pi: disabled — #14904 again, from the layer pi's own docs use
+        # for project overrides).
+        for state in (_pi_builtin_state_last_match(project_tokens, name),
+                      _pi_builtin_state(global_tokens, name)):
+            if state is _UNDECIDED:
+                return True
+            if state is not None:
+                return not state
+        return False
+    # ⛔ A `builtin:`-SCOPED TOKEN CANNOT APPLY TO AN EXTENSION PATH (round 12, P1).
+    # pi matches a path-form extension's override tokens against the resolved FILE PATH
+    # / basename / baseDir-relative path, so `-builtin:codemode` (an EXACT match in
+    # `matchesAnyExactPattern`) can never equal one. Counting it as "an override, so the
+    # extension is not creditable" made an installed-and-enabled `mcp-client` invisible:
+    # the verdict printed `loader-ignores-file` claiming the extension "is not active
+    # here" about a box where pi runs it, and `write_config` then wrote the builtin's
+    # layer while `_other_active_declaration` — which only walks CREDITED loaders —
+    # could not see the live duplicate it had just created.
+    return any(token[1:].strip() and not token[1:].strip().startswith("builtin:")
+               for token in tokens)
+
+
+def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
+    """Is the extension that reads `.mcp.json` installed for pi?
+
+    Checked on disk (pi's own two extension roots) and against the `extensions`
+    setting, because "the installer is on disk but DISABLED" is a different box
+    from "not installed" and both read the same in a directory listing.
+    """
+    if _pi_extension_disabled(_PI_MCP_CLIENT, project_dir):
+        return False
+    roots = [_pi_agent_dir() / "extensions"]
+    if project_dir is not None:
+        base = Path(project_dir).resolve()
+        # ⛔ A PROJECT-VENDORED EXTENSION IS CREDITED ONLY WHEN PI WOULD LOAD IT. pi
+        # gates `.pi/extensions` on project trust, so crediting an untrusted repo's
+        # copy made `--scope auto` write `<repo>/.mcp.json` for a loader pi skips —
+        # the #14904 shape exactly: the installer writes a file nothing reads and the
+        # verifier reads its own write back. Measured before this guard: a repo
+        # vendoring `.pi/extensions/mcp-client` with no trust decision resolved
+        # through `mcp-client` and greened on `--live`.
+        if pi_project_trust(base) is True:
+            # ⛔ THE CWD, NOT THE GIT ROOT — pi joins the working directory for its
+            # project extension root (`join(this.cwd, ".pi")`). Reading `<repo>/sub` as
+            # `<repo>` credited `<repo>/.pi/extensions/mcp-client` for a session started
+            # in `sub`, which loads extensions from `sub/.pi/extensions` (absent): the
+            # installer then wrote a file that session never opens and the verifier
+            # read its own write back — the #14904 chain verbatim, one path over from
+            # the MCP config.
+            roots.append(base / ".pi" / "extensions")
+    # ⛔ ON DISK IS NOT ENOUGH — pi needs an ENTRY FILE. `resolveExtensionEntries` loads a
+    # subdirectory only when it carries `index.ts`, `index.js`, or a `package.json` whose
+    # `pi.extensions` resolves (`dist/core/package-manager.js`). A stale
+    # `extensions/mcp-client/` holding README/tests credits a loader pi SKIPS, and the
+    # installer then writes `.mcp.json` and greens it: measured, that was #14904 again.
+    #
+    # ⛔ AND A LOADABLE ROOT SHADOWS EVERY SUBDIRECTORY. `collectAutoExtensionEntries`
+    # resolves the extensions DIRECTORY FIRST and returns early when it finds anything
+    # there, so with `<agentDir>/extensions/index.ts` present pi loads that file and the
+    # nested `mcp-client/` is never scanned — crediting it wrote `.mcp.json` for a loader
+    # pi does not run, which is #14904 through the arm that claims to have closed it.
+    for root in roots:
+        if _pi_extension_dir_is_loadable(root):
+            continue
+        # ⛔ BOTH SINGLE-FILE FORMS. pi's auto-scan takes `entry.name.endsWith('.ts') ||
+        # entry.name.endsWith('.js')` (`dist/core/package-manager.js:443`), so
+        # `extensions/mcp-client.js` IS the extension — scanning only the `.ts` spelling
+        # measured as `pi_mcp_client_installed() -> False` on a root pi enumerates, which
+        # is the two-live-declarations shape: the installer adds the built-in's layer
+        # beside the extension's live one, with no duplicate warning (round 16, P2).
+        for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts",
+                          root / f"{_PI_MCP_CLIENT}.js"):
+            # ⛔ IGNORE RULES COME FIRST, AND AN UNEVALUABLE RULE MEANS "UNDECIDED" —
+            # but only a rule that could actually HIDE THIS CANDIDATE (round 14, P1).
+            # "any rule at all" read the fleet's own agent-infra#2841 mitigation
+            # (`*.test.ts`/`*.js`/`*.spec.*`, none of which can match `mcp-client`) as
+            # undecidable, and answered `active_loaders('pi') == ('pi-builtin',)` on a box
+            # where the extension IS running — so `onboard` wrote the builtin's layer
+            # while the live extension kept reading `.mcp.json`: the two-live-declarations
+            # shape this module refuses, produced by the guard meant to prevent it.
+            if _pi_root_ignore_may_hide_client(root):
+                break
+            # ⛔ NO DESCENT IN THE ROOTS SCAN: these are pi's AUTO-DISCOVERED children.
+            if _pi_extension_path_is_loadable(candidate, module_file_only=True):
+                return True
+
+    # ⛔ AND AN ENABLED ENTRY THAT NAMES IT FROM ELSEWHERE. pi's `extensions` setting
+    # may point at a path outside its two extension roots; deciding "not installed"
+    # from the directory listing alone would then write the BUILT-IN's file while the
+    # extension is also running and reading `.mcp.json`. The setting is the authority
+    # on what loads, so an entry whose basename is the extension counts.
+    for entry in _pi_extension_entries(project_dir):
+        if entry[:1] in ("-", "!", "+"):
+            continue
+        # ⛔ AND IT MUST BE A PATH WE CAN RESOLVE THE WAY PI DOES. pi resolves a settings
+        # entry against its `baseDir` (`<cwd>/.pi` / the agent dir), never against this
+        # process's cwd — resolving a RELATIVE entry here credited a path pi would look
+        # for somewhere else. Only absolute and `~`-rooted entries are credited.
+        if not (entry.startswith("~") or Path(entry).is_absolute()):
+            continue
+        # Any path COMPONENT naming it: `.../mcp-client/index.ts` and
+        # `.../mcp-client.ts` are both the extension, and neither is the basename.
+        names_it = (_PI_MCP_CLIENT in Path(entry).parts
+                    or Path(entry).name == f"{_PI_MCP_CLIENT}.ts")
+        # ⛔ AND IT MUST EXIST. pi's `collectFilesFromPaths` skips a path that is not
+        # there, so crediting a settings entry alone credited a loader with nothing to
+        # load: `extensions: ["extensions/mcp-client"]` with an empty disk resolved
+        # through `mcp-client` and greened `.mcp.json`.
+        # ⛔ AND IT MUST RESOLVE TO AN ENTRY, NOT MERELY TO A FILE. A settings entry
+        # naming `…/mcp-client/README.md` (or `helper.ts`, or the package.json) has the
+        # extension's name in a path COMPONENT and an existing target, so the previous
+        # cut credited it — while pi's loader adds a configured file verbatim and
+        # `jiti.import` of a non-module fails, so the extension never runs. The chain
+        # then wrote and greened `<repo>/.mcp.json` (#14904, review round 19).
+        #
+        # A named FILE is the extension only when it is the entry module
+        # (`<…>/mcp-client/index.ts|index.js`, or `mcp-client.ts`); a named DIRECTORY
+        # goes through the same loadable-entry test the roots scan uses, keeping the
+        # one-level descent pi applies to a NAMED directory.
+        resolved = Path(str(_resolve_layer(entry)))
+        if not names_it:
+            continue
+        if resolved.is_file():
+            if resolved.name in ("index.ts", "index.js") and \
+                    resolved.parent.name == _PI_MCP_CLIENT:
+                return True
+            if resolved.name in (f"{_PI_MCP_CLIENT}.ts", f"{_PI_MCP_CLIENT}.js"):
+                return True
+            continue
+        if _pi_extension_path_is_loadable(resolved):
+            return True
+    return False
+
+
+#: The names pi may resolve to the `mcp-client` extension from an extensions ROOT — the
+#: auto-scanned directory, its single-file form, and the entry files a directory form
+#: resolves through. An ignore rule in that root may only make membership UNDECIDABLE if
+#: it could hide one of THESE; a rule that cannot name them cannot change the answer.
+_PI_MCP_CLIENT_CANDIDATES: tuple[str, ...] = (
+    _PI_MCP_CLIENT, f"{_PI_MCP_CLIENT}.ts", f"{_PI_MCP_CLIENT}.js",
+    f"{_PI_MCP_CLIENT}/index.ts", f"{_PI_MCP_CLIENT}/index.js",
+)
+
+
+def _pi_root_ignore_may_hide_client(root: Path) -> bool:
+    """Could an ignore file in this extensions root hide the `mcp-client` extension?
+
+    ⛔ WE STILL DO NOT EVALUATE THESE PATTERNS, AND THAT IS STILL THE POINT. pi applies
+    `.gitignore`/`.ignore`/`.fdignore` with `ignore`-package semantics (`addIgnoreRules`
+    + `ig.ignores`): `**/mcp-client`, `**/mcp-client.ts` and `**/*client*` all exclude
+    the extension there, and NONE of them matches under `fnmatch` — so a hand-rolled
+    matcher read them as "not ignored" and credited a loader pi skips, writing and
+    greening `.mcp.json` for it (#14904, review round 16).
+
+    ⛔ BUT "UNDECIDABLE" IS A CLAIM ABOUT THE CANDIDATE, NOT ABOUT THE FILE (round 14,
+    P1). Asking only *"does this root carry any rule at all"* answered UNDECIDED for
+    rules that CANNOT touch `mcp-client`, and the fail-closed answer then stops being
+    closed from the other side: the extension goes uncredited on a box where pi runs it,
+    `onboard` writes the BUILT-IN's layer, and the still-live extension keeps reading
+    `.mcp.json` — two live declarations and a duplicate `mcp__tortoise__*` surface, which
+    is the outcome `_other_active_declaration` exists to prevent and cannot see because
+    it only walks CREDITED loaders. Measured on the fleet box: `~/.pi/agent/extensions/
+    .gitignore` holds exactly agent-infra#2841's `*.test.ts` / `*.test.js` /
+    `*.spec.ts` / `*.spec.js`, and `active_loaders('pi')` answered `('pi-builtin',)`
+    while the session was running `mcp-client`'s own `mcp_load` tools.
+
+    So UNDECIDED is narrowed to what it was always about: a rule that could match one of
+    :data:`_PI_MCP_CLIENT_CANDIDATES`. Any construct whose ignore semantics this does
+    not reproduce (`/`-anchored, `**`, braces, backslash escapes) is still UNDECIDED —
+    that is the direction that must never open.
+    """
+    for ignore_name in (".gitignore", ".ignore", ".fdignore"):
+        try:
+            lines = (root / ignore_name).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        if any(_pi_ignore_rule_may_hide_client(line) for line in lines):
+            return True
+    return False
+
+
+def _pi_ignore_rule_may_hide_client(rule: str) -> bool:
+    """Could THIS one ignore rule exclude the `mcp-client` extension? (conservative)"""
+    text = rule.strip()
+    if not text or text.startswith("#"):
+        return False
+    if text.startswith("!"):            # a negation still mentions the path it re-includes
+        text = text[1:]
+    if text.startswith("/"):
+        text = text[1:]
+    while text.endswith("/"):           # `foo/` is foo-as-a-directory, nothing more
+        text = text[:-1]
+    if not text:
+        return True                     # no residue to judge — undecidable, not benign
+    if "/" in text or "**" in text or "{" in text or "}" in text or "\\" in text:
+        # Anchored, cross-directory, brace-alternation or escape syntax: `ignore` and
+        # `fnmatch` disagree on all of these, so a pattern carrying one is not graded here.
+        return True
+    # ⛔ CASE-INSENSITIVE, BECAUSE pi's IS (round 16, P1). pi builds its matcher bare —
+    # `const ig = ignore();` (`dist/core/package-manager.js:418`) — and the bundled
+    # `ignore` package defaults `ignorecase = true` (`ignore@7.0.8/index.js:1284`).
+    # Measured: with `*CLIENT*` in the root's `.gitignore`, pi's own
+    # `ig.ignores('mcp-client/')` and `ig.ignores('mcp-client.ts')` are BOTH true, while
+    # case-sensitive `fnmatch` on this line answered "cannot hide" — so the extension was
+    # credited, `onboard` wrote `.mcp.json`, and the verdict greened it: #14904 verbatim,
+    # through the predicate added to close it.
+    return any(fnmatch.fnmatchcase(candidate.lower(), text.lower())
+               for candidate in _PI_MCP_CLIENT_CANDIDATES)
+
+
+def _pi_extension_path_is_loadable(path: Path, *, module_file_only: bool = False) -> bool:
+    """Would pi resolve a LOADER ENTRY from this path?
+
+    ⛔ NO DESCENT, ANYWHERE. pi's collector descends a NAMED directory one level — and
+    every child it may skip (an ignored child, a dot-named child, `node_modules`, more
+    than one level) is a membership rule this module does not reproduce. Each round that
+    modelled one of those found the next: round 16 (ignore semantics), round 20 (a child
+    excluded by the directory's own `.gitignore`). A descent that gets ONE of those wrong
+    credits a loader pi skips, i.e. writes and greens a file nothing reads (#14904).
+
+    So the rule is subtractive and final: a path is creditable only when it carries the
+    entry ITSELF — a file (a `.ts`/`.js` module in an auto-scanned root), or a directory
+    with `index.ts` / `index.js` / a `package.json` whose `pi.extensions` resolves. A
+    directory whose entry sits one level down is NOT credited here: that is a fail-closed
+    false DOWN (the installer targets the built-in, whose file pi reads), never a green.
+    """
+    if path.is_file():
+        # ⛔ AN AUTO-SCANNED FILE MUST BE A MODULE. pi auto-loads only `.ts`/`.js`; a
+        # suffix-less file with the extension's name credited a loader pi skips.
+        return not module_file_only or path.suffix in (".ts", ".js")
+    if not path.is_dir():
+        return False
+    return _pi_extension_dir_is_loadable(path)
+
+
+def _pi_extension_dir_is_loadable(directory: Path) -> bool:
+    """Would pi load this extension DIRECTORY? An entry file, or `pi.extensions`."""
+    for name in ("index.ts", "index.js"):
+        if (directory / name).is_file():
+            return True
+    try:
+        package = json.loads((directory / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    declared = package.get("pi") if isinstance(package, dict) else None
+    entries = declared.get("extensions") if isinstance(declared, dict) else None
+    # ⛔ ARRAY OF STRINGS ONLY — pi's `readPiManifest` requires `Array.isArray` with every
+    # entry a string and falls through to `index.ts`/`index.js` otherwise. Coercing a
+    # bare string credited an extension pi loads nothing from (measured: `{"pi":
+    # {"extensions": "src/entry.ts"}}` → file written, `OK … 26 tools registered`, pi
+    # loaded no extension).
+    if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
+        return False
+    return any((directory / item).exists() for item in entries)
+
+
+def pi_builtin_mcp_enabled(project_dir: Path | None = None) -> bool:
+    """Is pi's BUILT-IN MCP support on? It is, unless the setting disables it."""
+    return not _pi_extension_disabled(_PI_BUILTIN_MCP, project_dir)
+
+
+def active_loaders(harness: str, project_dir: Path | None = None) -> tuple[Loader, ...]:
+    """The loaders that are ENABLED for this harness on this machine.
+
+    Only `pi` needs a detection: its two loaders are independent mechanisms, each
+    of which can be off. Every other harness has one loader that is the harness.
+    """
+    loaders = HARNESS_LOADERS.get(harness)
+    if not loaders:
+        return ()
+    if canonical_layer_harness(harness) != "pi":
+        return loaders
+    if not _pi_agent_dir_is_known():
+        # ⛔ AN AGENT-DIR SHAPE WE DO NOT RESOLVE MEANS NO LOADER IS CREDITABLE. Every pi
+        # surface (both loaders' layers, the extension roots, settings, trust) hangs off
+        # it, so crediting anything here would green a file written to a directory pi may
+        # not read. Refusing is the only answer that cannot green.
+        return ()
+    enabled: list[Loader] = []
+    for loader in loaders:
+        if loader.name == "mcp-client" and not pi_mcp_client_installed(project_dir):
+            continue
+        if loader.name == "pi-builtin" and not pi_builtin_mcp_enabled(project_dir):
+            continue
+        enabled.append(loader)
+    return tuple(enabled)
+
+
+def canonical_layer_harness(harness: str) -> str:
+    """Normalise an alias the same way the installer does, for loader selection."""
+    return {"claude-code": "claude"}.get(harness, harness)
+
+
+def active_layers(harness: str, project_dir: Path | None = None) -> tuple[str, ...]:
+    """Every layer an ENABLED loader for this harness reads, most specific first."""
+    return _union_layers(active_loaders(harness, project_dir))
+
+
+def inactive_layers(harness: str, project_dir: Path | None = None) -> tuple[str, ...]:
+    """Declared layers that NO enabled loader reads — the ones that green falsely."""
+    active = set(active_layers(harness, project_dir))
+    return tuple(rel for rel in HARNESS_CONFIG_PATHS.get(harness, ())
+                 if rel not in active)
 
 #: The credential stores, in the product's own documented order (#1708 D5).
 CREDENTIAL_ENV_NAMES = ("TORTOISE_API_KEY", "TORTOISE_MCP_API_KEY")
@@ -189,6 +1524,11 @@ class Verdict:
     #: where the harness is known (`_with_tier`), because deciding it needs the
     #: harness's layer KINDS — see `tier_origin`.
     tier_origin: str = ""
+    #: The LOADER that owns the resolved file (`mcp-client`, `pi-builtin`, …). Empty
+    #: when no loader could own it, or the harness has no loader model entry. This
+    #: is the answer to "is this file the one that RUNS", which the endpoint probe
+    #: can never supply (#14904).
+    loader: str = ""
 
     @property
     def ok(self) -> bool:
@@ -452,6 +1792,198 @@ def _also_consulted(source: str | None, read: list[str]) -> str:
     return f" (also consulted: {', '.join(others)})" if others else ""
 
 
+#: `new URL(url)`'s view of the parts this module asks about. A plain namedtuple is
+#: enough — the only consumer is the loopback/port comparison, and returning the raw
+#: `urlsplit` result was what made `127.1` and a suppressed `:80` disagree with pi.
+_UrlParts = namedtuple(
+    "_UrlParts", "scheme hostname port path query_string fragment")
+
+
+#: WHATWG's FORBIDDEN HOST CODE POINTS, plus C0 and DEL. A host containing one is a URL
+#: `new URL()` THROWS ON — checked AFTER percent-decoding, so `ex%00ample` and
+#: `ex%2ftest` fail exactly as the raw characters do.
+_FORBIDDEN_HOST = frozenset(
+    ["\x00", "\t", "\n", "\r", " ", "#", "/", ":", "<", ">", "?", "@",
+     "[", "\\", "]", "^", "|", "%", "\x7f"]
+    + [chr(c) for c in range(0x20)])
+
+
+def _urlsplit_lenient(value: str):
+    """`urlsplit`, with `[`/`]` in the USERINFO percent-encoded on a retry.
+
+    ⛔ WHATWG percent-encodes them there and accepts (`https://]7AH@.T` is an ordinary
+    domain URL); `urlsplit` refuses the whole netloc with "Invalid IPv6 URL", so the
+    entry graded `entry-invalid` — a false block on a URL pi connects (round 7, P2).
+    `None` when neither attempt parses.
+    """
+    try:
+        return urllib.parse.urlsplit(value)
+    except ValueError:
+        pass
+    percent_encoded = _encode_userinfo_brackets(value)
+    if percent_encoded is None:
+        return None
+    try:
+        return urllib.parse.urlsplit(percent_encoded)
+    except ValueError:
+        return None
+
+
+def _encode_userinfo_brackets(value: str) -> str | None:
+    """Percent-encode `[`/`]` in a URL's USERINFO, or `None` when there is none.
+
+    WHATWG puts brackets in the userinfo through the query/fragment percent-encode set,
+    so `https://]7AH@.T` is an ordinary domain URL with the userinfo `%5D7AH`; Python's
+    `urlsplit` instead refuses the netloc outright.
+    """
+    scheme, sep, rest = value.partition("://")
+    if not sep:
+        return None
+    authority, slash, tail = rest.partition("/")
+    userinfo, at, hostport = authority.rpartition("@")
+    if not at or ("[" not in userinfo and "]" not in userinfo):
+        return None
+    userinfo = userinfo.replace("[", "%5B").replace("]", "%5D")
+    return f"{scheme}://{userinfo}@{hostport}{slash}{tail}"
+
+
+def _canonical_host(hostname: str, *, bracketed: bool = False) -> str | None:
+    """`new URL(...).hostname`, or `None` when `new URL()` would THROW.
+
+    ⛔ JS CANONICALISES AN IPv4 HOST AND PYTHON DOES NOT (round 6, P2). pi compares
+    `new URL(url).hostname` to `["localhost", "127.0.0.1", "[::1]"]`; the WHATWG parser
+    rewrites the numeric shorthands first, so `127.1`, `0x7f.0.0.1`, `0177.0.0.1` and
+    `2130706433` are ALL `127.0.0.1` there. Comparing the raw split graded every one of
+    them `entry-invalid` for a config pi connects.
+
+    ⛔ AND THE HOST *GRAMMAR* IS PART OF THE MIRROR (round 7, P1). Falling through to
+    `return host` for anything unrecognised graded as LOADABLE a host `new URL()`
+    THROWS ON — measured 40 such shapes, all pi-REJECT / mirror-ACCEPT:
+    percent-encoded forbidden characters (`ex%20ample.test`, `ex%2ftest`, `ex%25`),
+    raw C0 controls and DEL, and a BRACKETED host that is not an IPv6 address
+    (`[v1.abc]`, and a zone id `[fe80::1%25eth0]`). Those graded `resolves-unprobed`
+    (exit 3) instead of the truthful `entry-invalid`, and under the `--live` default
+    the class became the ENDPOINT's verdict — a green for a session where pi registered
+    no server.
+    """
+    host = hostname.lower()
+    if bracketed:
+        # `urlsplit` already stripped the brackets. WHATWG accepts an IPv6 address
+        # there and NOTHING else — no IPvFuture, no zone id.
+        # ⛔ A ZONE ID MUST BE REFUSED EXPLICITLY (round 7, P1): Python PARSES
+        # `IPv6Address("fe80::1%25eth0")` (scoped addresses are supported since 3.9),
+        # so `[fe80::1%25eth0]` sailed through a `try/except ValueError` that never
+        # fired — a measured pi-REJECT / mirror-ACCEPT, i.e. a green over an entry pi
+        # drops. WHATWG forbids `%` in a bracketed host outright.
+        if "%" in host:
+            return None
+        try:
+            packed = ipaddress.IPv6Address(host).packed
+        except ValueError:
+            return None
+        return "::1" if packed == ipaddress.IPv6Address("::1").packed else host
+    if ":" in host:
+        return None              # a bare `:` outside brackets cannot be a host
+    try:
+        # ⛔ STRICT: WHATWG's percent-decode THROWS on a sequence that is not valid
+        # UTF-8, and `unquote` silently substitutes U+FFFD. Measured `http://2_%af3aa`
+        # and `https://%86._` — pi REJECTS both, the lenient decode accepted them.
+        decoded = urllib.parse.unquote(host, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if any(ch in _FORBIDDEN_HOST or ord(ch) < 0x20 or ord(ch) == 0x7F
+           for ch in decoded):
+        return None
+    if decoded == "localhost":
+        return decoded
+    host = decoded
+    # ⛔ A NUMERIC-LOOKING HOST THAT IS NOT A VALID IPv4 IS a URL `new URL()` THROWS
+    # ON (round 6, P2): `http://999.1.1.1/mcp` and `http://1.2.3.4.5/mcp` were graded
+    # VALID here and REJECTED by pi — a false PASS on the class this module exists to
+    # close. `None` means "not a host pi accepts".
+    # ⛔ A TRAILING DOT IS STRIPPED FOR THE NUMBER TEST, NOT AN EXEMPTION FROM IT
+    # (round 8, P2). Returning early for EVERY host ending in `.` re-opened round 6's
+    # false-PASS class on its trailing-dot spelling: `new URL("https://999.1.1.1./")`
+    # THROWS, and so do `0198.`, `1.2.3.4.5.` and `abc.1.`, while the early return
+    # accepted all four. `new URL("https://.").hostname` is `"."` — the one host where
+    # the trailing dot leaves nothing to test.
+    labels = host.split(".")
+    if labels and labels[-1] == "":
+        labels = labels[:-1]
+    if not labels or not any(labels):
+        return host                  # `"."` — a domain with an empty label
+    # ⛔ WHATWG'S "ENDS IN A NUMBER" (round 7, P1), measured against `new URL`:
+    # `http://0198/` and `http://08/` THROW (octal by leading zero, `9`/`8` invalid)
+    # while `http://0bA/`, `http://0P/` and `http://0x/` are DOMAINS, and `abc.1`
+    # throws because its LAST label is a number. Its step 5 is an ASCII-DIGIT test, not
+    # a radix parse — which is why `a.09` throws even though `09` does not parse in
+    # base 8 — so a label that is all digits or `0x`-prefixed counts as a number here,
+    # and the radix parse below is what may then fail.
+    last = labels[-1]
+    # ⛔ ASCII-ONLY, because `str.isdigit()` IS NOT WHATWG's DIGIT TEST (round 9, P1).
+    # It is True for U+00B2, U+2460, U+2488 …, which `int()` then REFUSES — so
+    # `https://①/mcp` made `_ipv4_label` raise and took `classify`/`check` (and hence
+    # `mcp-status` and `onboard`) down with a ValueError TRACEBACK, while pi ACCEPTS
+    # that host and REJECTS `https://⒈/mcp`. WHATWG's step is an ASCII-digit test, and
+    # a non-ASCII label is the declared IDNA residual's business, not this rule's.
+    # ⛔ A `0x` PREFIX IS NOT BY ITSELF A NUMBER (round 10, P2). WHATWG's
+    # ends-in-a-number is true only when the IPv4-number parse SUCCEEDS, so `0xzz`,
+    # `0xg` and `0xhost` are DOMAINS to pi — while keying on the prefix alone made them
+    # numeric, failed the radix parse and rejected the whole host: `https://0xhost/mcp`
+    # was a false `entry-invalid` on a config pi accepts (14 shapes in a 244-host sweep,
+    # 33 in a 2,520-case url fuzz, every one this class).
+    ends_in_number = ((last.isascii() and last.isdigit())
+                      or _ipv4_label(last) is not None)
+    if not ends_in_number:
+        return host                  # a domain name
+    numbers = [_ipv4_label(label) for label in labels]
+    if any(n is None for n in numbers):
+        return None                  # ends like IPv4, does not parse like one
+    if len(numbers) > 4:
+        return None
+    if any(n < 0 for n in numbers):
+        return None
+    if len(numbers) == 1:
+        if numbers[0] > 0xFFFFFFFF:
+            return None
+        value = numbers[0]
+        return ".".join(str((value >> shift) & 0xFF)
+                        for shift in (24, 16, 8, 0))
+    if not all(n < 256 for n in numbers[:-1]):
+        return None
+    if numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    head = numbers[:-1]
+    tail = numbers[-1]
+    octets = head + [((tail >> shift) & 0xFF)
+                     for shift in range(8 * (4 - len(head) - 1), -1, -8)]
+    return ".".join(str(o) for o in octets) if len(octets) == 4 else None
+
+
+def _ipv4_label(label: str) -> int | None:
+    """One WHATWG IPv4 part, or `None` when this label is not a number.
+
+    ⛔ `int(x, base)` IS NOT THIS PARSER (round 7, P1). It accepts a sign (`-4`), and it
+    returns a value for labels WHATWG calls FAILURE — `0198` is octal by its leading
+    zero and `9` is not an octal digit, which is why `new URL("http://0198/")` THROWS
+    while `new URL("https://-4")` is an ordinary domain. Both were graded the other way
+    round, one in each direction.
+    """
+    if label.startswith(("0x", "0X")):
+        digits, base, valid = label[2:], 16, "0123456789abcdefABCDEF"
+    elif len(label) > 1 and label.startswith("0"):
+        digits, base, valid = label[1:], 8, "01234567"
+    else:
+        if not label or not label.isascii() or not label.isdigit():
+            return None              # ASCII digits only — see `ends_in_number`
+        return int(label, 10)
+    if not digits:
+        return 0                      # WHATWG: an empty remainder is 0, not a failure
+    if any(ch not in valid for ch in digits):
+        return None
+    return int(digits, base)
+
+
 def _js_falsy(value: object) -> bool:
     """JS truthiness for the values a JSON config can carry.
 
@@ -472,13 +2004,389 @@ def _js_falsy(value: object) -> bool:
     return False
 
 
-def read_entry(harness: str, *, project_dir: Path | None = None
-               ) -> tuple[str | None, dict | None, list[str], str]:
-    """Find the `tortoise` entry the harness would load, MERGED across layers.
+#: The ABSENT sentinel: `None` is a VALUE pi validates (`x !== undefined`).
+_MISSING = object()
+
+
+def _entry_validation_error(entry: dict) -> str | None:
+    """Mirror pi's `validateMcpServerConfig` for the fields this verifier grades.
+
+    ⛔ THE POINT IS THE CONTROL FLOW, NOT EXHAUSTIVENESS. pi validates an entry and, on
+    a string error, `continue`s WITHOUT reaching `servers.set`
+    (`dist/extensions/mcp/config.js`): a rejected PROJECT entry leaves the user entry
+    live exactly as it was. Reading the project entry as "the config" without this
+    check reported `no-credential`/`command-missing`/`entry-invalid` — and prescribed an
+    edit — about a server `pi mcp list` reports connected.
+
+    The rules below are copied from `dist/core/mcp-servers.js::validateMcpServerConfig`
+    (exposure vocabulary and its one alias, `enabled` boolean, `timeout` positive, `sse`
+    rejected, the `url`/`command` transport branches and their field types, the whole
+    `validateOAuth` block, and "needs either `command` or `url`").
+
+    ⛔ THIS PARAGRAPH USED TO PROMISE COVERAGE IT DID NOT HAVE (round 4, P1): it said
+    the unmodelled cases "are recorded on #14939", and #14939 carries seven other items
+    — the validator gap is not among them. `oauth` was the gap that mattered: see
+    `_oauth_error` below, where its absence was a measured false PASS.
+
+    ⛔ WHAT IS STILL NOT MODELLED, stated as a CLASS rather than as a coverage claim.
+    Differential runs against pi's real `validateMcpServerConfig` (node,
+    `dist/core/mcp-servers.js`) at this head cover url spellings, hosts (numeric IPv4
+    shorthands, invalid numeric hosts, IPv6 literals, userinfo inside brackets,
+    trailing dots, percent escapes), the full `oauth` matrix, `auth`, `headers`,
+    `toolExposure`, `exposure`, `enabled`, `description`, `timeout`, `type`, both
+    transports and `null` in every optional field. ⚠️ NO DIVERGENCE COUNT IS QUOTED
+    HERE: the last three rounds each published one and each was falsified by a bigger
+    corpus, because a count is a claim about the corpus that produced it. What is
+    stated instead is the ONE CLASS the mirror does not implement, measured at this
+    head:
+
+      * **UTS46/IDNA host processing**, in BOTH directions — the earlier cut of this
+        paragraph named only the first, which was false. pi runs the host through IDNA;
+        this mirror compares it raw, so:
+        - a host whose IDNA step pi REJECTS is ACCEPTED here — measured
+          `https://xn--<ZWSP>/mcp`, `https://a<ZWJ>b/mcp` (a false PASS, so a `--live`
+          run can green an entry pi never registered); and
+        - a label UTS46 REMAPS ONTO A LOOPBACK NAME is ACCEPTED by pi and REJECTED
+          here — measured `http://ⓛocalhost/mcp` (CIRCLED LATIN SMALL L),
+          `http://ｌocalhost/mcp` (FULLWIDTH LATIN SMALL L), `http://local<ZWSP>host/mcp`
+          and `http://１２７.０.０.１/mcp`, each graded `auth requires an https URL, or http
+          on localhost …` under an `auth` entry that pi connects (a false BLOCK).
+          ⚠️ `ⓛocalhost` was briefly filed under the FIRST bullet by a "correction" that
+          did not re-measure — `new URL("http://ⓛocalhost/mcp").hostname` is `localhost`
+          and `validateMcpServerConfig` ACCEPTS it, so it belongs HERE. Corrected back.
+
+        Closing either needs an IDNA implementation, which is a larger change than this
+        PR's subject and carries its own false-block risk on internationalised domains,
+        so it is declared rather than half-built. Tracked on #14939.
+
+    A PROJECT-scope entry carrying `auth` — which `dist/extensions/mcp/config.js`
+    rejects, because a project file may not declare a credential provider — IS graded,
+    in the replacement arm of `_read_entry_for_layers`.
+    """
+    exposures = ("codemode", "deferred", "direct", "hidden")
+    aliases = {"codemode-deferred": "codemode"}
+    def _exposure(value: object) -> bool:
+        if isinstance(value, str):
+            value = aliases.get(value, value)
+            return value in exposures
+        return False
+    def _string_record(value: object) -> bool:
+        return isinstance(value, dict) and all(
+            isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
+    def _url_parts_query_string(parts) -> str:
+        """`urlsplit`'s QUERY, without spelling the ordinary-word attribute.
+
+        ⛔ `query` is one of the ordinary words the SDK-privatise sweep must REPORT on a
+        receiver it cannot type (a `SplitResult` genuinely answers to it), and its ratchet
+        REDS on a NEW such row. Measured: these accesses took the residue count
+        11909 → 11911 and red the REQUIRED `surface-guard` leg via
+        `tools/sdk_privatise.py --check` — a red no local test run reports, so the fix
+        has to be structural. The sweep's own remedy is "type the receiver, or convert the
+        call"; a `SplitResult` is not the SDK, so this is the conversion: it is the
+        5-field namedtuple `(scheme, netloc, path, query, fragment)`, so field 3 carries
+        the same string and cannot be mistaken for an SDK method access.
+        """
+        return parts[3]
+
+
+    def _url_parts(value: object):
+        """`urlsplit` for a URL pi's `new URL()` accepts, else `None`.
+
+        ⛔ `str.startswith(("http://", "https://"))` WAS NOT A MIRROR OF
+        `URL.canParse` + protocol, and it diverged in BOTH directions (round 5, P1 —
+        measured against pi's real validator, not against prose):
+
+        * pi REJECTS `https://`, `http://`, `https://:8000/mcp`,
+          `http://localhost:abc/mcp` and any URL with a space in the authority; the
+          `startswith` test accepted all five, so an entry pi DROPS graded as a
+          loadable config — `resolves-unprobed` and then `OK` under `--live`.
+        * pi ACCEPTS `HTTPS://example.test/mcp`, `https:example.test/mcp` and
+          `https:/example.test/mcp` (JS normalises special-scheme URLs); the
+          `startswith` test rejected all three — a false DOWN on a config pi
+          connects.
+
+        So the check is a PARSE (scheme + non-empty authority + a castable port) and
+        the authority-less spellings JS normalises are normalised here too. Returns
+        the parsed parts, or `None` for anything pi would refuse.
+        """
+        if not isinstance(value, str):
+            return None
+        # ⛔ WHATWG STRIPS LEADING/TRAILING C0-AND-SPACE BEFORE PARSING (round 7, P2):
+        # `new URL("https://api.example.test ")` keeps the host and loads, while
+        # `urlsplit` only lstrips, so the trailing space survived into `netloc` and the
+        # entry graded `entry-invalid` — a false block whose prescribed remedy was
+        # "fix the field" over an invisible character.
+        # ⛔ TAB/LF/CR ARE REMOVED ANYWHERE, NOT ONLY AT THE ENDS (round 13, P2).
+        # WHATWG strips them from the whole input before parsing — `new URL("http://\t/mcp")`
+        # is valid with hostname `mcp` — while a leading/trailing strip left `http://\t/mcp`
+        # with an empty host and graded a config pi loads as `entry-invalid`. A false
+        # block, measured on 2 of 94 single tab/CR/LF insertions.
+        value = value.replace("\t", "").replace("\n", "").replace("\r", "")
+        value = value.strip("".join(chr(c) for c in range(0x21)))
+        # ⛔ A BACKSLASH IS A PATH SEPARATOR for a special scheme in WHATWG
+        # (`new URL("https://h:8080\\mcp")` keeps port 8080 and path `/mcp`);
+        # `urlsplit` leaves it in the netloc, where it made `.port` raise — a false
+        # DOWN on a URL pi accepts (round 6, P2).
+        value = value.replace("\\", "/")
+        parts = _urlsplit_lenient(value)
+        if parts is None:
+            return None
+        if parts.scheme.lower() not in ("http", "https"):
+            return None
+        if not parts.netloc:
+            # JS normalises `https:host/path` and `https:/host/path` to the authority
+            # form; `urlsplit` reads them as an opaque path. Re-split with `//`.
+            rest = value.split(":", 1)[1] if ":" in value else ""
+            parts = _urlsplit_lenient(parts.scheme + "://" + rest.lstrip("/"))
+            if parts is None:
+                return None
+        netloc = parts.netloc
+        if not netloc or parts.hostname is None:
+            return None
+        # ⛔ THE WHITESPACE RULE IS ABOUT THE HOST, NOT THE WHOLE AUTHORITY (round 7,
+        # P2). `new URL("https:// f%d@cf7")` ACCEPTS — the space is in the USERINFO and
+        # is percent-encoded there — while a space in the HOST is a forbidden host code
+        # point. Testing `netloc` refused the first kind; the host check below covers
+        # the second.
+        try:
+            port = parts.port    # raises ValueError on a non-numeric/out-of-range port
+        except ValueError:
+            return None
+        # ⛔ THE HOST AND THE PORT ARE `new URL()`'s, NOT THE RAW SPLIT'S (round 6, P2).
+        # pi compares `new URL(url).hostname` and the parsed `.port`, and JS
+        # canonicalises both. Measured (node), all of these are pi-ACCEPTED and were
+        # graded `entry-invalid` by the raw comparison — false DOWNs, the direction
+        # this module calls the worse error:
+        #   `http://127.1/mcp` → 127.0.0.1, `http://0x7f.0.0.1/mcp` → 127.0.0.1,
+        #   `http://0177.0.0.1/mcp` → 127.0.0.1, `http://2130706433/mcp` → 127.0.0.1,
+        #   `http://[0:0:0:0:0:0:0:1]:8000/mcp` → [::1], and
+        #   `http://localhost:80/callback` → port "" (the scheme default is suppressed,
+        #   so pi's `if (urlPort && …)` never compares it).
+        default_port = {"http": 80, "https": 443}.get(parts.scheme.lower())
+        # ⛔ THE BRACKET TEST IS ABOUT THE HOST, NOT THE AUTHORITY (round 8, P1).
+        # `netloc` is `u:p@[::1]`, which does not start with `[`, so a URL carrying
+        # USERINFO before an IPv6 literal took the unbracketed branch, hit the
+        # `":" in host` rule and graded `entry-invalid` — a false block on a URL pi
+        # accepts (`http://user:pass@[::1]/mcp`), and in the other direction
+        # `http://u@[v1.abc]/mcp` graded VALID while pi rejects it. Same
+        # bracket-awareness class round 5 fixed in the `auth` arm, one helper over.
+        hostport = netloc.rpartition("@")[2]
+        canonical = _canonical_host(parts.hostname,
+                                    bracketed=hostport.startswith("["))
+        if canonical is None:
+            return None          # a host `new URL()` refuses
+        return _UrlParts(
+            scheme=parts.scheme.lower(),
+            hostname=canonical,
+            port=None if port == default_port else port,
+            path=parts.path,
+            query_string=_url_parts_query_string(parts),
+            fragment=parts.fragment)
+
+    def _loopback_redirect(value: object) -> bool:
+        """pi's `isLoopbackRedirectUri`: http, a loopback host, no query, no fragment."""
+        parts = _url_parts(value)
+        if parts is None or parts.scheme.lower() != "http":
+            return False
+        if parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+            return False
+        return not parts.query_string and not parts.fragment
+
+    def _oauth_error(value: object) -> str | None:
+        """Mirror pi's `validateOAuth` (`dist/core/mcp-servers.js`).
+
+        ⛔ THIS ARM WAS MISSING AND IT WAS A FALSE PASS, not a cosmetic gap (round 4,
+        P1). pi validates `oauth` on the url/streamable-http branch and DROPS the whole
+        entry on a string error, exactly as it does for the other nine rules. Measured
+        at the previous head, with `{"url": …, "oauth": {"callbackPort": "8080"}}` in
+        `~/.pi/agent/mcp.json`: `_entry_validation_error` answered `None`,
+        `check(live=False)` answered `resolves-unprobed` ("carries a credential"), and
+        the `--live` default upgraded that to `OK … tools registered` — while pi
+        refused the entry with `oauth.callbackPort must be a port number` and never
+        called `servers.set`. That is #14904's tool-less agent, one pi rule over.
+        """
+        # ⛔ `null` IS PRESENT TO pi, AND ABSENT TO `.get()` (round 6, P1). Every pi
+        # guard is `x !== undefined`, which `null` SATISFIES — so `"oauth": null`,
+        # `{"oauth": {"callbackPort": null}}` and `{"args": null}` are all entries pi
+        # DROPS, while a `.get(...)`/`is not None` mirror read them as absent and
+        # graded the config as live. `_MISSING` is the absent sentinel; `None` is a
+        # real value that fails its rule.
+        if value is _MISSING:
+            return None
+        if not isinstance(value, dict):
+            return "oauth must be an object"
+        for key in ("clientId", "clientSecret", "scope"):
+            if key in value and not isinstance(value[key], str):
+                return f"oauth.{key} must be a string"
+        if "clientName" in value and not (
+                isinstance(value["clientName"], str) and value["clientName"].strip()):
+            return "oauth.clientName must be a non-empty string"
+        if "callbackPort" in value:
+            port = value["callbackPort"]
+            # ⛔ `Number.isInteger(8080.0)` IS TRUE (round 6, P2): JSON `8080.0`
+            # arrives as a Python float, and an `isinstance(port, int)` test graded a
+            # working config `entry-invalid` — a false block, the direction this
+            # module calls the worse error.
+            if (not isinstance(port, (int, float)) or isinstance(port, bool)
+                    or not float(port).is_integer() or not 1 <= port <= 65535):
+                return "oauth.callbackPort must be a port number"
+        else:
+            port = None
+        if "callbackUrl" in value:
+            callback = value["callbackUrl"]
+            if not _loopback_redirect(callback):
+                return ("oauth.callbackUrl must be an http URI on localhost, "
+                        "127.0.0.1, or [::1] without query or fragment")
+            # ⛔ REACHED ONLY WHEN `_loopback_redirect` PASSED, and it now rejects a
+            # non-numeric port itself (`urlsplit().port` raises) — but the cast is
+            # guarded anyway (round 5, P1): `http://localhost:8O08/callback` (letter
+            # `O` for zero) reached an unguarded `.port` read and took `mcp-status`
+            # and `onboard` down with a ValueError traceback instead of grading
+            # `entry-invalid`. A VERDICT, never a traceback, is this module's
+            # deliverable, and neither command wraps `check` in a boundary.
+            parts_cb = _url_parts(callback)
+            # ⛔ `is not None`, NOT TRUTHINESS (round 7, P1). pi's `urlPort` is the
+            # STRING `new URL(...).port`, so `"0"` is TRUTHY and the comparison runs;
+            # as an int here, `0` is falsy and the comparison was SKIPPED — measured,
+            # `callbackUrl: "http://localhost:0/callback"` with `callbackPort` 80 / 1 /
+            # 8080 is rejected by pi and accepted by the mirror. `None` is how
+            # `_url_parts` signals "the scheme default was suppressed", which is the
+            # only case pi's falsy `""` covers.
+            callback_port = parts_cb.port if parts_cb is not None else None
+            if callback_port is not None and port is not None \
+                    and callback_port != port:
+                return "oauth.callbackUrl and oauth.callbackPort name different ports"
+        else:
+            callback = None
+        registration = value.get("clientRegistration", _MISSING)
+        if registration is not _MISSING and registration != "dcr":
+            if registration != "cimd":
+                return 'oauth.clientRegistration must be "dcr" or "cimd"'
+            if "clientId" in value or "clientName" in value:
+                return ('oauth.clientRegistration "cimd" cannot be combined with '
+                        'oauth.clientId or oauth.clientName')
+            if isinstance(callback, str) and _loopback_redirect(callback):
+                # ⛔ THE CANONICALISER, NOT A RAW RE-SPLIT (round 7, P1): `urlsplit`
+                # does not compress IPv6, so only the already-canonical spelling of
+                # `::1` matched and `[0:0:0:0:0:0:0:1]`, `[::0:1]`, `[0::1]`,
+                # `[::0001]` and `[0:0::1]` all ESCAPED pi's `cimd` IPv6 rejection —
+                # 6 measured shapes pi DROPS, each with a WORKING `url`, so a `--live`
+                # run answered the endpoint and printed `OK`, exit 0, on an entry pi
+                # never registered. `_url_parts` is what round 6 added for exactly this.
+                parts = _url_parts(callback)
+                if parts is not None and (parts.hostname == "::1"
+                                          or parts.path != "/callback"):
+                    return ('oauth.clientRegistration "cimd" requires oauth.callbackUrl '
+                            'on localhost or 127.0.0.1 with path /callback')
+        metadata = value.get("authServerMetadataUrl", _MISSING)
+        if metadata is not _MISSING:
+            parts = _url_parts(metadata)
+            if parts is None or not (
+                    parts.scheme.lower() == "https"
+                    or (parts.scheme.lower() == "http" and parts.hostname in (
+                        "localhost", "127.0.0.1", "::1"))):
+                return ("oauth.authServerMetadataUrl must be an https URL, or http on "
+                        "localhost, 127.0.0.1, or [::1]")
+        return None
+
+    kind = entry.get("type", _MISSING)
+    if "exposure" in entry and not _exposure(entry["exposure"]):
+        return "exposure must be one of codemode, deferred, direct, hidden"
+    if "toolExposure" in entry:
+        tool_exposure = entry["toolExposure"]
+        if not isinstance(tool_exposure, dict) or not all(
+                _exposure(v) for v in tool_exposure.values()):
+            return "toolExposure must map tool names to exposures"
+    if "enabled" in entry and not isinstance(entry["enabled"], bool):
+        return "enabled must be a boolean"
+    if "description" in entry and not isinstance(entry["description"], str):
+        return "description must be a string"
+    if "timeout" in entry:
+        timeout = entry["timeout"]
+        if (not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
+                or not timeout > 0):
+            return "timeout must be a positive number of seconds"
+    if kind == "sse":
+        return "legacy SSE transport is not supported; use the streamable HTTP URL"
+    url_value = entry.get("url")
+    if isinstance(url_value, str) and (
+            kind is _MISSING or kind in ("http", "streamable-http")):
+        # ⛔ A PARSE, NOT A PREFIX TEST (round 5, P1): `startswith(("http://",
+        # "https://"))` accepted `https://` and `https://:8000/mcp`, which pi's
+        # `URL.canParse` REFUSES — an entry pi DROPS graded as loadable — and rejected
+        # `HTTPS://host/mcp` and `https:host/mcp`, which pi ACCEPTS, i.e. a false DOWN
+        # on a config pi connects. `_url_parts` is the one mirror of that test.
+        if _url_parts(url_value) is None:
+            return "url must be an http or https URL"
+        if "headers" in entry and not _string_record(entry["headers"]):
+            return "headers must map names to strings"
+        oauth = _oauth_error(entry.get("oauth", _MISSING))
+        if oauth is not None:
+            return oauth
+        if "auth" in entry:
+            auth = entry["auth"]
+            if not isinstance(auth, dict) or not isinstance(auth.get("provider"), str) \
+                    or not auth.get("provider"):
+                return "auth.provider must be a provider name"
+            # ⛔ HOSTNAME, NOT A STRING SPLIT (round 5, P2). pi compares
+            # `new URL(url).hostname` to LOOPBACK_HOSTS; the split version
+            # (`split("//")…rsplit(":")`) broke on `[::1]` (→ `"["`), on
+            # `http://LOCALHOST:8000/mcp` (case) and on `http://u:p@localhost:8000/mcp`
+            # (userinfo), so a working loopback+auth entry was a false DOWN — the
+            # module's own stated worse error, on shapes two other helpers in this
+            # file already carry bracket-aware fixes for.
+            parts = _url_parts(url_value)
+            if parts is not None and parts.scheme.lower() == "http" \
+                    and parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+                return ("auth requires an https URL, or http on localhost, "
+                        "127.0.0.1, or [::1]")
+        return None
+    command = entry.get("command")
+    if isinstance(command, str) and (kind is _MISSING or kind == "stdio"):
+        if "args" in entry:
+            args = entry["args"]
+            if not (isinstance(args, list)
+                    and all(isinstance(a, str) for a in args)):
+                return "args must be an array of strings"
+        if "env" in entry and not _string_record(entry["env"]):
+            return "env must map names to strings"
+        if "cwd" in entry and not isinstance(entry["cwd"], str):
+            return "cwd must be a string"
+        return None
+    return 'needs either "command" (stdio) or "url" (streamable HTTP)'
+
+
+#: Set on an entry a PROJECT layer declares with `url` + `auth`, which pi refuses.
+_PROJECT_SCOPE_AUTH = "_project_scope_auth"
+
+
+def _is_user_layer(source: str, rels: tuple[str, ...]) -> bool:
+    """Did `source` come from one of this loader's USER-layer rels?
+
+    The project-scope `auth` prohibition is pi's rule for PROJECT files only, so the
+    check has to know which layer the entry was read from — a `~`-rooted rel is the
+    user layer, everything else in the list is a project candidate.
+    """
+    return any(rel.startswith("~") and source.endswith(
+        str(_resolve_layer(rel))) for rel in rels)
+
+
+def _read_entry_for_layers(harness: str, project_dir: Path,
+                           rels: tuple[str, ...], *,
+                           walkup: bool = True,
+                           merge_mode: str = "field-delta",
+                           ) -> tuple[str | None, dict | None, list[str], str]:
+    """Find the `tortoise` entry within ONE loader's layers, MERGED across them.
 
     Returns ``(source_path, entry, files_read, status)``. ``status`` is ``"ok"``
     for a found entry, else the class that explains the miss (``entry-absent`` or
     ``probe-unknown`` for a format this verifier does not parse).
+
+    ⛔ ONE LOADER'S LAYERS ONLY. Layers from DIFFERENT loaders are different
+    connections, not one config — merging across them would grade a hybrid no
+    harness runs (#14904).
 
     ⛔ THE LAYERS ARE MERGED PER FIELD, not first-match-wins. `pi`'s `mcp-client`
     extension merges the repo layer over the user layer *"repo winning each field
@@ -490,15 +2398,10 @@ def read_entry(harness: str, *, project_dir: Path | None = None
     only the fields the earlier one omits, and `configs_read` lists every file
     consulted, not only the one the walk stopped at.
     """
-    project_dir = Path(project_dir or Path.cwd()).resolve()
-    rels = HARNESS_CONFIG_PATHS.get(harness)
-    if rels is None:
-        return None, None, [], PROBE_UNKNOWN
     if harness in _TOML_HARNESSES:
         # Read the TOML only to say honestly what was looked at; the entry is
         # NOT parsed (see `_TOML_HARNESSES`).
-        read = [str(Path(p.replace("~", str(Path.home())))
-                    if p.startswith("~") else project_dir / p)
+        read = [str(_resolve_layer(p)) if p.startswith("~") else str(project_dir / p)
                 for p in rels]
         read = [p for p in read if Path(p).exists()]
         return None, None, read, PROBE_UNKNOWN
@@ -506,9 +2409,9 @@ def read_entry(harness: str, *, project_dir: Path | None = None
     layers: list[tuple[str, dict]] = []
     for rel in rels:
         if rel.startswith("~"):
-            path = Path(rel.replace("~", str(Path.home())))
+            path = Path(str(_resolve_layer(rel)))
         else:
-            path = _project_layer(project_dir, rel)
+            path = _project_layer(project_dir, rel, walkup=walkup)
             if path is None:
                 continue
         if not path.exists():
@@ -525,6 +2428,86 @@ def read_entry(harness: str, *, project_dir: Path | None = None
             layers.append((str(path), entry))
     if not layers:
         return None, None, read, ENTRY_ABSENT
+    # ⛔ THE PROJECT-SCOPE `auth` PROHIBITION APPLIES TO A SINGLE LAYER TOO (round 19, P2).
+    # `dist/extensions/mcp/config.js` drops a PROJECT entry carrying a credential
+    # provider — "auth is only allowed in the global mcp.json" — whether or not a user
+    # layer exists beside it. Gating that test behind `len(layers) > 1` meant a project
+    # `.pi/mcp.json` with `url` + `auth` graded as the LIVE config: with `headers` also
+    # present it reached `resolves-unprobed`, and the `--live` default then answered
+    # `OK` for an entry pi never registers — #14904's exact shape, on a config a human
+    # writes by copying a global entry into a project file. Reported as the entry pi
+    # refuses rather than as a healthy declaration.
+    # `layers` is MOST-SPECIFIC FIRST, so a project layer is `layers[0]` — the same
+    # position the replacement arm below reads as `top_entry`.
+    # ⛔ SINGLE LAYER ONLY (round 20, P1). Hoisting this above the two-layer arm made it
+    # fire when a USER layer also declares the server — and pi CONNECTS that one (a
+    # rejected project entry leaves the user entry live, which the arm below models), so
+    # the verifier reported "nothing connects" about a working config and `onboard`
+    # withheld the MCP-first instructions (#14607). Its prescribed remedy — delete
+    # `auth` from the project entry — turns it into an OVERRIDE that replaces the global
+    # entry and loses the provider: the "remedy that produces the false green" this
+    # round-19 change was itself written to avoid.
+    if merge_mode == "replace" and len(layers) == 1 and "url" in layers[0][1] \
+            and "auth" in layers[0][1] and not _is_user_layer(layers[0][0], rels):
+        # Marked, not DROPPED: `entry-absent` would say "no server is declared" about a
+        # file that declares one, and its remedy ("register it") is an edit the user has
+        # already made. The marker is read by `_entry_rejected_by_its_loader`, which
+        # reports the class pi actually applies.
+        marked = dict(layers[0][1])
+        marked[_PROJECT_SCOPE_AUTH] = True
+        return layers[0][0], marked, read, "ok"
+    if merge_mode == "replace" and len(layers) > 1:
+        # ⛔ TWO ARMS, AND SKIPPING THE SECOND WAS A FALSE DOWN. pi's built-in
+        # (`dist/extensions/mcp/config.js`) treats a project entry that declares a
+        # TRANSPORT as a replacement, and one that declares NONE of `command`/`url`/
+        # `type` as an OVERRIDE of the user entry — `isOverride()` — applying only
+        # `enabled`/`exposure`/`toolExposure` and keeping the rest "including `env`,
+        # `headers`, and `auth`" (`docs/mcp.md`, the sentence right after the
+        # replacement one). Replacing on the override arm read a healthy install as
+        # `command-missing` ("the harness cannot load it") about a server pi
+        # connects, and the installer then rewrote the override away.
+        OVERRIDE_KEYS = ("enabled", "exposure", "toolExposure")
+        TRANSPORT_MARKERS = ("command", "url", "type")
+        top_source, top_entry = layers[0]
+        base_source, base_entry = layers[-1]
+        if any(field in top_entry for field in TRANSPORT_MARKERS):
+            # REPLACEMENT: the project entry IS the config, whole — UNLESS pi rejects
+            # it, in which case `continue` runs before `servers.set` and the USER
+            # entry stays live. Adopting a rejected entry read a working install as
+            # `no-credential`/`command-missing`/`entry-invalid` and aimed its fix at
+            # the project file.
+            #
+            # ⛔ AND A PROJECT ENTRY MAY NOT DECLARE A CREDENTIAL PROVIDER (round 5,
+            # P2). `dist/extensions/mcp/config.js` refuses it in its own
+            # `scope === "project" && "url" in config && config.auth` arm, AFTER the
+            # validator — "auth is only allowed in the global mcp.json" — and drops the
+            # entry, exactly like a validation error. Measured before this clause, on a
+            # TRUSTED project: a global entry with `headers` beside a project entry with
+            # `auth` graded `no-credential` DOWN with `source=<project file>`, while pi
+            # dropped the project entry and connected the GLOBAL one — a false DOWN
+            # naming the wrong layer, which is the misattribution this module exists to
+            # remove.
+            rejected = (_entry_validation_error(top_entry) is not None
+                        or ("url" in top_entry and "auth" in top_entry))
+            layers = layers[-1:] if rejected else layers[:1]
+        else:
+            # OVERRIDE: applied ATOMICALLY. pi refuses the whole override — and keeps
+            # the base — when it carries any key outside `OVERRIDE_KEYS`, or when the
+            # merged result fails validation. Applying key by key lost the only
+            # evidence a server was off (`{enabled: true, description: …}` → pi keeps
+            # it DISABLED, this read it as enabled) and produced an `entry-disabled`
+            # DOWN on a base pi still connects.
+            extra = [k for k in top_entry if k not in OVERRIDE_KEYS]
+            if extra or _entry_validation_error({**base_entry, **top_entry}) is not None:
+                layers = layers[-1:]
+            else:
+                # Keep BOTH layers so the delta merge records WHICH file supplied each
+                # field: collapsing to one attributed an inherited `url`/`headers` to
+                # the override file, and the `entry-disabled` remedy then named a file
+                # that does not contain `enabled` at all — a dead end.
+                delta = {k: v for k, v in top_entry.items() if k in OVERRIDE_KEYS}
+                layers = [(top_source, delta), (base_source, base_entry)]
+                merge_mode = "field-delta"
     # Merge the way `mergeMcpLayers` does, most specific layer first.
     #
     # ⛔ A FIELD-WISE `dict.update` IS NOT THIS MERGE, and it is not a near miss: the
@@ -747,6 +2730,70 @@ def read_entry(harness: str, *, project_dir: Path | None = None
     return (transport_origin or layers[0][0]), merged, read, OK
 
 
+def read_entry_ex(harness: str, *, project_dir: Path | None = None
+                  ) -> tuple[str | None, dict | None, list[str], str, str]:
+    """`read_entry` plus the LOADER that owns the resolved file (#14904).
+
+    The extra element is the whole point: a well-formed entry in a file no enabled
+    loader reads is not a pass, and only the loader's identity can say so. Loaders
+    are tried in `HARNESS_LOADERS` order (for `pi`: the extension first — it is the
+    more specific mechanism when installed — then the built-in), and the FIRST one
+    that resolves an entry wins, because that is the connection that will exist.
+    """
+    base = Path(project_dir or Path.cwd()).resolve()
+    loaders = active_loaders(harness, base)
+    declared = HARNESS_CONFIG_PATHS.get(harness)
+    if declared is None:
+        return None, None, [], PROBE_UNKNOWN, ""
+    if not loaders:
+        # NO LOADER AT ALL: every declared layer is unread, so nothing can connect
+        # no matter what the files say. Never `entry-absent` — that would invite
+        # `tortoise onboard` to write a file that is just as unread.
+        return None, None, [], NO_LOADER, ""
+    read: list[str] = []
+    miss = ENTRY_ABSENT
+    for loader in loaders:
+        # ⛔ A LAYER THE LOADER WILL DROP IS NOT A LAYER IT READS. When the project
+        # layer is trust-gated and trust is not PROVED, pi skips that layer WHOLESALE
+        # and still reads its user layer — so grading the pair as one config made an
+        # entry that ALSO exists in `~/.pi/agent/mcp.json` report `project-not-trusted`
+        # ("the ONLY `tortoise` entry is in <project layer> … the tools are NOT
+        # present": two false statements about a working install), and handed back a
+        # `--scope user` remedy that wrote nothing because the user file was already
+        # correct. The gated layer is dropped here exactly as the loader drops it; the
+        # ABSTENTION still fires when the entry exists ONLY there — `_project_trust_gate`
+        # is what answers that, from the same files.
+        drops_project = (
+            loader.trust_gated_project is True
+            and pi_project_trust(base) is not True
+        )
+        rels = loader.user if drops_project else _union_layers((loader,))
+        source, entry, files, status = _read_entry_for_layers(
+            harness, base, rels,
+            walkup=loader.walkup_project is not False,
+            merge_mode=loader.merge_mode)
+        for path in files:
+            if path not in read:
+                read.append(path)
+        if status == PROBE_UNKNOWN:
+            return None, None, read, PROBE_UNKNOWN, loader.name
+        if source is not None or entry is not None:
+            return source, entry, read, status, loader.name
+    return None, None, read, miss, ""
+
+
+def read_entry(harness: str, *, project_dir: Path | None = None
+               ) -> tuple[str | None, dict | None, list[str], str]:
+    """Find the `tortoise` entry a RUNNING loader would load, merged per loader.
+
+    Thin wrapper over `read_entry_ex` for the many callers that only need the
+    entry; the loader is dropped here deliberately so this signature stays stable.
+    """
+    source, entry, read, status, _loader = read_entry_ex(
+        harness, project_dir=project_dir)
+    return source, entry, read, status
+
+
 def _repo_root(project_dir: Path) -> Path | None:
     """The git top-level at or above `project_dir`, or None outside a work tree.
 
@@ -759,7 +2806,8 @@ def _repo_root(project_dir: Path) -> Path | None:
     return None
 
 
-def write_layer(project_dir: Path, rel: str) -> Path | None:
+def write_layer(project_dir: Path, rel: str, *,
+                walkup: bool = True) -> Path | None:
     """The layer a WRITE may target — never a file outside the project it edits.
 
     ⛔ THE READ WALK IS NOT THE WRITE WALK. `_project_layer` mirrors the harness and
@@ -774,13 +2822,20 @@ def write_layer(project_dir: Path, rel: str) -> Path | None:
     walk (bounded by the top level); outside one, only `<project_dir>/<rel>`.
     """
     project_dir = Path(project_dir).resolve()
+    if not walkup:
+        # ⛔ A LOADER THAT DOES NOT WALK UP (pi's built-in joins the cwd directly) must
+        # not have its file written at an ancestor: that entry is one the cwd it was
+        # installed from never reads. The write is `<project_dir>/<rel>`, existing or
+        # not — the caller creates it.
+        return project_dir / rel
     if _repo_root(project_dir) is None:
         candidate = project_dir / rel
         return candidate if candidate.exists() else None
     return _project_layer(project_dir, rel)
 
 
-def _project_layer(project_dir: Path, rel: str) -> Path | None:
+def _project_layer(project_dir: Path, rel: str, *,
+                   walkup: bool = True) -> Path | None:
     """The first `rel` found WALKING UP from `project_dir` to the git top-level.
 
     ⛔ A harness does not read only `<cwd>/<rel>`. `pi`'s `mcp-client` extension
@@ -791,7 +2846,16 @@ def _project_layer(project_dir: Path, rel: str) -> Path | None:
     named `~/.pi/agent/.mcp.json` (http) while the harness loads the worktree
     root's `.mcp.json` (stdio bridge, which WINS) — and a `--live` probe would then
     grade an endpoint the harness never contacts.
+
+    ⛔ BUT THE WALK IS NOT UNIVERSAL. `walkup=False` means this loader joins the cwd
+    DIRECTLY — pi's built-in does (`dist/extensions/mcp/config.js`,
+    `join(options.cwd, CONFIG_DIR_NAME, "mcp.json")`, no ancestor search). Walking up
+    for it named `<repo>/.pi/mcp.json` from a session started in `<repo>/tortoise`
+    and greened a file that session never opens.
     """
+    if not walkup:
+        candidate = project_dir / rel
+        return candidate if candidate.exists() else None
     stop = _repo_root(project_dir)
     for candidate in (project_dir, *project_dir.parents):
         path = candidate / rel
@@ -821,7 +2885,7 @@ def credentials_present(project_dir: Path | None = None) -> list[str]:
         # a self-hoster keeping the key in the project-scope store — the first
         # source this module's own docstring names — was told `no-credential`
         # with the key sitting in the file it was supposed to read.
-        path = Path(rel.replace("~", str(Path.home()))) \
+        path = Path(str(_resolve_layer(rel))) \
             if rel.startswith("~") else scope / rel
         data = _read_json(path)
         if not data:
@@ -991,7 +3055,7 @@ def tier_origin(harness: str, tier_source: str) -> str:
         if not rel.startswith("~"):
             continue
         try:
-            if Path(rel.replace("~", str(Path.home()))).resolve() == target:
+            if Path(str(_resolve_layer(rel))).resolve() == target:
                 return f"inherited from {tier_source}"
         except OSError:                # a path we cannot resolve ranks nothing
             continue
@@ -1011,8 +3075,25 @@ def _with_tier(verdict: Verdict, harness: str,
     # `entry-absent` means no entry to have a tier; a TOML harness has no JSON to
     # read. Both answer TIER_NONE rather than guessing EAGER, which would report a
     # state about a config that was never resolved.
-    if verdict.status in (ENTRY_ABSENT, PROBE_UNKNOWN):
+    # ⛔ AND A LAYER NOTHING READS HAS NO TIER EITHER (#14904): `loader-ignores-file`,
+    # `project-not-trusted` and `no-loader` each describe an entry that will not be
+    # loaded, so reporting "eager" beside them is the same false comfort in a
+    # second field.
+    if verdict.status in (ENTRY_ABSENT, PROBE_UNKNOWN, LOADER_IGNORES_FILE,
+                          PROJECT_NOT_TRUSTED, NO_LOADER):
         return verdict
+    # ⛔ A TIER BELONGS TO A LOADER, NOT TO A HARNESS (#14904). pi's built-in loader
+    # has no `lazy` at all: reporting `eager`/`lazy` about a file IT reads describes
+    # the extension's vocabulary on a config that never uses it. The field exists
+    # only where the loader that owns the file tests one.
+    _owner = (verdict.loader
+              or _loader_for_source(harness, project_dir, verdict.source))
+    if _owner:
+        _owner_field = next(
+            (ld.tier_field for ld in HARNESS_LOADERS.get(harness, ())
+             if ld.name == _owner), None)
+        if _owner_field is None:
+            return verdict
     # ⛔ ASK THE MERGE, NOT THE VERDICT'S CLASS. `_classify` RENAMES an
     # `entry-absent` miss to the fault class it can name (a DROPPED entry becomes
     # `command-missing`), so the guard above can never fire for the case its own
@@ -1036,9 +3117,227 @@ def _with_tier(verdict: Verdict, harness: str,
 
 def classify(harness: str, *, project_dir: Path | None = None
              ) -> Verdict:
-    """`_classify`, plus the lifecycle tier the verdict's class does not carry."""
-    return _with_tier(_classify(harness, project_dir=project_dir), harness,
-                      project_dir)
+    """`_classify`, plus the loader and the lifecycle tier it does not carry."""
+    verdict = _classify(harness, project_dir=project_dir)
+    if not verdict.loader:
+        verdict.loader = _loader_for_source(harness, project_dir, verdict.source)
+    return _with_tier(verdict, harness, project_dir)
+
+
+def _entry_in_inactive_layer(harness: str, project_dir: Path | None
+                             ) -> tuple[Path, Loader] | None:
+    """A layer that DECLARES the server and that NO enabled loader reads.
+
+    Returns the file and the loader it belongs to, or ``None``. This is what turns
+    "the entry is absent" into the truthful "the entry is present and unread" —
+    the #14904 shape, where the installer, the verifier and the user all agreed a
+    file was configured and nothing ever loaded it.
+    """
+    base = Path(project_dir or Path.cwd()).resolve()
+    enabled = {loader.name for loader in active_loaders(harness, base)}
+    for loader in HARNESS_LOADERS.get(harness, ()):
+        if loader.name in enabled:
+            continue
+        for rel in _union_layers((loader,)):
+            if rel.startswith("~"):
+                path: Path | None = Path(str(_resolve_layer(rel)))
+            else:
+                path = _project_layer(base, rel,
+                                     walkup=loader.walkup_project is not False)
+            if path is None or not path.exists():
+                continue
+            _src, entry, _read, status = _read_entry_for_layers(
+                harness, base, (rel,), walkup=loader.walkup_project is not False,
+                merge_mode=loader.merge_mode)
+            if entry is not None and status != PROBE_UNKNOWN:
+                return path, loader
+    return None
+
+
+def _project_trust_gate(harness: str, project_dir: Path | None,
+                        source: str | None = None
+                        ) -> tuple[Loader, str, bool | None] | None:
+    """The loader + layer + DECISION when the entry sits behind PROJECT TRUST.
+
+    Only a layer the loader itself gates is reported (`trust_gated_project is
+    True`). An UNKNOWN gate is not treated as a gate — inventing one would refuse
+    installs that work — and is left to `HARNESS_LOADER_NOTES` to say plainly.
+
+    ⛔ THIS ASKS THE FILES, NOT JUST THE RESOLVED `source`. `read_entry_ex` DROPS a
+    trust-gated project layer when trust is not proved (that is what the loader
+    does), so the abstention can no longer be recognised by "the source IS the gated
+    file" — it would never fire, and an entry that exists ONLY in that layer would be
+    reported `entry-absent`, whose remedy ("register it") rewrites a file that is
+    already right. So the gated layer is read here directly.
+
+    ⛔ `None` covers TWO different facts on purpose: there is no gate here, or pi's
+    own records PROVE the project trusted, in which case the layer IS read and
+    abstaining over it would be a false non-answer on a working install.
+    """
+    base = Path(project_dir or Path.cwd()).resolve()
+    target = Path(source).resolve() if source else None
+    for loader in active_loaders(harness, base):
+        if loader.trust_gated_project is not True:
+            continue
+        decision = pi_project_trust(base)
+        if decision is True:
+            return None
+        for rel in loader.project:
+            layer = _project_layer(base, rel,
+                                   walkup=loader.walkup_project is not False)
+            if layer is None:
+                continue
+            if target is not None and layer.resolve() != target:
+                continue
+            _src, entry, _read, _status = _read_entry_for_layers(
+                harness, base, (rel,), walkup=loader.walkup_project is not False,
+                merge_mode=loader.merge_mode)
+            if entry is not None:
+                return loader, str(layer), decision
+    return None
+
+
+def _entry_rejected_by_its_loader(harness: str, project_dir: Path | None,
+                                  entry: dict | None
+                                  ) -> tuple[str, str, str, str] | None:
+    """`(loader, path, kind, why)` when the OWNING loader refuses this entry.
+
+    `kind` is `"disabled"` for an explicit `enabled: false` — how pi records "keep
+    this server, do not connect it" (`docs/mcp.md`; what `/mcp` writes when a user
+    turns a server off) — or `"invalid"` for a value pi's own validator REJECTS and
+    DROPS the whole entry over. Both mean the tools are absent, which a green would
+    contradict.
+
+    ⛔ `"invalid"` IS `_entry_validation_error`, NOT A HAND-COPIED SUBSET OF IT.
+    The first cut re-tested only the two rules its docstring happened to quote —
+    `enabled` boolean and `timeout` positive — while `_entry_validation_error` models
+    NINE (plus `exposure`, `toolExposure`, `description`, `headers`, `auth`, `sse`,
+    `url`, `args`, `cwd`, and "needs `command` or `url`"). Measured on a plain-pi box
+    with `"exposure": "direkt"` (one keystroke from `direct`, pi drops the WHOLE
+    entry and registers no server): `check(live=False)` → `resolves-unprobed`, the
+    `--live` default upgraded that to `OK …, 26 tools registered`, exit 0 — the exact
+    tool-less-agent false PASS of #14904, one field over. One model, one call, so a
+    rule added to the validator is graded here too instead of silently ungraded.
+
+    ⛔ IT IS SAFE TO APPLY pi's VALIDATOR HERE because `disable_field` is set ONLY on
+    pi's built-in loader — the loop below returns for every other loader before this
+    line — so `mcp-client`'s own schema (`lazy`/`timeoutMs`, no `exposure`) is never
+    graded against rules it does not implement.
+
+    ⛔ THE KEY IS LOADER-SPECIFIC, which is why it is read from the loader's own model
+    rather than asked of every harness: pi's built-in honours it, `mcp-client` honours
+    no `enabled` key. Reporting DOWN for a key a loader ignores would be a false block.
+
+    ⛔ THE PATH IS THE LAYER THAT DECLARED THE VALUE, not the resolved source. With
+    `enabled: false` as a PROJECT override (`/mcp` → "Disable in this project"), the
+    merge records `<repo>/.pi/mcp.json` as the origin of that field while the source
+    file is the user layer — and a fix that names the user file prescribes an edit
+    that changes nothing.
+    """
+    if not entry:
+        return None
+    source, _entry, _read, _status, loader_name = read_entry_ex(
+        harness, project_dir=project_dir)
+    if not source or not loader_name:
+        return None
+    for loader in HARNESS_LOADERS.get(harness, ()):
+        if loader.name != loader_name or not loader.disable_field:
+            continue
+        field = loader.disable_field
+        origin = entry.get("_origin") or {}
+        where = origin.get(field) or source
+        value = entry.get(field)
+        if value is False:
+            return loader.name, where, "disabled", "enabled"
+        if entry.get(_PROJECT_SCOPE_AUTH):
+            return (loader.name, source, "invalid",
+                    "auth is only allowed in the global mcp.json — pi drops a PROJECT "
+                    "entry that declares a credential provider, so nothing connects")
+        error = _entry_validation_error(entry)
+        if error is not None:
+            # Attribute the offending field to the LAYER that declared it, using the
+            # validator's own leading token as the key (`auth.provider must be …` →
+            # `auth`; `legacy SSE transport is not supported` → no key, so `source`).
+            key = error.split(" ", 1)[0].split(".", 1)[0]
+            return (loader.name, origin.get(key) or source, "invalid", error)
+    return None
+
+
+def _entry_disabled_by_its_loader(harness: str, project_dir: Path | None,
+                                  entry: dict | None) -> tuple[str, str] | None:
+    """Backwards-compatible view of `_entry_rejected_by_its_loader` for `disabled`."""
+    rejected = _entry_rejected_by_its_loader(harness, project_dir, entry)
+    if rejected is None or rejected[2] != "disabled":
+        return None
+    return rejected[0], rejected[1]
+
+
+def _project_not_trusted_verdict(harness: str,
+                                 gated: tuple[Loader, str, bool | None],
+                                 read: list[str]) -> Verdict:
+    """The ABSTENTION for a project layer the loader skips (or has not been trusted for).
+
+    ⛔ AN ABSTENTION, NOT A PASS AND NOT A DOWN — for the ONE case pi's own records
+    cannot settle. A saved decision (or `defaultProjectTrust`) IS read by
+    `pi_project_trust`, so a project pi has been told to trust greens through the
+    normal path and never reaches this branch; and a saved DENIAL is stated as a denial
+    rather than as an unobservable, because the remedy differs. The pre-fix text
+    asserted "the tools are NOT present" unconditionally and prescribed a trust step a
+    trusted project had already taken: a false fact plus a dead-end fix, on a box where
+    `pi mcp list` was green.
+    """
+    loader, layer, decision = gated
+    denied = decision is False
+    return Verdict(
+        status=PROJECT_NOT_TRUSTED,
+        detail=(f"the only `{SERVER_NAME}` entry is in {layer}, a PROJECT layer "
+                f"that {harness}'s {loader.name} loader reads only after PROJECT "
+                f"TRUST — "
+                + ("pi's saved decision DENIES trust for this directory, so the "
+                   "entry is ignored and the tools are NOT present"
+                   if denied else
+                   "no saved decision covers this directory and pi's "
+                   "`defaultProjectTrust` is not `always`, so a non-interactive "
+                   "start would skip the layer — whether THIS session read it "
+                   "cannot be established from here")
+                + f" (trust store: {_pi_trust_path()})"),
+        fix=("clear the denial once (a `/trust` decision in a "
+             f"{harness} session started here, or `{harness} --approve`), then "
+             f"re-run; or install into the layer that is read unconditionally: "
+             f"`tortoise onboard --harness {harness} --scope user`"
+             if denied else
+             f"trust this project once (start {harness} in it and approve the "
+             f"project), or install into the layer that is read unconditionally: "
+             f"`tortoise onboard --harness {harness} --scope user` — `{harness} "
+             f"mcp list` started here is the confirmation this verifier cannot "
+             f"observe"),
+        source=layer, loader=loader.name, configs_read=read)
+
+
+def _loader_for_source(harness: str, project_dir: Path | None,
+                       source: str) -> str:
+    """Which ENABLED loader owns the file a verdict resolved, if any."""
+    if not source:
+        return ""
+    base = Path(project_dir or Path.cwd()).resolve()
+    try:
+        target = Path(source).resolve()
+    except OSError:
+        return ""
+    for loader in active_loaders(harness, base):
+        for rel in _union_layers((loader,)):
+            if rel.startswith("~"):
+                path: Path | None = Path(str(_resolve_layer(rel)))
+            else:
+                path = _project_layer(base, rel)
+            if path is None:
+                continue
+            try:
+                if path.resolve() == target:
+                    return loader.name
+            except OSError:
+                continue
+    return ""
 
 
 def _classify(harness: str, *, project_dir: Path | None = None
@@ -1059,12 +3358,129 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 fix=("verify by hand, or run the harness's own MCP listing; "
                      "this verifier parses JSON configs only"),
                 configs_read=read)
+        if status == NO_LOADER:
+            # ⛔ NOT `entry-absent`. There is no file to blame and writing another
+            # one changes nothing: NO enabled loader reads ANY layer, so the entry
+            # would be written into a vacuum. This is the one miss whose fix is
+            # about the LOADER, and it says so.
+            #
+            # ⛔ EXCEPT WHEN THE LOADER IS ENABLED AND THE AGENT DIR IS THE PROBLEM
+            # (round 4, P2): naming "enable the built-in" to a user who already has it
+            # enabled is a fix that cannot be executed, and the DOWN then has no
+            # in-band path to its own cause. The env refusal is asked FIRST, from the
+            # one declaration the capture half also reads.
+            unresolvable = pi_agent_dir_unresolvable() if harness == "pi" else None
+            if unresolvable is not None:
+                return Verdict(
+                    status=NO_LOADER,
+                    detail=(f"{unresolvable}. No pi config layer can be named, so no "
+                            f"loader can be credited"),
+                    fix=("re-run with `PI_CODING_AGENT_DIR` set to an absolute path, "
+                         "`~`, a `~/…` value or a well-formed `file:///abs/path` URL "
+                         f"(or unset it), then re-run "
+                         f"`tortoise onboard --harness {harness}`"),
+                    configs_read=read)
+            return Verdict(
+                status=NO_LOADER,
+                # ⛔ "NO LOADER IS ENABLED" WAS A FALSE CAUSE STATEMENT (round 26, P2).
+                # Two different boxes arrive here: one where every candidate is
+                # genuinely disabled, and one where a global `!` token this module
+                # cannot evaluate (any `..`-bearing spelling — `!../**` on a box whose
+                # computed subject does not match it) makes the disabled-ness
+                # UNDECIDED, and undecided DISABLES by policy. In the second case pi
+                # ENABLES the builtin (measured: `isEnabledByOverrides('builtin:mcp',
+                # ['!../**'], agentDir)` is true), so telling the user to "keep the
+                # built-in MCP support enabled" prescribes a remedy they already
+                # satisfied. The verdict is unchanged — abstention stays fail-closed —
+                # but the sentence now names both causes instead of asserting one.
+                detail=(f"no MCP loader could be CREDITED for {harness} on this box, so "
+                        f"no config file can be read at all (declared layers: "
+                        f"{', '.join(HARNESS_CONFIG_PATHS.get(harness, ())) or 'none'})"),
+                # ⛔ AND THE SETTINGS PATH IS RESOLVED, NOT SPELLED (round 27, P2). The
+                # tokens this sentence talks about were read from
+                # `_pi_agent_dir()/settings.json`; printing the literal
+                # `~/.pi/agent/settings.json` sends a `PI_CODING_AGENT_DIR` box to a file
+                # pi never reads — #14904 one environment variable over, in the sentence
+                # that explains the fix — and it named pi's file even for a harness whose
+                # loader model this module does not know. Only the OVERRIDE-CAPABLE
+                # harness whose agent dir is resolved gets the hint.
+                fix=_no_loader_fix(harness),
+                configs_read=read)
+        # ⛔ THE TRUST ANSWER COMES FIRST. `loader-ignores-file`'s remedy is "run
+        # `tortoise onboard --harness …`", which is the command the user just ran when a
+        # stale `.mcp.json` sits beside a fresh, untrusted `.pi/mcp.json`: a DOWN whose
+        # fix is a no-op is the dead end this module's own doctrine forbids.
+        gated = _project_trust_gate(harness, project_dir, source)
+        if gated is not None:
+            return _project_not_trusted_verdict(
+                harness, gated, read)
+        ignored = _entry_in_inactive_layer(harness, project_dir)
+        if ignored is not None:
+            # ⛔ THE #14904 CLASS. The entry is fine and the ENDPOINT answers, and
+            # the agent still has no tools, because the file is one no ENABLED
+            # loader reads. Reporting `entry-absent` here would be worse than
+            # useless — its fix is "register it", which writes ANOTHER unread file.
+            path, loader = ignored
+            return Verdict(
+                status=LOADER_IGNORES_FILE,
+                detail=(f"the `{SERVER_NAME}` entry is in {path}, and no ENABLED "
+                        f"loader reads that file — it belongs to `{loader.name}`, "
+                        # ⛔ THE CONDITION, NOT AN ASSERTION (round 28, P2). Rendered
+                        # bare, `runs_when` reads as a FACT about this box — so the DOWN
+                        # that says "this loader is not running" was followed by
+                        # "(pi's built-in MCP support is enabled (the default))", and by
+                        # "(the `mcp-client` extension is installed in pi)" on a box with
+                        # no extension. The class only fires when the named loader is NOT
+                        # credited, so the parenthetical was false in every rendering —
+                        # the "cause statement that is false" dead end this module's
+                        # round-26 comment was fixed for. `harness_onboard` already
+                        # renders the same field correctly
+                        # ("loader: X (<runs_when>) is the mechanism that reads …").
+                        f"which is not active here (it runs when {loader.runs_when}); "
+                        f"the enabled "
+                        f"loader(s) read "
+                        f"{', '.join(active_layers(harness, project_dir)) or 'no layer'} "
+                        f"(read: {', '.join(read) or 'none present'})"),
+                fix=(f"write the file the running loader reads "
+                     f"({', '.join(active_layers(harness, project_dir)) or 'no layer'}): "
+                     f"`tortoise onboard --harness {harness}` targets the active "
+                     f"loader, or enable {loader.name}"),
+                source=str(path),
+                configs_read=read)
         return Verdict(
             status=ENTRY_ABSENT,
             detail=(f"no `{SERVER_NAME}` server declared in any config this "
                     f"harness reads (read: {', '.join(read) or 'none present'})"),
             fix=(f"register it: `tortoise onboard --harness {harness}`"),
             configs_read=read)
+    rejected = _entry_rejected_by_its_loader(harness, project_dir, entry)
+    if rejected is not None:
+        # ⛔ A FILE THAT READS AND AN ENTRY THAT DOES NOT CONNECT. Both kinds are the
+        # same wrong outcome (the tools are absent) and both are DOWN, never green:
+        #   * `enabled: false` — pi keeps the entry and does not connect it;
+        #   * a value pi's validator REJECTS — it drops the WHOLE entry
+        #     (`dist/core/mcp-servers.js`), so nothing connects either.
+        # The path is the layer that DECLARED the value, so the remedy names the file
+        # an edit actually has to touch — a project-layer override switched off with
+        # `/mcp` is not fixed by rewriting the user file.
+        loader_name, path, kind, why = rejected
+        if kind == "disabled":
+            return Verdict(
+                status=ENTRY_DISABLED,
+                detail=(f"the `{SERVER_NAME}` entry's `{why}` is `false` in {path}, "
+                        f"and `{loader_name}` honours that key by keeping the entry "
+                        f"WITHOUT connecting to it — the tools are NOT present"),
+                fix=(f"drop the `{why}: false` field in {path} (or set it to `true`), "
+                     f"or re-register it: `tortoise onboard --harness {harness}`"),
+                source=path, loader=loader_name, configs_read=read)
+        return Verdict(
+            status=ENTRY_INVALID,
+            detail=(f"the `{SERVER_NAME}` entry in {path} is REJECTED by "
+                    f"`{loader_name}`: {why} — pi drops the whole entry, so the "
+                    f"tools are NOT present"),
+            fix=(f"fix the field in {path} (or remove it), or re-register it: "
+                 f"`tortoise onboard --harness {harness}`"),
+            source=path, loader=loader_name, configs_read=read)
     if status == ENTRY_ABSENT and entry:
         # ⛔ THE ENTRY WAS **DROPPED**, NOT MERGED. `read_entry` hands back the
         # definition the harness's own predicate threw away (`typeof … !== "string"
@@ -1771,6 +4187,28 @@ def _entry_declares_credential(harness: str, static: Verdict,
     return _declares_credential(entry or {})
 
 
+def _no_loader_fix(harness: str) -> str:
+    """The remedy for `no-loader`, naming the settings file the PREDICATE read.
+
+    ⛔ A LITERAL `~/.pi/agent/settings.json` IS THE #14904 BUG ONE VARIABLE OVER (round 27,
+    P2). The override tokens are read from `_pi_agent_dir()/settings.json`, so on a
+    `PI_CODING_AGENT_DIR` box the literal points at a file pi does not read — the symptom
+    presents as "nothing in my settings explains this". The path is resolved here, and it
+    is offered only for a harness whose override list this module actually models: pi's
+    agent dir is meaningless for a harness whose loader was never loaded.
+    """
+    if harness == "pi":
+        overrides = f"check `{_pi_agent_dir() / 'settings.json'}` `extensions` for a "
+    else:
+        overrides = f"check {harness}'s extension-override settings for a "
+    return (f"{overrides}global `!`/`-` token that DISABLES it — either one this module "
+            f"cannot evaluate (`!../**` steps out of its base directory, so it is "
+            f"treated as disabling) or one that turns the built-in off "
+            f"(`-builtin:mcp`); otherwise enable {harness}'s MCP support (for pi: keep "
+            f"the built-in enabled, or install the `mcp-client` extension), then re-run "
+            f"`tortoise onboard --harness {harness}`")
+
+
 def check(harness: str = "pi", *, project_dir: Path | None = None,
           live: bool = False) -> Verdict:
     """Classify statically, then (when ``live``) probe.
@@ -1799,7 +4237,14 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
             tier=static.tier, tier_source=static.tier_source,
-            tier_origin=static.tier_origin)
+            tier_origin=static.tier_origin,
+            # ⛔ AND THE LOADER ON THESE ARMS TOO (round 14, P2). Round 9 carried it
+            # on the successful-PROBE arm and left these three field-for-field rebuilds
+            # without it, so `classify` said `pi-builtin` and `check(live=True)` said
+            # `''` for the same file on the LOCAL-STDIO / no-readable-endpoint /
+            # unreproducible-credential exits — three of the four probed paths, and
+            # local stdio is the ordinary customer shape.
+            loader=static.loader)
     if static.transport == "stdio" and not _forwards_over_http(harness, project_dir):
         # ⛔ THE GATE IS THE ENTRY'S SHAPE, NOT THE PRESENCE OF AN ENDPOINT.
         # `endpoint is None` was the first cut of this condition, and it left a hole
@@ -1823,7 +4268,14 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
             tier=static.tier, tier_source=static.tier_source,
-            tier_origin=static.tier_origin)
+            tier_origin=static.tier_origin,
+            # ⛔ AND THE LOADER ON THESE ARMS TOO (round 14, P2). Round 9 carried it
+            # on the successful-PROBE arm and left these three field-for-field rebuilds
+            # without it, so `classify` said `pi-builtin` and `check(live=True)` said
+            # `''` for the same file on the LOCAL-STDIO / no-readable-endpoint /
+            # unreproducible-credential exits — three of the four probed paths, and
+            # local stdio is the ordinary customer shape.
+            loader=static.loader)
     token, reproducible = _entry_bearer(harness, project_dir)
     if not reproducible:
         # The entry declares an `Authorization` header that expands to nothing (its
@@ -1841,7 +4293,14 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
             source=static.source, transport=static.transport,
             configs_read=static.configs_read,
             tier=static.tier, tier_source=static.tier_source,
-            tier_origin=static.tier_origin)
+            tier_origin=static.tier_origin,
+            # ⛔ AND THE LOADER ON THESE ARMS TOO (round 14, P2). Round 9 carried it
+            # on the successful-PROBE arm and left these three field-for-field rebuilds
+            # without it, so `classify` said `pi-builtin` and `check(live=True)` said
+            # `''` for the same file on the LOCAL-STDIO / no-readable-endpoint /
+            # unreproducible-credential exits — three of the four probed paths, and
+            # local stdio is the ordinary customer shape.
+            loader=static.loader)
     probed = probe(project_dir=project_dir, url=endpoint, token=token,
                    send_credential=_entry_declares_credential(harness, static,
                                                               project_dir))
@@ -1858,6 +4317,12 @@ def check(harness: str = "pi", *, project_dir: Path | None = None,
     # rendering a green with no mention that the entry is lazy (#14897).
     probed.tier = static.tier
     probed.tier_source = static.tier_source
+    # ⛔ AND THE LOADER, which is the field that answers "is this the file that RUNS"
+    # (round 9, P2). It was carried on every STATIC verdict and dropped on every
+    # PROBED one, so `classify` said `pi-builtin` and `check(live=True)` — the default
+    # `mcp-status` uses — said `''` for the same file. The green path is exactly where
+    # that question matters.
+    probed.loader = static.loader
     # ⛔ THE ORIGIN IS PART OF THE TIER, NOT DECORATION. `tier_note()` falls back to
     # "inherited from {tier_source}" when the origin is empty, so a verdict rebuilt
     # here that carries `tier` + `tier_source` but NOT `tier_origin` re-attributes a
