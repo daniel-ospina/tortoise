@@ -368,14 +368,18 @@ says *"nothing moved"* while the business changed.
    claim it is:** Batch 1's `live_c` filters an *(operator, affected-claim) pair* — an ended claim never reaches
    `$ids` at all (`ep.py:1480-1484`) — while Batch 2 re-reads **every** input of a discovered operator with **no
    status predicate** (`epistemic_disjunction` is label-only, `ep.py:2246-2253`), deliberately, so the strip can
-   name the ending; it is then stripped in Python (`ep.py:2308-2310`) and produces `degenerate` / `source_stripped`
-   **and** a warning. **The operator's ending is the only untraceable one.** So the propagation does not
+   name the ending; it is then stripped in Python (`ep.py:2308-2310`). What differs is *where* the ending is
+   named, not whether it always is: an ended target reaches the strip and is named — `degenerate` when the strip
+   leaves fewer than two participants (`ep.py:2370`), `source_stripped` when it held a directional operator's
+   `idx:0` slot (`ep.py:2349-2352`) — **with** a warning; an ended operator never reaches the strip at all. And an
+   ended target whose strip leaves two or more participants is exactly as silent as the operator case (the
+   paragraph above). **The operator's ending is the only ending that never reaches the strip.** So the propagation does not
    merely stop — **it stops silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case
    that matters most:** the commitment-state family this
    model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is the family whose nodes **go EP-dead once
    ended** — so a dead **operator** in the middle of a chain freezes the fall with no record at all, and a
    superseded **goal** freezes it too, recorded as `degenerate` only when its strip leaves fewer than two
-   participants (the paragraph above). ⚠️ **"Exactly" would
+   participants (the paragraph above). ⚠️ **Narrowing it to these kinds would
    be wrong in the other direction too:** the vocabulary this arm applies is the **Point** family's
    (`ep.py:2292-2295`, `live.py:97-98`), so a `retracted`/`superseded` `:Point` input is equally EP-dead — the
    check must read the ending axes on **every** node in the chain, not on the Objects alone. A reader must therefore
