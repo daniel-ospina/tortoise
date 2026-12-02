@@ -754,9 +754,10 @@ here; whether it arrives automatically on every read or only on request is §4.5
                                                                         //   moved-for / within-noise / moved-against is
                                                                         //   NOT yet specified (an open finding on #14404;
                                                                         //   choosing one here would be a design decision,
-                                                                        //   not a wording fix). The ONE branch that is
-                                                                        //   decided is `basis: "unknown-chain"` => `state:
-                                                                        //   "unknown"` — §2.5.1 forces it, so it is not a band.
+                                                                        //   not a wording fix). The TWO non-band branches are decided:
+                                                                        //   `basis: "unknown-chain"` => `state: "unknown"` (§2.5.1 forces
+                                                                        //   it), and `basis: "baseline-only"` => `state: "unknown"` too
+                                                                        //   (nothing was measured, so no band exists). Neither is a band.
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
   "since_basis": "commitment" | "first-observation",   // what "since" dates — see below, and it is never
                                                        //   upgraded to "commitment" after the fact
@@ -773,7 +774,12 @@ here; whether it arrives automatically on every read or only on request is §4.5
                                                                          //   partial       — every link was read and items 1–2 are both
                                                                          //                   clean, but at least one link's message leg was
                                                                          //                   masked (see `masked[]`, §2.5.1 item 3);
-                                                                         //   baseline-only — §2.6 came back no (no date or chain);
+                                                                         //   baseline-only — nothing to compare: no stored baseline to diff
+                                                                         //                   against (§4.4), or §2.6 **item 2** came back no
+                                                                         //                   (the chain is not written — nothing to read).
+                                                                         //                   ⛔ NOT "no commitment date": a missing date is
+                                                                         //                   `since_basis: "first-observation"` — a reading we
+                                                                         //                   DO take, and §6's own fixture is that line;
                                                                          //   unknown-chain — §2.5.1 item 1 or item 2 is VIOLATED: a dead or
                                                                          //                   draft node sits in this chain; or the link is
                                                                          //                   not wired from the source slot (`input_ids[0]`);
@@ -819,9 +825,10 @@ movement *since the commitment* is the false sentence this whole reframe exists 
 reader. This is a technical consequence of the requirement, it is additive, it contradicts no recorded ruling, and
 the fallback is honest rather than silent.
 
-⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), `support`
+⚠️ If the measurement in §2.6 **item 2** comes back *no* (the chain is not written), `support`
 degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
-reads as *"support is fine"*, which is the one inference this must never license.
+reads as *"support is fine"*, which is the one inference this must never license. (§2.6 **item 1** — a missing
+commitment date — is NOT this case: that is `since_basis: "first-observation"`, a reading we do take.)
 
 #### 4.5.2 Secondary: the log
 
@@ -842,7 +849,7 @@ alert**, never alert-first.
 | *"your decision was wrong"* | *"the support for this has moved since you committed"* |
 | *"this decision reverses"* | *"the evidence behind it has weakened"* |
 | *"you should have done B"* | *"the link that moved is the customer segment; the feature rests on it"* |
-| silence, when support could not be read (`basis: baseline-only`) | *"support: baseline-only — we have not measured this"* |
+| silence, when there is nothing to compare (`basis: baseline-only`) | *"support: baseline-only — we have not measured this"* |
 | silence, when the chain cannot carry a reading (`basis: unknown-chain`) | *"support: unknown — this chain has a link that does not carry the reading (an ended or draft node, a link not wired from the source slot, or a `-`/`<-` link), so it cannot tell you what moved"* |
 
 **Why the left column is forbidden.** People and agents decide against their evidence routinely, on grounds this
@@ -963,9 +970,9 @@ and §4.2 records that too, because the log is inclusive).
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
     "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§2.5.1)
-    "masked":          [],           // present iff `basis` is "partial" — §4.5.1's `masked[]`, same rule:
-                                  //   the links whose message leg was masked
-                                  //   (`link: "back-message"`, §2.5.1 item 3)
+    // `masked` is OMITTED on this line — it is present iff `basis` is "partial"
+    //   (§4.5.1's `masked[]`, same rule: the links whose message leg was masked,
+    //   `link: "back-message"`, §2.5.1 item 3).
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
