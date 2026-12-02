@@ -333,6 +333,19 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
   it does not model) leaves that loader uncredited, and the duplicate warning then cannot see a live
   declaration belonging to it. Round 15 narrowed the ignore-rule predicate so the measured fleet
   shape no longer lands here (§6); the residual class is named, not absorbed.
+* **A `/mcp`-REGISTERING extension replaces the built-in, and this module still credits `pi-builtin`
+  from `settings` alone.** pi's `docs/mcp.md` §"Replace the built-in MCP support": an installed extension
+  that registers `/mcp` (e.g. `pi-mcp-adapter`) *"replaces the built-in MCP support for sessions. Pi then
+  does not read `mcp.json`"*. Nothing in `extensions` changes, so on such a box `active_loaders("pi")` is
+  `('pi-builtin',)`, `onboard --scope auto` writes the built-in's layer, the OK line names `pi-builtin` as
+  "the mechanism that reads" it, and `classify` resolves through that file — while pi reads neither file.
+  That is #14904's own shape through the one arm this module treats as unconditional; the detector decides
+  the built-in from the token list, not by asking whether something replaced it. **OPEN, declared here
+  rather than fixed**: believing the green is not allowed, but nor is the alternative this PR rejects (§6) —
+  scanning extension sources for `registerCommand("mcp"` would be exactly the from-the-outside mirroring that
+  §6's OVERRIDES line refuses, and refusing every box that has such an extension would break the installs
+  the adapter supports. The remedy is a question for pi itself (a queryable "which loader is live" answer),
+  and it is recorded on #14904 so it is not lost here.
 * **No MCP tool or public SDK surface change.**
 
 ---
