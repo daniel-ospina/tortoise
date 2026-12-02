@@ -500,18 +500,18 @@ def _unresolved_submissions(
       NOT define it was GREEN as long as a SIBLING class happened to define a method by
       that name, while at run time `self` has no such attribute. The module-wide leg is
       kept for every OTHER receiver SPELLING. ⛔ "THE `self`/`cls` LEG IS THE ONE THAT CAN
-      BE DECIDED" IS TRUE OF THE CLASS, NOT OF THE BINDING (round-19 finding, P2, measured):
-      the leg picks the class by SPELLING and by the INNERMOST ENCLOSING CLASS, and it does
-      not check that the name IS that class's own instance parameter — so a `self` REBOUND in
-      the method (`self = point`, `for self in …`), or a `self`/`cls` that is a parameter of a
-      nested `def`/`lambda`/`staticmethod` inside the class body, is resolved against the
-      enclosing class and ACCEPTED while the run raises `AttributeError` at the submission's
-      argument evaluation. Measured, full checker: resolver `{}`, checker GREEN, run
-      `AttributeError: '_Other' object has no attribute '_stamp_chain'`. Deciding it needs the
-      name's binding within its OWN function (parameter position plus "no store to it before
-      the submission"), which is the dataflow this walk declines wherever it does not collect
-      it — so the shape is DECLARED here rather than guessed closed, an accepted fail-open with
-      a contrived trigger, named so it is not re-derived as new. ⛔ TWO OVER-BLOCKS, BOTH
+      BE DECIDED" IS TRUE OF THE CLASS **AND OF THE BINDING** (round-19 finding, P2,
+      FIXED in round 20): the leg picks the class by SPELLING and by the INNERMOST
+      ENCLOSING CLASS, and round-19 measured that it did not check that the name IS that
+      class's own instance parameter — a `self` REBOUND in the method (`self = point`,
+      `for self in …`), or a `self`/`cls` that is a parameter of a nested
+      `def`/`lambda`/`@staticmethod` inside the class body, resolved against the enclosing
+      class and was ACCEPTED while the run raised at the submission's argument evaluation
+      (full checker GREEN, run `AttributeError`). `_receiver_is_bound` now walks the
+      function path from the class body to the submission and refuses each of those —
+      rows (27)/(28) pin the `@staticmethod` spelling and the nested rebinding — so the
+      binding is no longer an accepted fail-open. The ARITY of the callable still is; see
+      the unbound-class-function paragraph below. ⛔ TWO OVER-BLOCKS, BOTH
       DELIBERATE (measured, round 16),
       and the boundary is the class's OWN BODY, not inheritance: (a) `class Impl(Base)`
       submitting `self._stamp_chain` REDs even though the MRO resolves it at run time,
@@ -581,6 +581,11 @@ def _unresolved_submissions(
       `@staticmethod def sm(point)` — is ALSO reported GREEN here and still raises
       `TypeError` (missing `point`), which is this same declared limit one spelling over,
       not an exempt spelling.
+      ⛔ THE BINDING ITSELF IS NO LONGER ONE OF THESE LIMITS (round-20, P2, FIXED):
+      `_receiver_is_bound` walks the function path and refuses a `@staticmethod` method
+      spelling `self`/`cls`, a method whose first parameter is not the receiver, a
+      receiver re-bound in the method body, and a receiver re-bound in a nested function —
+      rows (27)/(28). What remains declared here is ARITY only.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -734,6 +739,74 @@ def _unresolved_submissions(
                     module_level.add(target.id)
 
     wanted = {id(node) for node in _submitted_names(tree)}
+    # ⛔ A `self`/`cls` RECEIVER MUST BE BOUND TO THE INSTANCE, NOT MERELY SPELLED (round-20
+    # finding, P2, measured GREEN before this check). The class-scoped leg used to ask only
+    # "does the enclosing class define a method by that name", so a submission whose `self`
+    # is NOT the instance passed: a `@staticmethod` handler spelling `self` (a `NameError`),
+    # or a nested function that REBINDS `self` as its own parameter (`AttributeError`). Both
+    # ran nowhere while the pin reported PASS — the harm this arm exists to refuse, one
+    # nesting level in. So every function on the path from the class body to the submission
+    # is inspected: the METHOD must take the receiver as its first parameter and not be a
+    # `@staticmethod`, and no function nested between it and the submission may bind that
+    # name at all. Everything here REFUSES on doubt — a rebound receiver is friction on a
+    # pin, a false GREEN is the state the file exists to refuse.
+    def _param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+        a = fn.args
+        names = [p.arg for p in (*a.posonlyargs, *a.args)]
+        names.extend(p.arg for p in a.kwonlyargs)
+        if a.vararg is not None:
+            names.append(a.vararg.arg)
+        if a.kwarg is not None:
+            names.append(a.kwarg.arg)
+        return names
+
+    def _own_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+        """Names bound in THIS function's own scope — nested scopes excluded."""
+        found: set[str] = set()
+
+        def visit(node: ast.AST) -> None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(
+                    child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+                ):
+                    found.add(child.name)  # a binding HERE; its body is another scope
+                    continue
+                if isinstance(child, ast.Name) and isinstance(
+                    child.ctx, (ast.Store, ast.Del),
+                ):
+                    found.add(child.id)
+                elif isinstance(child, ast.alias):
+                    found.add(child.asname or child.name.split(".")[0])
+                elif isinstance(child, ast.ExceptHandler) and child.name:
+                    found.add(child.name)
+                visit(child)
+
+        visit(fn)
+        return found
+
+    def _is_static(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        return any(
+            (ast.unparse(d).split(".")[-1] == "staticmethod") for d in fn.decorator_list
+        )
+
+    fn_info: dict[
+        int, tuple[list[str], set[str], bool]
+    ] = {}
+
+    def _receiver_is_bound(path_ids: tuple[int, ...], receiver: str) -> bool:
+        fns = [f for f in path_ids if f in fn_info]
+        if not fns:
+            return False
+        params, body_only, is_static = fn_info[fns[0]]
+        if is_static or not params or params[0] != receiver:
+            return False
+        if receiver in body_only:
+            return False
+        for inner in fns[1:]:
+            inner_params, inner_body, _ = fn_info[inner]
+            if receiver in inner_params or receiver in inner_body:
+                return False
+        return True
     # ⛔ THE NESTING PATH IS ORDERED AND NODE-KEYED (round-6 finding F1, P2, measured). A
     # path of NAMES cannot express "this def is in ANOTHER class' method of the same name":
     # `A.handler` and `B.handler` collapse to `('handler',)` and a cross-class `NameError`
@@ -753,6 +826,16 @@ def _unresolved_submissions(
                 if id(child) in wanted:
                     submission_path[id(child)] = path
                     submission_class[id(child)] = cls_id
+                params = _param_names(child)
+                # ⛔ NOT `- set(params)`: `_own_bindings` never collects a parameter (an
+                # `ast.arg` is not a `Store` Name), so subtracting them erased exactly the
+                # REBINDING this set exists to catch — `self = point` inside the method was
+                # subtracted back out as if it were the parameter (measured in review).
+                fn_info[id(child)] = (
+                    params,
+                    _own_bindings(child),
+                    _is_static(child),
+                )
                 def_scopes.setdefault(child.name, set()).add(
                     (path, child.lineno, in_class_body))
                 walk(child, (*path, id(child)), cls_id, False)
@@ -808,7 +891,14 @@ def _unresolved_submissions(
                 # module-wide by row (2)), so the leg refuses the way it refuses an inherited
                 # method: friction on a pin, never a silent pass.
                 resolves = (owner_class is not None
-                            and name in methods_of_class.get(owner_class, set()))
+                            and name in methods_of_class.get(owner_class, set())
+                            # ⛔ AND THE RECEIVER IS ACTUALLY BOUND (round-20, P2): a
+                            # method defining the name is not enough — a `@staticmethod`
+                            # handler spelling `self`, or a nested function rebinding it,
+                            # leaves the receiver unbound and the submission raising at its
+                            # own argument evaluation.
+                            and _receiver_is_bound(
+                                submission_path.get(id(node), ()), receiver.id))
             else:
                 # A receiver whose type is not statically known (`holder`, `sdk`): the
                 # module-wide set is all this walk has, and that is what keeps row (2) GREEN.
@@ -2564,15 +2654,17 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
             cross_class, ast.unparse(cross_class), "cross-class")
 
     # (13) A MODULE-LEVEL `self` BINDING DOES NOT MAKE THE RECEIVER DECIDABLE (round-6 finding
-    #      F2, P3 — GREEN before this row; RESTATED round-18/19, measured). It pins the shape
-    #      the removed fallback accepted: `self = Holder()` at module scope, `Holder` defines
-    #      nothing, and the module's own `def _stamp_chain` exists — the submission still REDs,
-    #      because the literal `self`/`cls` leg consults the CLASS the body belongs to and
-    #      nothing else. ⛔ Rows (10) and (13) ride the same final rule ("no enclosing class ⇒
-    #      refuse"), which is why the `Holder`/`self = Holder()` setup is INERT here; it is
-    #      kept because it is the exact fixture the old fallback mis-resolved, and row (23) is
-    #      the variant where a SIBLING class supplies the name. Neither consults
-    #      `module_level` — that read is gone (round-18, P1).
+    #      F2, P3 — GREEN before this row; RESTATED round-18/19, measured). ⛔ CORRECTED IN
+    #      ROUND 20: this row pins the SUPERSEDED single-clause fallback
+    #      (`receiver.id in module_level` ALONE, replaced in round 6), not the two-clause one
+    #      round 18 removed — measured, restoring the single-clause read turns this row GREEN
+    #      while the two-clause read leaves it RED. The two-clause fallback
+    #      (`… and name in class_attrs`) is pinned by row (23) ONLY. Here `self = Holder()` is
+    #      module-bound, `Holder` defines nothing, the module has its own `def _stamp_chain`,
+    #      and the submission still REDs, because the literal `self`/`cls` leg consults the
+    #      CLASS the body belongs to and nothing else. ⛔ Rows (10) and (13) ride the same
+    #      final rule ("no enclosing class ⇒ refuse"), so the `Holder`/`self = Holder()` setup
+    #      is INERT; it is kept because it is the fixture the superseded rule mis-resolved.
     module_self = _tree([
         "class Holder:",
         "    pass",
@@ -2780,7 +2872,10 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     #      "no enclosing class ⇒ refuse", so the SECOND class is not what makes this RED — it is
     #      kept because it is the shape the round-18 finding was measured on, and because it
     #      would go GREEN again the moment the fallback (or any module-wide `class_attrs` read on
-    #      this leg) came back. The reddening mutant is restoring the fallback (this row goes
+    #      this leg) came back. ⛔ THIS IS THE ROW THAT PINS THE REMOVED TWO-CLAUSE FALLBACK
+    #      (round-20, measured): restoring `receiver.id in module_level and name in
+    #      class_attrs` leaves row (13) RED and turns THIS row `{}`; row (13) pins the earlier
+    #      single-clause version. The reddening mutant is restoring the fallback (this row goes
     #      `{}` and the raise stops firing).
     module_self_sibling_decoy = _tree([
         "class Holder:",
@@ -2888,6 +2983,99 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     assert _unresolved_submissions(legal_cls_submission, {"_stamp_chain"}) == {}
     _check_stamp_chain_off_loop(
         legal_cls_submission, ast.unparse(legal_cls_submission), "legal-cls")
+
+    # (27) …AND THE RECEIVER MUST BE BOUND, NOT MERELY SPELLED (round-20 finding, P2, measured
+    #      GREEN before this row). A `@staticmethod` handler has no `self`, so spelling it is a
+    #      `NameError` at the submission's argument evaluation however many classes define the
+    #      method name — and the class-scoped leg, which decides on "the enclosing class
+    #      defines this method", had no way to see that. The reddening mutant is dropping the
+    #      `_receiver_is_bound` clause: this row goes `{}` and the raise stops firing.
+    static_handler_spells_self = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    @staticmethod",
+        "    async def handler(point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        static_handler_spells_self, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            static_handler_spells_self,
+            ast.unparse(static_handler_spells_self),
+            "static-handler-spells-self")
+
+    # (28) …AND IT IS NOT RE-BOUND IN A NESTED SCOPE EITHER (round-20 finding, P2, measured
+    #      GREEN before this row). A nested function whose own parameter is called `self`
+    #      shadows the method's receiver, so the submission reads THAT object — and no class
+    #      has to define the method for the sibling leg to accept it. Both shapes above ran
+    #      nowhere while the pin reported PASS.
+    nested_rebinds_self = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self):",
+        "        async def helper(self):",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        await helper(object())",
+    ])
+    assert _unresolved_submissions(
+        nested_rebinds_self, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            nested_rebinds_self, ast.unparse(nested_rebinds_self),
+            "nested-rebinds-self")
+
+    # (29) …AND A RECEIVER REBOUND IN THE METHOD'S OWN BODY IS NOT THE CLASS'S INSTANCE
+    #      EITHER (round-20, P2, measured GREEN before `_receiver_is_bound` looked at the
+    #      body — and GREEN again on the first cut of this fix, which subtracted the
+    #      parameter set from the body bindings and thereby erased the very store it was
+    #      looking for). `self = point` and `for self in …` both make the submission read
+    #      THAT object, so no class needs to define anything for the run to raise; the
+    #      `for` row's LEGAL twin (`for point in points`) stays GREEN below, so the check is
+    #      about the receiver's name and not about loops.
+    rebound_in_the_method = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        self = point",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        rebound_in_the_method, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            rebound_in_the_method, ast.unparse(rebound_in_the_method),
+            "rebound-in-the-method")
+
+    rebound_for_target = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, points):",
+        "        for self in points:",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        rebound_for_target, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+
+    legal_loop_over_points = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, points):",
+        "        for point in points:",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        legal_loop_over_points, {"_stamp_chain"}) == {}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
