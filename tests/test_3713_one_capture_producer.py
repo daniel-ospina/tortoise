@@ -77,6 +77,31 @@ def _entries(root: Path) -> list[Path]:
     return sorted((root / "entries").glob("*.meta.json"))
 
 
+def _fd_path(fd: int) -> str:
+    """Resolve an open fd to its path for the fsync-order traces below.
+
+    ⛔ PORTABLE ON PURPOSE (review P2-1).  Linux exposes ``/proc/self/fd``, but
+    macOS has no ``/proc`` and needs ``fcntl(F_GETPATH)`` — so a bare
+    ``readlink`` made the two fsync-order rows red ON THE UNMUTATED TREE on
+    darwin, under a message that names a durability bug which does not exist.
+    Reuses the repo's existing fd→path resolver (``tests/_tmpdir_hygiene.py``,
+    written for #3752) instead of a second copy, and returns ``"?"`` when neither
+    form can name the fd — an unnamed fd must not be mistaken for a mismatched
+    one.
+
+    The result is ``realpath``-normalised because macOS resolves the same file
+    two ways (``/var/…`` vs ``/private/var/…``), so an un-normalised comparison
+    would fail for a second, unrelated reason.
+    """
+    try:
+        from tests._tmpdir_hygiene import _fd_target_path
+
+        resolved = _fd_target_path(fd)
+    except Exception:                                      # pragma: no cover
+        return "?"
+    return os.path.realpath(resolved) if resolved else "?"
+
+
 # ── ONE WRITER ───────────────────────────────────────────────────────────
 
 
@@ -370,6 +395,55 @@ def test_verify_proves_the_capture_set_survived(tmp_path):
     assert ok, message
     assert dedupe.main(["--root", str(root), "--verify", "--today",
                         TODAY.isoformat()]) == dedupe.EXIT_OK
+
+
+def test_verify_refuses_a_quarantine_that_has_bytes_but_no_index(tmp_path):
+    """Review P2-2.  A stamp directory whose manifest is gone holds the ONLY
+    copy of the records a purge moved out, and `restore` refuses it (the manifest
+    is what names each `.dropped.gz`'s day).  So the no-stamp self-check must not
+    read manifest-absence as clean: a quarantine that cannot be checked at all is
+    UNREAD, not passing — the same false-clean class cycles 2, 3 and 5 closed.
+
+    Mutation: skip every manifest-less stamp dir unconditionally in the no-stamp
+    sweep (`continue` on `FileNotFoundError`) and this row reports `ok` over
+    quarantined bytes whose index is gone.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="orphan")
+    assert target is not None
+    assert any(target.glob("*.dropped.gz")), "fixture produced no quarantine"
+    (target / "manifest.json").unlink()          # the only index is gone
+
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok, (
+        "verify reported the purge intact over a quarantine that holds bytes "
+        "and no manifest — an unread state read as a clean one")
+    assert "index" in message or "manifest.json" in message
+    # `restore` already agrees this stamp is unusable; verify must not disagree
+    # with it about the same on-disk shape.
+    assert dedupe.main(["--root", str(root), "--verify", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_VERIFY_FAILED
+
+
+def test_an_empty_stamp_directory_is_not_a_verify_failure(tmp_path):
+    """The companion half of review P2-2.  `apply` creates the stamp directory
+    BEFORE it moves anything, so a crash in that window leaves an EMPTY stamp dir
+    with no manifest — and nothing has been lost yet.  Turning that honest abort
+    window into a refusal would make the tool cry wolf over a state it is
+    designed to survive, so only a dir that actually holds `.dropped.gz` bytes is
+    a problem.
+
+    Mutation: report EVERY manifest-less stamp dir (drop the leftovers test) and
+    this row goes red on a tree where nothing was touched.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    (root / ".dedupe" / "aborted").mkdir(parents=True)
+
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert ok, f"an EMPTY stamp dir was reported as a failed verify: {message}"
 
 
 def test_verify_refuses_when_a_dropped_capture_resolves_nowhere(tmp_path):
@@ -863,10 +937,7 @@ def test_apply_fsyncs_the_quarantine_and_the_manifest_before_the_day_file(
     real_fsync, real_replace = os.fsync, os.replace
 
     def fsync(fd):
-        try:
-            trace.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
-        except OSError:                                    # pragma: no cover
-            trace.append(("fsync", "?"))
+        trace.append(("fsync", _fd_path(fd)))
         return real_fsync(fd)
 
     def replace(src, dst, **kwargs):
@@ -885,7 +956,7 @@ def test_apply_fsyncs_the_quarantine_and_the_manifest_before_the_day_file(
     assert max(quarantine_fsyncs) < day_replace, (
         f"the day file was replaced before its quarantine was durable: {trace}")
 
-    stamp_dir = str(root / ".dedupe" / "order")
+    stamp_dir = os.path.realpath(str(root / ".dedupe" / "order"))
     manifest_replaces = [i for i, (op, path) in enumerate(trace)
                          if op == "replace" and path.endswith("manifest.json")]
     assert manifest_replaces, trace
@@ -1013,16 +1084,13 @@ def test_the_whole_created_quarantine_chain_is_fsynced(tmp_path, monkeypatch):
     real_fsync = os.fsync
 
     def fsync(fd):
-        try:
-            synced.append(os.readlink(f"/proc/self/fd/{fd}"))
-        except OSError:                                    # pragma: no cover
-            synced.append("?")
+        synced.append(_fd_path(fd))
         return real_fsync(fd)
 
     monkeypatch.setattr(os, "fsync", fsync)
     dedupe.apply(root, today=TODAY, stamp="chain")
 
-    assert str(root / ".dedupe") in synced, (
+    assert os.path.realpath(str(root / ".dedupe")) in synced, (
         "the .dedupe directory itself was never fsynced, so the stamp's dirent "
         f"is unproven: {synced}")
-    assert str(root / ".dedupe" / "chain") in synced
+    assert os.path.realpath(str(root / ".dedupe" / "chain")) in synced

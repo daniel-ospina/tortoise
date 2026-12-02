@@ -153,6 +153,11 @@ ARCHIVE_DIRNAME = "archive"
 #: seal tool, ``build_window_transcript``) cannot mistake it for a day file.
 QUARANTINE_DIRNAME = ".dedupe"
 MANIFEST_NAME = "manifest.json"
+#: The suffix of one quarantined day file.  ⛔ ONE derivation, used by the writer
+#: (`_write_quarantine` site) and by `quarantine_problems`' no-stamp sweep — the
+#: sweep decides whether a manifest-less stamp dir holds BYTES, so a second
+#: spelling of this suffix would silently make that check look at nothing.
+QUARANTINE_SUFFIX = ".dropped.gz"
 
 _DAY_FILE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})\.jsonl$")
 
@@ -646,7 +651,7 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
             raise RuntimeError(
                 f"{entry.path.name}: rewrite would alter a KEPT line — refusing")
 
-        quarantine_file = target / f"{entry.path.name}.dropped.gz"
+        quarantine_file = target / f"{entry.path.name}{QUARANTINE_SUFFIX}"
         _write_quarantine(quarantine_file, dropped_bytes)
         _fsync_dir(target)
 
@@ -943,6 +948,31 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         except FileNotFoundError:
             if stamp is not None:
                 problems.append(f"{manifest_path} is missing")
+            else:
+                # ⛔ The no-stamp sweep is a self-check, and a stamp directory
+                # with quarantined BYTES and no INDEX cannot be checked at all:
+                # `restore` refuses it (the manifest is the only thing that says
+                # which day each `.dropped.gz` belongs to), so reading
+                # manifest-absence as clean reports an UNREAD quarantine as a
+                # passing one — the exact false-clean class this loop closed
+                # repeatedly (review P2-2).  An EMPTY stamp dir is the
+                # crash-before-any-work shape: nothing was moved, so it stays
+                # clean and the honest abort window is not a false refusal.
+                leftovers: list[str] = []
+                try:
+                    leftovers = sorted(
+                        entry.name
+                        for entry in os.scandir(base / name)
+                        if entry.name.endswith(QUARANTINE_SUFFIX))
+                except OSError as exc:
+                    problems.append(f"cannot list {base / name}: {exc}")
+                else:
+                    if leftovers:
+                        problems.append(
+                            f"{manifest_path} is missing — "
+                            f"{len(leftovers)} quarantine file(s) in "
+                            f"{base / name} have no index, so they can be "
+                            f"neither checked nor restored")
             continue
         except (OSError, json.JSONDecodeError) as exc:
             problems.append(f"cannot read {manifest_path}: {exc}")
