@@ -1454,3 +1454,21 @@ def test_the_CAPTURE_seam_follows_the_env_agent_dir(project, tmp_path, monkeypat
     monkeypatch.delenv("PI_CODING_AGENT_DIR")
     assert (Path.home() / hook_install._pi_artifact_contract().root_relpath) == (
         home / ".pi" / "agent" / "extensions")
+
+
+def test_hooks_status_survives_an_agent_dir_OUTSIDE_home(tmp_path, monkeypatch):
+    """`artifact_home` is the inverse of the install root — including an absolute one.
+
+    ⛔ `PI_CODING_AGENT_DIR` may point outside `$HOME`; the contract's relpath is then
+    absolute and `parents[len(parts) - 1]` raised IndexError, so `hooks status` crashed on
+    the install `onboard` had just written.
+    """
+    from tortoise import hook_install
+
+    home = _home_without_extension(tmp_path, monkeypatch)
+    outside = tmp_path / "outside-agent"
+    outside.mkdir()
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(outside))
+    relpath = hook_install._pi_artifact_contract().root_relpath
+    root = outside / "extensions"
+    assert hook_install.artifact_home("pi", root) == Path(root.anchor)

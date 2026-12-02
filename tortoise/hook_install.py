@@ -1049,15 +1049,37 @@ def artifact_home(harness: str, root: str | os.PathLike[str]) -> Path | None:
     contract = ARTIFACT_CONTRACTS.get(harness)
     if contract is None:
         return None
+    # ⛔ pi's root relpath is ENV-DEPENDENT (`PI_CODING_AGENT_DIR`), while the frozen
+    # `ARTIFACT_CONTRACTS` entry was computed at import. Deriving it here keeps the
+    # inverse consistent with the install even when the env changed after import — which
+    # is exactly the case a CLI that reads the env at startup and a test that sets it
+    # later both hit.
+    if harness == "pi":
+        relpath = _pi_extensions_relpath()
+        root_path = Path(root)
+        absolute = relpath.is_absolute()
+        tail = relpath.parts[1:] if absolute else relpath.parts
+        if not tail or tuple(root_path.parts[-len(tail):]) != tail:
+            return None
+        return Path(root_path.anchor) if absolute else root_path.parents[len(tail) - 1]
     if _artifact_env_base(contract, Path.home()) is not None:
         relpath = _artifact_relpath_under_env(contract)
     else:
         relpath = contract.root_relpath
-    parts = relpath.parts
     root_path = Path(root)
-    if not parts or tuple(root_path.parts[-len(parts):]) != parts:
+    # ⛔ AN ABSOLUTE RELPATH IS ROOTED AT THE FILESYSTEM ANCHOR. pi's agent dir can be
+    # relocated outside `$HOME` by `PI_CODING_AGENT_DIR`, and the contract then carries
+    # that absolute path — for which the old `parents[len(parts) - 1]` was an IndexError
+    # (and the suffix compare could never match, because the anchor is not a path
+    # component), so `hooks status` crashed on the very install `onboard` had written.
+    # Compare and invert against the relpath's TAIL, anchored at `/`.
+    absolute = Path(relpath).is_absolute()
+    tail = relpath.parts[1:] if absolute else relpath.parts
+    if not tail or tuple(root_path.parts[-len(tail):]) != tail:
         return None
-    return root_path.parents[len(parts) - 1]
+    if absolute:
+        return Path(root_path.anchor)
+    return root_path.parents[len(tail) - 1]
 
 
 #: Shipped non-shell seams, by harness.  The version contract is the
