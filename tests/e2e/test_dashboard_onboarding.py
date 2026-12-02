@@ -1915,7 +1915,7 @@ def test_first_timer_wizard_build_fork_records_no_catalog_presented(page: Page) 
     OBSERVES — harness-connected + first-points-filed — so the dashboard must
     not write `catalog-presented` (the render-time effect is gone and the pick
     handler's optional mark is gone with it). This is the runtime half of that
-    removal: the ONLY client checkpoint on the journey is the set-once fork.
+    removal: the ONLY client checkpoint on the journey is the fork answer.
     #2323: the org-holding journey never mints a second org.
 
     #2763 (fixed): the registry fetch was gated on the CONNECT step while the
@@ -2050,12 +2050,71 @@ def test_resume_door_lands_on_the_fork_card_instead_of_org_create(page: Page) ->
     # the restart this test exists to forbid, asserted in both directions
     expect(page.locator("body")).not_to_contain_text("Create your Organization")
     expect(page.locator("body")).not_to_contain_text("You're set up in")
-    # and the card is genuinely ANSWERABLE (the set-once projection would render
-    # its options disabled) — a resume that lands on a dead card is no fix
+    # and the card is genuinely ANSWERABLE — a resume that lands on a dead card
+    # is no fix. (#14907 stage 6 also makes the answer CHANGEABLE afterwards
+    # while setup is open; that path is covered by
+    # `test_fork_answer_is_changeable_while_setup_is_open` below.)
     expect(page.get_by_role("button", name="For my internal setup")).to_be_enabled(
         timeout=5_000)
     page.get_by_role("button", name="For my internal setup").click()
     expect(page.locator("body")).to_contain_text("Connect your agent", timeout=10_000)
+
+
+def test_fork_answer_is_changeable_while_setup_is_open(page: Page) -> None:
+    """#14907 stage 6 — the fork answer is CHANGEABLE while setup is unfinished.
+
+    **OVERRIDES:** the fork's server-side set-once rule (`PER_KEY_SEMANTICS['fork']` =
+    SET_ONCE, changed → 409 `fork_already_set`); owner decision 2026-11-30,
+    recorded on #14907. A permanent answer is too costly for a question that
+    moves one checklist item, so the card states the changeability and the
+    options stay live.
+
+    The two halves asserted here are the ones only a browser can settle: the
+    card SAYS the answer is changeable (a sentence, not a comment), and the
+    OTHER option is genuinely clickable after an answer (the pre-#14907 card
+    disabled every option at once, which is the "after picking a fork answer the
+    other two answers lock forever" defect the owner reported). The server half
+    is `write_fork`'s `CHANGEABLE_WHILE_OPEN`, pinned in
+    `tests/test_onboarding_state_split_checkpoint.py`."""
+    _seed_cookie(page, "u-fork-changeable")
+    cap = _wire(page, role="owner")
+    # #2744: the document loads from the local built-dist preview, and the
+    # entry state settles on the SECOND visit (the first can still render the
+    # pre-onboarding shell). Same preamble as the build-fork test above.
+    _goto_local_dashboard(page)
+    expect(page.locator("body")).to_contain_text("Continue setup", timeout=20_000)
+    _goto_local_dashboard(page)
+    expect(page.locator("body")).to_contain_text("Continue setup", timeout=20_000)
+    page.get_by_role("button", name="Continue setup").click()
+    # STEP 0 is the org-holding read-only summary (#2912/#2534), so reaching the
+    # fork card takes its own Continue — the same two clicks the build-fork test
+    # above makes.
+    expect(page.locator(".welcome-title")).to_have_text("Your Organization", timeout=10_000)
+    page.get_by_role("button", name="Continue →").click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        "Choose how you'll use Tortoise", timeout=10_000)
+
+    page.get_by_role("button", name="For my internal setup").click()
+    # a self pick advances to the connect step (a BUILD pick stays on the card to
+    # show the catalog), so the way back to the card is ← Back — which is also the
+    # only real-world path to a change: a user who wants a different answer
+    # returns to this step.
+    expect(page.locator("body")).to_contain_text("Connect your agent", timeout=10_000)
+    page.get_by_role("button", name="← Back").click()
+    expect(page.locator(".welcome-title")).to_have_text(
+        "Choose how you'll use Tortoise", timeout=10_000)
+    # the answer is stated, and so is its changeability
+    expect(page.locator("body")).to_contain_text("You chose", timeout=10_000)
+    expect(page.locator("body")).to_contain_text("You can change this until setup is finished.")
+    # the OTHER real answer is still clickable — not locked by the first pick
+    other = page.get_by_role("button", name="Build an application on top")
+    expect(other).to_be_enabled(timeout=5_000)
+    other.click()
+    expect(page.locator("body")).to_contain_text("Build catalog", timeout=10_000)
+    # both picks reached the server, in order — the second is not a 409
+    assert cap["checkpoint"] == [{"fork": "self"}, {"fork": "build"}], (
+        "#14907 stage 6: a changed fork must be WRITTEN, not refused — "
+        f"observed {cap['checkpoint']}")
 
 
 # ── #3428/#2937 (lane B3, review cycle 2 P2-2): runtime coverage for the ──
@@ -2071,14 +2130,17 @@ def _connected_projection(*, receipt: str | None = None, probe: str | None = Non
     whose capture receipt was observed; `probe` names the harness whose install
     PROBE was observed (install confirmed server-side, capture not fired yet).
     With NEITHER, the projection is the #3782 live state — recording on with
-    nothing observed for the harness — which must read "not yet observed",
-    never a future promise. The projection must be WRAPPED by `_wire`
-    (`{"onboarding": …}`) — the app reads `st.onboarding`.
+    nothing observed for the harness — which must read "No sessions yet"
+    (#14907 stage 4: the owner banned "not yet observed"), never a future
+    promise. The projection must be WRAPPED by `_wire` (`{"onboarding": …}`) —
+    the app reads `st.onboarding`.
 
-    `fork` is deliberately ABSENT: a projection carrying it disables the fork
-    card's option buttons (set-once), so `_walk_to_connect`'s own pick would be
-    a click on a disabled control. The wizard's local fork choice does not need
-    it, and `serverHarnessConnected` reads `completed_steps` only.
+    `fork` is deliberately ABSENT: this projection describes the DONE step's
+    inputs, and a fork value would put the walk on the build fork's step 2. It
+    is no longer about disabled controls — since #14907 stage 6 the fork card's
+    options stay enabled while `status` is `active` (the answer became
+    changeable until setup is finished). The wizard's local fork choice does not
+    need it, and `serverHarnessConnected` reads `completed_steps` only.
     """
     proj = {"org_id": "team_o", "status": "active",
             "onboarding_complete": False,
@@ -2146,7 +2208,7 @@ def test_connected_screen_states_capture_in_future_tense_after_an_install_probe(
     available, NO receipt, but an install PROBE was observed server-side. The
     probe is exactly what makes the future tense honest — the screen states what
     WILL happen, must NOT print the present-tense sentence, and must NOT claim
-    the honest "not yet observed" state (the install was observed)."""
+    the honest "No sessions yet" state (the install was observed)."""
     _seed_cookie(page, "u-b3-no-receipt")
     _wire(page, role="owner", onboarding_projection=_connected_projection(probe="claude"))
     _walk_to_connect(page)
@@ -2164,10 +2226,13 @@ def test_connected_screen_states_capture_in_future_tense_after_an_install_probe(
         "once this machine opts in (export TORTOISE_CAPTURE=1)")
     assert "Tortoise is capturing your agent's sessions." not in done.inner_text(), \
         "no receipt means the present-tense claim is false"
-    # #5450: asserted against the CURRENT honest wording, not the retired
-    # "not installed yet" — a negative assertion on a string that no longer
-    # exists anywhere would pass vacuously and stop catching this at all.
-    assert "not yet observed" not in done.inner_text(), \
+    # #5450: asserted against the CURRENT honest wording, not a retired one — a
+    # negative assertion on a string that no longer exists anywhere would pass
+    # vacuously and stop catching this at all. #14907 stage 4 retired
+    # "not yet observed" in favour of `No sessions yet`, so THAT is what this
+    # negative now asserts (the label table the done screen reads is the same
+    # one the rows read — one declaration).
+    assert "No sessions yet" not in done.inner_text(), \
         "#3782/#5450: an observed install probe means the server DID observe the install — the nothing-observed label is false"
 
 
@@ -2175,9 +2240,9 @@ def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page
     """#3782: the live defect. `harness-connected` (a real server-observed
     connection) with recording ON but NEITHER an install probe NOR a capture
     receipt must not promise a capture the server never observed. The screen
-    states the honest "not yet observed" — the identical string Settings
-    renders for the same state — and neither the present- nor the future-tense
-    sentence."""
+    states the honest "No sessions yet" (#14907's plain words for the same
+    state, shared with the Settings rows) — and neither the present- nor the
+    future-tense sentence."""
     _seed_cookie(page, "u-b3-no-probe-no-receipt")
     _wire(page, role="owner", onboarding_projection=_connected_projection())
     _walk_to_connect(page)
@@ -2185,7 +2250,7 @@ def test_connected_screen_without_probe_or_receipt_reports_nothing_observed(page
     expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
     done = page.locator("div.done")
     expect(done).to_contain_text("Connected", timeout=10_000)
-    expect(done).to_contain_text("not yet observed")
+    expect(done).to_contain_text("No sessions yet")
     text = done.inner_text()
     assert "Tortoise is capturing your agent's sessions." not in text, \
         "#3782: no receipt — the present-tense claim is false"
