@@ -194,17 +194,56 @@ def test_the_extension_as_a_single_JS_file_is_credited(tmp_path, monkeypatch):
         "mcp-client", "pi-builtin"]
 
 
+def test_a_GLOBAL_exclusion_matching_the_cwd_relative_subject_disables_the_builtin(
+        tmp_path, monkeypatch):
+    """pi's GLOBAL subject is `<cwd>/builtin:<name>` relative to the AGENT dir.
+
+    ⛔ MEASURED before this (round 22, P1) — the shape #14904 exists to close, in the
+    last arm that still supplied a credit. `~/.pi/agent/settings.json = {"extensions":
+    ["!extensions/**"]}` with the session started in `~/.pi/agent/extensions` gives pi
+    the subject `extensions/builtin:mcp` (`path.relative` resolves the RELATIVE
+    `builtin:mcp` against the process cwd), the exclusion MATCHES, and pi loads no MCP
+    loader — while this module answered `pi_builtin_mcp_enabled() is True`,
+    `active_loaders("pi") == (pi-builtin,)`, and `onboard` wrote and greened
+    `~/.pi/agent/mcp.json`. The global list was offered NO relative subject at all, on
+    the stated grounds that the agent dir "is not resolved here" — it was
+    (`_pi_agent_dir()`), so the subject had been computable all along.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    extensions = home / ".pi" / "agent" / "extensions"
+    extensions.mkdir(parents=True, exist_ok=True)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["!extensions/**"]}), encoding="utf-8")
+    monkeypatch.chdir(extensions)
+    assert mcp_selfcheck.pi_builtin_mcp_enabled() is False
+    assert mcp_selfcheck.active_loaders("pi") == ()
+    # …and the same exclusion stays BENIGN from a cwd it cannot match. pi's answer is
+    # cwd-dependent, so a blanket disable here would be a false BLOCK — the round 9
+    # regression (`onboard` refusing with a remedy the user already satisfied).
+    monkeypatch.chdir(tmp_path)
+    assert mcp_selfcheck.pi_builtin_mcp_enabled() is True
+
+
 @pytest.mark.parametrize("token", ["!../**", "!../*", "!../builtin:mcp",
                                    "-../builtin:mcp"])
 def test_a_parent_stepping_token_disables_the_builtin(token, tmp_path, monkeypatch):
-    """pi tests the baseDir-RELATIVE subject, not only the basename (round 14, P2).
+    """A `..`-bearing GLOBAL token is UNDECIDED, and undecided never credits.
 
-    MEASURED with pi's own `minimatch` and `matchesAnyPattern`/`isEnabledByOverrides`
-    copied verbatim from `dist/core/package-manager.js`: with a project `baseDir` of
-    `<cwd>/.pi` and `cwd` the project root, the builtin's relative subject is
-    `../builtin:mcp`, so every token here leaves pi DISABLED. Matching only the
-    basename read them as "no answer" and CREDITED the built-in — `onboard` wrote and
-    greened `~/.pi/agent/mcp.json` on a box where pi loads no MCP loader.
+    ⛔ THIS FIXTURE IS THE GLOBAL LIST, AND ITS JUSTIFICATION USED TO BE THE PROJECT
+    MEASUREMENT (round 22, P2). It writes `<home>/.pi/agent/settings.json`, so the
+    subject set is the basename plus `<cwd>/builtin:<name>` — NOT the project list's
+    `../builtin:mcp`. The disable here comes from the documented abstention
+    (`_pi_override_spans_parent`: a token that steps out of its base directory may
+    match at a cwd this module cannot know, and undecided is never evidence the
+    builtin runs), not from a match: with `cwd=<home>` and the agent dir
+    `<home>/.pi/agent`, pi's subject is `../../builtin:mcp`, which `!../**` matches
+    and `!../*`, `!../builtin:mcp` and `-../builtin:mcp` do NOT. Those three are
+    over-blocked on purpose — a fail-closed direction this suite states rather than
+    hides. The project-list measurement (`../builtin:mcp`, all four matching) is a
+    DIFFERENT list and is pinned by the project fixtures below.
+
+    ⛔ `_pi_builtin_cwd_subject` does not make this list's answer cwd-INDEPENDENT: the
+    global subject is a function of where the session starts, exactly as it is for pi.
     """
     home = _home_without_extension(tmp_path, monkeypatch)
     (home / ".pi" / "agent" / "settings.json").write_text(

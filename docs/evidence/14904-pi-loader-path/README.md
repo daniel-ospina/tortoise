@@ -358,12 +358,17 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   — `basename('builtin:<name>')`, which is the whole string, `../builtin:<name>` for the project
   list (pi's `matchesAnyPattern` tests `relative(baseDir, filePath)`, and `path.relative` resolves the
   relative `to` against the process cwd), and, for the GLOBAL list whose `baseDir` is the agent dir,
-  no computable subject at all, so any token that steps out of its base directory is UNDECIDED —
+  the subject is `<cwd>/builtin:<name>` RELATIVE TO THAT AGENT DIR — so any token that steps out of
+  its base directory is UNDECIDED when that computed subject does not match it (round 22, P1: the
+  subject IS computable, `_pi_builtin_cwd_subject`; omitting it credited the builtin against a
+  matching global exclusion) —
   pi normalises a leading `./`, and any other spelling of the same resource is
-  undecided — `-./builtin:mcp` disabled it there and credited it here, and so did `!../**`,
-  `!../*` and `!../builtin:mcp` until round 14 (#14933 review, P2: measured with pi's own
-  `minimatch` and the four `package-manager.js` functions copied verbatim — each of those
-  leaves pi DISABLED for `builtin:mcp`). And: a directory needs an entry file
+  undecided — `-./builtin:mcp` disabled it there and credited it here.
+  ⛔ `!../**`, `!../*` and `!../builtin:mcp` are a PROJECT-list measurement (`baseDir =
+  <cwd>/.pi`, subject `../builtin:mcp`, all four match), and a previous cut of this sentence
+  applied it to the GLOBAL fixture that pins them: on the global list with `cwd=<home>` pi's
+  subject is `../../builtin:mcp`, which `!../**` matches and the other three do NOT — there the
+  disable is the documented abstention, not a match (#14933 round 22 review, P2). And: a directory needs an entry file
   (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves); a LOADABLE extensions
   ROOT shadows every subdirectory (pi resolves the directory first and returns early), so a nested
   `mcp-client/` is not credited while `<agentDir>/extensions/index.ts` exists; and a settings entry

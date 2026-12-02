@@ -784,12 +784,15 @@ def _pi_override_matches(pattern: str, subject: str) -> bool | object:
 
 
 #: The `../` form of a builtin's baseDir-relative subject exists ONLY for the PROJECT
-#: list (`baseDir = <cwd>/.pi`). The GLOBAL list's baseDir is the AGENT dir, so its
-#: relative form is `<cwd>-relative-to-agentDir>/builtin:<name>` — never `../`, and not
-#: computable here. Offering `../builtin:<name>` to the global list made a global
-#: `+../builtin:mcp` an EXACT force-include there, so
+#: list (`baseDir = <cwd>/.pi`). Offering `../builtin:<name>` to the global list made a
+#: global `+../builtin:mcp` an EXACT force-include there, so
 #: `["+../builtin:mcp", "!builtin:mcp"]` read ENABLED while pi leaves the builtin
 #: DISABLED (measured with pi's own functions) — a false green, the #14904 direction.
+#: The GLOBAL list's relative subject is a DIFFERENT string — `<cwd>/builtin:<name>`
+#: relative to the AGENT dir — and it IS computable; see
+#: :func:`_pi_builtin_cwd_subject`. Not offering it was itself a false CREDIT (round 22,
+#: P1): a global exclusion that matches it disabled the builtin in pi while this module
+#: credited it.
 _PI_PROJECT_SUBJECTS_EXTRA: tuple[str, ...] = ("..",)
 
 
@@ -810,14 +813,51 @@ def _pi_builtin_subjects(name: str, *, project: bool = True) -> tuple[str, ...]:
     that claims to have closed it).
 
     ⛔ THAT SECOND SUBJECT IS FOR THE PROJECT LIST ONLY (`project=True`). The GLOBAL
-    list's `rel` is a function of the AGENT dir, which this module does not resolve, so
-    offering `../builtin:<name>` there would let a global `+../builtin:mcp` FORCE-INCLUDE
-    a builtin pi has excluded — a false green. A `..`-bearing token in the global list
-    therefore does not match an exact subject: an EXCLUSION goes through
-    `_pi_override_spans_parent` and DISABLES (undecided is never evidence the builtin
-    runs), and a `+`/`-` answers `_UNDECIDED`.
+    list's `rel` is a DIFFERENT string — `<cwd>/builtin:<name>` relative to the AGENT
+    dir — not `../builtin:<name>`; offering the project spelling there would let a global
+    `+../builtin:mcp` FORCE-INCLUDE a builtin pi has excluded (a false green). A
+    `..`-bearing token in the global list therefore does not match an exact subject: an
+    EXCLUSION goes through `_pi_override_spans_parent` and DISABLES (undecided is never
+    evidence the builtin runs), and a `+`/`-` answers `_UNDECIDED`.
+
+    ⛔ THE GLOBAL RELATIVE SUBJECT IS NOT UNCOMPUTABLE, AND TREATING IT AS UNCOMPUTABLE
+    WAS A FALSE CREDIT (round 22, P1). `_pi_builtin_cwd_subject` derives it from the
+    process cwd and the agent dir, exactly as `path.relative` does; it is appended to the
+    global candidate set by :func:`_pi_builtin_state`. This docstring said the agent dir
+    "is not resolved here" — it is (`_pi_agent_dir()`), which is what made the omission
+    look principled instead of blind.
     """
     return (name, f"../{name}") if project else (name,)
+
+
+def _pi_builtin_cwd_subject(name: str) -> str:
+    """pi's baseDir-relative subject for a BUILTIN in the GLOBAL settings list.
+
+    ⛔ THE GLOBAL SUBJECT IS COMPUTABLE, AND NOT COMPUTING IT WAS A FALSE CREDIT
+    (round 22, P1). `matchesAnyPattern` tests `relative(baseDir, filePath)`
+    (`dist/core/package-manager.js:473`), and `path.relative` resolves a RELATIVE `to`
+    against the PROCESS CWD — for a builtin, `filePath` is the relative string
+    `builtin:<name>`, so the global subject is
+    `relpath(<cwd>/builtin:<name>, <agentDir>)`. This module offered the global list NO
+    relative subject, on the stated grounds that the agent dir "is not resolved here".
+
+    MEASURED before this (dbfb54a3ce), with pi's own `path.relative` semantics:
+    `~/.pi/agent/settings.json = {"extensions": ["!extensions/**"]}` and a session
+    started in `~/.pi/agent/extensions` gives pi the subject `extensions/builtin:mcp`,
+    which the exclusion MATCHES (`pi-builtin-enabled=false`) — while
+    `pi_builtin_mcp_enabled()` answered **True**, `active_loaders("pi")` credited
+    `pi-builtin`, and `onboard` wrote and greened `~/.pi/agent/mcp.json` on a box where
+    pi loads no MCP loader at all. That is #14904 itself, in the only arm that still
+    supplied a credit.
+
+    Returns "" when it cannot be computed (a deleted cwd, a cwd on another drive), in
+    which case the caller keeps the basename plus the `<cwd>`-agnostic abstention rules.
+    """
+    try:
+        rel = os.path.relpath(Path.cwd() / name, _pi_agent_dir())
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    return rel.replace("\\", "/")
 
 
 def _pi_override_spans_parent(subject: str) -> bool:
@@ -850,6 +890,17 @@ def _pi_builtin_state(tokens: list[str], name: str, *,
     (a different dialect) means the exclusion MATCHED as far as this module can tell, so
     it decides DISABLED rather than falling through to a credit.
     """
+    candidates = list(_pi_builtin_subjects(name, project=is_project))
+    if not is_project:
+        # ⛔ THE GLOBAL LIST'S RELATIVE SUBJECT, COMPUTED RATHER THAN OMITTED (round 22,
+        # P1). `!extensions/**` with a session started inside the agent dir matches pi's
+        # `extensions/builtin:mcp` and DISABLES the builtin; without this candidate the
+        # module answered "no mention" and credited it. A `+`/`-` naming this exact
+        # subject is a force-include/exclude in pi too, so it belongs in the same set.
+        cwd_subject = _pi_builtin_cwd_subject(name)
+        if cwd_subject and cwd_subject not in candidates:
+            candidates.append(cwd_subject)
+    candidates = tuple(candidates)
     mentions = False
     plus = False
     minus = False
@@ -873,7 +924,7 @@ def _pi_builtin_state(tokens: list[str], name: str, *,
             # `!builtin:mcp` read as "no answer" (a false credit).
             if subject:
                 verdicts = [_pi_override_matches(subject, candidate)
-                            for candidate in _pi_builtin_subjects(name, project=is_project)]
+                            for candidate in candidates]
                 if (any(v is True for v in verdicts)
                         or any(v is _UNDECIDED for v in verdicts)
                         or _pi_override_spans_parent(subject)):
@@ -887,7 +938,7 @@ def _pi_builtin_state(tokens: list[str], name: str, *,
             if subject.startswith(prefix):
                 subject = subject[len(prefix):]
                 break
-        if subject in _pi_builtin_subjects(name, project=is_project):
+        if subject in candidates:
             mentions = True
             if token.startswith("+"):
                 plus = True
@@ -922,12 +973,13 @@ def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
         subject = token[1:]            # byte-exact, as pi matches it
         if token.startswith("!"):
             if subject:
-                # ⛔ THE SAME PER-LIST SUBJECT AS THE `+`/`-` ARM (round 21, P2). This
-                # hardcoded `project=True`, so a GLOBAL `!../builtin:mcp` matched the
-                # project-only `../builtin:<name>` subject and answered a definite
-                # DISABLED — while the rule above says a `..`-bearing global token
-                # answers UNDECIDED (still DISABLED, but through
-                # `_pi_override_spans_parent`). Same outcome, but the doc has to be true.
+                # ⛔ THIS FUNCTION IS THE PROJECT LIST'S, AND ONLY ITS. `project=True` is
+                # correct BY CALL SITE — `_pi_extension_disabled` passes `project_tokens`
+                # and nothing else (`_pi_builtin_state(global_tokens, …)` handles the
+                # global list, with its own `<cwd>`-relative subject). Round 21 changed
+                # this to "the same per-list subject" in the COMMENT but left the call at
+                # `project=True`, which reads as an unfixed global leak; it is not one, but
+                # the prose had to be made true rather than left implying a fix.
                 verdicts = [_pi_override_matches(subject, candidate)
                             for candidate in _pi_builtin_subjects(
                                 name, project=True)]
