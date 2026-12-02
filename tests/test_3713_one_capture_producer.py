@@ -497,3 +497,19 @@ def test_the_drain_re_files_the_day_a_dedupe_rewrote(tmp_path):
     assert detail is not None, (
         "a same-length rewrite went unnoticed — the identity arm is not armed")
     assert other.consumed(key) == 0
+
+
+def test_a_corrupt_archive_is_an_error_not_a_clean_verdict(tmp_path):
+    """The archive is read for the COUNTS, so a member that will not decompress
+    means the counts are unknown — file-open-failed, not "no redundancy". A tool
+    that answered green here would be the inert gate this repo forbids, and it
+    would green precisely on the substrate it can no longer see."""
+    root = tmp_path / "session-events"
+    (root / "archive").mkdir(parents=True)
+    (root / "archive" / "2026-11-01.jsonl.gz").write_bytes(b"not a gzip member")
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    with pytest.raises(OSError):
+        dedupe.measure(root, today=TODAY)
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_ERROR
