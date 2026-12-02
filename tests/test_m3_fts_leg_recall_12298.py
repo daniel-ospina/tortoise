@@ -1487,9 +1487,9 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # sentence rewritten for #14907 stage 6 above all three rows (`+5/-2`, net `+3`),
     # so `21289`/`21732`/`22174` are `21292`/`21735`/`22177` here — the rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 moved
-    # together, which is the two-carriers rule three lines up. Still re-derived
-    # per row on the live file with `grep -nF`, never by adding to a previous
-    # number — the SYMBOLS are unchanged, only the lines.
+    # together, which is the two-carriers rule the #8722 hop above states. Still
+    # re-derived per row on the live file with `grep -nF`, never by adding to a
+    # previous number — the SYMBOLS are unchanged, only the lines.
     ("tortoise/projection/__init__.py", 21292, '("Object", "name", "FULLTEXT")',
      "`tortoise/projection/__init__.py:21292`"),
     ("tortoise/projection/__init__.py", 21735, "def _create_fulltext_index(",
