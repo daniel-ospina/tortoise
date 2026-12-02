@@ -294,6 +294,45 @@ def read_lines(path: Path) -> list[Line]:
     return out
 
 
+#: ``plain`` = settled and rewritable; ``deferred`` = today, or modified inside
+#: the settle grace, so a writer may still be on it — MEASURED but never
+#: rewritten; ``sealed`` = the gzip archive.
+KIND_PLAIN = "plain"
+KIND_DEFERRED = "deferred"
+KIND_SEALED = "sealed"
+
+
+def classified_day_files(root: Path, *, today: date | None = None,
+                         now: float | None = None) -> list[tuple[Path, str]]:
+    """Every plain day file with its CLASS, oldest first, then the deferred ones.
+
+    ⛔ DEFERRED FILES ARE MEASURED, NOT SKIPPED.  A file this tool may not rewrite
+    (today's, or one modified inside the settle grace) used to drop out of
+    `measure` entirely — so a duplicate sitting in the newest day file made
+    `--check` print "the substrate holds no redundant copy" and exit 0, over a
+    session that WAS written twice. That is the detector going green on the exact
+    defect it exists to find, and it was measured (today's file held the only
+    copy of the repeat; exit 0).
+    """
+    clock = time.time() if now is None else now
+    cutoff = datetime.now(UTC).date() if today is None else today
+    settled: list[tuple[Path, str]] = []
+    deferred: list[tuple[Path, str]] = []
+    for entry in os.scandir(root):
+        if not entry.name.endswith(".jsonl") or not entry.is_file(follow_symlinks=False):
+            continue
+        path = Path(entry.path)
+        day = day_of(path)
+        if day is None:
+            continue
+        if day >= cutoff or clock - path.stat().st_mtime < SETTLE_GRACE_SECONDS:
+            deferred.append((path, KIND_DEFERRED))
+        else:
+            settled.append((path, KIND_PLAIN))
+    return (sorted(settled, key=lambda pair: pair[0].name)
+            + sorted(deferred, key=lambda pair: pair[0].name))
+
+
 def plain_day_files(root: Path, *, today: date | None = None,
                     now: float | None = None) -> list[Path]:
     """The writable substrate: settled plain day files, oldest first.
@@ -386,6 +425,13 @@ class Report:
     #: archive is not something `--apply` can fix (the seal tool owns that file's
     #: round-trip contract) and a verify that demanded it would never pass.
     redundant_in_plain: int = 0
+    #: Repeats whose later copy sits in a DEFERRED file — today's, or one modified
+    #: inside the settle grace. Not reclaimable NOW (a writer may be on it) and
+    #: therefore not exit 1; not invisible either (see `classified_day_files`).
+    redundant_deferred: int = 0
+    #: Day files present but deferred — reported so the counts cannot look more
+    #: complete than the measurement was.
+    deferred_files: int = 0
 
     def render(self, label: str) -> str:
         return "\n".join([
@@ -406,7 +452,10 @@ class Report:
             f"  conversation is not a list (never a candidate) = "
             f"{self.malformed_turns}",
             f"  first copy sealed in {ARCHIVE_DIRNAME}/ = {self.across_archive}",
-            f"  reclaimable (later copy in a plain file) = {self.redundant_in_plain}",
+            f"  reclaimable (later copy in a settled file) = "
+            f"{self.redundant_in_plain}",
+            f"  deferred ({self.deferred_files} file(s): today or a live append) "
+            f"= {self.redundant_deferred}",
         ])
 
 
@@ -426,14 +475,17 @@ def measure(root: Path, *, include_archive: bool = True,
     seen_sessions: set[str] = set()
     turn_counts: dict[tuple[str, int], int] = {}
 
-    ordered: list[Path] = list(archive_day_files(root)) if include_archive else []
-    ordered += plain_day_files(root, today=today, now=now)
-    for path in ordered:
+    classified = classified_day_files(root, today=today, now=now)
+    ordered: list[tuple[Path, str]] = (
+        [(p, KIND_SEALED) for p in archive_day_files(root)] if include_archive
+        else [])
+    ordered += classified
+    for path, kind in ordered:
         try:
             lines = read_lines(path)
         except (OSError, EOFError, zlib.error) as exc:  # pragma: no cover - IO
             raise OSError(f"cannot read {path}: {exc}") from exc
-        sealed = path.suffix == ".gz"
+        sealed = kind == KIND_SEALED
         for line in lines:
             if not line.raw.strip():
                 continue
@@ -464,14 +516,20 @@ def measure(root: Path, *, include_archive: bool = True,
                 report.redundant_bytes += len(line.raw)
                 if seen[fp]:
                     report.across_archive += 1
-                # A duplicate whose LATER copy sits in a plain file is the one a
-                # run can reclaim.  One entirely inside the archive is not: the
-                # seal tool owns that file's round-trip contract.
-                if not sealed:
+                # A duplicate whose LATER copy sits in a settled plain file is the
+                # one a run can reclaim. One inside the archive is not (the seal
+                # tool owns that file's round-trip contract), and one inside a
+                # DEFERRED file is not YET (a writer may be on it) — both are
+                # reported and neither is green.
+                if kind == KIND_PLAIN:
                     report.redundant_in_plain += 1
+                elif kind == KIND_DEFERRED:
+                    report.redundant_deferred += 1
             else:
                 seen[fp] = sealed
-    report.files = len(plain_day_files(root, today=today, now=now))
+    report.files = sum(1 for _p, kind in classified if kind == KIND_PLAIN)
+    report.deferred_files = sum(1 for _p, kind in classified
+                               if kind == KIND_DEFERRED)
     report.distinct_sessions = len(seen_sessions)
     report.distinct_keys = len(seen)
     return report
@@ -580,8 +638,8 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
                 f"{entry.path.name}: rewrite would alter a KEPT line — refusing")
 
         quarantine_file = target / f"{entry.path.name}.dropped.gz"
-        with gzip.open(quarantine_file, "wb") as fh:
-            fh.write(dropped_bytes)
+        _write_quarantine(quarantine_file, dropped_bytes)
+        _fsync_dir(target)
 
         # The quarantine must reproduce the dropped bytes exactly, or the move is
         # a destruction with extra steps.
@@ -590,25 +648,23 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
                 raise RuntimeError(
                     f"{quarantine_file}: quarantine round-trip differs — refusing")
 
-        # ⛔ THE INDEX LEADS THE DESTRUCTION.  The manifest is the ONLY thing
-        # `--restore` reads, so writing it once at the end means a failure or a
-        # SIGINT mid-loop leaves day files already rewritten and quarantined
-        # bytes with NO index — and the abort message ("refused: …") reads as
-        # "nothing happened".  Staged here, BEFORE the day file is replaced, so
-        # the worst case is a manifest row whose day file was never rewritten:
-        # `--restore` then re-appends records that are still there, which is a
-        # harmless duplicate.  The opposite order is a silent loss (reproduced
-        # with an ENOSPC raised by `_publish` on the second file: file 1 already
-        # emptied, quarantine present, `manifest present: False`, `--restore`
-        # refusing).
-        _write_manifest(target, manifest)
-        stat = entry.path.stat()
-        _publish(entry.path, kept_bytes)
-        # Preserve the ORIGINAL mtime: a rewritten settled day must not read as
-        # freshly written to `tools/seal_session_events.py`, whose settle gate
-        # would then refuse to seal it for another grace window.
-        os.utime(entry.path, (stat.st_atime, stat.st_mtime))
-
+        # ⛔ THE INDEX LEADS THE DESTRUCTION, AND THE ROW LEADS THE INDEX.
+        # The manifest is the ONLY thing `--restore` reads, so both halves have
+        # to be on disk before any day file is replaced:
+        #
+        #   1. the quarantined BYTES, fsynced (a crash cannot leave the day
+        #      file's loss durable while the copy is not);
+        #   2. the ROW naming them, appended to the in-memory manifest;
+        #   3. the manifest itself, atomically replaced and fsynced;
+        #   4. only then `_publish` the day file.
+        #
+        # Order 1→2→3 matters and was got wrong twice: writing the manifest
+        # before appending the row publishes an EMPTY index (measured — a raise
+        # between the two left `files: []`, one day emptied, its quarantine
+        # unreachable by `--restore`, and both documented recovery paths printing
+        # success). The worst case of this order is a row whose day file was never
+        # replaced, so `--restore` re-appends records that are still there — a
+        # harmless duplicate. The opposite order is a silent loss.
         manifest["files"].append({
             "day": entry.path.name,
             "kept": len(entry.keep),
@@ -621,6 +677,13 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
                  (line.fingerprint for line in entry.drop) if sid}),
             "dropped_line_sha256": [_sha256(line.raw) for line in entry.drop],
         })
+        _write_manifest(target, manifest)
+        stat = entry.path.stat()
+        _publish(entry.path, kept_bytes)
+        # Preserve the ORIGINAL mtime: a rewritten settled day must not read as
+        # freshly written to `tools/seal_session_events.py`, whose settle gate
+        # would then refuse to seal it for another grace window.
+        os.utime(entry.path, (stat.st_atime, stat.st_mtime))
         notes.append(f"{entry.path.name}: kept {len(entry.keep)} "
                      f"dropped {len(entry.drop)}")
 
@@ -628,6 +691,31 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
     after = measure(root, today=today, now=now)
     _assert_nothing_lost(before, after)
     return before, after, target, notes
+
+
+def _write_quarantine(path: Path, data: bytes) -> None:
+    """Write the dropped bytes, and FSYNC them before anything else happens.
+
+    The destructive side is fsynced (``_publish`` syncs its temp file and the
+    directory; ``_write_manifest`` syncs its temp file), so a quarantine that is
+    only ``close()``d can lose its tail in a crash AFTER the day file's loss is
+    durable — `--restore` would then refuse on a sha mismatch and the records
+    would be unrecoverable. Measured with `strace`: the gz fd carried no fsync at
+    all, and the stamp directory was never synced.
+    """
+    with open(path, "wb") as raw_fh, gzip.GzipFile(fileobj=raw_fh, mode="wb") as fh:
+        fh.write(data)
+        fh.flush()
+        raw_fh.flush()
+        os.fsync(raw_fh.fileno())
+
+
+def _fsync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _write_manifest(target: Path, manifest: dict) -> None:
@@ -736,8 +824,14 @@ def restore(root: Path, stamp: str) -> str | None:
         try:
             with gzip.open(quarantine_file, "rb") as fh:
                 body = fh.read()
-        except OSError as exc:
-            return f"cannot read {quarantine_file}: {exc}"
+        except (OSError, EOFError, zlib.error) as exc:
+            # `zlib.error` is NEITHER an OSError NOR a RuntimeError, so it escaped
+            # both this handler and `main`'s and surfaced as a traceback with exit
+            # 1 — not the documented EXIT_ERROR, and with the rows already
+            # restored unreported. `measure` already treats a corrupt member this
+            # way one function over.
+            return (f"cannot read {quarantine_file} after restoring {restored} "
+                    f"record(s) from earlier rows: {exc}")
         if _sha256(body) != row.get("dropped_sha256"):
             return (f"{quarantine_file}: sha256 does not match the manifest — "
                     "refusing to restore evidence that is not the evidence")
@@ -787,21 +881,82 @@ def restore(root: Path, stamp: str) -> str | None:
     return None
 
 
+def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
+    """Every manifest row's quarantined bytes must still be there and INTACT.
+
+    ⛔ A VERIFY THAT NEVER READS THE QUARANTINE IS A FALSE PASS OVER AN UNREAD
+    STATE (measured: overwriting a `.dropped.gz` with garbage left `--verify`
+    exiting 0 in both branches, because the stamp branch only mapped
+    `dropped_fingerprints` against the substrate and never compared
+    `dropped_sha256` to the file).  It is also the claim `verify`'s own docstring
+    makes, so a reader would trust an assurance nothing executed.
+    """
+    base = root / QUARANTINE_DIRNAME
+    try:
+        stamps = ([stamp] if stamp is not None
+                  else sorted(e.name for e in os.scandir(base) if e.is_dir()))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [f"cannot list {base}: {exc}"]
+    problems: list[str] = []
+    for name in stamps:
+        manifest_path = base / name / MANIFEST_NAME
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if stamp is not None:
+                problems.append(f"{manifest_path} is missing")
+            continue
+        except (OSError, json.JSONDecodeError) as exc:
+            problems.append(f"cannot read {manifest_path}: {exc}")
+            continue
+        for row in manifest.get("files") or []:
+            if not isinstance(row, dict):
+                continue
+            rel = row.get("quarantine")
+            if not isinstance(rel, str):
+                problems.append(f"{manifest_path}: a row has no quarantine path")
+                continue
+            path = root / rel
+            try:
+                with gzip.open(path, "rb") as fh:
+                    body = fh.read()
+            except FileNotFoundError:
+                problems.append(f"{path} is missing — its records are not "
+                                f"recoverable from this quarantine")
+                continue
+            except (OSError, EOFError, zlib.error) as exc:
+                problems.append(f"{path} is unreadable: {exc}")
+                continue
+            if _sha256(body) != row.get("dropped_sha256"):
+                problems.append(
+                    f"{path} does not match the sha256 its manifest records — "
+                    f"the quarantined bytes are not the bytes that were moved")
+    return problems
+
+
 def verify(root: Path, stamp: str | None = None, *,
            today: date | None = None,
            now: float | None = None) -> tuple[bool, str]:
     """Measure BOTH sides and decide whether the set of captures is intact.
 
     With no ``stamp``, this is a self-check: the substrate must be free of
-    redundancy beyond what a sealed archive accounts for, and every quarantine on
-    disk must reproduce the drifted counts it claims.  With a ``stamp``, the
-    named quarantine's manifest is checked against the substrate: every dropped
-    fingerprint must still be present exactly once (in the kept copy or an
-    archive).
+    reclaimable redundancy, and EVERY quarantine on disk must still match the
+    sha256 its manifest records.  With a ``stamp``, that same integrity check runs
+    for the named quarantine, and every dropped fingerprint it lists must still be
+    present in the substrate (the kept copy, a day file, or a sealed archive).
 
     Returns ``(ok, message)``; a failure is a REFUSAL to call the purge done.
     """
     report = measure(root, today=today, now=now)
+    # The quarantines are read in BOTH branches: they hold the only copy of the
+    # records a purge moved out, so an intact substrate whose quarantine rotted
+    # is not a passing purge.
+    broken = quarantine_problems(root, stamp)
+    if broken:
+        return False, ("the quarantine is not intact, so the purge is not "
+                       "proven reversible:\n  " + "\n  ".join(broken[:20]))
     if stamp is None:
         if report.redundant_in_plain:
             return False, (f"{report.redundant_in_plain} redundant record(s) "
@@ -910,7 +1065,8 @@ def main(argv: list[str] | None = None) -> int:
             # make the documented `--check` → `--apply` → `--verify` loop
             # non-convergent on such a box — an alarm that can never clear is a
             # gate nobody trusts.
-            archive_only = report.redundant_records - report.redundant_in_plain
+            not_reclaimable = (report.redundant_records
+                               - report.redundant_in_plain)
             if report.redundant_in_plain:
                 print(f"\nVERDICT: {report.redundant_in_plain} reclaimable "
                       f"redundant record(s) — {report.redundant_bytes} bytes "
@@ -918,12 +1074,14 @@ def main(argv: list[str] | None = None) -> int:
                 if args.reclaim:
                     _print_reclaim(root)
                 return EXIT_REDUNDANT
-            if archive_only:
-                print(f"VERDICT: {archive_only} repeat(s) exist but NONE is "
+            if not_reclaimable:
+                print(f"VERDICT: {not_reclaimable} repeat(s) exist but NONE is "
                       f"reclaimable — every later copy sits inside "
-                      f"{ARCHIVE_DIRNAME}/, which this tool never rewrites (the "
-                      f"seal tool owns that file). A session WAS written more "
-                      f"than once; there is nothing for `--apply` to do.",
+                      f"{ARCHIVE_DIRNAME}/ (which this tool never rewrites: the "
+                      f"seal tool owns that file) or in a DEFERRED file (today, "
+                      f"or one modified inside the settle grace, where a writer "
+                      f"may still be). A session WAS written more than once; "
+                      f"there is nothing for `--apply` to do right now.",
                       file=sys.stderr)
                 if args.reclaim:
                     _print_reclaim(root)
@@ -963,7 +1121,7 @@ def main(argv: list[str] | None = None) -> int:
               f"skipped — a restore must not re-create the duplication it "
               f"removed)")
         return EXIT_OK
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, EOFError, zlib.error) as exc:
         # ⛔ Say what may already have changed.  A mid-run abort is NOT "nothing
         # happened": day files are replaced one at a time, so an abort part-way
         # leaves the earlier ones rewritten (and indexed — the manifest is
@@ -987,9 +1145,16 @@ def _print_reclaim(root: Path) -> None:
     total = 0
     try:
         entries = list(os.scandir(directory))
-    except OSError:
+    except FileNotFoundError:
         print("  no quarantine directory — nothing retained")
         return
+    except OSError as exc:
+        # ⛔ Swallowing every OSError here printed "nothing retained" over a
+        # directory it could not read — the same false-clean removed from
+        # `archive_day_files` one function over, on the number an operator uses to
+        # decide whether deleting the quarantine loses anything. Measured: a
+        # `chmod 000` .dedupe/ reported 0 bytes over 836 retained.
+        raise OSError(f"cannot list {directory}: {exc}") from exc
     for entry in entries:
         if not entry.is_dir():
             continue

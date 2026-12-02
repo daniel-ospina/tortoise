@@ -757,3 +757,155 @@ def test_check_reports_an_unreclaimable_repeat_as_neither_green_nor_actionable(
     code = dedupe.main(["--root", str(root), "--check", "--today", TODAY.isoformat()])
     assert code == dedupe.EXIT_UNRECLAIMABLE
     assert code not in (dedupe.EXIT_OK, dedupe.EXIT_REDUNDANT)
+
+
+# ── cycle-3 regressions ──────────────────────────────────────────────────
+
+
+def test_an_abort_leaves_the_row_for_the_file_it_published(tmp_path, monkeypatch):
+    """Review F1, cycle 3 — the half cycle 2's fix missed.  The manifest WRITE was
+    moved ahead of the replace but the ROW was still appended after it, so an
+    abort left `files: []` beside a day file whose duplicate was already gone, and
+    both documented recovery paths printed success (`restored 0`, `verify True`).
+
+    Observed before the fix: `manifest.json` = `{"files": []}`, the day file already
+    emptied, its `.dropped.gz` on disk with nothing naming it.
+
+    Mutation: append the row after `_write_manifest` and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("s", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("s", _turns(2))])
+
+    real_publish = dedupe._publish
+
+    def boom(path, data):
+        real_publish(path, data)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(dedupe, "_publish", boom)
+    with pytest.raises(OSError):
+        dedupe.apply(root, today=TODAY, stamp="row")
+
+    manifest = json.loads(
+        (root / ".dedupe" / "row" / "manifest.json").read_text())
+    rows = [r for r in manifest["files"] if r.get("day") == "2026-11-30.jsonl"]
+    assert rows, ("the quarantined bytes are on disk but no row names them — "
+                  "That run's records are unreachable by --restore")
+    ok, message = dedupe.verify(root, "row", today=TODAY)
+    assert ok, message
+    assert dedupe.main(["--root", str(root), "--restore", "row"]) == dedupe.EXIT_OK
+    os.utime(root / "2026-11-30.jsonl", (AGED, AGED))
+    assert dedupe.measure(root, today=TODAY).records == 2
+
+
+def test_verify_refuses_a_corrupt_quarantine(tmp_path):
+    """Review F2, cycle 3.  `--verify` never read the quarantine's bytes, so
+    replacing a `.dropped.gz` with garbage left BOTH branches exiting 0 — a false
+    PASS over an unread state, and the exact claim `verify`'s docstring makes.
+
+    Mutation: drop the `quarantine_problems` call and both assertions pass
+    silently.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="rot")
+    assert target is not None
+    gz = target / "2026-11-30.jsonl.dropped.gz"
+    gz.write_bytes(b"\x1f\x8b\x08\x00truncated-garbage")
+
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok and "not intact" in message, message
+    ok, message = dedupe.verify(root, "rot", today=TODAY)
+    assert not ok and "not intact" in message, message
+
+
+def test_restore_of_a_corrupt_quarantine_is_an_error_not_a_traceback(tmp_path):
+    """Review F3, cycle 3.  A corrupt member raises `zlib.error`, which is neither
+    `OSError` nor `RuntimeError`, so it escaped `restore` AND `main` and surfaced
+    as a traceback with exit 1 — not the documented `EXIT_ERROR`, and with the rows
+    already restored unreported.
+
+    Mutation: narrow the handler back to `OSError` and `main` raises.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="bad")
+    assert target is not None
+    (target / "2026-11-30.jsonl.dropped.gz").write_bytes(b"not a gzip member")
+    assert dedupe.main(["--root", str(root), "--restore", "bad"]) == dedupe.EXIT_ERROR
+
+
+def test_apply_fsyncs_the_quarantine_before_publishing_a_day_file(tmp_path,
+                                                                 monkeypatch):
+    """Review F4, cycle 3.  The destructive side is fsynced; the quarantine was
+    only `close()`d, so a crash could make the day file's loss durable while the
+    dropped bytes were not — and `--restore` would then refuse on a sha mismatch,
+    leaving the records unrecoverable.  Measured with strace: no fsync on the gz
+    fd, and the stamp directory never synced.
+
+    Mutation: drop `_write_quarantine`'s fsync / `_fsync_dir` and the count falls
+    under four.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    calls: list[int] = []
+    real_fsync = os.fsync
+
+    def counting(fd):
+        calls.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", counting)
+    dedupe.apply(root, today=TODAY, stamp="sync")
+    # gz + its directory, manifest tmp, day tmp + its directory.
+    assert len(calls) >= 4, f"only {len(calls)} fsync(s) — something is unsynced"
+
+
+def test_check_sees_a_repeat_that_lives_only_in_the_deferred_today_file(tmp_path):
+    """Review F5, cycle 3.  Files this tool may not REWRITE (today, or inside the
+    settle grace) were also excluded from MEASUREMENT, so a duplicate sitting in
+    the newest day file made `--check` print "no redundant copy" and exit 0 — the
+    detector going green on the exact defect it exists to find.
+
+    Mutation: enumerate only `plain_day_files` in `measure` and the deferred count
+    drops to 0 and the exit goes to 0.
+    """
+    root = tmp_path / "session-events"
+    rec = _record("a", _turns(2))
+    _write_day(root, date(2026, 11, 30), [rec])
+    # TODAY's file: excluded from rewriting by the day-name gate, so its mtime is
+    # irrelevant — this isolates the "deferred" class from the grace class.
+    _write_day(root, TODAY, [rec, rec], aged=False)
+
+    report = dedupe.measure(root, today=TODAY)
+    assert report.deferred_files == 1
+    assert report.redundant_deferred == 2, report.render("deferred")
+    assert report.redundant_in_plain == 0
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_UNRECLAIMABLE
+
+
+def test_reclaim_does_not_report_an_unreadable_quarantine_as_empty(tmp_path):
+    """Review F6, cycle 3.  `--reclaim` swallowed every `OSError` and printed
+    "no quarantine directory — nothing retained" over a directory it could not
+    read — the false-clean this PR removed from `archive_day_files`, on the number
+    an operator uses to decide whether deleting the quarantine loses anything.
+
+    Mutation: `except OSError` and the exit goes to 0 with a reassuring line.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="hidden")
+    assert target is not None and any(target.iterdir())
+    os.chmod(root / ".dedupe", 0o000)
+    try:
+        assert dedupe.main(["--root", str(root), "--check", "--reclaim",
+                            "--today", TODAY.isoformat()]) == dedupe.EXIT_ERROR
+    finally:
+        os.chmod(root / ".dedupe", 0o755)
