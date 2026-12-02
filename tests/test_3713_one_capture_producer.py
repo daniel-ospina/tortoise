@@ -1736,6 +1736,51 @@ def test_a_day_name_with_a_trailing_newline_is_refused(tmp_path):
     assert "not a day file name" in problem, problem
 
 
+def test_restore_refuses_to_append_through_a_symlinked_day_file(tmp_path):
+    """Review P1, cycle 11.  `--restore` is the tool's documented RECOVERY
+    command and it was the one write path that still FOLLOWED a link: `apply`
+    refuses a symlinked day file before it enters a plan, and `_publish` uses
+    `os.replace` (replaces the NAME, never writes through), but restore called
+    `os.open(destination, O_WRONLY|O_APPEND|O_CREAT)` on `root / day` with no
+    `O_NOFOLLOW` — so it appended captured conversations to wherever the link
+    pointed and reported `restore ... complete`, exit 0. Measured before the fix
+    against a link to a file OUTSIDE the substrate (the outside file gained the
+    record) and against a DANGLING link (the tool CREATED the outside file).
+
+    Mutation: drop `os.O_NOFOLLOW` from that open and this row appends the
+    captured record into the outside file and returns None (success).
+    """
+    root = tmp_path / "session-events"
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"USER-NOTES\n")
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="sym")
+    assert target is not None
+    assert any(target.glob("*.dropped.gz")), "fixture produced no quarantine"
+
+    day.unlink()
+    day.symlink_to(outside)                       # the day file is now a link
+    before = outside.read_bytes()
+
+    problem = dedupe.restore(root, "sym")
+    assert problem, (
+        "restore reported success while appending through a symlinked day file")
+    assert "symlink" in problem, problem
+    assert outside.read_bytes() == before, (
+        "captured records were published to a path the substrate does not own")
+
+
+# Residual, deliberately NOT fixed here (review P2, cycle 11) — reported on the
+# PR rather than silently dropped:
+#  * the nested-quarantine recovery message tells the operator to `mv` the stamp
+#    directory, but manifest rows store the member path as written, so `--restore`
+#    still names the old nested location and dead-ends;
+#  * a symlinked day file is counted as "deferred", whose printed advice is to
+#    re-check after an hour — a symlink never clears, so that exit-4 arm cannot
+#    clear without operator action, and no line names the link.
+
+
 def test_the_rewrite_refuses_a_line_that_reached_neither_list(tmp_path, monkeypatch):
     """Review P2 — the old "prove it before publishing" check was a TAUTOLOGY.
 

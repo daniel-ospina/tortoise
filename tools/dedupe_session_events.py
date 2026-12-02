@@ -111,6 +111,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
     )
 
 import argparse
+import errno
 import gzip
 import hashlib
 import json
@@ -1244,8 +1245,31 @@ def restore(root: Path, stamp: str) -> str | None:
         # ⛔ A day file this run has to CREATE must be as private as the copies it
         # is restoring: `open(..., "ab")` created it 0644 beside its 0600
         # siblings (measured: a restored 118-byte day file at 0o644).
-        fd = os.open(destination, os.O_WRONLY | os.O_APPEND | os.O_CREAT,
-                     PRIVATE_FILE_MODE)
+        #
+        # ⛔ `O_NOFOLLOW`, because `--restore` is the tool's documented RECOVERY
+        # command and it was the one write path that still followed a link
+        # (review P1, cycle 11). `apply` refuses a symlinked day file before it
+        # ever enters a plan, and `_publish` uses `os.replace`, which replaces the
+        # NAME and never writes through the target — so restore was the remaining
+        # hole: on a substrate whose day file is a symlink it APPENDED captured
+        # conversations to wherever the link pointed and reported
+        # `restore ... complete`, exit 0. Measured against a link to a file
+        # outside the substrate (the outside file gained a record) and against a
+        # DANGLING link (the tool CREATED the outside file).
+        #
+        # `O_NOFOLLOW` is atomic with the open, so unlike an `lstat` before it
+        # there is no window to swap the link in afterwards; the refusal is the
+        # same fail-closed shape `apply` already uses.
+        try:
+            fd = os.open(destination,
+                         os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,
+                         PRIVATE_FILE_MODE)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return (f"{destination} is a symlink — refusing to append "
+                        f"through it, which would publish captured records to a "
+                        f"path this substrate does not own")
+            return f"cannot open {destination}: {exc}"
         with os.fdopen(fd, "ab") as fh:
             if needs_separator:
                 fh.write(b"\n")
