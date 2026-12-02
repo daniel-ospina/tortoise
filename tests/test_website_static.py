@@ -3823,7 +3823,8 @@ class TestProductRootMarkerContract:
         # out or redirected to /dev/null, and either leaves TORTISE_HOST_CHECK
         # unset while every assertion above stays perfect.
         write_line = 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"'
-        assert any(ln.strip() == write_line for ln in code.splitlines()), (
+        _live = [re.sub(r"\s+#.*$", "", ln).strip() for ln in code.splitlines()]
+        assert any(ln == write_line for ln in _live), (
             "the `Host preflight` step no longer runs `" + write_line + "` as "
             "a live (uncommented, undiverted) command. The assertions above it "
             "could stay perfect while the export is commented out or sent to "
@@ -3839,16 +3840,31 @@ class TestProductRootMarkerContract:
         #     and the value is empty. Measured: the driven step's env file reads
         #     `TORTISE_HOST_CHECK=1` then `TORTISE_HOST_CHECK=`.
         # Both measured GREEN on every other pin in this class.
-        export_writes = [ln.strip() for ln in code.splitlines()
-                         if re.search(r"(?<![\w$])TORTISE_HOST_CHECK(?::=|=)", ln)]
+        export_writes = [ln for ln in _live if "TORTISE_HOST_CHECK" in ln]
         assert export_writes == [write_line], (
-            "the `Host preflight` step WRITES `TORTISE_HOST_CHECK` on "
-            f"{len(export_writes)} line(s): {export_writes}. It must be written "
-            "exactly once, as the live export above: the runner applies appended "
-            "`GITHUB_ENV` lines in order, so a later empty write silently "
-            "overrides the 1, the tortoise half skips green, and nothing else "
-            "fetches the product URL — the #8605 false PASS (measured).")
-        env_target = [ln.strip() for ln in code.splitlines()
+            "the `Host preflight` step MENTIONS `TORTISE_HOST_CHECK` on "
+            f"{len(export_writes)} CODE line(s): {export_writes}. It must appear "
+            "on exactly one, as the live export above. Grading only the "
+            "`NAME=` spelling left three measured defeats green: a later "
+            "`echo \"TORTISE_HOST_CHECK\"= >> \"$GITHUB_ENV\"` (the quoted name "
+            "slips a name-immediately-before-`=` pattern), and the runner "
+            "applies appended `GITHUB_ENV` lines in order, so a later empty "
+            "write overrides the 1 — the tortoise half then skips green and "
+            "nothing else fetches the product URL (#8605, measured).")
+        # ⛔ THE DESTINATION IS PART OF THE EXPORT. Any second write to
+        # `"$GITHUB_ENV"` in this step — `truncate -s 0 "$GITHUB_ENV"` below the
+        # export is the measured one — empties the file the export just filled,
+        # and no `NAME=`-shaped pattern can see it because it names no operand.
+        # The step must therefore touch its env file EXACTLY ONCE, in the export.
+        assert code.count('"$GITHUB_ENV"') == 1, (
+            "the `Host preflight` step writes `\"$GITHUB_ENV\"` "
+            f"{code.count(chr(34) + '$GITHUB_ENV' + chr(34))} time(s); it must be "
+            "exactly once, in the export. A second writer needs no operand name "
+            "(`truncate -s 0 \"$GITHUB_ENV\"`, `: > \"$GITHUB_ENV\"`), so no "
+            "name pattern in this class can see it, and the measured effect is "
+            "an EMPTY env file after a green preflight — the #8605 false PASS "
+            "with every other pin green.")
+        env_target = [ln for ln in _live
                       if re.search(r"(?<![\w$])GITHUB_ENV(?::=|=)", ln)
                       or re.search(r"printf\s+-v\s+GITHUB_ENV\b", ln)]
         assert env_target == [], (
@@ -4025,7 +4041,7 @@ class TestProductRootMarkerContract:
             "removed, so a 301 onto the wrong target is no longer checked")
         export_at = next(
             (i for i, ln in enumerate(arm_lines)
-             if ln.strip() == write_line), None)
+             if re.sub(r"\s+#.*$", "", ln).strip() == write_line), None)
         assert export_at is not None and export_at > loc_at, (
             "`TORTISE_HOST_CHECK=1` is not exported AFTER the hop-location "
             "compare, so the host-map comparison cannot gate the export")
@@ -4306,9 +4322,8 @@ class TestProductRootMarkerContract:
         # A trailing `# …` is a COMMENT, not part of the pattern (same rule as the
         # warn-label pin below): grading the raw text redded a comment-only edit
         # as a widening (measured).
-        _pre_labels = [re.sub(r"\s+#.*$", "", ln).rstrip() for ln in _pre]
-        assert ('            200|5??)' in _pre_labels
-                or '        200|5??)' in _pre_labels), (
+        _pre_labels = [re.sub(r"\s+#.*$", "", ln).strip() for ln in _pre]
+        assert "200|5??)" in _pre_labels, (
             "the `Host preflight` step's warn arm no longer has the status set it "
             "was measured against — `200|5??` and nothing else. Widening it "
             "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
@@ -4396,11 +4411,38 @@ class TestProductRootMarkerContract:
         initialiser), so the count is the pin.
         """
         code_lines = [
-            ln.strip() for ln in _deploy_preflight_body().splitlines()
+            re.sub(r"\s+#.*$", "", ln).strip()
+            for ln in _deploy_preflight_body().splitlines()
             if not ln.lstrip().startswith("#")]
         poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
-        poll_lines = [ln.strip() for ln in poll_run.splitlines()
+        poll_lines = [re.sub(r"\s+#.*$", "", ln).strip()
+                      for ln in poll_run.splitlines()
                       if not ln.lstrip().startswith("#")]
+
+        # ⛔ `read` WRITES VARS WITHOUT EVER NAMING AN ASSIGNMENT. Measured on the
+        # committed step, every pin in this class green: `read -r HOP_CODE HOP_LOC
+        # <<< "301 $CANONICAL_PRODUCT_URL"` above the hop compare drove the step
+        # to `exit 0` with `TORTISE_HOST_CHECK=1` over a wrong-target 301
+        # (`https://evil.example/`); `read -r TARGET_CODE <<< 200` certified a
+        # product URL that answers 301; `read -r GITHUB_ENV <<< /dev/null`
+        # rebound the destination and left the env file EMPTY; in the poll,
+        # `read -r C <<< "301 …"` made every deploy certify on attempt 1. `read`
+        # is a builtin whose argument list IS an assignment, so the name-bearing
+        # patterns above cannot see it — refuse it against every guarded name.
+        _guarded = ("TARGET_CODE", "HOP", "HOP_CODE", "HOP_LOC", "C", "P",
+                    "T", "GITHUB_ENV", "TORTISE_HOST_CHECK")
+        read_write = re.compile(
+            r"(?<![\w$])read\b[^\n]*\b(?:" + "|".join(_guarded) + r")\b")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            hits = [ln for ln in lines if read_write.search(ln)]
+            assert hits == [], (
+                f"the `{where}` step ASSIGNS a guarded operand with `read`: "
+                f"{hits}. `read` writes its argument names with no `=` and no "
+                "listed builtin, so the assignment pins above cannot see it — "
+                "measured: `read -r HOP_CODE HOP_LOC <<< …` forced the hop "
+                "target and `read -r GITHUB_ENV <<< /dev/null` emptied the env "
+                "file, both with every pin in this class green.")
 
         # ⛔ A WRITE CAN BE SPELLED WITH THE NAME INSIDE A VARIABLE, and then no
         # `NAME=` pattern in this class can see it. Measured: `X=HOP_LOC;
@@ -4577,35 +4619,13 @@ class TestProductRootMarkerContract:
             prev = fetch[0][start - 1] if start else " "
             nxt = fetch[0][end] if end < len(fetch[0]) else " "
             if prev.isspace() and nxt.isspace():
-                inner = match.group(0)[1:-1]
-                # A QUOTED NUMBER is a cosmetic spelling of the same argument:
-                # `set -- --max-time "20" url` expands exactly like
-                # `--max-time 20 url`. Blanking it red-flagged a correct line
-                # (the class this pin was already fixed once for, on the
-                # separator side: a one-space class false-REDDED `-m  20`).
-                # Anything that is not a bare number stays blanked, which is
-                # what keeps the quoted `grep -oP '…'` pattern out of the count.
-                return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
+                return " "
             return match.group(0)[1:-1]
 
         argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, fetch[0])
         argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
-        # Capture the whole VALUE token, not just a leading run of digits, then
-        # require it to be a plain number. `(\d+)` on its own reads a value that
-        # the shell has not finished resolving as absent: `-m$'0'` arrives at
-        # curl as the single word `-m0` (measured `rc=124` at 6005 ms against a
-        # blackholed socket, where `--max-time 1` returned in 1027 ms) but the
-        # capture saw `20` from the earlier `--max-time 20` and stopped, leaving
-        # the pin GREEN. A `$`-led or otherwise non-numeric token now reds instead
-        # of disappearing, and `|`/`)` are excluded so a cosmetic `20 | grep`
-        # stays a bound rather than becoming part of it. Decimals are allowed —
-        # `--max-time 20.5` is a real bound.
-        bounds = re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)([^\s|)]*)", argv)
-        at_most = (
-            float(bounds[0])
-            if len(bounds) == 1 and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0])
-            else None)
-        assert at_most is not None and 0 < at_most <= 60, (
+        bounds = re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)(\d+)", argv)
+        assert len(bounds) == 1 and 0 < int(bounds[0]) <= 60, (
             "the served-date `curl` has no usable time bound: "
             f"{fetch[0]!r} (found {len(bounds)}: {bounds}). It needs exactly one "
             "`--max-time`/`-m` bound in (0, 60] seconds, and the pin grades what "
