@@ -20,7 +20,8 @@ aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence c
 > they weigh timing, relationships, appetite and things this graph does not hold. So *"your decision disagrees
 > with your evidence"* is the **normal** state, not an anomaly, and a product built on that sentence would be
 > wrong most of the time and would read as the tool scolding you. The only honest claim is the narrow one:
-> **the support for this has moved since you committed.**
+> **the support for this has moved since you committed** — and, while every reading today
+> carries `since_basis: "first-observation"`, the honest form is *"since we first observed it"* (§4.5.1).
 >
 > The file was renamed to match its real subject. The old path is recorded here, and the rename is relayed on
 > `#14404` — so a lane or a reader holding the old path finds the right document. ⚠️ No stub file exists at the old
@@ -792,6 +793,17 @@ here; whether it arrives automatically on every read or only on request is §4.5
                                                                          //                   §2.5.1 forbids). A constraint on the
                                                                          //                   derivation, not the band, which stays
                                                                          //                   `#14404`'s open decision.
+                                                                         //   ⛔ The four are evaluated IN THIS ORDER, first match wins, because
+                                                                         //   they can overlap — a fresh graph has no stored baseline AND may
+                                                                         //   hold a dead node, and `unknown-chain` must win there (a finding,
+                                                                         //   never "not measured"):
+                                                                         //     1. §2.5.1 item 1 or item 2 violated   => "unknown-chain"
+                                                                         //     2. nothing to compare (no stored baseline, or the chain is not
+                                                                         //        written — §2.6 item 2)            => "baseline-only"
+                                                                         //     3. at least one back-message masked   => "partial"
+                                                                         //     4. otherwise                          => "measured"
+                                                                         //   `measured` and `partial` both REQUIRE a stored baseline: `chain[]`
+                                                                         //   rows carry `mean_then`, so with no baseline nothing was read.
   "masked": [{"id": "pt_…", "link": "back-message"}]   // present iff `basis` is "partial": the links whose message
                                                       //   leg was masked. `link` is `back-message` (§2.5.1 item 3) and
                                                       //   nothing else: an item 1 `dead-input` or an item 2
@@ -846,7 +858,7 @@ alert**, never alert-first.
 
 | ✗ not this | ✓ this |
 |---|---|
-| *"your decision was wrong"* | *"the support for this has moved since you committed"* |
+| *"your decision was wrong"* | *"the support for this has moved since you committed"* — **only** when `since_basis: "commitment"`; under `"first-observation"` (every reading today, §4.5.1) the honest form is *"the support for this has moved since we first observed it on <since>"* |
 | *"this decision reverses"* | *"the evidence behind it has weakened"* |
 | *"you should have done B"* | *"the link that moved is the customer segment; the feature rests on it"* |
 | silence, when there is nothing to compare (`basis: baseline-only`) | *"support: baseline-only — we have not measured this"* |
