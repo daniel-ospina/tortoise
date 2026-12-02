@@ -22,7 +22,7 @@
 // WHAT IT IS NOT. A source-extraction guard cannot see CSS or a DOM-level edit
 // (the residual stated in jsxSourceProbe.js). #4915 built the DOM-level lane
 // that closes this class for a component that can be imported and rendered
-// (`npm run test:dom`; see harnessDisclosureDom.test.jsx) — this file is still a
+// (`npm run test:dom`; see captureRowsDom.test.jsx) — this file is still a
 // source guard because its two render sites live inside main.jsx, which a test
 // cannot import (it mounts the whole application at module scope). Porting a
 // site to the DOM lane is therefore a REFACTOR (extract the unit), not a

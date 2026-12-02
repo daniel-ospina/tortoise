@@ -26,8 +26,8 @@ import { WIZARD_CAPTIONS, wizardPromptText, wizardWorkflowsText } from './wizard
 // unit-tested (captureStatus.test.js). #1927: the re-ask gate predicate was
 // removed with the consent gate (default-ON, ToS-covered).
 import { captureClaimForHarness, captureStatusLabelForHarness } from './captureStatus.js'
-// #4915: the per-harness status rows are their own module so the DOM lane
-// (harnessDisclosureDom.test.jsx) can render them; main.jsx cannot be imported
+// #4915: the per-harness rows are their own module so the DOM lane
+// (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
 import { feedStateOf } from './securityAlerts.js'
@@ -67,7 +67,7 @@ import { MemberEmptyStateKeyNote, OwnerEmptyStateKeyNote, ownerCardProps, keyTab
   GRAPH_MISSING_BUILD_LEAD_IN, GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
 // #1997 (W1): the human onboarding steps — pure structure + copy + fork
 // options + org-name validation, node --test unit-tested (wizardFlow.test.js).
-import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement } from './wizardFlow.js'
+import { WIZARD_STEPS, WIZARD_FORK_OPTIONS, resolveBuildCatalog, orgNameError, durableKeyName, wizardStageLabel, wizardStepSub, wizardStepAnnouncement, forkAnswerChangeable } from './wizardFlow.js'
 // #3513 (epic #1714 R1): the integration tile inventory + the grid's pure
 // presentation rules (order, the coming-soon bound, state-bearing aria-labels,
 // the monogram fallback). node --test unit-tested (integrationsGrid.test.js).
@@ -388,8 +388,8 @@ function SetupGuideCard({ state, loading, onResume }) {
       </ul>
       {/* #2000 (W4): mid-flight resume affordance — Settings owns the Setup
           guide home (DE2E-6); the resume button re-opens the wizard
-          (idempotent-safe re-entry: org-create 409-advance + fork replay is
-          a set-once 'same' 200). W9 owns the fork-aware step-MAPPED resume;
+          (idempotent-safe re-entry: org-create 409-advance + a fork replay is
+          a 'same' 200). W9 owns the fork-aware step-MAPPED resume;
           W4 names the seam. */}
       {onResume && g.status === 'active' && (
         <div className="setup-guide-resume" style={{ marginTop: 10 }}>
@@ -2221,11 +2221,12 @@ function claimIntentInFlight() {
   // is; `|| wizardHarness` keeps every leaf that IS its own seam unchanged.
   const captureHarness = HARNESS_RECORDER[wizardHarness] || wizardHarness
   const harnessCaptureClaim = captureClaimForHarness(onboarding, captureHarness)
-  // #3700: the PLAIN per-harness status word (the attribution is rendered
-  // separately by `harnessAttribution` below) — the done screen's
-  // `install-pending` sentence reads it through the shared label helper. (The
-  // Settings pill calls the helper directly; the `present` / `future`
-  // sentences are literal prose that names no harness.)
+  // #3700 (and #14907 stage 4): the PLAIN per-harness state word — the done
+  // screen's `install-pending` sentence reads it through the shared label
+  // helper. (The Settings row renders the same helper; the `present` / `future`
+  // sentences are literal prose that names no harness.) The label table no
+  // longer carries any attribution fragment — #14907 deleted it with its
+  // derivation; a row's ACTION is what makes the row honest about scope now.
   const harnessCaptureStatusLabel = captureStatusLabelForHarness(onboarding, captureHarness)
   const wizardFocusInit = React.useRef(false)
   const lastWizardStepRef = React.useRef(-1)  // #2361 r4: focus only on step change
@@ -2431,9 +2432,23 @@ function claimIntentInFlight() {
   // connection observed yet" while the sr-only announcement kept "Not connected
   // yet" — none of the effect's other deps change on that flip. Both surfaces
   // must share the one derivation; declaring the consts here makes the dep legal.
-  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — set once per org (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
+  const [wizardForkChosen, setWizardForkChosen] = React.useState('')  // 'self' | 'build' | '' — the LOCAL echo of the pick (#2407: 'unsure' never sets it; fork stays None so the card keeps asking)
   const wizardFork = wizardForkChosen || (onboarding && onboarding.fork) || ''
+  // A REAL answer — never the graph-down sentinel. `flow_unavailable()` serves
+  // every FLOW key as the string 'unavailable', which is truthy and not 'build',
+  // so a bare truthiness test on `wizardFork` would narrate a choice nobody made
+  // (#14907 stage 6 final review, P2). Both the summary paragraph and the
+  // completion lock key on THIS.
+  const forkAnswered = wizardFork === 'self' || wizardFork === 'build'
   const isBuildFork = wizardFork === 'build'
+  // #14907 stage 6: the fork answer is changeable while setup is unfinished.
+  // The predicate is pure and fail-closed (`wizardFlow.js::forkAnswerChangeable`)
+  // and it mirrors the SERVER's gate (`state.py::write_fork` accepts a change
+  // only while the OnboardingState node is `active`), so the card never offers a
+  // change the server would refuse. Declared here beside `wizardFork` because the
+  // fork card renders both, and a later declaration would be a TDZ hazard for any
+  // effect that reads it (#3728).
+  const forkChangeable = forkAnswerChangeable(onboarding)
 
   // #14907 (HOISTED, was ~6,800 lines below): whether the connect step actually
   // OFFERED the harness picker. Two paths reach later steps without one — the
@@ -6475,7 +6490,9 @@ function claimIntentInFlight() {
     }
   }
 
-  // #1997 (W1): fork-card step handler — checkpoint fork (set-once). #3913
+  // #1997 (W1): fork-card step handler — checkpoint fork (changeable while
+  // setup is open — #14907 stage 6 **OVERRIDES** the original set-once rule).
+  // #3913
   // (owner ruling 2026-09-20): a BUILD pick records the fork and NOTHING else —
   // the build gate completes on the two acts the server OBSERVES
   // (harness-connected + first-points-filed), so no client step write is a
@@ -6488,7 +6505,7 @@ function claimIntentInFlight() {
     try {
       // #2407: 'unsure' ("Not sure yet — decide later") is a fork-card ANSWER,
       // never a fork VALUE — the checkpoint op {fork_unsure_at: true} records
-      // a server-stamped deferral WITHOUT consuming the set-once fork (fork
+      // a server-stamped deferral WITHOUT consuming the fork value (fork
       // stays None → the card keeps asking + the completion gate refuses to
       // auto-close the org as 'self'). Repeat unsure picks re-stamp (200,
       // never a 409); a later explicit self/build pick is a fresh fork write.
@@ -6504,11 +6521,25 @@ function claimIntentInFlight() {
         // 3) — a deferral sets up nothing, so it skips the connect step AND the
         // new Data-sources step (there is no catalog to show and no pick to
         // make).
+        //
+        // ⛔ AND THE LOCAL ECHO IS CLEARED (#14907 stage 6 final review, P2):
+        // `write_fork_unsure_at` now supersedes an answer — the server clears
+        // `fork` — so keeping `wizardForkChosen` would leave `wizardFork`
+        // reading the answer the user just deferred, and the card would narrate
+        // a choice that no longer exists.
+        setWizardForkChosen('')
         refreshOnboarding().catch(() => {})
         setWizardStep(4)
         return
       }
       setWizardForkChosen(forkId)
+      // #14907 stage 6: the answer is changeable while setup is unfinished, so a
+      // successful write refreshes the projection — otherwise `onboarding.fork`
+      // keeps the OLD value and a second change would render two options as the
+      // current answer. Best-effort: the local `wizardForkChosen` already makes
+      // the card correct, and a failed refresh must not turn a landed write into
+      // an error.
+      refreshOnboarding().catch(() => {})
       // #3913 (owner ruling 2026-09-20): a BUILD pick writes NO checkpoint step.
       // The catalog-presented mark that used to fire here was deleted with the
       // render-time effect — the build gate is the two acts the server OBSERVES
@@ -6521,9 +6552,15 @@ function claimIntentInFlight() {
       }
     } catch (e) {
       if (e?.status === 409) {
-        // set-once conflict — the org already chose; refresh the projection
-        // so the actual fork renders (the Continue button needs it)
-        setWizardForkError('This organization already chose how it uses Tortoise.')
+        // #14907 stage 6: the fork is no longer set-once — a 409 now means the
+        // answer is FINAL, for one of TWO reasons: the Organization's setup is
+        // complete, or it is compact and inherited its fork at creation
+        // (`write_fork`'s CHANGEABLE_WHILE_OPEN gate refuses both). The sentence
+        // must not pick one blind — the first cut said "Setup is finished" over
+        // a compact org whose setup was not (review P1). Refresh so the card
+        // renders the server truth; `forkAnswerChangeable` then locks the
+        // options on the same facts.
+        setWizardForkError("This Organization's answer is fixed, so it can no longer change.")
         refreshOnboarding().catch(() => {})
         setWizardStep(1)
       } else if (e?.status === 503) {
@@ -9989,31 +10026,112 @@ function claimIntentInFlight() {
                       {wizardForkError && (
                         <p className="error" role="alert" style={{ marginBottom: '0.9rem' }}>{wizardForkError}</p>
                       )}
-                      {onboarding && onboarding.fork && (
+                      {/* ⛔ A REAL ANSWER, NOT ANY TRUTHY VALUE (#14907 stage 6
+                          final review, P2): a graph-down projection serves every
+                          FLOW key as the string 'unavailable'
+                          (`state.py::flow_unavailable`), which is truthy and not
+                          'build' — so `wizardFork ?` rendered "You chose internal
+                          setup." over an Organization the server could not read. */}
+                      {forkAnswered ? (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
-                          This Organization is set to <strong>{onboarding.fork === 'build' ? 'build an application on top' : 'use Tortoise for internal setup'}</strong>.
+                          {/* ⛔ "You chose" is only true of a value the USER
+                              picked (#14907 stage 6 review, P2). A COMPACT
+                              Organization INHERITED its fork at creation and is
+                              never asked the card (#2005 ind.4), so the
+                              inherited value must be stated, not attributed to
+                              a choice this path never made. */}
+                          {(onboarding && onboarding.compact === true) ? (
+                            <>This Organization is set to <strong>{wizardFork === 'build' ? 'build an application on top' : 'internal setup'}</strong>.</>
+                          ) : (
+                            <>You chose <strong>{wizardFork === 'build' ? 'build an application on top' : 'internal setup'}</strong>.</>
+                          )}
+                          {/* #14907 stage 6: the changeability clause renders ONLY
+                              while the server would accept a change
+                              (`forkAnswerChangeable` mirrors `write_fork`'s
+                              `CHANGEABLE_WHILE_OPEN` gate). A complete
+                              Organization keeps the read-only sentence — the card
+                              must never claim an affordance the server refuses.
+                              The sentence names the answer the CARD is showing
+                              (`wizardFork`: the local pick first, then the
+                              projection), so a change does not leave the stale
+                              server value named in the same breath. */}
+                          {forkChangeable ? ' You can change this until setup is finished.' : ''}
                         </p>
-                      )}
+                      ) : null}
                       {onboarding && !onboarding.fork && onboarding.fork_unsure_at && (
                         <p className="dim" style={{ marginBottom: '0.9rem' }}>
                           You told us you're <strong>not sure yet</strong> — pick an option now, or continue without choosing.
                         </p>
                       )}
                       <div className="fork-options" style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1rem' }}>
-                        {WIZARD_FORK_OPTIONS.map((opt) => (
+                        {WIZARD_FORK_OPTIONS.map((opt) => {
+                          // #14907 stage 6 — THE WHOLE RULE, in one place (an
+                          // earlier block also described the deferral lock this
+                          // round deleted; it is gone rather than left to
+                          // contradict what follows). An option is disabled for
+                          // exactly two reasons:
+                          //   1. the write is in flight (`wizardForkBusy`);
+                          //   2. the Organization cannot change its answer —
+                          //      complete or compact (`forkAnswerChangeable`) —
+                          //      AND there is something here to change: an answer
+                          //      already exists, or the option is the deferral
+                          //      (which `write_fork_unsure_at` refuses on such an
+                          //      org). A FIRST answer stays possible, because
+                          //      `write_fork`'s `'set'` arm ignores status and
+                          //      compact — a grandfathered COMPLETE org with
+                          //      `fork` NULL really can answer for the first time.
+                          // WHILE SETUP IS OPEN every option is enabled, including
+                          // the deferral after an answer: the spec says
+                          // "'Not sure yet — decide later' stays clickable (it is
+                          // designed to be re-answerable; today it locks)", and
+                          // such a deferral CLEARS the answer server-side.
+                          //
+                          // ⚠️ THE CURRENT ANSWER IS DELIBERATELY NOT DISABLED
+                          // (#14907 stage 4 review, P2 — the first cut's comment
+                          // claimed it was): clicking it re-POSTs the same value,
+                          // which the server answers `same`/200 (idempotent), and
+                          // on the self arm it re-advances to the connect step — a
+                          // harmless, occasionally useful no-op. Disabling it
+                          // would also make the `aria-pressed` answer unclickable
+                          // for no gain.
+                          //
+                          // ⛔ AND `forkAnswerChangeable` GATES A CHANGE, NOT A
+                          // FIRST ANSWER (#14907 stage 6 final review, P2):
+                          // `write_fork`'s `'set'` arm ignores status and compact,
+                          // so a grandfathered COMPLETE Organization with `fork`
+                          // still NULL really can answer for the first time —
+                          // disabling all three there contradicted the footer's
+                          // own sentence two lines below.
+                          //
+                          // ⛔ AND THE DEFERRAL IS NEVER DISABLED WHILE SETUP IS
+                          // OPEN (final review, P2): the spec says "'Not sure yet
+                          // — decide later' stays clickable (it is designed to be
+                          // re-answerable; today it locks)", and a deferral after
+                          // an answer now CLEARS it server-side
+                          // (`write_fork_unsure_at`). The old
+                          // `opt.id === 'unsure' && !!wizardFork` arm rebuilt the
+                          // exact lock the spec deletes, and contradicted the
+                          // option's own sentence ("nothing is locked in").
+                          const isCurrent = wizardFork === opt.id
+                          const lockedByCompletion = !forkChangeable
+                          const disabled = wizardForkBusy
+                            || (lockedByCompletion
+                                && (forkAnswered || opt.id === 'unsure'))
+                          return (
                           <button
                             key={opt.id}
                             type="button"
-                            className={(wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)) ? 'fork-option active' : 'fork-option'}
-                            aria-pressed={wizardForkChosen === opt.id || (onboarding && onboarding.fork === opt.id)}
-                            disabled={wizardForkBusy || !!wizardForkChosen || (onboarding && !!onboarding.fork)}
+                            className={isCurrent ? 'fork-option active' : 'fork-option'}
+                            aria-pressed={isCurrent}
+                            disabled={disabled}
                             onClick={() => handleWizardFork(opt.id)}
-                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: wizardForkBusy || !!wizardForkChosen || (onboarding && !!onboarding.fork) ? 'default' : 'pointer' }}
+                            style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', textAlign: 'left', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8, background: 'var(--surface,#0d1a2d)', cursor: disabled ? 'default' : 'pointer' }}
                           >
                             <strong>{opt.label}</strong>
                             <span className="dim small">{opt.description}</span>
                           </button>
-                        ))}
+                          )
+                        })}
                       </div>
                       {(wizardForkChosen === 'build' || (onboarding && onboarding.fork === 'build')) && (
                         <div className="catalog-placeholder" style={{ marginBottom: '1rem', padding: '0.7rem 0.9rem', border: '1px solid var(--border,#1e293b)', borderRadius: 8 }}>
@@ -10029,10 +10147,18 @@ function claimIntentInFlight() {
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(0)}>← Back</button>
                         <div className="wizard-nav-actions">
-                          {wizardForkChosen || (onboarding && onboarding.fork) ? (
+                          {forkAnswered ? (
                             <button type="button" className="btn-primary" onClick={() => setWizardStep(2)}>Continue →</button>
                           ) : (
-                            <p className="dim small" style={{ margin: 0 }}>Pick how you'll use Tortoise — you choose once per Organization.</p>
+                            // The changeability clause renders only where the
+                            // server would accept a change — otherwise this
+                            // footer contradicted the disabled options above it
+                            // (a complete or compact Organization).
+                            <p className="dim small" style={{ margin: 0 }}>
+                              {forkChangeable
+                                ? "Pick how you'll use Tortoise — you can change it until setup is finished."
+                                : "Pick how you'll use Tortoise."}
+                            </p>
                           )}
                         </div>
                       </div>
@@ -10894,9 +11020,10 @@ function claimIntentInFlight() {
                                     likewise caller-declared, so this sentence
                                     claims the install signal, not the harness;
                                     'install-pending' — recording on, nothing
-                                    observed for this harness — prints the SAME
-                                    "not yet observed" string Settings renders
-                                    for the identical state, instead of promising
+                                    observed for this harness — renders the SAME
+                                    `No sessions yet` state word Settings shows
+                                    for the identical state (#14907's plain
+                                    words replaced the old jargon), instead of promising
                                     a capture the server never saw (#3782: live,
                                     probe AND receipt were null while Settings
                                     said the same — #5450: the wording states
@@ -10931,7 +11058,7 @@ function claimIntentInFlight() {
                                 {doneCaptureClaim === 'future' && (HARNESS_CAPTURE_REQUIRES_OPT_IN[HARNESS_RECORDER[wizardHarness]]
                                   ? `Tortoise will capture your agent's sessions once this machine opts in (export ${CAPTURE_OPT_IN_LINE}). `
                                   : "Tortoise will capture your agent's sessions. ")}
-                                {doneCaptureClaim === 'install-pending' && `Session capture is ${doneCaptureStatusLabel}. `}
+                                {doneCaptureClaim === 'install-pending' && `Session capture: ${doneCaptureStatusLabel}. `}
                                 You can ask your agent to query it, use it to make decisions, and embed it in your workflows.
                               </p>
                               {/* The redirect is PROSE, not a control: we cannot open
@@ -13889,10 +14016,12 @@ function MemorySources(props) {
   const docsLabel = docsIndexedLabel(state, now)
   const githubLastIndexed = formatRelativeTime(state.github_indexed_at, now)
 
-  // #4915: `status` / `lastError` / `harnessAttribution` moved into
-  // `HarnessStatusCard` with the rows that read them: the derivations are only
-  // ever consumed by a row, and keeping them here would have left three local
-  // bindings that nothing in this component calls.
+  // #4915: `status` / `lastError` moved into `HarnessStatusCard` with the rows
+  // that read them: the derivations are only ever consumed by a row, and keeping
+  // them here would have left local bindings that nothing in this component
+  // calls. #14907 then deleted the third derivation outright, with the
+  // attribution fragment it fed — the row is a state word plus one action now,
+  // so there is no binding to move.
 
   // #3513: the grid's data. The shipped group is ordered by the explicit
   // `order` prop; the coming-soon group is bounded (COMING_SOON_VISIBLE_LIMIT)
@@ -14259,14 +14388,15 @@ function MemorySources(props) {
           </p>
           {memoryErrors.sessions && <p className="error" role="alert">{memoryErrors.sessions}</p>}
           {/* #4915: the rows live in their own module so the DOM lane can
-              render them. The #4915 EXTRACTION was byte-identical to the block
-              that used to sit inline here — one import, nothing a user could
-              see. That is no longer true of the output: #3513 §2 made the card
-              render from `surface` (status + the pointer on every mount, plus
-              the collapsed manual-install disclosure on Settings), which is why
-              the prop is forwarded below. See `harnessStatusCard.jsx` for why
-              the extraction exists and what the two surfaces render. */}
-          <HarnessStatusCard state={state} sessionsOn={sessionsOn} wizardHarness={wizardHarness} surface={surface} />
+              render them. #14907 stage 4 rewrote WHAT they render: each row is
+              a plain state word (`Recording` / `No sessions yet` / `Off`) plus
+              the one real action — a sentence the user hands to the agent,
+              carrying `tortoise record on|off --harness <h>` — instead of a
+              status pill with an attribution fragment. The user never types a
+              command; Copy carries it. `surface` still gates the collapsed
+              manual-install disclosure (epic #1714 decision #2), which is why
+              the prop is forwarded. See `harnessStatusCard.jsx`. */}
+          <HarnessStatusCard state={state} surface={surface} />
         </div>
       </div>
 
