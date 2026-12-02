@@ -1311,6 +1311,58 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         f"the key is spelled in {len(key_sites)} places {key_sites} (the writer is at "
         f"line {writers[0][1].lineno}) — a second spelling is how a `|=`, an `update()` "
         "or a dict-literal re-publication comes back with every shape-specific pin green")
+    # ⛔ …AND A SPELLING CAN BE COMPUTED (round-35 review, P2). `"record_only_" +
+    # "reading"` is TWO `Constant` nodes, neither equal to the key — and the target of
+    # such a mutation is a `BinOp` slice, which the `writers` scan above skips because it
+    # requires the slice to BE the literal. So the pin reads the STRUCTURE instead of the
+    # spelling: every expression this module can use as a verdict key — a subscript on
+    # `verdict`, the keys of the initial literal, the RHS keys of `verdict |= {…}`, and
+    # the keys passed to `verdict.update({…})` — must be a literal string, and every
+    # literal must be one of the keys declared here. A computed key is then red by
+    # construction, and a NEW key is red until it is declared deliberately.
+    declared_keys = {
+        "verdict", "graph_rows", "record_rows", "graph_total", "graph_max_seq",
+        "graph_min_seq", "record_max_seq", "missing_types", "missing_event_ids",
+        "extra_event_ids", "reason", "reordered_event_ids", "graph_by_type",
+        "record_by_type", "record_only_reading", "unorderable_seqs",
+    }
+    def _merge_dicts(value: ast.expr | None) -> list[ast.expr]:
+        if not isinstance(value, ast.Dict):
+            return []
+        return [k for k in value.keys if k is not None]
+
+    key_exprs: list[ast.expr] = []
+    for node in ast.walk(record_tree):
+        if (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+                and node.value.id == "verdict"):
+            key_exprs.append(node.slice)
+        elif (isinstance(node, ast.Assign) and len(node.targets) == 1
+              and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id == "verdict"):
+            key_exprs.extend(_merge_dicts(node.value))       # the initial literal
+        elif (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr)
+              and isinstance(node.target, ast.Name) and node.target.id == "verdict"):
+            key_exprs.extend(_merge_dicts(node.value))       # `verdict |= {…}`
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name)
+              and node.func.value.id == "verdict"
+              and node.func.attr == "update"):
+            key_exprs.extend(_merge_dicts(node.args[0] if node.args else None))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name)
+              and node.func.value.id == "verdict"
+              and node.func.attr == "setdefault" and node.args):
+            key_exprs.append(node.args[0])                   # positional key
+    computed = [node for node in key_exprs
+                if not (isinstance(node, ast.Constant) and isinstance(node.value, str))]
+    assert not computed, (
+        "the module can use a COMPUTED expression as a verdict key "
+        f"({[ast.dump(node) for node in computed]}) — a computed spelling is invisible to "
+        "every literal-key pin here, and that is how round-30's false instruction returns")
+    undeclared = {node.value for node in key_exprs} - declared_keys
+    assert not undeclared, (
+        f"a verdict key nobody declared: {sorted(undeclared)} — declare it here "
+        "deliberately, so a new key is re-read as new behaviour")
 
     value = writers[0][1].value
     assert (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
@@ -1693,9 +1745,21 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     `#13084`'s, decided by a migration nobody reviews as policy.
     """
     # ⛔ COMMENTS ARE NOT DDL. The migration explaining WHY there is no retention
-    # rule is not a retention rule, so the scan reads only non-comment lines.
-    raw = "\n".join(line for line in MIGRATION.read_text(encoding="utf-8").splitlines()
-                    if not line.lstrip().startswith("--")).lower()
+    # rule is not a retention rule, so the scan drops comments — ALL of them, not just
+    # the lines that begin with one (round-35 review, P2). Filtering on
+    # `line.lstrip().startswith("--")` left every INLINE `--` comment in place, and
+    # because the text is whitespace-collapsed afterwards, one of those sat between
+    # `CREATE` and `CONSTRAINT TRIGGER`, hiding a deferred floor trigger from every
+    # scan below — `assert not forms` fails OPEN on an empty match, so nothing else
+    # caught it. Inline `--` comments are ordinary migration style in this repo (74 of
+    # them under `supabase/migrations/`), so this is a live shape, not a hypothetical.
+    text = MIGRATION.read_text(encoding="utf-8")
+    raw = "\n".join(re.sub(r"--[^\n]*", "", line) for line in text.splitlines()).lower()
+    if any(marker in text for marker in ("'--", "--'")):
+        raise AssertionError(
+            "this migration puts a `--` inside a string literal, where stripping it would "
+            "corrupt the DDL this scan reads — re-read the scan before changing the "
+            "migration's text")
     # ⛔ A LINE BREAK IS NOT A NEW STATEMENT (round-29 review, P2). Joining the lines
     # with `\n` left every MULTI-WORD token line-local, so a DDL-formatted
     # `DELETE\n    FROM` (or a double space) walked straight through `"delete from"` —
