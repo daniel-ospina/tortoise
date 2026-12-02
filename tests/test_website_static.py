@@ -3662,6 +3662,18 @@ class TestProductRootMarkerContract:
            grepping a 301's EMPTY body — a silent re-disarm.
         """
         body = _deploy_preflight_body()
+        # ⛔ A `\`-CONTINUATION IS FORMATTING. `code` below joins them for the
+        # pins that read statements, but the two pins that match a WHOLE
+        # STATEMENT as text (`the marker fetch names $CANONICAL_PRODUCT_URL`,
+        # `the hop target is compared against it`) read `body` directly, so a
+        # pure reflow — wrapping a 200-character command, changing nothing —
+        # redded them with a message accusing the contract. Measured: wrapping
+        # the marker fetch redded as "fetched from somewhere other than
+        # $CANONICAL_PRODUCT_URL … the exact inert probe #8605 retired", and
+        # wrapping the 301 compare redded as "the 301's target is no longer
+        # compared against". A false red on a format-only edit is not harmless
+        # here: the cheapest way to clear it is to weaken the pin.
+        body_flat = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
 
         # (2) The marker's body comes from the canonical product URL, named once.
         canon = re.search(
@@ -3674,7 +3686,7 @@ class TestProductRootMarkerContract:
             f"CANONICAL_PRODUCT_URL is {canon.group(1)!r}, not the company "
             "product URL the tortoise host 301s onto (#11762)")
         fetch = next(
-            (ln for ln in body.splitlines() if '-o "$ROOT_MARKER_FILE"' in ln),
+            (ln for ln in body_flat.splitlines() if '-o "$ROOT_MARKER_FILE"' in ln),
             None)
         assert fetch is not None, (
             'the `Host preflight` step no longer writes $ROOT_MARKER_FILE, so '
@@ -3817,6 +3829,35 @@ class TestProductRootMarkerContract:
             "could stay perfect while the export is commented out or sent to "
             "/dev/null, and the tortoise-host half would then skip green — the "
             "same disarmed-preflight shape as #8605.")
+        # ⛔ THE LINE'S PRESENCE IS NOT THE EXPORT'S FATE. Two insertions keep the
+        # assertion above green and still ship nothing to the suite:
+        #   * `GITHUB_ENV=/dev/null` on the line ABOVE the export — the append
+        #     still runs and still looks live, but it follows the shell variable,
+        #     not the runner's path, so it lands in a hole;
+        #   * `echo "TORTISE_HOST_CHECK=" >> "$GITHUB_ENV"` on the line BELOW —
+        #     the runner applies appended lines in ORDER, so the last write wins
+        #     and the value is empty. Measured: the driven step's env file reads
+        #     `TORTISE_HOST_CHECK=1` then `TORTISE_HOST_CHECK=`.
+        # Both measured GREEN on every other pin in this class.
+        export_writes = [ln.strip() for ln in code.splitlines()
+                         if re.search(r"(?<![\w$])TORTISE_HOST_CHECK(?::=|=)", ln)]
+        assert export_writes == [write_line], (
+            "the `Host preflight` step WRITES `TORTISE_HOST_CHECK` on "
+            f"{len(export_writes)} line(s): {export_writes}. It must be written "
+            "exactly once, as the live export above: the runner applies appended "
+            "`GITHUB_ENV` lines in order, so a later empty write silently "
+            "overrides the 1, the tortoise half skips green, and nothing else "
+            "fetches the product URL — the #8605 false PASS (measured).")
+        env_target = [ln.strip() for ln in code.splitlines()
+                      if re.search(r"(?<![\w$])GITHUB_ENV(?::=|=)", ln)
+                      or re.search(r"printf\s+-v\s+GITHUB_ENV\b", ln)]
+        assert env_target == [], (
+            "the `Host preflight` step REBINDS `GITHUB_ENV` "
+            f"({env_target}). `GITHUB_ENV=/dev/null` one line above the export "
+            "leaves the export line live, uncommented and undiverted — and the "
+            "value never reaches the suite, because the append follows the "
+            "shell variable, not the runner's path. That is the #8605 false "
+            "PASS with every other pin in this class green (measured).")
         # (5) EVERY fail-closed arm must BOTH emit `::error::` AND EXIT NON-ZERO.
         # The step has four fail-closed arms (product URL not 200, marker miss,
         # hop answers a wrong/3xx/4xx status, hop's 301 target wrong). Neutering
@@ -3961,7 +4002,11 @@ class TestProductRootMarkerContract:
         assert warn_at is not None, (
             'the `case "$HOP_CODE" in` has no pattern label — the propagation '
             "split was emptied out")
-        assert arm_lines[warn_at].strip() == "200|5??)", (
+        # A trailing `# …` is a COMMENT, not part of the pattern: the step's
+        # own `301) ;;  # …` arm shows the idiom, and grading the raw text redded
+        # a comment-only edit as a widening (measured).
+        warn_label = re.sub(r"\s+#.*$", "", arm_lines[warn_at].strip())
+        assert warn_label == "200|5??)", (
             "the propagation `case` no longer selects exactly `200|5??)` as its "
             f"warn-and-skip label (found {arm_lines[warn_at].strip()!r}). "
             "Widening it (e.g. `200|3??|5??)`) moves the non-301 3xx class out "
@@ -4258,7 +4303,12 @@ class TestProductRootMarkerContract:
             "unreachable host then falls into the `case`, where `000` has no arm, "
             "so `*)` reds a stale-DNS deploy that #677 says must not red.")
         _pre = code.splitlines()
-        assert '            200|5??)' in _pre or '        200|5??)' in _pre, (
+        # A trailing `# …` is a COMMENT, not part of the pattern (same rule as the
+        # warn-label pin below): grading the raw text redded a comment-only edit
+        # as a widening (measured).
+        _pre_labels = [re.sub(r"\s+#.*$", "", ln).rstrip() for ln in _pre]
+        assert ('            200|5??)' in _pre_labels
+                or '        200|5??)' in _pre_labels), (
             "the `Host preflight` step's warn arm no longer has the status set it "
             "was measured against — `200|5??` and nothing else. Widening it "
             "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
@@ -4313,7 +4363,7 @@ class TestProductRootMarkerContract:
             "the `Host preflight` step no longer probes "
             "tortoise.premiselabs.co/ — the 301 comparison this pin pairs with "
             "has no subject")
-        assert '"$HOP_LOC" != "$CANONICAL_PRODUCT_URL"' in body, (
+        assert '"$HOP_LOC" != "$CANONICAL_PRODUCT_URL"' in code, (
             "the 301's target is no longer compared against "
             "$CANONICAL_PRODUCT_URL. A literal there can drift from the URL "
             "whose 200 + marker this step actually fetched.")
@@ -4351,6 +4401,29 @@ class TestProductRootMarkerContract:
         poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
         poll_lines = [ln.strip() for ln in poll_run.splitlines()
                       if not ln.lstrip().startswith("#")]
+
+        # ⛔ A WRITE CAN BE SPELLED WITH THE NAME INSIDE A VARIABLE, and then no
+        # `NAME=` pattern in this class can see it. Measured: `X=HOP_LOC;
+        # declare ${X}="$CANONICAL_PRODUCT_URL"` inserted above the hop compare
+        # left EVERY pin here green and drove the step to `exit 0` with
+        # `TORTISE_HOST_CHECK=1` over a wrong-target 301. The name is decided at
+        # RUN time, so no list of spellings can enumerate it — refuse the
+        # INDIRECTION rather than chase the spelling: any `declare`/`export`/
+        # `readonly`/`typeset`/`local`/`printf -v` whose TARGET is expanded
+        # instead of a literal identifier.
+        indirect = re.compile(
+            r"(?<![\w$])(?:declare|export|readonly|typeset|local)\b"
+            r"(?:\s+-\w+)*\s+[\"']?\$"
+            r"|printf\s+-v\s+[\"']?\$")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            hits = [ln for ln in lines if indirect.search(ln)]
+            assert hits == [], (
+                f"the `{where}` step builds an assignment TARGET by expansion: "
+                f"{hits}. The written NAME is decided at run time, so no "
+                "name-based pattern in this class can see the write — measured: "
+                "`X=HOP_LOC; declare ${X}=…` forced the hop target with every "
+                "pin green. Write the name literally.")
 
         def assignments(lines: list[str], name: str) -> list[str]:
             """Every line that WRITES `name`, under any bash spelling.
