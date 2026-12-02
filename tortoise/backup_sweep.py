@@ -1413,10 +1413,18 @@ def _backup_graph(
     # ⛔ "Present" is not only the COUNT key (#12136 review rounds 4-5): a
     # baseline that carries a CENSUS but no `node_count` key demonstrably
     # recorded content, so its prior total is unreadable rather than absent —
-    # absence of the key is not absence of a baseline. Without the census arm
-    # that shape returned `empty_skipped` on an empty graph with no incident AND
-    # no warning (the unparsable-state gate needs `not prior`), i.e. the one
-    # silent total wipe left in the class this arm exists to close.
+    # absence of the key is not absence of a baseline.
+    #
+    # The two census variants behave DIFFERENTLY without the arm below, and the
+    # runbook's grep-able signal differs too, so do not merge them:
+    #   • USABLE census, no count key — `census_usable` is True, so
+    #     `unusable_fields` is False and `state_object_unparsable` needs
+    #     `not prior` (this `prior` is truthy): an empty sweep returned
+    #     `empty_skipped` with NO incident and NO warning at all. This one was
+    #     silent.
+    #   • CORRUPT census, no count key (next paragraph) — the
+    #     `elif unusable_fields` warning DID fire and promised the incident the
+    #     code then did not file.
     #
     # ⛔ `bool(raw_census)`, not `bool(prev_label_counts)` (#12136 review round
     # 5): `prev_label_counts` is the USABLE census, so a PRESENT-but-corrupt one
