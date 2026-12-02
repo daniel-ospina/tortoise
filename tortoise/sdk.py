@@ -51615,12 +51615,12 @@ class TortoiseSDK:
                                _record_reads=False)  # #7983: a population scan
             pool_results = []
             for n in nodes:
-                # #13450: BOTH axes. `_query` already returns `properties(n)`,
-                # so a claim the POSITION axis ended (`isClosed`, or a stage in
-                # the `terminal` slot) — or one carrying the legacy `outdated`
-                # flag — is not a live GAP candidate. The word half is not
-                # widened: `_query` already excludes it unless the audit opt-in
-                # `include_superseded` is set, which is the gate below.
+                # #13450: BOTH axes. `_query`'s `_terminal_excluded` clause (via
+                # `search_engine._exclude_status_clause`) already carries
+                # `isClosed` / `pipelineSlot` / `outdated`, so this is
+                # BELT-AND-BRACES: the loop must not start serving ended rows if
+                # that clause is ever narrowed, and the census flags the raw word
+                # membership whichever way the clause reads. Gate: audit opt-in.
                 if excluded_set and is_terminal_status(
                         n.get("status") or "", bool(n.get("outdated")),
                         is_closed=n.get("isClosed"),
