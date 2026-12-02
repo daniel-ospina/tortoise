@@ -73,16 +73,29 @@ resolveMcpConfigPaths' index.ts` → `:1247`):
 
 Its eager mechanism is **`lazy`** (tested as `cfg.lazy === true`), plus `timeoutMs`.
 
-⛔ **THAT PATH IS THE CANONICAL SOURCE, NOT THE BUILD ON THIS BOX, AND THE FIRST SPELLING OF THIS
-SECTION SAID `~/.pi/agent/extensions/mcp-client/index.ts` — which does not contain the function at
-all** (`grep -n 'export function resolveMcpConfigPaths' index.ts` → rc=1; `:1247` is
-`type: "text" as const,`; `grep -c mergeMcpLayers index.ts` → 0). A reproducer that does not
-reproduce is the class this record exists to catch, so it is recorded rather than tidied away: the
-**deployed** extension here is a pre-`mergeMcpLayers` build whose `.mcp.json` resolution is
-`resolveMcpJsonPath` (`~/.pi/agent/extensions/mcp-client/index.ts:580`, `:617` — repo **or** home
-fallback, first match wins, no per-field merge). The two-layer, field-delta semantics above — and
-the `Loader(… merge_mode="field-delta")` that models them — are therefore a claim about the
-canonical source that agent-infra ships, **not** about the build installed on this box; see §5.
+⛔ **A PREVIOUS SPELLING OF THIS SECTION CLAIMED THE DEPLOYED BUILD LACKED THE FUNCTION, AND THAT
+CLAIM WAS FALSE** — it is recorded rather than tidied away because a reproducer that does not
+reproduce is the class this record exists to catch, and because that false claim was the stated
+reason for a §5 residual AND for a prescribed follow-up change. Re-running the greps on
+`~/.pi/agent/extensions/mcp-client/index.ts` (mtime Nov 17, unchanged since before that paragraph
+was written) gives, verbatim:
+
+```text
+$ grep -n 'export function resolveMcpConfigPaths' ~/.pi/agent/extensions/mcp-client/index.ts
+1247:export function resolveMcpConfigPaths(startDir: string = process.cwd()): McpConfigPaths {
+$ grep -c mergeMcpLayers ~/.pi/agent/extensions/mcp-client/index.ts
+16
+$ grep -n 'export function mergeMcpLayers' ~/.pi/agent/extensions/mcp-client/index.ts
+806:export function mergeMcpLayers(
+$ grep -n 'function resolveMcpJsonPath' ~/.pi/agent/extensions/mcp-client/index.ts
+1218:export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
+```
+
+So the deployed build DOES carry both `resolveMcpConfigPaths` (`:1247`) and `mergeMcpLayers`
+(`:806`, used at `:1499`) — the two-layer, per-field merge — which is exactly what
+`Loader(… merge_mode="field-delta")` models. The model therefore describes THIS box, not only the
+canonical source: the earlier paragraph under-stated the fit and would have sent the next lane to
+build a single-path model that is wrong here.
 
 ### 1c · both run at once
 
@@ -230,15 +243,13 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
 * **The dashboard's print-only config blocks** (`website/apps/dashboard/src/harnesses.js`) still emit
   the extension's shape for pi. They are a copy-paste surface, not the installer; same root, different
   surface, named here as OPEN rather than half-fixed.
-* **The extension build on this box is OLDER than the source the extension model is written
-  against.** `_entry` credit for a `url`-only repo entry that inherits a base-layer credential is a
-  claim about `agent-infra/extensions/mcp-client/index.ts` (two layers, per-field merge) — the
-  installed `~/.pi/agent/extensions/mcp-client/index.ts` has no `mergeMcpLayers` and resolves
-  `.mcp.json` first-match-wins (see §1b), so with that build the inherited credential is **not**
-  sent. The detector does not read the deployed build's version, so on such a box `--offline` can
-  report a credential that the running extension would not forward. Pre-existing (identical on
-  `origin/main`), named rather than fixed here: modelling the deployed build's single-path
-  resolution is its own change.
+* **The detector does not read the deployed extension's VERSION.** The two-layer, per-field model is
+  right for the build measured here (§1b: `resolveMcpConfigPaths` `:1247`, `mergeMcpLayers` `:806`),
+  but nothing checks the build it is running against. An OLDER `mcp-client` that resolved
+  `.mcp.json` single-path would make `--offline` report a base-layer credential the running
+  extension does not forward. ⚠️ This bullet previously asserted that this box WAS such a build —
+  falsified by re-running §1b's own greps, see there. Named rather than fixed: reading a build's
+  version is its own change, and no box measured so far needs it.
 * **`_other_active_declaration` walks only CREDITED loaders.** An "is it installed" answer this
   module genuinely cannot decide (an ignore rule that could hide the extension, a settings spelling
   it does not model) leaves that loader uncredited, and the duplicate warning then cannot see a live
