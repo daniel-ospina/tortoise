@@ -2898,6 +2898,15 @@ def test_reclaim_does_not_follow_symlinks_or_double_count_one_inode(
     outside.mkdir()
     (outside / "big.dropped.gz").write_bytes(b"x" * 5000)
     (base / "S").symlink_to(outside, target_is_directory=True)
+    # ⛔ A REAL stamp dir holding a member AND a symlink to it. This is what
+    # exercises the WALK's `lstat()` (the recursive branch), which the member-only
+    # fixture above does not reach: reverting `size += inner.lstat().st_size` to
+    # `inner.stat().st_size` counted the member twice and left every row green
+    # (measured by the reviewer). The stamp dir is folded into the same sum.
+    stamp = base / "realstamp"
+    stamp.mkdir()
+    (stamp / "2026-11-29.jsonl.dropped.gz").write_bytes(b"y" * 126)
+    (stamp / "alias.dropped.gz").symlink_to(stamp / "2026-11-29.jsonl.dropped.gz")
 
     dedupe.main(["--root", str(root), "--check", "--reclaim",
                  "--today", TODAY.isoformat()])
@@ -2908,10 +2917,18 @@ def test_reclaim_does_not_follow_symlinks_or_double_count_one_inode(
     # 3.12, so the expectation is built through DirEntry (which has had it all
     # along) rather than pinning this row to a newer interpreter.
     expected = 0
-    with os.scandir(base) as entries:
-        for e in entries:
-            if not e.is_dir(follow_symlinks=False):
-                expected += e.stat(follow_symlinks=False).st_size
+
+    def lstat_tree(root_: Path) -> int:
+        total = 0
+        with os.scandir(root_) as entries:
+            for e in entries:
+                if e.is_dir(follow_symlinks=False):
+                    total += lstat_tree(Path(e.path))
+                else:
+                    total += e.stat(follow_symlinks=False).st_size
+        return total
+
+    expected = lstat_tree(base)
     assert printed == expected, (
         f"the retained figure is {printed}B but only {expected}B exist "
         f"(lstat, no-follow) — a link was followed or an inode counted twice:\n{out}")

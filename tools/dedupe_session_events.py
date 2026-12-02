@@ -779,7 +779,13 @@ def _sha256(data: bytes) -> str:
 
 
 def _walk_files(directory: Path) -> Iterator[Path]:
-    """Every FILE under ``directory``, recursively, RAISING on an unreadable dir.
+    """Every NON-DIRECTORY entry under ``directory``, recursively, RAISING on an
+    unreadable dir.
+
+    ⛔ "NON-DIRECTORY", NOT "regular file" — the walk deliberately yields FIFOs,
+    sockets, symlinks and device nodes too (see the `else:` branch and why below).
+    A reader who "tidies" this into `is_file()` re-opens the false green this
+    function was changed to close.
 
     ⛔ `Path.rglob` / `Path.glob` SILENTLY SWALLOW `PermissionError` (pathlib's
     `_RecursiveWildcardSelector` catches it and skips the subtree), so an
@@ -830,7 +836,12 @@ def _quarantine_rel_ok(rel: str) -> bool:
 
     Rejecting it at the LOADER means `restore`, `verify` and
     `quarantine_problems` cannot disagree about it, and a row can never point
-    outside the quarantine it claims to index.
+    outside `.dedupe/`. ⚠️ Scope, stated exactly: it does NOT pin the row to its
+    OWN stamp — `.dedupe/B/…` from stamp `A`'s manifest passes this guard (measured).
+    That is not a hole: `restore`'s stranded arm catches the shape and
+    `verify`/`quarantine_problems` sha256-check the bytes, so the member cannot be
+    substituted or mis-restored — but "inside the quarantine it claims to index"
+    was a wider claim than the code makes, and this comment now says so.
     """
     if not rel or "\x00" in rel:
         return False
@@ -1343,10 +1354,16 @@ def restore(root: Path, stamp: str) -> str | None:
         return (f"{manifest_path}: {len(stranded)} quarantine member(s) are not "
                 f"named by any row, so they cannot be restored: "
                 f"{'; '.join(stranded[:3])}. "
-                f"Remedy (verified): move the unindexed member(s) out of the "
-                f"stamp directory — `mv '<member>' '{target.parent}/'` — then "
-                f"re-run `--restore {target.name}`; the rows that ARE indexed "
-                f"restore, and the moved member keeps the bytes it holds")
+                f"Remedy (verified): move the unindexed member(s) OUT OF THE "
+                f"SUBSTRATE — `mkdir -p ~/session-events-stranded && mv "
+                f"<the path shown before \"has no manifest row\"> "
+                f"~/session-events-stranded/` — then re-run "
+                f"`--restore {target.name}`; the rows that ARE indexed restore, "
+                f"and the moved member keeps the bytes it holds. "
+                f"⛔ Do NOT move it to {target.parent}/: a member sitting "
+                f"directly in the quarantine root is reported by `--verify` as "
+                f"\"under NO stamp directory\" and keeps that check red until "
+                f"it is moved outside the substrate")
 
     restored = 0
     for row in files:
@@ -1720,7 +1737,9 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         # True. `apply` cannot produce this shape, but "not producible by us" is
         # not "readable as clean", and this tool's whole job is that distinction.
         #
-        # ⛔ `is_file()` IS LOAD-BEARING, not defensive: `--stamp` accepts any
+        # ⛔ THE `else:` BRANCH OF `_walk_files` IS LOAD-BEARING, not defensive —
+        # and it is NOT an `is_file()` filter (an earlier cut used one, and that is
+        # the regression this commit fixes). `--stamp` accepts any
         # `[A-Za-z0-9][A-Za-z0-9._-]*`, so a LEGAL stamp can itself end in
         # `.dropped.gz` — `apply --stamp 2026-11-30.jsonl.dropped.gz` then creates
         # `.dedupe/2026-11-30.jsonl.dropped.gz/` as a DIRECTORY. A name-only match
