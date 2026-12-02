@@ -1,0 +1,263 @@
+"""Business-logic constraints DECLARED BY PACKS — the modular seam (#14924).
+
+⭐ Why this module exists. Exclusivity is not a property of two sentences; it is a
+property of the *business* the sentences describe. A fund may take 60 % of one
+budget and another 70 %, and nothing in either sentence says they conflict — the
+conflict is that one budget cannot be spent twice. Which things pool, what a pool's
+bound is, and which slots take exactly one value are **competency questions of the
+domain**, so they belong to the pack that declares the domain's kinds — never to code.
+This module is how a pack says so, and it is the ONE reader of that declaration.
+
+⛔ **Nothing here is arithmetic.** The kinds are a closed set whose *meaning* is
+fixed in code; a pack supplies the INSTANCE (which kind is the pool, what its bound
+is, in what unit, over which scope). That split is the whole point: a pack cannot
+introduce a new arithmetic, and code cannot invent a business rule.
+
+⛔ **A kind that is accepted but not implemented is worse than a refused one** — the
+pack's author would believe the engine is enforcing a rule it never checks. So
+:data:`CONSTRAINT_KINDS` is exactly what
+:mod:`tortoise.constraint_incompatibility` computes, and anything else is a LOAD
+error naming what is missing.
+
+Declaration (beside `relations:` under `ontology:`, because a constraint is a
+statement about the pack's own kinds):
+
+```yaml
+ontology:
+  constraints:
+    - id: allocation-targets            # unique inside the namespace
+      type: sumBound                    # sumBound | capacity | exclusive | singleOwner
+      on: portfolio:allocationTarget    # the kind whose instances are the terms
+      bound: 100                        # sumBound: the ceiling
+      unit: pct                         # sumBound: the unit the terms are in
+      comparator: "<="                  # "<=" or "<"; 100 % is a ceiling, < is a limit
+      scope: [period]                   # period | currency: what must MATCH to compare
+      description: >-
+        Allocation targets across one mandate share one 100 % budget.
+    - id: licence-seats
+      type: capacity
+      on: dev:licence
+      bound: 20                         # the capacity, in `unit`
+      unit: seat
+      capacityByUnit: {seat: person}    # demand stated in these units counts against it
+      description: A seat licence admits one person; demand above it cannot be met.
+    - id: one-owner-per-account
+      type: singleOwner
+      on: venture:fundingAgreement
+      description: An account has one owner; two owners is a disagreement, not an addition.
+```
+"""
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+__all__ = [
+    "CONSTRAINT_KINDS",
+    "IMPLICIT_SHARE_CONSTRAINT",
+    "ConstraintSpec",
+    "declared_constraints",
+    "slot_cardinality",
+    "validate_constraint_rows",
+]
+
+#: The closed set of constraint kinds. Each name fixes one piece of arithmetic (or
+#: one cardinality) in :mod:`tortoise.constraint_incompatibility`; a pack names an
+#: INSTANCE and can never add a kind by declaration. Adding a kind is a code change
+#: with its own arithmetic and its own refusals — deliberately not a manifest edit,
+#: so a pack cannot quietly widen what the engine will compute.
+CONSTRAINT_KINDS: tuple[str, ...] = (
+    "sumBound",     # terms of `on` bound to one pool must not exceed `bound` in `unit`
+    "capacity",     # a capacity in `unit` against demand in a mapped unit
+    "exclusive",    # instances of `on` cannot both hold (a declared mutual exclusion)
+    "singleOwner",  # exactly one holder; the `exclusive` case with cardinality one
+)
+
+#: Kinds that are a CARDINALITY statement rather than arithmetic. They answer "can
+#: this thing hold one value or many?" — the modular replacement for asking a model.
+_CARDINALITY_KINDS = ("exclusive", "singleOwner")
+
+_COMPARATORS = ("<=", "<")
+_SCOPES = ("period", "currency", "status")
+
+#: The one constraint that needs no declaration, because it is not a business rule
+#: but a tautology of the unit: two PERCENTAGES of the same pool are shares of one
+#: whole, so more than 100 % of it cannot be allocated.
+IMPLICIT_SHARE_CONSTRAINT = "implicit:share_of_one_whole"
+
+
+@dataclasses.dataclass(frozen=True)
+class ConstraintSpec:
+    """One declared business-logic constraint.
+
+    ⛔ A field the chosen kind cannot use stays ``None`` rather than taking a
+    plausible default, so a reader never mistakes absence for a value. ``scope``
+    names what must MATCH before two statements are comparable at all (a period, a
+    currency) — it is the difference between "these conflict" and "these are about
+    different things", and the evaluation found five traps that turn on it.
+    """
+
+    id: str
+    kind: str
+    on: str
+    pack: str = ""
+    bound: float | None = None
+    unit: str | None = None
+    comparator: str = "<="
+    scope: tuple[str, ...] = ()
+    capacity_by_unit: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    description: str = ""
+
+    def as_record(self) -> dict:
+        """The JSON-able shape that rides a decision record."""
+        row: dict[str, Any] = {"id": self.id, "kind": self.kind, "on": self.on}
+        if self.pack:
+            row["pack"] = self.pack
+        if self.bound is not None:
+            row["bound"] = self.bound
+        if self.unit:
+            row["unit"] = self.unit
+        if self.kind == "sumBound":
+            row["comparator"] = self.comparator
+        if self.scope:
+            row["scope"] = list(self.scope)
+        if self.capacity_by_unit:
+            row["capacityByUnit"] = dict(self.capacity_by_unit)
+        if self.description:
+            row["description"] = self.description
+        return row
+
+
+def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
+    """Errors for a manifest's ``ontology.constraints`` block.
+
+    Fail-closed and specific: a malformed constraint is a LOAD error. A constraint
+    that cannot be read is worse than none — the pack's author believes the engine
+    enforces something it does not.
+    """
+    errors: list[str] = []
+    seen: set[str] = set()
+    for i, row in enumerate(rows or ()):
+        where = f"{namespace}.constraints[{i}]"
+        if not isinstance(row, Mapping):
+            errors.append(f"{where}: must be a mapping")
+            continue
+        cid = str(row.get("id") or "").strip()
+        if not cid:
+            errors.append(f"{where}: missing `id`")
+        elif cid in seen:
+            errors.append(f"{where}: duplicate id {cid!r}")
+        else:
+            seen.add(cid)
+        kind = str(row.get("type") or row.get("kind") or "").strip()
+        if kind not in CONSTRAINT_KINDS:
+            errors.append(
+                f"{where}: unknown type {kind!r} — one of {list(CONSTRAINT_KINDS)}. "
+                "A pack names an INSTANCE of a kind; it cannot add a kind, because "
+                "the arithmetic behind each kind lives in code with its own refusals")
+            continue
+        if not str(row.get("on") or "").strip():
+            errors.append(f"{where}: missing `on` (the kind the constraint ranges over)")
+        if kind == "sumBound":
+            if row.get("bound") is None:
+                errors.append(f"{where}: `sumBound` needs `bound`")
+            if not str(row.get("unit") or "").strip():
+                errors.append(f"{where}: `sumBound` needs `unit`")
+            comp = str(row.get("comparator") or "<=").strip()
+            if comp not in _COMPARATORS:
+                errors.append(f"{where}: comparator must be one of {list(_COMPARATORS)}")
+        if kind == "capacity":
+            if row.get("bound") is None:
+                errors.append(f"{where}: `capacity` needs `bound`")
+            if not str(row.get("unit") or "").strip():
+                errors.append(f"{where}: `capacity` needs `unit`")
+            mapped = row.get("capacityByUnit")
+            if mapped is not None and not isinstance(mapped, Mapping):
+                errors.append(f"{where}: `capacityByUnit` must be a mapping of capacity unit → demand unit")
+        scope = row.get("scope")
+        if scope is not None:
+            values = [scope] if isinstance(scope, str) else list(scope)
+            unknown = [s for s in values if str(s) not in _SCOPES]
+            if unknown:
+                errors.append(f"{where}: unknown scope {unknown} — one of {list(_SCOPES)}")
+    return errors
+
+
+def _specs_from_rows(rows: Sequence[Mapping], namespace: str) -> list[ConstraintSpec]:
+    out: list[ConstraintSpec] = []
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        kind = str(row.get("type") or row.get("kind") or "").strip()
+        on = str(row.get("on") or "").strip()
+        if kind not in CONSTRAINT_KINDS or not on:
+            # Validation rejects these at load; a registry that predates validation
+            # is skipped rather than half-applied.
+            continue
+        bound = row.get("bound")
+        scope = row.get("scope")
+        scope_values = ((str(scope),) if isinstance(scope, str)
+                        else tuple(str(s) for s in (scope or ())))
+        mapped = row.get("capacityByUnit") or {}
+        if not isinstance(mapped, Mapping):
+            mapped = {}
+        out.append(ConstraintSpec(
+            id=str(row.get("id") or f"{namespace}:{kind}:{on}"),
+            kind=kind,
+            on=on,
+            pack=namespace,
+            bound=float(bound) if bound is not None else None,
+            unit=(str(row["unit"]).strip() if row.get("unit") else None),
+            comparator=str(row.get("comparator") or "<=").strip(),
+            scope=scope_values,
+            capacity_by_unit={str(k): str(v) for k, v in mapped.items()},
+            description=str(row.get("description") or ""),
+        ))
+    return out
+
+
+def declared_constraints(registry: Any = None) -> list[ConstraintSpec] | None:
+    """Every pack-declared constraint, from the ONE process-wide pack catalog.
+
+    ``None`` means the catalog could not be read. That is NOT "no constraints" — a
+    caller must distinguish "this deployment declares none" (``[]``) from "I could
+    not find out" (``None``), the same discipline
+    :func:`tortoise.connection_dispatch.declared_relation_pairs` keeps.
+    """
+    try:
+        if registry is None:
+            from .pack_registry import load_all
+
+            bundle = load_all()
+            registry = getattr(bundle, "registry", bundle)
+        packs = list(getattr(registry, "packs", {}).values())
+    except Exception:
+        return None
+    specs: list[ConstraintSpec] = []
+    for pack in packs:
+        rows = getattr(pack, "constraints", None) or ()
+        specs.extend(_specs_from_rows(rows, getattr(pack, "namespace", "")))
+    specs.sort(key=lambda s: (s.pack, s.id))
+    return specs
+
+
+def slot_cardinality(kind: str | None,
+                     constraints: Sequence[ConstraintSpec] | None) -> str | None:
+    """``"one"``/``"many"`` for a kind, when a pack DECLARED it — else ``None``.
+
+    This is the modular replacement for asking a model "can this thing hold one value
+    or many?". A pack that declares ``type: singleOwner`` (or ``exclusive``) on a kind
+    has answered that question for every pair about that kind, once, where the answer
+    belongs. ``None`` means no pack answered — the caller falls back to asking, never
+    to assuming.
+
+    ⚠️ ``cardinality`` on a **relation** is a different declaration (it describes an
+    edge's arity, and the evaluation found it is declared on 18 predicates and read by
+    nothing). This function reads the CONSTRAINT side, which is the one that decides
+    whether two values of a slot can coexist.
+    """
+    if not kind or not constraints:
+        return None
+    return "one" if any(c.kind in _CARDINALITY_KINDS and c.on == kind
+                        for c in constraints) else None

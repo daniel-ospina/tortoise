@@ -244,6 +244,50 @@ ontology:
   #       type: hasPart
   hierarchies: []
 
+  # ── business-logic constraints (#14924) ────────────────────────────────────
+  # A constraint says two statements CANNOT both hold *because of the business*,
+  # not because of their wording: one budget cannot be spent twice, a 20-seat
+  # licence does not admit 25 people, an account has one owner.
+  #
+  # ⛔ The pack supplies the INSTANCE; the arithmetic lives in code. The kinds are
+  # closed on purpose — a pack that could add a kind could quietly widen what the
+  # engine computes, and a kind accepted but never computed would look enforced
+  # while nothing checked it. An unknown `type` is a LOAD error, not a skip.
+  #
+  #   type: sumBound      terms of `on` bound to one pool must not exceed `bound`
+  #                       in `unit` (needs `bound`, `unit`, optional `comparator`)
+  #   type: capacity      a capacity in `unit` against demand stated in a unit it
+  #                       maps to (needs `bound`, `unit`, `capacityByUnit`)
+  #   type: exclusive     instances of `on` cannot both hold
+  #   type: singleOwner   exactly one holder (the `exclusive` case, arity one)
+  #
+  # common keys:
+  #   id            unique inside the namespace
+  #   on            the kind the constraint ranges over (prefixed: myapp:thing)
+  #   scope         [period, currency, status] — what must MATCH before two
+  #                 statements are comparable at all. A period scope is what stops
+  #                 "60 % in Q1" and "70 % in Q2" from being added together.
+  #   description   one line; it rides the decision record when the rule fires
+  #
+  # Example:
+  #   constraints:
+  #     - id: allocation-targets
+  #       type: sumBound
+  #       on: myapp:allocationTarget
+  #       bound: 100
+  #       unit: pct
+  #       comparator: "<="
+  #       scope: [period]
+  #       description: Allocation targets across one mandate share one 100 % budget.
+  #     - id: licence-seats
+  #       type: capacity
+  #       on: myapp:licence
+  #       bound: 20
+  #       unit: seat
+  #       capacityByUnit: {seat: person}
+  #       description: A seat licence admits one person; demand above it cannot be met.
+  constraints: []
+
   # New predicates (edges between entities)
   # New format (preferred): { predicate, fromKind, toKind, mechanism, semantics?, nearMisses?, cardinality?, declarationOnly? }
   #   - predicate: domain verb — "addresses", "competesWith", "implements"

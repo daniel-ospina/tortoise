@@ -1560,6 +1560,11 @@ class PackManifest:
     document_kinds: list[str] = dataclasses.field(default_factory=list)
     action_kinds: list[str] = dataclasses.field(default_factory=list)
     relations: list[dict] = dataclasses.field(default_factory=list)
+    #: #14924 — the pack's DECLARED business-logic constraints (sum bounds, capacity,
+    #: exclusivity). Kept beside `relations` because a constraint is a statement about
+    #: the pack's own kinds; read by `tortoise.declared_constraints`, the ONE reader.
+    #: An empty list means "this pack declares none" — never "constraints are off".
+    constraints: list[dict] = dataclasses.field(default_factory=list)
 
     # Manifest v3 (R6 §3.1): per-kind extractor metadata, keyed by pack-local
     # kind name. Allowed value keys: description, synonyms, examples,
@@ -2049,6 +2054,7 @@ class PackRegistry:
             document_kinds=ont.get("documentKinds", []),
             action_kinds=ont.get("actionKinds", []),
             relations=ont.get("relations", []),
+            constraints=ont.get("constraints", []) or [],
             kind_defs=ont.get("kindDefs", {}),
             chains=ont.get("chains", []),
             guards=ont.get("guards", []) or [],
@@ -2127,6 +2133,15 @@ class PackRegistry:
                 "ontology must be a mapping (extends / objectKinds / "
                 f"documentKinds / guards / …) — got {type(ont).__name__}")
             return errors
+        # ⛔ #14924 — a declared business-logic constraint is REFUSED here when it is
+        # malformed, rather than skipped at read time. A pack whose constraint does
+        # not load would otherwise look enforced while nothing checked it, which is
+        # strictly worse than declaring nothing at all.
+        _constraint_rows = ont.get("constraints")
+        if _constraint_rows is not None:
+            from .declared_constraints import validate_constraint_rows
+
+            errors.extend(validate_constraint_rows(_constraint_rows, ns or "<pack>"))
         for _kf in KIND_FIELDS:
             if _kf in ont and not isinstance(ont[_kf], list):
                 errors.append(f"ontology.{_kf} must be a list — got "

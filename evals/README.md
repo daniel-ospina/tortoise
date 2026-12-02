@@ -1,0 +1,69 @@
+# `evals/` — the evaluation repository
+
+Every mechanism this repo decides with has an eval, and the eval lives here, is
+labelled by hand, and states where each label comes from. The rule is simple:
+
+> **A mechanism without an eval is a guess with a docstring.**
+
+## Why this directory exists (and why the labels are the artifact)
+
+The unit of record is **the labelled case**, not the script that scores it. A
+mechanism will be replaced — that is the point of measuring it — and when it is,
+the labels are what survive. So each eval file is self-describing and carries, at
+the top level:
+
+| key | what it must say |
+|---|---|
+| `eval` | the machine name, matching the directory |
+| `title` | one line, human, what this measures |
+| `description` | what the cases are and what world they come from |
+| `question` | the single question a mechanism answers here |
+| `failure_means` | what going wrong costs — because two failure types usually cost different things and must never be averaged |
+| `label_schema` | every label the cases may use, with its meaning |
+| `source_of_truth` | **where each label comes from**: a recorded decision, a documented contract, or a stated reading. "I thought so" is not a source |
+| `bands` | the difficulty classes, when the suite separates them |
+| `items` | the cases, each with a one-sentence `why` |
+
+Two conventions are not optional:
+
+- **`arguable: true`** on any case where a careful reader could defend two answers,
+  with both stated. An arguable case is excluded from the failure counts rather
+  than silently resolved in the eval author's favour.
+- **The two failure types are counted apart.** A *false assertion* (deciding
+  something where the safe answer is to abstain) and a *false abstention* (staying
+  silent where the answer is clear) cost different things — the first moves belief
+  on something nobody contested, the second makes the system useless. A single
+  accuracy number hides which one a mechanism is buying.
+
+## What is here
+
+| eval | items | question |
+|---|---|---|
+| [`business-mapping/`](business-mapping/README.md) | 98 | turning statements about a business into entities, declared relations, and incompatible statements under a declared rule |
+| [`claim-relations/`](claim-relations/README.md) | 40 | given two statements, is it a conflict, a replacement, or nothing? |
+
+`business-mapping/` is the wider instrument (entities, declared relations with
+direction and cardinality, business-logic constraints, and argument weakening).
+`claim-relations/` is the narrow one this issue is about, and it is the only one
+whose runner exercises the **shipped** legs rather than a prototype.
+
+## Running
+
+```bash
+python3 evals/claim-relations/run.py                 # deterministic legs, no credentials
+python3 evals/claim-relations/run.py --with-model    # + the closed-choice rung
+python3 evals/business-mapping/run_constraints.py    # needs ~/.pi/agent/jev-config.json
+```
+
+The deterministic mode is the one CI can run: it needs no network and no key, and it
+is the mode that must not regress.
+
+## Adding an eval
+
+1. Make a directory named for the question, not the mechanism.
+2. Write the file with every key in the table above. If you cannot state
+   `source_of_truth` in one line, the labels are not ready.
+3. Write each case in **at least two wordings**. One wording measures string
+   matching; several measure the mechanism.
+4. Add the failure-count split to the runner, not just accuracy.
+5. Register it in the table above.

@@ -173,6 +173,21 @@ NLI_CONTRADICTION = "contradiction"
 NLI_NEUTRAL = "neutral"
 NLI_LABELS: tuple[str, ...] = (NLI_ENTAILMENT, NLI_CONTRADICTION, NLI_NEUTRAL)
 
+#: The verdict the ARITHMETIC leg returns — a contradiction, but one the numbers
+#: decided rather than a model, and one that must NAME the constraint that makes it
+#: true (#14924): *"a correct constraint-derived incompatibility must record WHICH
+#: constraint"*. ⛔ It is deliberately NOT a member of :data:`NLI_LABELS`: that tuple
+#: is the closed set the choice rung OFFERS a model, and adding a fourth option there
+#: would change what every existing rung may answer. This is a verdict the module can
+#: produce, never an answer it asks for.
+NLI_CONSTRAINT = "incompatible_under_constraint"
+
+#: The verdicts that may WRITE a NAND — one predicate, one place (#14924 row 5:
+#: "abstention must not write"). ``held`` is absent by construction: an inconclusive
+#: check writes nothing, and the same gate refuses a ``graph_only`` write for a pair
+#: the triage saw and declined (:func:`held_pairs`).
+NAND_WRITING_VERDICTS: frozenset[str] = frozenset({NLI_CONTRADICTION, NLI_CONSTRAINT})
+
 #: The COSINE BASELINE's threshold — reported, never decisive.
 #:
 #: ``#14911``'s ``T-nand`` tier exists to compare the two mechanisms, and the
@@ -1308,6 +1323,167 @@ IMPL_MIN_SIMILARITY = 0.30
 # ── 5. NAND — question-scoped, NLI triage, cosine baseline reported ────────
 
 
+def _assertion_rows(embed_list: Mapping) -> list[dict]:
+    """The batch's assertions in ONE shape, with the entity set each references.
+
+    Factored out of :func:`question_scope` so the candidate generators cannot drift:
+    every generator must see the same content, the same tokens and the same ORDERED
+    view (:func:`_refutation_cues_in` needs adjacency, which a set cannot see).
+    Rows without content, without tokens or without an entity are dropped here, once.
+    """
+    rows: list[dict] = []
+    for section in ("points", "events"):
+        for i, item in enumerate(embed_list.get(section) or ()):
+            if not isinstance(item, Mapping):
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            names = frozenset(
+                _fold(n) for n in _iter_names(item.get("about_entities"))
+                if _fold(n))
+            if not names:
+                continue
+            tokens = _content_set(content)
+            if not tokens:
+                continue
+            rows.append({
+                "index": i, "section": section, "content": content,
+                "tokens": tokens, "names": names,
+                "token_seq": tuple(_content_tokens(content))})
+    return rows
+
+
+def _scopes_from_groups(groups: Mapping[Any, Sequence[dict]],
+                        *, generator: str) -> list[dict]:
+    """Turn grouped assertions into the scope shape :func:`triage_pairs` consumes.
+
+    ``answer`` is each side's content MINUS the group's shared vocabulary — the same
+    construction :func:`question_scope` uses, so the deterministic band reads a
+    broader generator's group exactly as it reads an exact-entity-set scope. The
+    ``subject`` is the group KEY, which for a broad generator is one entity rather
+    than a full set: that is the point of the generator, and it is recorded so a
+    reader can tell which generator produced the pair.
+    """
+    scopes: list[dict] = []
+    for key, assertions in groups.items():
+        members = list(assertions)
+        if len(members) < 2:
+            continue
+        common = frozenset.intersection(*(a["tokens"] for a in members))
+        key_tokens: frozenset[str] = frozenset()
+        for part in (key if isinstance(key, (tuple, list, set, frozenset)) else (key,)):
+            key_tokens |= _content_set(str(part))
+        subject_vocab = key_tokens | common
+        # Copy on the way out: the caller's rows are shared with other groups (an
+        # assertion appears under every entity it references) and a broad generator
+        # must not rewrite another group's ``answer``.
+        built: list[dict] = []
+        for a in members:
+            row = dict(a)
+            row["answer"] = frozenset(row["tokens"] - subject_vocab - ANSWER_FILLER)
+            row.pop("names", None)
+            built.append(row)
+        built.sort(key=lambda a: (a["section"], a["index"]))
+        scopes.append({
+            "subject": sorted(str(p) for p in
+                              (key if isinstance(key, (tuple, list, set, frozenset)) else (key,))),
+            "generator": generator,
+            "assertions": built,
+        })
+    scopes.sort(key=lambda s: (s.get("generator") or "", s["subject"]))
+    return scopes
+
+
+def nand_candidates(embed_list: Mapping,
+                    entities: Sequence[Mapping],
+                    *, constraints: Sequence[Any] | None = None) -> list[dict]:
+    """Every pair of assertions that could be INCOMPATIBLE — recall-first (#14924).
+
+    ⛔ **No vocabulary gate.** The owner ruling is explicit: *"any candidate filter
+    that requires shared vocabulary structurally cannot find class 2 or 3"*, and the
+    product's value is the pair that was never textually connected — two facts from
+    different sources that only conflict because they are about the same thing. So the
+    generators below are anchored on an IDENTITY the graph already resolved, never on
+    a shared word:
+
+    1. ``shared_constraint`` — assertions carrying a quantity in a declared
+       constraint's unit. Narrow, and first, because a declared business rule is the
+       strongest evidence a pair is comparable at all.
+    2. ``shared_question`` — today's exact-entity-set scope (:func:`question_scope`),
+       kept verbatim: it is free and it is the shape a stated argument has.
+    3. ``shared_entity`` — any two assertions referencing at least ONE common entity,
+       with no requirement that the entity SETS match. This is the generator that
+       reaches dissimilar wording, and the one the shipped exact-set rule cannot.
+
+    Pairs are deduped on the unordered CONTENT pair, so a pair found by two
+    generators is asked once. Order matters: :func:`triage_pairs` bounds its work
+    globally, so the strongest generator's pairs are reached first and a truncation
+    falls on the weakest — and the truncation is REPORTED (``pairs_truncated``),
+    never silent.
+    """
+    rows = _assertion_rows(embed_list)
+    if len(rows) < 2:
+        return []
+    scopes: list[dict] = []
+
+    # ── generator 1: a declared constraint's unit ──────────────────────────
+    try:
+        from .constraint_incompatibility import extract_quantities as _quantities
+    except Exception:
+        _quantities = None  # type: ignore[assignment]
+    if _quantities is not None:
+        units = {str(getattr(c, "unit", "")) for c in (constraints or ())
+                 if getattr(c, "kind", "") == "sum_le" and getattr(c, "unit", None)}
+        groups: dict[str, list[dict]] = {}
+        for row in rows:
+            found = {q.unit.split(":", 1)[0] for q in _quantities(row["content"])}
+            if found & units:
+                for unit in sorted(found & units):
+                    groups.setdefault(f"constraint:{unit}", []).append(row)
+        scopes.extend(_scopes_from_groups(groups, generator="shared_constraint"))
+
+    # ── generator 2: today's exact-entity-set scope ────────────────────────
+    for scope in question_scope(embed_list, entities):
+        scope = dict(scope)
+        scope["generator"] = "shared_question"
+        scopes.append(scope)
+
+    # ── generator 3: any shared entity at all ──────────────────────────────
+    by_entity: dict[str, list[dict]] = {}
+    for row in rows:
+        for name in sorted(row["names"]):
+            by_entity.setdefault(name, []).append(row)
+    # A group of one cannot produce a pair; drop it before the dedupe below so the
+    # entity index does not look like a candidate source when it produced nothing.
+    entity_groups = {name: members for name, members in by_entity.items()
+                     if len(members) > 1}
+    scopes.extend(_scopes_from_groups(entity_groups, generator="shared_entity"))
+
+    # ── dedupe on the unordered CONTENT pair ───────────────────────────────
+    seen: set[frozenset[str]] = set()
+    kept: list[dict] = []
+    for scope in scopes:
+        assertions = list(scope.get("assertions") or ())
+        fresh: list[dict] = []
+        for i, a in enumerate(assertions):
+            for b in assertions[i + 1:]:
+                if a["section"] == b["section"] and a["index"] == b["index"]:
+                    continue
+                key = frozenset((str(a.get("content")), str(b.get("content"))))
+                if key in seen:
+                    continue
+                seen.add(key)
+                for side in (a, b):
+                    if side not in fresh:
+                        fresh.append(side)
+        if len(fresh) > 1:
+            scope = dict(scope)
+            scope["assertions"] = sorted(fresh, key=lambda a: (a["section"], a["index"]))
+            kept.append(scope)
+    return kept
+
+
 def question_scope(embed_list: Mapping,
                    entities: Sequence[Mapping]) -> list[dict]:
     """Group the batch's assertions into QUESTION SCOPES.
@@ -1385,6 +1561,7 @@ def triage_pairs(
     *,
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
+    constraints: Sequence[Any] | None = None,
 ) -> tuple[list[dict], dict]:
     """NLI triage over each question scope's pairs — ``(verdicts, stats)``.
 
@@ -1413,22 +1590,27 @@ def triage_pairs(
     baseline's number is read by NOTHING in the verdict path — that is the whole
     point of keeping it.
     """
-    stats: dict = {"pairs": 0, "scope": 0, "jev": 0, "escalated": 0,
-                   "held": 0, "contradiction": 0, "baseline_flags": 0,
-                   "baseline_misses": 0, "cost_usd": 0.0}
+    stats: dict = {"pairs": 0, "scope": 0, "constraint": 0, "jev": 0,
+                   "escalated": 0, "held": 0, "contradiction": 0,
+                   "baseline_flags": 0, "baseline_misses": 0,
+                   "pairs_truncated": 0, "cost_usd": 0.0}
     verdicts: list[dict] = []
     for scope in scopes:
         assertions = list(scope.get("assertions") or ())
         for i, a in enumerate(assertions):
             for b in assertions[i + 1:]:
                 if stats["pairs"] >= MAX_PAIRS_PER_FAMILY:
+                    # ⛔ A cap that is not reported reads exactly like a complete
+                    # search. Counted here and named in the receipt.
+                    stats["pairs_truncated"] += max(
+                        1, len(assertions) - i - 1)
                     break
                 if a["section"] == b["section"] and a["index"] == b["index"]:
                     continue
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
-                    stats=stats))
+                    stats=stats, constraints=constraints))
     return verdicts, stats
 
 
@@ -1513,8 +1695,17 @@ def _triage_one(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    constraints: Sequence[Any] | None = None,
 ) -> dict:
-    """One pair's NLI verdict + the cosine baseline it is reported against."""
+    """One pair's NLI verdict + the cosine baseline it is reported against.
+
+    ⛔ The ARITHMETIC leg runs FIRST, before any token comparison (#14924): when the
+    numbers make two claims impossible together there is nothing left to judge, and
+    the token band cannot see it anyway — *"60 % of the budget"* and *"70 % of the
+    budget"* share almost every word they contain, so a lexical arm reports a
+    restatement. The leg returns a verdict that NAMES the constraint, which is the
+    record class (d) needs.
+    """
     answer_a = frozenset(a.get("answer") or ())
     answer_b = frozenset(b.get("answer") or ())
     base = cosine(frozenset(a.get("tokens") or ()),
@@ -1534,6 +1725,36 @@ def _triage_one(
         "verdict": None, "label": None, "band": "scope", "rung": "scope",
         "evidence": "",
     }
+    # ⛔ The arithmetic leg ALWAYS runs, including when the caller declared nothing:
+    # the implicit share rule (two percentages of one pool) is a tautology of the
+    # unit, not a business rule, so it needs no declaration. The import is defensive
+    # because this leg is additive and must never be able to lose a capture.
+    constraint_verdict = None
+    try:
+        from .constraint_incompatibility import check_pair
+    except Exception:
+        check_pair = None  # type: ignore[assignment]
+    if check_pair is not None:
+        constraint_verdict = check_pair(
+            str(a.get("content") or ""), str(b.get("content") or ""),
+            constraints=constraints or ())
+    if constraint_verdict is not None:
+        record |= {
+            "verdict": NLI_CONSTRAINT, "label": NLI_CONSTRAINT,
+            "band": "constraint", "rung": "constraint",
+            "constraint": constraint_verdict.as_record(),
+            "evidence": (f"the declared constraint "
+                         f"{constraint_verdict.constraint_id!r} makes both "
+                         f"impossible together: {constraint_verdict.expression} "
+                         f"— computed, not judged"),
+        }
+        stats["constraint"] += 1
+        stats["contradiction"] += 1
+        if record["baseline_would_flag"]:
+            stats["baseline_flags"] += 1
+        else:
+            stats["baseline_misses"] += 1
+        return record
     # ⛔ The cue is read through `_refutation_cues_in`, never as a bare set
     # intersection: a cue inside a non-refuting collocation (`rather than`,
     # `not only`) is PRESENT but does not refute, `no longer` is ONE cue rather
@@ -1601,6 +1822,43 @@ def _triage_one(
 
 
 # ── the dispatch over a batch ──────────────────────────────────────────────
+
+
+def writes_nand(verdict: Mapping) -> bool:
+    """Whether a triage verdict may become a NAND — the ONE gate (#14924).
+
+    Two verdicts may write: a stated contradiction, and an incompatibility the
+    numbers proved. ⛔ A constraint verdict with no named constraint is REFUSED here
+    even though the leg cannot currently produce one: the audit's class (d) is
+    defined as *"valid when the constraint set makes both unsatisfiable; must record
+    WHICH constraint"*, so an unnamed one is not class (d) and must not be written as
+    if it were.
+    """
+    got = str(verdict.get("verdict") or "")
+    if got not in NAND_WRITING_VERDICTS:
+        return False
+    if got == NLI_CONSTRAINT:
+        constraint = verdict.get("constraint") or {}
+        return bool(isinstance(constraint, Mapping) and constraint.get("constraint"))
+    return True
+
+
+def held_pairs(verdicts: Sequence[Mapping]) -> frozenset[frozenset[str]]:
+    """The unordered content pairs the triage SAW and did not accept.
+
+    Read by the cross-arm veto: the extraction arm may declare a ``NAND`` verb of its
+    own, and when the triage has already looked at that pair and declined it, the
+    declared verb must not write one either. ``#14928`` measured four such operators —
+    every one of them ``source: graph_only`` with ``dispatch_verdicts: ["held"]``.
+    """
+    out: set[frozenset[str]] = set()
+    for verdict in verdicts:
+        if writes_nand(verdict):
+            continue
+        a, b = verdict.get("a"), verdict.get("b")
+        if a and b:
+            out.add(frozenset((str(a), str(b))))
+    return frozenset(out)
 
 
 def dispatch_connections(
@@ -1702,10 +1960,25 @@ def dispatch_connections(
     # unguarded raise here discarded the four families' already-computed
     # connections — the outer handler in `extract_session_v2` then reported "no
     # type-dispatched connection was proposed" over work that had been done.
+    # ── the business rules this deployment declares (#14924) ───────────────
+    # ⛔ `None` is NOT "no constraints". A catalog that could not be read means the
+    # arithmetic leg is missing an input it is entitled to, and the receipt says so
+    # rather than reporting a clean run over a rule set nobody looked up.
     try:
-        scopes = question_scope(embed_list, entities)
+        from .declared_constraints import declared_constraints as _declared_rules
+    except Exception:
+        _declared_rules = None  # type: ignore[assignment]
+    constraints = _declared_rules() if _declared_rules is not None else None
+    if constraints is None:
+        warnings.append(
+            "connection dispatch: the packs' declared business constraints could "
+            "not be read — the arithmetic leg ran with the implicit share rule "
+            "only, and any pack-declared sum/exclusivity rule was NOT checked")
+    try:
+        scopes = nand_candidates(embed_list, entities, constraints=constraints)
         nand_verdicts, nand_stats = triage_pairs(
-            scopes, decider=decider, escalate=escalate)
+            scopes, decider=decider, escalate=escalate,
+            constraints=constraints)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         warnings.append(
             f"connection dispatch: nand search failed ({type(exc).__name__}: "
@@ -1742,7 +2015,10 @@ def dispatch_connections(
             relations.append(conn.as_relation())
     # NAND lands as the operator the NLI triage chose — the SAME shape S5 emits.
     for verdict in nand_verdicts:
-        if verdict.get("verdict") != NLI_CONTRADICTION:
+        # ⛔ ONE gate, and it is the shared one: a verdict that may not write is
+        # skipped here for the SAME reason the cross-arm veto refuses a declared
+        # verb — the two arms must not be able to disagree about what `held` means.
+        if not writes_nand(verdict):
             continue
         # ⛔ A NAND row is ``{src, dst, op_type}`` — the mechanism's own shape.
         # The triage's evidence (rung, cosine, the competing answers) rides the
