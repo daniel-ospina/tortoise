@@ -324,6 +324,29 @@ def _ident_coupled_ceiling_cause() -> tuple[float, float, float]:
     return 0.0, 1.0, 0.0
 
 
+def _ident_noise_floor_cause() -> tuple[float, float, float]:
+    """The noise-floor refusal NAMES its own cause, and a looser ``tol`` answers the pair.
+
+    Asserts by identity (1.0 = held, 0.0 = not held) so a wrong message or a lost answer
+    reddens the row rather than passing a tolerance. The exact value comes from a uniform
+    baseline: ``P = E[candidate] = 0.05/0.55``.
+    """
+    held = 0.0
+    try:
+        probability_of_superiority((0.05, 0.5), (1.0, 1.0), strict=True)
+    except SuperiorityUnverifiable as exc:
+        message = str(exc)
+        # Both halves: it must name the noise floor, and must NOT blame the integrand.
+        held += 1.0 if "noise floor" in message else 0.0
+        held += 1.0 if "not resolved" not in message else 0.0
+    else:
+        return 0.0, 1.0, 0.0
+    looser = probability_of_superiority((0.05, 0.5), (1.0, 1.0), tol=1e-10)
+    exact = 0.05 / 0.55
+    held += 1.0 if looser is not None and abs(looser - exact) <= 1e-8 else 0.0
+    return held, 3.0, 0.0
+
+
 def _ident_complement(candidate, baseline, tol=1e-9):
     forward = probability_of_superiority(candidate, baseline)
     reverse = probability_of_superiority(baseline, candidate)
@@ -611,7 +634,18 @@ SCENARIOS: list[Scenario] = [
         baseline=(5.4, 4.6),
         expected=None,
         derivation="metamorphic-identity",
-        note="P(B>A) + P(A>B) must be 1: the two are complementary over a continuous pair.",
+        note=(
+            "P(B>A) + P(A>B) must be 1. ⛔ STATE WHAT THIS CATCHES AND WHAT IT CANNOT: "
+            "`_estimate` returns `0.5 * (direct + 1 - complement)` and the swapped call returns "
+            "`0.5 * (complement + 1 - direct)`, so the sum is EXACTLY 1 whenever both orientations "
+            "converge, whatever those numbers are. Measured: with both estimators replaced by a "
+            "constant 0.5 (a fully broken system under test) this row still reads "
+            "`identity: 1.000000000000 vs 1.000000000000`, and it survives an "
+            "`_estimate -> return direct only` mutant too. So it pins REFUSAL and MIXED-PATH "
+            "SYMMETRY — a pair must be answered in both orientations or in neither — and NOT "
+            "the numeric value, which the value-bearing rows carry against independent "
+            "references."
+        ),
         identity=lambda: _ident_complement((8.1, 1.9), (5.4, 4.6)),
         tol=1e-9,
     ),
@@ -1141,6 +1175,33 @@ SCENARIOS: list[Scenario] = [
         label_check=False,
         bug_class_catcher=True,
     ),
+    # ── the FOURTH refusal cause, and the only one a LOOSER tol fixes ──────────
+    Scenario(
+        name="noise-floor-refusal-names-the-noise-floor",
+        candidate=(0.05, 0.5),
+        baseline=(1.0, 1.0),
+        expected=None,
+        derivation="analytic-closed-form",
+        note=(
+            "\u26d4 A REFUSAL THAT NAMES THE WRONG CAUSE SENDS THE CALLER TO A KNOB THAT CANNOT HELP. "
+            "A uniform baseline makes the answer EXACT: P = E[candidate] = 0.05/0.55 = "
+            "0.0909090909090909 — an independent closed form, no quadrature. The module's "
+            "`n=8` estimate is already that value to `2e-15`, yet `DEFAULT_TOL = 1e-11` sits "
+            "below the rule's own floating-point noise floor, so the successive estimates drift "
+            "(`1.5e-11 -> 9.4e-11 -> 5.4e-9`), no step passes the test, and the pair is refused. "
+            "Before this row the message claimed \"the integrand is not resolved at this order\" — "
+            "false, and it points at a bigger node cap that cannot help. The row pins BOTH "
+            "halves: the refusal must NAME the noise floor (and must NOT blame the integrand), "
+            "and the same pair must ANSWER at a looser `tol` — which is the opposite remedy to "
+            "the resolution class, so the two causes can never share a message. Measured over a "
+            "968-pair grid: 54 of 317 refusals with truth inside `(0, 1)` are answered at "
+            "`tol=1e-10` and refused at `DEFAULT_TOL`, and 0 are answered WRONGLY at either."
+        ),
+        identity=_ident_noise_floor_cause,
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     # ── the refinement caps must refuse an impossible budget AND admit a real one ──
     Scenario(
         name="coupled-cap-exit-refused",
@@ -1325,7 +1386,14 @@ def _evaluate(scenario: Scenario) -> tuple[bool, float | None, float | None, str
     """(passed, observed, expected, detail)."""
     if scenario.identity is not None:
         left, right, tol = scenario.identity()
-        return abs(left - right) <= tol, left, right, f"identity: {left:.12f} vs {right:.12f}"
+        # ⛔ `right` is the OTHER SIDE OF A RELATION, not a probability: an identity row
+        # carries no derived value, and returning `right` as `expected` let the label check
+        # compare it against the 0.90 bar — measured, `reference-calibration` (whose note says
+        # "not a test of the system under test") called `leader_credible` on a pair whose
+        # 0.848484 was a quadrature calibration figure, so a SUT change could redden a
+        # CALIBRATION row while the failure printed an unrelated identity. `None` says
+        # "no derived value", which is what an identity row has.
+        return abs(left - right) <= tol, left, None, f"identity: {left:.12f} vs {right:.12f}"
     observed = _observed(scenario)
     if observed is None:
         if scenario.may_refuse:

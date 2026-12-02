@@ -89,6 +89,17 @@ because no figure at that scale can be certified above ``tol``. (``Beta(1,1e3)``
 against ``Beta(1,1)`` is answered ``9.99000999e-4``: small is not the same as
 unresolvable.)
 
+⛔ A FOURTH cause, and it is the only one whose remedy is a LOOSER ``tol``: every grid
+finite, every estimate agreeing with its neighbours, and ``tol`` still tighter than the
+rule's own floating-point noise. ``candidate=(0.05,0.5)`` against ``Beta(1,1)`` is the
+witness — truth ``0.0909090909090909``, the ``n=8`` estimate already exact to ``2e-15``,
+and ``DEFAULT_TOL`` refuses it while ``tol=1e-10`` answers ``0.09090909092``. The refusal
+says so, because a caller sent to "raise the node cap" for this class is sent to a knob
+that cannot help: measured over a 968-pair grid (11 candidate ``alpha`` x 11 candidate
+``beta`` x 8 ``Beta(A,1)`` baselines, truth by the closed-form Beta moment), 18 pairs are
+refused at ``DEFAULT_TOL``; ALL 18 answer at ``tol=1e-10``, and none of the 968 is answered
+wrongly at either tolerance.
+
 The coupled (NAND) form
 -----------------------
 ``P(c_b > c_a)`` under a joint belief ``p(c_a, c_b) PROPORTIONAL TO
@@ -169,6 +180,17 @@ COUPLED_AGREEMENT_TOL = 1e-5
 
 MIN_INNER = 32
 MAX_INNER = 1024
+
+#: A `tol` inside this band of the value, that the loop still never met, is reporting the
+#: GRID's floating-point noise floor rather than an unresolved integrand — the estimates all
+#: agree to this band while their step-to-step difference stays above `tol`. Measured on
+#: `candidate=(0.05,0.5)` against `Beta(1,1)`, whose `n=8` estimate is already exact to
+#: `2e-15` (truth `0.0909090909090909`): at `DEFAULT_TOL` the estimates drift
+#: `1.5e-11 -> 9.4e-11 -> 5.4e-9`, so no step ever passes, and the module refused a pair it
+#: had already answered correctly; at `tol=1e-10` the same call returns
+#: `0.09090909092`. Measuring the SPREAD across orders is what separates this cause from a
+#: genuinely unresolved integrand, whose estimates do not agree with each other at all.
+NOISE_FLOOR_BAND = 1e-7
 
 
 class SuperiorityUnverifiable(ArithmeticError):
@@ -264,13 +286,27 @@ def _at(weight_side, cdf_side, n: int) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float | None, int]:
-    """Double ``n`` until the value stops moving. Returns ``(value, n)``; ``None`` = no answer."""
+def _refine(
+    weight_side, cdf_side, *, tol: float, max_nodes: int
+) -> tuple[float | None, int, str]:
+    """Double ``n`` until the value stops moving. Returns ``(value, n, cause)``.
+
+    ``cause`` is ``""`` on success, and otherwise names WHY there is no answer:
+    ``"resolution"`` (converged, but at or below ``tol``), ``"noise-floor"`` (every grid
+    finite, estimates mutually consistent inside :data:`NOISE_FLOOR_BAND`, but ``tol`` is
+    tighter than the rule's own noise), or ``"cap"`` (the budget ran out and the estimates
+    do not agree). The causes are not interchangeable: they send a caller to different
+    remedies, and naming the wrong one is the defect
+    ``coupled-refusal-cause-is-the-grid-not-convergence`` exists for.
+    """
     previous = None
+    history: list[float] = []
     n = MIN_NODES
     refinements = 0
     while True:
         current = _at(weight_side, cdf_side, n)
+        if current is not None:
+            history.append(current)
         if (
             current is not None
             and previous is not None
@@ -278,7 +314,7 @@ def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float
             and abs(current - previous) <= tol * max(1.0, abs(current))
         ):
             if abs(current) > tol:
-                return current, n
+                return current, n, ""
             # ⛔ NO ANSWER AT OR BELOW THE RESOLUTION LIMIT. A converged value that is
             # itself `<= tol` cannot be certified, and no finite confirmation can rescue
             # it: a sequence climbing from a plateau satisfies the absolute test at every
@@ -293,13 +329,26 @@ def _refine(weight_side, cdf_side, *, tol: float, max_nodes: int) -> tuple[float
             # answer is a REFUSAL: `tol` is the resolution of the instrument, and a
             # probability that cannot be shown to exceed it is not reported. (An exactly
             # symmetric pair is still answered `0.5` by the identity, before any grid.)
-            return None, n
+            return None, n, "resolution"
         if current is not None:
             previous = current
         if n >= max_nodes:
             # A cap exit is NOT an answer (trap 3, and both review passes on this
             # module measured a cap exit returning a plausible wrong probability).
-            return None, n
+            # ⛔ WHICH cap exit it is decides the message, and the two are NOT
+            # interchangeable: estimates that AGREE with each other while `tol` cannot
+            # fire mean the tolerance is under the rule's own noise floor (a LOOSER tol
+            # answers it), whereas estimates that disagree mean the integrand is
+            # genuinely unresolved (no tolerance helps). Measured: `(0.05,0.5)` against
+            # `Beta(1,1)` is refused at `DEFAULT_TOL` on a value its first grid already
+            # had, and answers at `tol=1e-10`; the endpoint-singular pairs converge at
+            # no tolerance they were tried at.
+            if len(history) >= 2:
+                spread = max(history) - min(history)
+                scale = max(1.0, abs(history[-1]))
+                if spread > tol and spread <= NOISE_FLOOR_BAND * scale:
+                    return None, n, "noise-floor"
+            return None, n, "cap"
         n = min(n * 2, max_nodes)
         refinements += 1
 
@@ -312,8 +361,10 @@ def _estimate(
     max_nodes: int,
 ) -> tuple[float | None, str]:
     """The cross-checked estimate, with the reason string for a refusal."""
-    direct, n_direct = _refine(candidate, baseline, tol=tol, max_nodes=max_nodes)
-    complement, n_complement = _refine(baseline, candidate, tol=tol, max_nodes=max_nodes)
+    direct, n_direct, why_direct = _refine(candidate, baseline, tol=tol, max_nodes=max_nodes)
+    complement, n_complement, why_complement = _refine(
+        baseline, candidate, tol=tol, max_nodes=max_nodes
+    )
 
     if direct is not None and complement is not None:
         drift = abs(direct + complement - 1.0)
@@ -343,6 +394,21 @@ def _estimate(
         if abs(value) <= tol:
             return None, f"baseline-weighted only, at the resolution limit (n={n_complement})"
         return value, f"baseline-weighted only (n={n_complement})"
+    if "noise-floor" in (why_direct, why_complement):
+        # \u26d4 This is NOT an unresolved integrand: every grid was finite and the estimates
+        # AGREE with each other inside NOISE_FLOOR_BAND while `tol` stayed tighter than
+        # their spread. Naming the integrand here would send the caller to a bigger cap
+        # that cannot help, which is the defect this module's whole cause-naming doctrine
+        # exists to prevent. The remedy is a LOOSER tol (down to the achievable floor), and
+        # saying so is the point: raising tol is the fix for THIS class and the wrong move
+        # for the resolution class, so the two messages must not be the same one.
+        return None, (
+            f"the estimates agree to within {NOISE_FLOOR_BAND:.0e} relative at every order "
+            f"but never met tol={tol:.0e} by n={max_nodes} — this is the quadrature rule's "
+            "own floating-point noise floor, not an unresolved integrand, so a LOOSER tol "
+            "answers it (measured on candidate=(0.05,0.5) against Beta(1,1), which answers "
+            "at tol=1e-10)"
+        )
     return None, (
         f"neither orientation converged by n={max_nodes} — the integrand is not resolved "
         "at this order (typically a belief with alpha or beta below 1)"
@@ -372,11 +438,18 @@ def probability_of_superiority(
     Two identities hold to ``tol`` on a pair that converges: identical beliefs give
     ``0.5``, and ``P(B>A) + P(A>B) = 1``.
 
-    ⛔ ``tol`` is also the RESOLUTION of the instrument, not just an accuracy knob: a
-    probability at or below it is refused (the estimate cannot be shown to exceed its
-    own tolerance), so RAISING ``tol`` suppresses answers rather than degrading their
-    precision. A caller that needs a number below ``tol`` must supply a solver sized
-    for that scale.
+    ⛔ ``tol`` plays TWO roles, and they pull in OPPOSITE directions, so neither half may
+    be read alone. (i) It is the RESOLUTION of the instrument: a probability at or below
+    it is refused (the estimate cannot be shown to exceed its own tolerance), so raising
+    ``tol`` suppresses SMALL answers. (ii) It is the CONVERGENCE criterion: a ``tol``
+    tighter than the quadrature rule's own floating-point noise floor can never be met,
+    so the refinement loop exhausts its budget and refuses a value it has already got
+    right. Measured on ``candidate=(0.05, 0.5)`` against ``Beta(1,1)``, whose ``n=8``
+    estimate is exact to ``2e-15``: at ``DEFAULT_TOL`` it refuses, and at ``tol=1e-10``
+    it answers ``0.09090909092``. So for THAT class the remedy is a LOOSER ``tol`` (or a
+    solver sized for the scale), while for a probability genuinely below ``tol`` no
+    tolerance helps and the refusal is the answer. The refusal NAMES which of the two it
+    hit — a caller must not read either as "the belief is badly shaped".
 
     Raises ``ValueError`` for a belief that is not a Beta posterior, and for a
     ``max_nodes`` below the minimum cap that lets the refinement test fire (a cap

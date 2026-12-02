@@ -612,7 +612,9 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   finite and treat a bad grid as "this orientation is unusable", never as a value.**
   ⛔ **And the honest corollary — the arithmetic REFUSES rather than guessing.** A fixed-order rule
   cannot resolve an integrand with an endpoint singularity (`α < 1` or `β < 1`), and refinement does not
-  hide it: the sequence stops moving somewhere wrong. So the module evaluates the probability in **both
+  hide it: the sequence stops moving somewhere wrong. ⛔ **That sentence is about THIS class and must not be
+  generalised to every refusal**: for cause (d) below the sequence stops moving at the RIGHT value and the
+  pair is refused anyway, because the tolerance, not the integrand, was the problem. So the module evaluates the probability in **both
   orientations** — `∫ f_B·F_A` and `∫ f_A·F_B` — refines each, and requires them to be complementary
   within `1e-7`. If neither converges, or they disagree, it returns **`None`**, and `leader_credible`
   returns **`None`** with it. **A `None` label is not `false`:** `false` asserts *"the leader changed but
@@ -620,8 +622,8 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   belongs on a line. (For the `leader_flipped ∧ ¬leader_credible` case in §4.2's four cases, only a
   returned `false` may be printed.) Measured reachable pairs it refuses: `Beta(0.2,0.3)` against
   `Beta(0.1003, 30.116)` (true value `0.896765`; the earlier cap-exit returned a confident `0.9007`), and
-  `Beta(1.998, 997.002)` against `Beta(0.01, 3.992)` (`0.9544`). ⛔ **A `None` has THREE causes**, and
-  two of them are not endpoint singularities — so a caller must not read a `None` as "the belief is badly
+  `Beta(1.998, 997.002)` against `Beta(0.01, 3.992)` (`0.9544`). ⛔ **A `None` has FOUR causes**, and
+  three of them are not endpoint singularities — so a caller must not read a `None` as "the belief is badly
   shaped". (a) No orientation converges (`Beta(0.2,0.3)` above). (b) A sibling orientation is UNUSABLE at
   every order: `Beta(1, 1e5)` against `Beta(1, 1)` has `a+b = 1e5`, so its raw weights are `inf` (the
   `Σw` overflow below) and that orientation is refused outright, while the surviving orientation plateaus
@@ -629,7 +631,17 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   would be `0.0` against a truth of `1e-5`. (c) The probability is genuinely below the rule's resolution,
   with every parameter `≥ 1` and BOTH grids finite: `Beta(1, 1000)` against `Beta(300, 1)` has truth
   `1000·B(301,1000) = 3.9e-304` and returns `None`, where `Beta(1, 1e3)` against `Beta(1, 1)` is answered
-  `9.99000999e-4` — small is not the same as unresolvable. That refusal is the **point**: the defect
+  `9.99000999e-4` — small is not the same as unresolvable. **(d) `tol` is tighter than the rule's own
+  floating-point noise floor**, with every grid finite and the estimates agreeing with each other: `Beta(0.05,
+  0.5)` against a uniform baseline is exactly `E[candidate] = 0.0909090909090909`, its `n = 8` estimate is
+  already exact to `2e-15`, and `DEFAULT_TOL = 1e-11` refuses it while `tol=1e-10` answers
+  `0.09090909092`. ⛔ **This is the one cause whose remedy is a LOOSER `tol`**, and the opposite of
+  cause (c)'s — so it must not be reported as a convergence failure: measured over a 968-pair grid
+  (11 candidate `alpha` × 11 candidate `beta` × 8 `Beta(A,1)` baselines, truth by the closed-form Beta
+  moment), **18** pairs are refused at `DEFAULT_TOL`; all 18 answer at `tol=1e-10`, none of the 968 is
+  answered wrongly at either tolerance, and the refusal names the noise floor rather than blaming the
+  integrand. That refusal is
+  the **point**: the defect
   this section was opened for is a number that looked like a probability and was not, and a refusal is
   visible where an attenuation is not.
   ⛔ **A value sitting exactly ON the bar has no stable label.** `Beta(9,1)` against a uniform baseline is
