@@ -6933,6 +6933,49 @@ _PI_MCP_GUIDANCE = (
 )
 
 
+def _display_pi_ext_dir() -> str:
+    """pi's extension ROOT as the installer resolves it, for a message to print.
+
+    ⛔ ONE DECLARATION, NEVER A SPELLING: pi's root is `getAgentDir()/extensions` and
+    `PI_CODING_AGENT_DIR` moves it, so a message that spells `~/.pi/agent/extensions`
+    names a path nothing was written to on exactly the boxes this PR taught the
+    installer to honour. A path under this process's home is shortened to `~/…`.
+
+    ⛔ AND IT MUST NOT RAISE (review round 20, P1). `Path.home()` raises `RuntimeError`
+    when `HOME` is unresolvable (`HOME='~'`, a symlink loop), and this helper is reached
+    from `tortoise install --list` — a CATALOGUE command that must print its rows on any
+    box. MEASURED at the parent of this commit, same interpreter:
+
+        $ env HOME='~' … python -m tortoise install --list
+        Install failed: RuntimeError: Could not determine home directory.
+        … 4 of 8 catalogue rows                                    rc=1
+
+    (the parent printed all 8, rc=0 — so this was a regression introduced by the very
+    change that stopped spelling the path). It is the class `hook_install.
+    _pi_extensions_relpath` already answers: with no resolvable home, pi's seam is
+    declared RELATIVE to whatever home a caller supplies. Delegate to that one
+    declaration instead of subtracting a home we do not have.
+    """
+    from tortoise import hook_install
+    from tortoise.capture_install import pi_home
+
+    try:
+        home = Path.home()
+    except RuntimeError:
+        declared = hook_install._pi_extensions_relpath()
+        return str(declared) if declared.is_absolute() else f"~/{declared}"
+    root = pi_home(home)
+    try:
+        return "~/" + str(root.relative_to(home))
+    except ValueError:
+        return str(root)
+
+
+def _display_pi_ext_file(name: str) -> str:
+    """`_display_pi_ext_dir()` with a leaf appended."""
+    return f"{_display_pi_ext_dir()}/{name}"
+
+
 def _pi_capture_extension_name() -> str:
     """The Pi capture extension's REAL install name — never a literal (#3502).
 
@@ -7214,8 +7257,15 @@ def _install_capture_seam(args, install_capture) -> int:
         # an injection seam that is silent by default (empty graph) is
         # indistinguishable from one that never loaded — so the install says
         # which file carries it and which switch turns on the visible surface.
+        # ⛔ THE PATH IS DERIVED, NOT SPELLED (review round 18, P2). pi's extension
+        # root is `PI_CODING_AGENT_DIR`-relative since this PR (`hook_install.
+        # _pi_extensions_relpath`), so the hardcoded `~/.pi/agent/extensions/…` named a
+        # directory NOTHING was written to on exactly the box the env var moves —
+        # MEASURED with `PI_CODING_AGENT_DIR=<sandbox>/custom/agent`: the action lines
+        # wrote `<sandbox>/custom/agent/extensions/…` and this sentence printed
+        # `~/.pi/agent/extensions/…`. It reads the same declaration the installer does.
         print(f"Per-turn memory injection is installed as "
-              f"~/.pi/agent/extensions/{_pi_volunteer_extension_name()}: "
+              f"{_display_pi_ext_file(_pi_volunteer_extension_name())}: "
               "`before_agent_start` runs the shared reflex over your prompt and "
               "injects the why-context block silently. Set "
               '`{"volunteer": {"display": true}}` in '
@@ -7718,8 +7768,9 @@ def _install_read_hook_impl(args) -> int:
         print("  tortoise install devin   → <dir>/.devin/hooks.v1.json "
               "(UserPromptSubmit → volunteer-turn.sh devin; Claude-hooks "
               "output contract)")
-        print("  tortoise install pi      → ~/.pi/agent/extensions/"
-              f"{_pi_capture_extension_name()} (capture) + "
+        print(f"  tortoise install pi      → "
+              f"{_display_pi_ext_dir()}/{_pi_capture_extension_name()} "
+              f"(capture) + "
               f"{_pi_volunteer_extension_name()} (the per-turn READ seam: "
               "`before_agent_start` → the shared reflex → an injected "
               "message). Pi's hooks ARE extensions, so there is no shell-hook "
@@ -8952,6 +9003,7 @@ def _cmd_hooks(args) -> int:
     from tortoise.hook_install import (
         ARTIFACT_CONTRACTS,
         artifact_home,
+        artifact_install_scope,
         artifact_root,
         contract_version_for,
         default_root,
@@ -9202,7 +9254,12 @@ def _cmd_hooks(args) -> int:
         # `hooks_dir` has no layout-driven upgrade, and a second writer would
         # be the two-detectors defect inverted (#5351).  `artifact_home_dir` is
         # the validated HOME: the guard above refused a `--dir` outside it.
-        return _upgrade_artifact_seam(args, root, artifact_home_dir)
+        # ⛔ Its ANCHOR form (`/`, from an absolute `PI_CODING_AGENT_DIR`) is
+        # normalised to the seam's own directory before it is used as a home: the
+        # installer scopes its symlink guard to that argument, and `/` would disable
+        # the guard instead of widening it (#14904 review round 9).
+        return _upgrade_artifact_seam(
+            args, root, artifact_install_scope(args.harness, artifact_home_dir))
     try:
         result = upgrade_install(root, args.harness,
                                  dry_run=getattr(args, "dry_run", False),
@@ -13964,7 +14021,7 @@ def _cmd_onboard_harness(args) -> int:
         hooks=not bool(getattr(args, "no_hooks", False)),
         instructions=not bool(getattr(args, "no_instructions", False)),
         uninstall=bool(getattr(args, "uninstall", False)),
-        scope=getattr(args, "scope", "project") or "project",
+        scope=getattr(args, "scope", "auto") or "auto",
     )
     harness_onboard.render(result)
     if getattr(args, "uninstall", False):
@@ -19027,10 +19084,12 @@ def main(argv: list[str] | None = None) -> int:
              "MCP (credential-free bridge), verify it with a live call, install "
              "the capture + per-turn recall seam, and write the two MCP-first "
              "sentences into AGENTS.md/CLAUDE.md (shown as a diff, idempotent, "
-             "reversible with --uninstall). ⛔ For `pi` the config written is the "
-             "`mcp-client` extension's (`.mcp.json` / `~/.pi/agent/.mcp.json`); "
-             "pi's BUILT-IN loader reads `.pi/mcp.json`, so `mcp-status` greens the "
-             "ENDPOINT — restart the client and check for `tortoise_*` tools",
+             "reversible with --uninstall). For `pi` the installer DETECTS the "
+             "running loader and writes ITS layers: `mcp-client`'s "
+             "(`.mcp.json` / `~/.pi/agent/.mcp.json`, `lazy:false`/`timeoutMs`) or "
+             "the built-in's (`.pi/mcp.json` / `~/.pi/agent/mcp.json`, "
+             "`exposure:direct`/`timeout`), and refuses when NO loader is enabled "
+             "(#14904). `--scope auto` targets the layer read unconditionally",
         )
     onboard.add_argument(
         "--url", default=None,
@@ -19055,12 +19114,17 @@ def main(argv: list[str] | None = None) -> int:
         "--dry-run", action="store_true", default=False,
         help="With --harness: print every planned write as a diff, write nothing")
     onboard.add_argument(
-        "--scope", default="project", choices=["project", "user"],
-        help="With --harness: which config to register the MCP in — `project` "
-             "(default: the project's own config, reviewable in a diff — the "
-             "repo-root `.mcp.json` inside a git work tree, and never a file "
-             "above that directory) or `user` (the harness's global catalog, "
-             "~/.pi/agent/.mcp.json or ~/.claude.json). Codex has no project "
+        "--scope", default="auto", choices=["auto", "project", "user"],
+        help="With --harness: which config to register the MCP in. `auto` "
+             "(default) writes the layer the RUNNING loader reads "
+             "unconditionally — for pi that is `.mcp.json` when the `mcp-client` "
+             "extension is installed, and `~/.pi/agent/mcp.json` when pi's "
+             "built-in loader is the one running (its project layer "
+             "`.pi/mcp.json` is ignored until the project is trusted). `project` "
+             "forces the project's own config (reviewable in a diff — the "
+             "repo-root file inside a git work tree, never a file above it); "
+             "`user` forces the harness's global catalog (~/.pi/agent/.mcp.json, "
+             "~/.pi/agent/mcp.json or ~/.claude.json). Codex has no project "
              "scope: its single `~/.codex/config.toml` is TOML, so it is "
              "refused by name rather than written")
     onboard.add_argument(
@@ -19335,7 +19399,8 @@ def main(argv: list[str] | None = None) -> int:
     session_verify.add_argument(
         "--dir", default=None,
         help="Install root to verify (claude: project dir; codex: $CODEX_HOME; "
-             "cursor: ~/.cursor; pi: ~/.pi/agent/extensions) — default: the "
+             "cursor: ~/.cursor; pi: ~/.pi/agent/extensions or, when "
+             "PI_CODING_AGENT_DIR is set, <that>/extensions) — default: the "
              "harness's own root")
     session_verify.add_argument(
         "--timeout", type=float, default=90.0,

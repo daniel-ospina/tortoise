@@ -15524,6 +15524,17 @@ ROWED_BY_THIS_FOLD = (
     # ratio with headroom, so `--integrity` stayed green over a file packed at the flat
     # default, and this tuple is the only place a row's EXISTENCE is graded.
     "test_key_revocation_cascade_8694.py",
+    # #14904 (PR #14933) — the pi LOADER path suite: which file each of pi's two MCP loaders
+    # reads, and that `tortoise onboard --harness pi` writes the one the RUNNING loader reads.
+    # A file this fold ADDED. It IS registered in `surfaces[core]` and in `durations:` (so
+    # `manifest-integrity` is green and selection reaches it), but a `durations:` row nobody lists
+    # here is graded by NOTHING: the coverage floor is a 0.90 RATIO with headroom, and the
+    # ENTRY-RULE pin iterates THIS EXPLICIT tuple — the only place a row's EXISTENCE is graded
+    # (the `#13110`/`#13422`/`#13826`/`#14086`/`#14222`/`#14362`/`#14396`/`#14560` rows above each
+    # record that defect surviving a review round). ⛔ The row is the flat
+    # `DEFAULT_FAST_WEIGHT`, not a local reading — the refresher samples push-to-main runs, so a
+    # file a PR ADDS cannot have a junit figure yet (`#3400/#4348`).
+    "test_14904_pi_loader_path.py",
 )
 
 
