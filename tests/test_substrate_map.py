@@ -2147,11 +2147,11 @@ def test_the_document_label_prose_count_is_the_LINE_count() -> None:
     `tortoise/why.py:200` (`live.KIND_PROPERTIES`' scope note, `kind_expression`'s
     docstring, `_entity_label`'s record of the derived map) — the first move whose
     point is a WIDENING rather than a retirement — and **#12434**'s `:Document`
-    retirement prose in `tortoise/mcp_server.py:4557`, the seventh, whose point IS
+    retirement prose in `tortoise/mcp_server.py:4636`, the seventh, whose point IS
     a retirement — and **#12915**'s (`#4282` Phase 2, lane B) `record_decision`
     docstring at `tortoise/sdk.py:38181` and `_file_human_approval`'s `:38223`
     (the `:4382` address both copies carried is DELETED, as are `:36687,36718` in the document's copy and `:36676,36718` here,
-    re-measured: `mcp_server.py:4462` is the `# prop named "error"` comment, the prose is at `:4557`;
+    re-measured: `mcp_server.py:4541` is the `# prop named "error"` comment, the prose is at `:4636`;
     the two `:Document` docstring lines are `:38181` / `:38223`), the eighth, whose `Args:` block for
     `artifact_id` names the retired label to state the D10 rule — and **#13447**'s
     `tortoise/derived_embedding.py:3`, the ninth: the seam module's opening paragraph
