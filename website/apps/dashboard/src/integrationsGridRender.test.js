@@ -66,23 +66,64 @@ const mainCode = stripComments(src)
 // parses to a `StringLiteral`, never to a `JSXElement`).
 let mainAstMemo
 const mainAst = () => (mainAstMemo ??= parseModule(mainCode))
-// The grid's `<ul>`, located by AST rather than by spelling. The `[^>]*` text
-// window this replaced cannot cross a `>` that appears inside a prop VALUE, so a
-// benign `onClick={() => {}}` added to the `<ul>` reddened three rows with the
-// grid intact (#14960 cycle 6 P2). Node selection is insensitive to attribute
-// order, prettier wrapping and an added prop — and it yields the element's exact
-// span, so `gridSlice()` and the presence row can never drift apart.
+// A STATIC string attribute value, in BOTH spellings `staticClassName()`
+// accepts — `name="x"` and `name={'x'}`. Cycle 6 P3: `className` tolerated the
+// expression-container form while `aria-label` did not, so a benign
+// `aria-label={'Memory sources'}` reddened the three grid rows with the grid
+// intact, and the failure message quoted a spelling the file no longer had.
+// Kept local and deliberately the same contract as `staticClassName()`: a
+// DYNAMIC value (`aria-label={label}`) is still `null`, i.e. not the pinned one.
+function staticAttributeValue(openingElement, name) {
+  for (const attr of openingElement.attributes) {
+    if (attr.type !== 'JSXAttribute' || !attr.name || attr.name.name !== name) continue
+    const value = attr.value
+    if (!value) return null
+    if (value.type === 'StringLiteral') return value.value
+    if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
+      return value.expression.value
+    }
+    return null
+  }
+  return null
+}
+
+// The grid's `<ul>` NODE, located by AST rather than by spelling. The `[^>]*`
+// text window this replaced cannot cross a `>` that appears inside a prop VALUE,
+// so a benign `onClick={() => {}}` added to the `<ul>` reddened three rows with
+// the grid intact (#14960 cycle 6 P2). Node selection is insensitive to
+// attribute order, prettier wrapping and an added prop — and it yields the
+// element's exact span, so `gridSlice()` and the presence row can never drift
+// apart.
+//
+// Returns `undefined` when it is not uniquely present: the COUNT is the caller's
+// to assert. It used to assert here, which made the presence row's
+// `assert.ok(gridOpening(), 'the grid is the list presentation')` unreachable —
+// this throw fired first — so that row carried a message that could never be
+// printed (#14960 cycle 6 P3). Both callers now carry a LIVE assertion.
 function gridOpening() {
   const grids = jsxElementsNamed(mainAst(), 'ul').filter(({ node }) => {
     const opening = node.openingElement
     return staticClassName(opening) === 'integrations-grid'
-      && opening.attributes.some((a) => a.type === 'JSXAttribute'
-        && a.name.name === 'aria-label' && a.value && a.value.value === 'Memory sources')
+      && staticAttributeValue(opening, 'aria-label') === 'Memory sources'
   })
-  assert.equal(grids.length, 1,
-    'exactly one `<ul className="integrations-grid" aria-label="Memory sources">` — the grid is the list presentation')
-  return grids[0].node
+  return grids.length === 1 ? grids[0].node : undefined
 }
+
+// A JSX CODE gate (`{… && (`), located by its CODE and tolerant of a prettier
+// reflow. `{LEGACY_WIZARD_ARCHIVED &&\n welcomeOriented && (` is the same gate
+// on two lines, and grading that layout truncated `doneBranch()` and reddened
+// two rows with the gate intact (#14960 cycle 6 P2, the "grades spelling"
+// class). Every pattern below is declared `g`, so `lastIndex` is honoured and a
+// search can start after a previous anchor.
+function gateIndex(pattern, from = 0) {
+  pattern.lastIndex = from
+  const match = pattern.exec(mainCode)
+  return match ? match.index : -1
+}
+
+const SOURCES_GATE = /\{\s*wizardStep\s*===\s*3\s*&&\s*\(/g
+const DONE_GATE = /\{\s*wizardStep\s*===\s*4\s*&&\s*\(/g
+const LEGACY_GATE = /\{\s*LEGACY_WIZARD_ARCHIVED\s*&&\s*welcomeOriented\s*&&\s*\(/g
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
@@ -92,9 +133,9 @@ function dataSourcesBranch() {
   // about the MOUNT, so it must not be satisfiable by a comment quoting the mount.
   // Both anchors are code (`wizardStep === 3` guards), so they index `mainCode`
   // unchanged — this is a conversion, not an offset.
-  const start = mainCode.indexOf('{wizardStep === 3 && (')
+  const start = gateIndex(SOURCES_GATE)
   assert.ok(start > -1, 'the Data-sources step (wizardStep === 3) must render')
-  const end = mainCode.indexOf('{wizardStep === 4 && (', start)
+  const end = gateIndex(DONE_GATE, start)
   assert.ok(end > start, 'the done step (wizardStep === 4) must follow the Data-sources step')
   return mainCode.slice(start, end)
 }
@@ -114,25 +155,42 @@ function dataSourcesBranch() {
 // live branch, so the slice still ends before the dead render — without reading
 // a comment.
 function doneBranch() {
-  const start = mainCode.indexOf('{wizardStep === 4 && (')
+  const start = gateIndex(DONE_GATE)
   assert.ok(start > -1, 'the done step (wizardStep === 4) must render')
-  const end = mainCode.indexOf('{LEGACY_WIZARD_ARCHIVED && welcomeOriented && (', start)
+  const end = gateIndex(LEGACY_GATE, start)
   assert.ok(end > start,
     'the LEGACY_WIZARD_ARCHIVED rollback gate must follow the live done branch — refusing a slice to EOF')
   return mainCode.slice(start, end)
 }
 
-// The coming-soon dialog ELEMENT, sliced from the AST. `role="dialog"` occurs
-// SEVEN times in main.jsx, so a whole-file presence check stayed green when THIS
-// dialog alone lost `role`/`aria-modal` or had its Tab containment emptied —
-// only deleting all seven reddened. A span taken from the element's own node is
-// bounded on this dialog and spelling-proof at once.
-function dialogElement() {
+// The coming-soon dialog ELEMENT, selected ONCE from the AST. `role="dialog"`
+// occurs SEVEN times in main.jsx, so a whole-file presence check stayed green
+// when THIS dialog alone lost `role`/`aria-modal` or had its Tab containment
+// emptied — only deleting all seven reddened.
+function dialogNode() {
   const dialogs = jsxElementsNamed(mainAst(), 'div')
     .filter(({ node }) => staticClassName(node.openingElement) === 'integration-modal')
   assert.equal(dialogs.length, 1,
     'exactly one `.integration-modal` element must carry the coming-soon dialog contract')
-  const { node } = dialogs[0]
+  return dialogs[0].node
+}
+
+// Its ATTRIBUTES are pinned over the OPENING element, NOT the whole subtree:
+// `node.start..end` spans the children too, so moving `role="dialog"` /
+// `aria-modal` onto the `.integration-demand-status` child left 16/16 GREEN
+// with the dialog element itself losing its role (#14960 cycle 6 P2). The
+// `onKeyDown` handler is an attribute too, so the containment pins read this
+// span as well.
+function dialogOpening() {
+  const { openingElement } = dialogNode()
+  return mainCode.slice(openingElement.start, openingElement.end)
+}
+
+// …but the Close button's `autoFocus` lives INSIDE the subtree, so that one pin
+// reads the whole element. Both spans come from the SAME node, so they can
+// never resolve to different dialogs.
+function dialogElement() {
+  const node = dialogNode()
   return mainCode.slice(node.start, node.end)
 }
 
@@ -190,8 +248,13 @@ test('#3513: the done step Back handler lands on the grid (index 3), not connect
   // before that block's body rather than trusting the anchor.
   assert.doesNotMatch(branch, /your graph is live and your decisions are being recorded/,
     'the done slice must exclude the dead rollback render')
-  assert.doesNotMatch(branch, /LEGACY_WIZARD_ARCHIVED && welcomeOriented/,
-    'the done slice must stop at the ARCHIVED rollback gate')
+  // ⛔ NO `doesNotMatch(branch, /LEGACY_WIZARD_ARCHIVED && welcomeOriented/)` here.
+  // That guard sat in this row until cycle 6 and could NEVER fail: `doneBranch()`
+  // ends the slice AT the gate's own index, so the pattern cannot occur inside
+  // it — an inert assertion whose comment claimed it stopped the row trusting
+  // the anchor (#14960 cycle 6 P2). The bound is asserted where it is made
+  // (`end > start` in `doneBranch()`), and the LIVE guard above is the check that
+  // the slice really stops before the dead render.
   assert.match(branch, /onClick=\{\(\) => setWizardStep\(3\)\}>← Back<\/button>/,
     'Back from done must land on the Data-sources step so the renumber cannot re-fire the advance')
   assert.doesNotMatch(branch, /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
@@ -225,7 +288,8 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
   // a reflow, an added prop (even one whose VALUE contains `>`) or a renamed
   // class is judged on the element rather than on its formatting (#14960 cycles
   // 5-6: a reflow reddened the same three rows a DELETED grid does).
-  assert.ok(gridOpening(), 'the grid is the list presentation')
+  assert.ok(gridOpening(),
+    'exactly one `<ul className="integrations-grid" aria-label="Memory sources">` — the grid is the list presentation')
   assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
@@ -250,7 +314,9 @@ function gridSlice(source) {
   // That span is an offset into `mainCode`, so refuse any other text rather than
   // slicing at the wrong byte.
   assert.ok(source === mainCode, 'gridSlice() slices `mainCode` — its start anchor is an AST span of that text')
-  const start = gridOpening().start
+  const grid = gridOpening()
+  assert.ok(grid, 'the grid is the list presentation (exactly one `<ul className="integrations-grid" aria-label="Memory sources">`)')
+  const start = grid.start
   // The panel that follows the grid bounds it. (#14907 moved the old
   // `integration-disclosure` anchor out of this component and onto the harness
   // step, above the grid, so it can no longer terminate the slice.)
@@ -278,12 +344,15 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
 })
 
 test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
-  // ⛔ `dialogElement()` — a slice of THIS dialog taken from its own AST node.
-  // These are ELEMENT-BEHAVIOUR literals, and `role="dialog"` occurs 7× in
-  // main.jsx, so a whole-file match over `mainCode` was satisfied by a SIBLING
-  // dialog: stripping `role`+`aria-modal` from the coming-soon dialog alone, or
-  // emptying its Tab containment, left all 16 rows green (#14960 cycle 6 P2).
-  const dialog = dialogElement()
+  // ⛔ `dialogOpening()` — the OPENING TAG of THIS dialog, taken from its own
+  // AST node. These are ELEMENT-BEHAVIOUR literals, and `role="dialog"` occurs
+  // 7× in main.jsx, so a whole-file match over `mainCode` was satisfied by a
+  // SIBLING dialog: stripping `role`+`aria-modal` from the coming-soon dialog
+  // alone, or emptying its Tab containment, left all 16 rows green (#14960
+  // cycle 6 P2). ⛔ AND the opening tag, not the subtree: `node.start..end`
+  // includes the children, so moving `role`/`aria-modal` onto
+  // `.integration-demand-status` was 16/16 GREEN (cycle 6 P2).
+  const dialog = dialogOpening()
   assert.match(dialog, /role="dialog"/, 'role=dialog')
   assert.match(dialog, /aria-modal="true"/, 'aria-modal')
   assert.match(dialog, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
@@ -298,7 +367,10 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   assert.match(dialog,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
-  assert.match(dialog, /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
+  // The Close button is a CHILD of the dialog, so this pin needs the whole
+  // subtree — the one pin here that does (the attributes above are all in the
+  // opening tag).
+  assert.match(dialogElement(), /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
     'initial focus moves into the dialog (Close autoFocuses, #3513)')
   // The two transitions below (and the restore) live in `MemorySources`'
   // EFFECTS, outside the dialog ELEMENT, so they are pinned over `mainCode`.
