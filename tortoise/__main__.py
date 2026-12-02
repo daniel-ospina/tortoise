@@ -8952,6 +8952,7 @@ def _cmd_hooks(args) -> int:
     from tortoise.hook_install import (
         ARTIFACT_CONTRACTS,
         artifact_home,
+        artifact_install_scope,
         artifact_root,
         contract_version_for,
         default_root,
@@ -9202,7 +9203,12 @@ def _cmd_hooks(args) -> int:
         # `hooks_dir` has no layout-driven upgrade, and a second writer would
         # be the two-detectors defect inverted (#5351).  `artifact_home_dir` is
         # the validated HOME: the guard above refused a `--dir` outside it.
-        return _upgrade_artifact_seam(args, root, artifact_home_dir)
+        # ⛔ Its ANCHOR form (`/`, from an absolute `PI_CODING_AGENT_DIR`) is
+        # normalised to the seam's own directory before it is used as a home: the
+        # installer scopes its symlink guard to that argument, and `/` would disable
+        # the guard instead of widening it (#14904 review round 9).
+        return _upgrade_artifact_seam(
+            args, root, artifact_install_scope(args.harness, artifact_home_dir))
     try:
         result = upgrade_install(root, args.harness,
                                  dry_run=getattr(args, "dry_run", False),

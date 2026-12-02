@@ -1607,6 +1607,64 @@ def test_an_ABSOLUTE_agent_dir_UNDER_home_is_not_re_anchored(
         other / ".pi" / "agent" / "extensions")
 
 
+def test_an_ABSOLUTE_agent_dir_does_NOT_widen_the_symlink_guard_to_the_ROOT(
+        tmp_path, monkeypatch):
+    """`artifact_home`'s ANCHOR answer is a correct inverse and a useless guard.
+
+    ⛔ MEASURED (review round 9, P2 — against THIS PR's own round-6 fix):
+    `artifact_home` inverts an ABSOLUTE contract relpath at the filesystem ANCHOR
+    (`/ / /a/b/extensions` is `/a/b/extensions` for any base, so the anchor is the only
+    base that inverts it), and the CONSUMERS used that answer as the root the install's
+    symlink guard is scoped to. `_symlink_escape("/", x)` can never refuse — every
+    absolute `x` has `/` among its parents — so with
+    `PI_CODING_AGENT_DIR=<home>/custom/agent` (the shape `tortoise install pi` itself
+    recommends) a seam that was a leaf symlink pointing OUTSIDE the install was
+    ACCEPTED and the user's link was replaced by a regular file, with no message and no
+    backup, where the SAME shape was refused before the env value was honoured
+    (`hooks upgrade` printed `Refusing: … resolves to … outside the install home`).
+
+    The `symlinked-install` half: `_symlink_in_path("/", root)` also walks every
+    component from the filesystem root, so a `$HOME` reached through a symlink alias was
+    reported as a `symlinked-install` on a HEALTHY install, with a remedy ("replace it
+    with a real directory") the user cannot carry out.
+
+    MUTATION: delete the `artifact_install_scope` call in `_install_guard` → the
+    anchor comes back, `res.ok` becomes True and the link is replaced.
+    """
+    from tortoise import capture_install, hook_install
+
+    home = _home_without_extension(tmp_path, monkeypatch)
+    agent = home / "custom" / "agent"
+    ext = agent / "extensions"
+    ext.mkdir(parents=True)
+    outside = tmp_path / "repo-copy.ts"
+    outside.write_text("// the user's own copy\n")
+    dst = ext / capture_install.PI_EXTENSION_NAME
+    dst.symlink_to(outside)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+
+    derived = hook_install.artifact_home("pi", ext)
+    # The ANCHOR is the correct INVERSE (pinned by
+    # `test_hooks_status_survives_an_agent_dir_OUTSIDE_home`) — it is the CONSUMERS
+    # that must not treat it as a home.
+    assert derived == Path(agent.anchor)
+    assert hook_install.artifact_install_scope("pi", derived) == agent, (
+        "a guard scoped to `/` refuses nothing: the scope is the SEAM's own dir")
+
+    # …and the symlink scan below the scope does not walk the user's home alias.
+    assert hook_install._symlink_in_path(agent, ext) is None
+
+    # The REAL caller shape: `hooks upgrade` hands the DERIVED home to the installer.
+    res = capture_install.install_capture("pi", root=ext, home=derived)
+    assert not res.ok, (
+        "the installer accepted a seam symlinked OUTSIDE the install once the guard "
+        "was scoped to the filesystem root")
+    assert "outside" in res.error.lower(), res.error
+    assert dst.is_symlink(), "the installer wrote THROUGH the user's symlink"
+    assert outside.read_text() == "// the user's own copy\n", (
+        "the symlink TARGET was overwritten")
+
+
 def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
         project, tmp_path, monkeypatch):
     """`~user`, a relative value and `file://` are shapes pi resolves differently.

@@ -1618,7 +1618,16 @@ def _install_guard(harness: str, home: Path) -> tuple[Path, str]:
         # directory the installer guards is its parent's parent (#2120).
         # ENTRY leaf only — see the KNOWN LIMITATION above (#10332).
         return (openclaw_home(home).parents[1], "OpenClaw state dir")
-    return (home, "install home")
+    # ⛔ A bare FILESYSTEM ANCHOR is not an install home. `artifact_home` returns it
+    # whenever the contract's relpath is ABSOLUTE — the only base that inverts an
+    # absolute relpath — and guarding at `/` DISABLES this guard's own containment test:
+    # every absolute target has `/` among its parents, so `_symlink_escape` can never
+    # refuse. Measured (#14904 review round 9): with
+    # `PI_CODING_AGENT_DIR=<home>/custom/agent` and the artifact a symlink pointing
+    # outside the seam, the pre-fix guard refused with "Symlinked configs are not
+    # touched"; the anchor-scoped guard answered "" and replaced the user's link with a
+    # regular file without saying so.
+    return (hook_install.artifact_install_scope(harness, home), "install home")
 
 
 def assert_seam_target(harness: str,

@@ -1131,6 +1131,40 @@ def artifact_home(harness: str, root: str | os.PathLike[str]) -> Path | None:
     return root_path.parents[len(tail) - 1]
 
 
+def artifact_install_scope(harness: str, home: Path) -> Path:
+    """A derived install home as a REAL directory a guard can be scoped to.
+
+    :func:`artifact_home` is the exact INVERSE of :func:`artifact_root`, and for an
+    ABSOLUTE contract relpath the only base that inverts it is the filesystem ANCHOR
+    (``/`` — because ``/ / /a/b/extensions`` is ``/a/b/extensions`` for any base). That
+    answer is RIGHT as an inverse and WRONG as a directory, and consumers must not use
+    it as one: ``_symlink_escape("/", x)`` can never refuse, because every absolute
+    ``x`` has ``/`` among its parents, and ``_symlink_in_path("/", x)`` walks every
+    component from the root, so a ``$HOME`` reached through a symlink alias is reported
+    as a ``symlinked-install`` on a HEALTHY install.
+
+    A bare anchor is therefore replaced by the SEAM's own directory
+    (``artifact_root(harness, home).parent`` — for pi, the agent dir the seam lands in).
+    That keeps the refusal (a leaf symlink leaving the seam is still refused, and a
+    symlinked ``extensions`` dir is still refused) while staying exactly as broad as the
+    seam being guarded, instead of claiming to guard the whole filesystem.
+
+    ONE declaration with three consumers — ``detect_artifact_install``,
+    ``capture_install._install_guard`` (hence ``_install_pi``/``assert_seam_target``) and
+    the ``hooks upgrade`` CLI — for the same reason ``_install_guard`` itself is one: a
+    second derivation is how two halves of one rule come to disagree (#5351, #14904).
+    """
+    if home.is_absolute() and home == Path(home.anchor):
+        # ``artifact_root`` answers ``None`` for a harness that declares no artifact
+        # contract (``claude``/``codex``/``cursor``). No production path reaches this
+        # with an anchor today — their relpaths are relative, so ``artifact_home`` never
+        # answers one — but this is a shared helper, and a future caller must get the
+        # unchanged home rather than an ``AttributeError`` out of a guard.
+        root = artifact_root(harness, home)
+        return root.parent if root is not None else home
+    return home
+
+
 #: Shipped non-shell seams, by harness.  The version contract is the
 #: harness-agnostic half of this module: a shell-hook seam answers through
 #: ``HARNESS_LAYOUTS``, a non-shell seam through this registry, and the
@@ -3222,6 +3256,11 @@ def detect_artifact_install(root: str | os.PathLike[str],
     home = artifact_home(harness, root_path)
     if home is None:
         home = root_path
+    # ⛔ NOT a bare anchor: `_symlink_in_path("/", root)` walks every component from the
+    # filesystem root, so a `$HOME` reached through a symlink alias is reported as a
+    # `symlinked-install` on a HEALTHY install, and the remedy text then tells the user
+    # to replace a directory they cannot replace (#14904 review round 9).
+    home = artifact_install_scope(harness, home)
     root_link = _symlink_in_path(home, root_path)
     if root_link is not None:
         findings.append(Finding(
