@@ -210,12 +210,15 @@ jobs:
           #            resolved; the issue stays OPEN until a run can see the ledger
           #   ##[error]Process completed with exit code 1.
           #
-          # …the identical shape this workflow carried on 4 ticks (18:51–03:51Z) and
-          # the reaper driver carried on 3 (both recorded in #13192; the reaper's
-          # arm was fixed in #14953). A failed search CLOSES NOTHING — fail-closed,
-          # the issue stays OPEN and the next green run retries — so the red carried
-          # no information the warning below does not, and only put a phantom row on
-          # main's check surface.
+          # …and it is not a one-off: 29 of this workflow's last 100 ticks failed with
+          # EXACTLY this triple (first 2026-11-30T09:44Z, last 2026-12-02T03:51Z —
+          # counted from `gh run list`, and the triple re-read line-by-line on runs
+          # 46805587529, 46719517881, 46724969035, 46626030061, 46427103005). The
+          # reaper driver carried the same shape (#13192; its arm was fixed in
+          # #14953). A failed search CLOSES NOTHING — fail-closed, the issue stays
+          # OPEN and the next green run retries — so the red carried no information
+          # the warning below does not, and only put a phantom row on main's check
+          # surface.
           # ⛔ The RED arm below stays loud on purpose: on a red reading the failing
           # run IS the alert.
           if [ "${RC:-}" = "0" ]; then

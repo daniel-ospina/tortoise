@@ -82,6 +82,29 @@ def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=120)
 
 
+def _streams(done: subprocess.CompletedProcess) -> str:
+    """Both streams, because the RUNNER parses workflow commands from STDOUT too.
+
+    A scan of `stderr` alone is a no-op gate over half the annotation surface: the
+    sibling driver (`.github/workflows/test-graph-reaper.yml`) emits its own
+    `::warning::` on stdout with no redirection."""
+    return f"{done.stdout}\n{done.stderr}"
+
+
+#: The workflow commands that do NOT redden a run: `::warning::` (an annotation) and
+#: `::notice::` (what `af_note` writes to stdout on the happy path, "nothing to
+#: resolve"). Every OTHER `::`-command — `::error::` above all — reddens, and the
+#: runner matches them after `TrimStart()`, which is why the predicate is `lstrip`.
+_benign_headings = ("::warning::", "::notice::")
+
+
+def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
+    """Workflow commands in EITHER stream that would annotate a run as an ERROR."""
+    return [ln for ln in _streams(done).splitlines()
+            if ln.lstrip().startswith("::")
+            and not ln.lstrip().startswith(_benign_headings)]
+
+
 def _stub(tmp_path: Path, exit_code: int) -> tuple[Path, Path]:
     """A `gh` that always answers <exit_code> and records its own invocations."""
     stub = tmp_path / "stub"
@@ -153,16 +176,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # Silent-and-green is the other fail-open direction: the failure must
         # still be VISIBLE on the run page.
         assert "::warning::" in done.stderr and "ledger" in done.stderr, (
-            f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")        # …and the substrate's own reason must survive as evidence.
+            f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")
+        # …and the substrate's own reason must survive as evidence.
         assert "issue search failed" in done.stderr, (
             f"the substrate's diagnostic was dropped entirely: {done.stderr!r}")
         # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
         # `message = message.TrimStart()` BEFORE matching `::`, so a merely
         # INDENTED line still annotates. This models `lstrip`, which is why an
         # indentation-only "fix" fails here instead of certifying a no-op.
-        offenders = [ln for ln in done.stderr.splitlines()
-                     if ln.lstrip().startswith("::")
-                     and not ln.lstrip().startswith("::warning::")]
+        # ⛔ AND THE RUNNER PARSES STDOUT TOO (a `::warning::` on stdout annotates
+        # exactly like one on stderr — the reaper sibling emits its warning that
+        # way), so the scan is over BOTH streams: a mutant that marks the line on
+        # stderr and ALSO echoes it raw on stdout passed every pin while annotating
+        # the green run, which is the surface this fix exists to keep clean.
+        offenders = _reddening_annotations(done)
         assert not offenders, (
             f"the substrate's `::error::` annotations still arrive as WORKFLOW "
             f"COMMANDS on a green run (they would annotate it 'Error: … this "
@@ -193,11 +220,36 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # warning — `    [ledger] …` instead of an annotation — is not counted as a
         # warning. A substring test would accept it, which leaves the one signal an
         # operator sees unpinned (measured as a reviewer mutant).
-        warnings = [ln for ln in done.stderr.splitlines()
+        warnings = [ln for ln in _streams(done).splitlines()
                     if ln.lstrip().startswith("::warning::")]
         assert len(warnings) == len(TITLES), (
             f"expected one warning per unresolved title ({len(TITLES)}), got "
             f"{len(warnings)}: {warnings}")
+
+    def test_a_TEMP_FILE_FAILURE_still_leaves_a_green_reading_green(self, tmp_path):
+        """⛔ The fix's OWN new arm, pinned: `mktemp` is a bare command under the
+        runner's `-e`, so a full/unwritable `$TMPDIR` would redden the green reading
+        the skip arm protects — the #13192 class arriving through its own fix. The
+        guard therefore SKIPS the resolve with a warning (`fail-closed`: a skipped
+        resolve closes nothing).
+
+        Discriminating: with the guard replaced by a bare `errf="$(mktemp)"`, this
+        step exits 1 here (measured: `mktemp: failed to create file via template …`),
+        while every other pin in this file stays green."""
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "TMPDIR": str(tmp_path / "no-such-dir"),
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, (
+            f"an unusable $TMPDIR REDDENED a green reading — the exact #13192 class, "
+            f"arriving through the fix's own temp file; rc={done.returncode} "
+            f"err={done.stderr!r}")
+        skipped = [ln for ln in _streams(done).splitlines()
+                   if ln.lstrip().startswith("::warning::") and "could not create a temp file" in ln]
+        assert len(skipped) == len(TITLES), (
+            f"expected one skip warning per title ({len(TITLES)}), got {len(skipped)}: "
+            f"{skipped}")
 
     def test_the_substrate_own_warning_stays_an_annotation(self, tmp_path):
         """⛔ The passthrough branch, driven by a REAL `::warning::` from the substrate
@@ -218,7 +270,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
-        passthrough = [ln for ln in done.stderr.splitlines()
+        passthrough = [ln for ln in _streams(done).splitlines()
                        if "matched" in ln and "look-alike" in ln]
         assert passthrough, (
             f"the substrate's warning never reached the log: {done.stderr!r}")
@@ -238,10 +290,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
-        assert "::warning::" not in done.stderr, (
+        assert "::warning::" not in _streams(done), (
             f"a HEALTHY ledger resolve warned — the guard is not reading `rc`: {done.stderr!r}")
-        assert not [ln for ln in done.stderr.splitlines() if ln.lstrip().startswith("::")], (
-            f"a healthy green run carried an annotation: {done.stderr!r}")
+        # `::notice::` is legal here (that IS the substrate's happy-path output); an
+        # `::error::` is not, in either stream.
+        assert not _reddening_annotations(done), (
+            f"a healthy green run carried an error annotation: {_reddening_annotations(done)}")
         log = unquote(calls.read_text(encoding="utf-8")) if calls.is_file() else ""
         for title in TITLES:
             assert title in log, (
