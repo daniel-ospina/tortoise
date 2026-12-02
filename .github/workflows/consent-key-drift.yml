@@ -268,17 +268,27 @@ jobs:
                 done < "$errf"
               fi
               rm -f "$errf" || true
-              # A non-zero here is the LEDGER being unreadable, never the reading
-              # disagreeing: a failed search closes nothing (the issue stays OPEN
-              # and the next green run retries), so this is a warning on a green
-              # run (#13192). The paths that return 1 AFTER a successful close are
-              # the resolution COMMENT failing and the WRITE-AUTHOR assertion on it
-              # (`af_actor_ok`, the #2706 PAT case) — the state is then CORRECT, so
-              # the line names that class separately instead of claiming the issue
-              # is still open, and asserts no missing record the author check may
-              # not have cost.
+              # A non-zero here is a LEDGER OPERATION failing, never the reading
+              # disagreeing — so it is a warning on a green run (#13192). The
+              # failures partition by the STATE THEY LEAVE, and there are more of
+              # them than the search fault this arm was first written for:
+              #   · BEFORE the close — the issue stays OPEN and nothing was claimed
+              #     resolved: no readable ledger (no token, no `gh`/`jq`, a search
+              #     that answered `__ERR__`, a non-numeric issue id), OR a close the
+              #     API refused / reported as anything other than `closed`. The
+              #     next green tick retries either way.
+              #   · AFTER the close — it IS closed and what is missing is the
+              #     RECORD: the resolution comment failed, or its author could not
+              #     be verified (the #2706 PAT case). The state is CORRECT there,
+              #     so the line must not claim the issue is still open, and must not
+              #     assert a record that may never have been written.
+              # ⛔ Naming BOTH is the point: the earlier wording named only the
+              # search failure, which mis-described a refused close — a real class
+              # (the API refusing `PATCH state=closed`, or answering a 200 whose
+              # body is not `closed`) that leaves the issue OPEN for a reason that
+              # is not a failed search.
               if [ "$rc" -ne 0 ]; then
-                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failed search closes nothing (the issue stays OPEN), and a failure AFTER a close leaves it CLOSED (no resolution note, or a note whose author could not be verified) (#13192)" >&2
+                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE the close leaves the issue OPEN (nothing is claimed resolved) and the next green tick retries, while a failure AFTER a close leaves it CLOSED with the record missing (no resolution note, or a note whose author could not be verified) (#13192)" >&2
               fi
               return 0
             }
