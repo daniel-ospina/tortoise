@@ -1185,6 +1185,10 @@ org_in_scope() { # <org_id>
 # reads must still file APP_DOWN, and a cached body would hide exactly that.
 SCOPE_TRUSTED=0
 SCOPE_REASON=""
+# Set by the id-shape filter below. 0 means "no `not_eligible` key was
+# REFUSED"; a positive count is published on the verdict line, because a
+# silently-dropped key makes the printed population short of the payload.
+SCOPE_REFUSED_COUNT=0
 if [ "$SIMULATE_APP_DOWN" = "true" ]; then
   SCOPE_REASON="simulate_app_down"
 else
@@ -1194,7 +1198,7 @@ else
     SCOPE_REASON="/status unreadable this run"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.per_team|type)=="object"' >/dev/null 2>&1; then
     SCOPE_REASON="no per_team object in /status"
-  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.unknown // false) != true' >/dev/null 2>&1; then
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.unknown as $u | $u == null or $u == false)' >/dev/null 2>&1; then
     # #14981 review P3 (round 9): the producer publishes `unknown: true` when the
     # last poll produced NO classification at all (`backup_watcher` writes
     # `{"unknown": True, "r2_ok": False}` and still completes the poll, so the
@@ -1205,7 +1209,15 @@ else
     # run never read. The direction is fail-open either way (nothing is excluded,
     # the whole pool is asserted); this arm is disclosure, exactly like the
     # `SCOPE_TRUSTED` derive-first fix below.
-    SCOPE_REASON="the watcher published no classification this poll (/status unknown=true)"
+    # #14981 review P3 (round 10): the clause was `(.unknown // false) != true`,
+    # which is the PRE-hardening form this file already replaced one arm below.
+    # `//` only substitutes on null/false, so `{"unknown":1}`, `{"unknown":"true"}`
+    # and `{"unknown":"yes"}` all compare `!= true` as TRUE (jq compares types,
+    # not truthiness) and were read as a CONFIRMED classification — the exact
+    # silencing shape the arm exists to refuse, one token away from the sibling.
+    # Measured on jq-1.7. The form now matches the `eligible_degraded` clause:
+    # only ABSENT/null or exactly `false` is trusted.
+    SCOPE_REASON="the watcher published no classification this poll (/status unknown is true or not exactly false)"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e --argjson max "$WATCHER_STALE_MIN" \
       '(.watcher.running == true) and ((.watcher.age_minutes|type) == "number")
        and ((.watcher.age_minutes|floor) <= $max)' >/dev/null 2>&1; then
@@ -1236,7 +1248,13 @@ else
     # it (hosted_api.py). Fail open, as everywhere else here: an ABSENT field is
     # a producer that predates the publish (trusted, exactly as before this
     # clause), `true` is a classification this run cannot trust.
-    SCOPE_REASON="watcher's last eligibility read was DEGRADED (a cached set, not this poll's census)"
+    # #14981 review P3 (round 10): the sentence used to say the read "was
+    # DEGRADED (a cached set, not this poll's census)", but this arm is ALSO the
+    # one a merely MALFORMED flag reaches (`1`, `"true"`, `"yes"`), where no
+    # degraded read happened at all — the flag itself is unreadable, so the
+    # operator was told the wrong cause and sent to the wrong system. Name both
+    # possibilities, in the same vocabulary as the runbook ("not exactly false").
+    SCOPE_REASON="watcher.eligible_degraded is true or not exactly false (a degraded/cached set, or a malformed flag — not this poll's census)"
   else
     # Review P2: these KEYS are app-supplied, and the set is newline-delimited.
     # A key carrying a newline would fabricate TWO ids — one of which can be a
@@ -1259,21 +1277,61 @@ else
     # about a classification the run never read, i.e. the same "unknown reads as
     # zero" shape case 125b closes one step earlier. The pool is still asserted in
     # full either way (fail-open), so this arm is disclosure only.
-    if ! NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_STATUS" | jq -r \
-        'if (.per_team|type)=="object" then (.per_team|to_entries[]
-           |select(.value=="not_eligible")
-           |.key|select(test("\\A[A-Za-z0-9_-]+\\z"))) else empty end' \
+    #
+    # #14981 review P3 (round 10): a REFUSAL was invisible, and that is a
+    # verified claim about an unread classification. `select(test(…))` drops a
+    # refused key while jq still exits 0, so with EVERY key refused the leg fell
+    # through to `CONFIRMED — 0 org(s) outside the sweep's eligible set` —
+    # measured on jq-1.7 with `{"team A":"not_eligible","team B":"not_eligible"}`,
+    # i.e. the very "the whole pool is a DR target" claim this block's own
+    # `unknown`/derive-first arms exist to prevent, reached through the shape
+    # filter instead. With SOME keys refused, the printed count was silently
+    # short of the payload and nothing said so. So ONE jq call returns the
+    # survivors AND the refusal count; a refusal is never dropped, and an
+    # all-refused payload is UNKNOWN rather than a confirmed zero. The direction
+    # is unchanged — a refused key is not in the exclusion set, so its prefix
+    # stays asserted (fail open).
+    if ! SCOPE_KEYS="$(printf '%s' "$SCOPE_STATUS" | jq -c \
+        'if (.per_team|type)=="object" then
+           [ (.per_team|to_entries[]|select(.value=="not_eligible")|.key) ] as $all
+           | { ids: [ $all[] | select(test("\\A[A-Za-z0-9_-]+\\z")) ],
+               refused: ([ $all[] | select(test("\\A[A-Za-z0-9_-]+\\z")|not) ] | length) }
+         else { ids: [], refused: 0 } end' \
         2>/dev/null)"; then
       NOT_ELIGIBLE_IDS=""
       SCOPE_REASON="eligibility keys unreadable this run"
     else
-      SCOPE_TRUSTED=1
+      NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_KEYS" | jq -r '.ids[]' 2>/dev/null || true)"
+      SCOPE_REFUSED_COUNT="$(printf '%s' "$SCOPE_KEYS" | jq -r '.refused // empty' 2>/dev/null || true)"
+      case "$SCOPE_REFUSED_COUNT" in
+        ''|*[!0-9]*)
+          NOT_ELIGIBLE_IDS=""
+          SCOPE_REFUSED_COUNT=0
+          SCOPE_REASON="eligibility key counts unreadable this run"
+          ;;
+        *)
+          if [ "$SCOPE_REFUSED_COUNT" -gt 0 ] && [ -z "$NOT_ELIGIBLE_IDS" ]; then
+            SCOPE_REASON="every not_eligible key failed the id-shape filter (${SCOPE_REFUSED_COUNT} refused, 0 measured) — the labels were not readable as ids"
+          else
+            SCOPE_TRUSTED=1
+          fi
+          ;;
+      esac
     fi
   fi
 fi
 if [ "$SCOPE_TRUSTED" = "1" ]; then
+  # #14981 review P3 (round 10): a PARTIAL refusal is disclosed on the verdict
+  # line. "N org(s) outside" beside a key the filter dropped reads as the whole
+  # population when it is not; the refused prefix is still asserted, so the
+  # sentence has to say that too. The all-refused shape never reaches this arm
+  # (it is UNKNOWN above), so the zero branch needs no note.
+  SCOPE_REFUSED_NOTE=""
+  if [ "${SCOPE_REFUSED_COUNT:-0}" -gt 0 ]; then
+    SCOPE_REFUSED_NOTE="; ${SCOPE_REFUSED_COUNT} not_eligible key(s) failed the id-shape filter (asserted as in-scope, not counted)"
+  fi
   if [ -n "$NOT_ELIGIBLE_IDS" ]; then
-    log "eligibility scope: CONFIRMED — $(printf '%s\n' "$NOT_ELIGIBLE_IDS" | wc -l | tr -d ' ') org(s) outside the sweep's eligible set; measured, not asserted (not DR-covered)"
+    log "eligibility scope: CONFIRMED — $(printf '%s\n' "$NOT_ELIGIBLE_IDS" | wc -l | tr -d ' ') org(s) outside the sweep's eligible set; measured, not asserted (not DR-covered)${SCOPE_REFUSED_NOTE}"
   else
     log "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set (the whole pool is a DR target)"
   fi
@@ -1596,7 +1654,11 @@ fi
 if [ "$SCOPE_TRUSTED" = "1" ]; then
   POOL_SCOPE_NOTE="${SCOPED_OUT_COUNT} outside the sweep's eligible set (not DR-covered, not asserted)"
 else
-  POOL_SCOPE_NOTE="scope UNKNOWN, so the whole pool is asserted (nothing out of scope)"
+  # #14981 review P3 (round 10): this read "(nothing out of scope)", which is a
+  # claim about the POPULATION — and the scope is UNKNOWN, so no run measured
+  # it. What IS true is what the gate does: nothing is excluded from the
+  # assertion. Say the behaviour, not the unmeasured population.
+  POOL_SCOPE_NOTE="scope UNKNOWN, so every org in the pool is asserted (none excluded)"
 fi
 if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ]; then
   log "pool: ${R2_TEAM_COUNT} prefix(es) measured, ${POOL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale (> ${STALE_MIN}m)"

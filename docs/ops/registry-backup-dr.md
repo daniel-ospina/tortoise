@@ -96,8 +96,10 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
   org outside it reads `not_eligible`, not `never` — `never` means a backup
   was OWED and is missing (#3658). On the watcher census, a non-eligible org
   opens no DR incident, and since #14981 the driver's direct-R2 leg does not
-  assert one either: it still LISTS every `backups/*/` prefix and logs its age,
-  but asserts freshness only for the DR-covered population (see "What the direct
+  assert one either: it still LISTS every `backups/*/` prefix and measures its age
+  (an out-of-scope prefix's age is logged only when it is stale, unparseable or
+  archive-less — see "When the labels are trusted" below), but asserts freshness
+  only for the DR-covered population (see "What the direct
   leg asserts freshness over" below) — so a non-eligible org's archive simply
   ages on its own, by design. The consequence that DOES need stating is the
   inverse: an org the watcher mislabels `not_eligible` now has no alarm on any
@@ -178,31 +180,50 @@ silently short of the R2 prefix count.
 
 **When the labels are trusted.** Fail-open, in the direction #3658 chose: no
 labels ⇒ no scoping ⇒ the WHOLE pool is asserted, exactly as before #14981.
-That covers `/status` unreadable, no `per_team` object, `simulate_app_down`, and
-**a watcher that is not demonstrably live and recent** — `/status` serves
-`per_team` from the watcher's LAST poll (no liveness check), so a dead thread
-would otherwise keep republishing a frozen classification for ever, and a frozen
-`not_eligible` would silently un-assert a paying org on the one leg built to
-survive an app fault. The gate is `watcher.running == true` **and** a numeric
-`watcher.age_minutes` at or under the driver's own watcher-staleness bound
-(`BACKUP_WATCHER_STALE_MIN`, a repository **Variable** — Settings → Secrets and
-variables → Actions → Variables, not a Secret, because a Secret resolves to the
-empty string that the driver's `:-30` default swallows; a non-numeric value, or a
-numeric one above 1440, falls back to 30 with a logged warning, while `0` is
-accepted as the tightest legal bound and NOT replaced — the shipped bound is 30, the SAME one §2 uses
-to file `WATCHER_DOWN`, so the two legs read ONE DEFINITION of the bound and
-cannot produce two opposite verdicts for the same watcher; they take separate
-`/status` reads on purpose, so it is the BOUND that is shared, not the payload;
-240 is not used here: that window answers "has a sweep landed", not "is this
-classification live"). `watcher.eligible_degraded` must be ABSENT/`null` or exactly
-`false`; any other value — including the string `"true"` and the number `1` — fails a
-third clause and is refused as UNKNOWN, so the whole pool is asserted (fail open): a
-DEGRADED eligibility poll classifies from the producer's last-known-good set
-rather than this poll's census, while `running` and `age_minutes` stay healthy,
-so liveness alone cannot see it. An ABSENT field is a producer that predates
-the publish (`/status` carries it now) and is trusted exactly as before, so a
-rolling deploy cannot silently revert to whole-pool assertion. The label KEYS
-are app-supplied, so they are
+That covers `/status` unreadable, `simulate_app_down`, and **four refusal
+clauses**, in this order:
+
+1. **no `per_team` object** — the payload cannot carry labels at all;
+2. **`unknown` is not ABSENT/`null`/`false`** — the producer publishes
+   `{"unknown": true}` when the last poll produced NO classification at all,
+   and it can still show a healthy heartbeat, so every liveness clause below
+   passes while `per_team` is empty. Without this clause the leg would publish
+   `CONFIRMED — 0 org(s) outside the sweep's eligible set`: a VERIFIED claim
+   about a classification the run never read;
+3. **a watcher that is not demonstrably live and recent** — `/status` serves
+   `per_team` from the watcher's LAST poll (no liveness check), so a dead thread
+   would otherwise keep republishing a frozen classification for ever, and a frozen
+   `not_eligible` would silently un-assert a paying org on the one leg built to
+   survive an app fault. The gate is `watcher.running == true` **and** a numeric
+   `watcher.age_minutes` at or under the driver's own watcher-staleness bound
+   (`BACKUP_WATCHER_STALE_MIN`, a repository **Variable** — Settings → Secrets and
+   variables → Actions → Variables, not a Secret, because a Secret resolves to the
+   empty string that the driver's `:-30` default swallows; a non-numeric value, or a
+   numeric one above 1440, falls back to 30 with a logged warning, while `0` is
+   accepted as the tightest legal bound and NOT replaced — the shipped bound is 30, the SAME one §2 uses
+   to file `WATCHER_DOWN`, so the two legs read ONE DEFINITION of the bound and
+   cannot produce two opposite verdicts for the same watcher; they take separate
+   `/status` reads on purpose, so it is the BOUND that is shared, not the payload;
+   240 is not used here: that window answers "has a sweep landed", not "is this
+   classification live");
+4. **`watcher.eligible_degraded` is not ABSENT/`null` or exactly
+   `false`** — any other value, including the string `"true"`, the number `1`
+   and `0`, is refused as UNKNOWN, so the whole pool is asserted (fail open): a
+   DEGRADED eligibility poll classifies from the producer's last-known-good set
+   rather than this poll's census, while `running` and `age_minutes` stay healthy,
+   so liveness alone cannot see it. An ABSENT field is a producer that predates
+   the publish (`/status` carries it now) and is trusted exactly as before, so a
+   rolling deploy cannot silently revert to whole-pool assertion.
+
+The two flag clauses use ONE form — only ABSENT/`null`/exactly `false` is a
+CONFIRMED value, and every other shape (`1`, `0`, `"true"`, `"yes"`) is
+UNKNOWN — so a malformed flag cannot be read as a classification on one leg
+while the other refuses it. A label KEY that fails the id-shape filter is not a
+classification either: its prefix stays asserted, the refused-key count is
+published on the verdict line, and a payload whose keys ALL fail is reported
+UNKNOWN rather than as a confirmed empty exclusion set.
+
+The label KEYS are app-supplied, so they are
 shape-filtered to the team-id shape (`\A…\z` — `$` also matches before a final
 newline) before use, because a key carrying a newline would otherwise fabricate
 two ids, one of which could be a real team. **The gate's OWN failure modes only

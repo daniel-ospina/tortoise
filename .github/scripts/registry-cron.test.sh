@@ -4380,10 +4380,57 @@ export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
 run_driver
 assert_eq "$RC" 1 "128b. a TRAILING-newline key cannot un-assert the real team either"
-assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
-  "128b. … no fabricated id survives the filter, so the whole pool is asserted"
+# #14981 round-10 review N2: this used to assert `CONFIRMED — 0 org(s)`, i.e. it
+# pinned the hazard. The ONLY `not_eligible` key here was REFUSED by the shape
+# filter, so "0 org(s) outside" is a VERIFIED claim about a classification the
+# run just judged unreadable; the corrected arm refuses it and says how many
+# keys it refused. What 128b still exists for is below: no fabricated id
+# survives, so the real team stays asserted and its POOL_STALE is filed.
+assert_contains "$OUT" "eligibility scope: UNKNOWN (every not_eligible key failed the id-shape filter (1 refused, 0 measured)" \
+  "128b. … a refused key is never published as a confirmed zero"
+assert_not_contains "$OUT" "eligibility scope: CONFIRMED" \
+  "128b. … nothing is CONFIRMED when the only label was refused"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
   "128b. … and the stale eligible team is filed"
+
+# ── 128d. #14981 round-10 review N2: a REFUSED key is surfaced, never dropped ─
+# `select(test(...))` drops a refused key and jq still exits 0, so before this
+# case a payload whose keys ALL failed the shape filter fell through to
+# `CONFIRMED — 0 org(s) outside the sweep's eligible set (the whole pool is a DR
+# target)` — measured on jq-1.7 with the fixture below, i.e. a VERIFIED claim
+# about a classification the run never read, reached through the shape filter
+# instead of through any of the flag arms. And with SOME keys refused the printed
+# count was silently short of the payload and nothing said so. Each mutant the
+# case pins, measured: reverting the extraction to the bare `select(test(...))`
+# makes row 128d-1 red (the CONFIRMED-zero it publishes is asserted against),
+# and dropping the `refused` note from the verdict line makes row 128d-2 red.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"team A":"not_eligible","team B":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128d-1. an all-refused label set still reds on the stale pool"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (every not_eligible key failed the id-shape filter (2 refused, 0 measured)" \
+  "128d-1. … and it reports UNKNOWN naming how many keys were refused"
+assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+  "128d-1. … never 'CONFIRMED — 0 org(s) … the whole pool is a DR target'"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128d-1. … so the whole pool is asserted (fail-open)"
+# The MIXED shape: one refused key, one usable one. The classification stands for
+# the key that WAS read, and the refusal is published beside it so the count is
+# never silently short.
+reset_case
+export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+export R2_DEFAULT_LIST="$TS_STALE"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","team B":"not_eligible","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+run_driver
+assert_eq "$RC" 1 "128d-2. a partially-refused label set still scopes what it CAN read"
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s) outside the sweep's eligible set; measured, not asserted (not DR-covered); 1 not_eligible key(s) failed the id-shape filter (asserted as in-scope, not counted)" \
+  "128d-2. … and the refused key is surfaced on the verdict line, not dropped"
+assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+  "128d-2. … teamB is excluded and the refused team stays asserted"
 
 # ── 128c. #14981 round-9 review P2: membership is EXACT and not first-only ──
 # `org_in_scope` is a new primitive and every fixture in this block carried at
@@ -4435,8 +4482,14 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' 
 # scope verdict, not the counter, decides which note is printed.
 assert_not_contains "$OUT" "0 outside the sweep's eligible set" \
   "129. … the summary never prints an unread scope as '0 outside'"
-assert_contains "$OUT" "scope UNKNOWN, so the whole pool is asserted (nothing out of scope)" \
+assert_contains "$OUT" "scope UNKNOWN, so every org in the pool is asserted (none excluded)" \
   "129. … it names the scope as UNKNOWN on the same line as the counts"
+# #14981 round-10 review F3: the note used to add "(nothing out of scope)", a
+# claim about the POPULATION — and the whole point of this arm is that the
+# population was NOT measured. What is true is the gate's behaviour: nothing is
+# excluded from the assertion.
+assert_not_contains "$OUT" "nothing out of scope" \
+  "129. … without asserting a population the run never measured"
 # (b) a watcher that reports a real boolean but no measurable age is the same
 # case: an unknown age is not a recent one.
 reset_case
@@ -4694,8 +4747,10 @@ export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
 run_driver
 assert_eq "$RC" 1 "133. a DEGRADED eligibility read does not scope the leg"
-assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher's last eligibility read was DEGRADED" \
-  "133. … and the reason names the cached classification"
+assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher.eligible_degraded is true or not exactly false" \
+  "133. … and the reason names the flag it refused"
+assert_contains "$OUT" "a degraded/cached set, or a malformed flag" \
+  "133. … and both causes it covers, so the operator is not sent to the wrong system"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
   "133. … so the out-of-scope tenant is still asserted (fail-open)"
 # The mirror row, so the clause cannot be satisfied by ignoring the field: a
@@ -4728,8 +4783,15 @@ for bad_flag in '"true"' '1'; do
   export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
   run_driver
   assert_eq "$RC" 1 "133b. a MALFORMED eligible_degraded ($bad_flag) does not scope the leg"
-  assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher's last eligibility read was DEGRADED" \
+  assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher.eligible_degraded is true or not exactly false" \
     "133b. … it is refused as untrusted, not read as CONFIRMED ($bad_flag)"
+  # #14981 round-10 review F6: this arm is reachable from a MALFORMED flag, where
+  # no degraded read happened at all. The old sentence said the read "was
+  # DEGRADED (a cached set, not this poll's census)" in BOTH cases, i.e. it sent
+  # the operator to the watcher's eligibility provider for an app-side encoding
+  # fault. The message must name the flag shape as well as the degraded read.
+  assert_contains "$OUT" "a malformed flag" \
+    "133b. … and the reason says the flag may be malformed, not only that the read was degraded ($bad_flag)"
   assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
     "133b. … so the out-of-scope tenant stays asserted (fail-open, $bad_flag)"
 done
@@ -4753,6 +4815,40 @@ assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no cla
   "133c. unknown:true is reported as UNKNOWN, not as a confirmed empty exclusion set"
 assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
   "133c. … so the run never publishes a verified claim about a classification it did not read"
+
+# ── 133d. #14981 round-10 review N4: EVERY non-false `unknown` shape refuses ──
+# The clause was `(.unknown // false) != true`, i.e. the PRE-hardening form this
+# file already replaced one arm below. `//` substitutes only on null/false, so
+# `1`, `"true"`, `"yes"` and `0` all compare `!= true` as TRUE — jq compares
+# TYPES, not truthiness — and every one of them was read as a CONFIRMED
+# classification. Measured on jq-1.7: all four published
+# `CONFIRMED — 0 org(s) outside the sweep's eligible set`, the same verified
+# claim 133c exists to prevent, one token away from the sibling form. Both flag
+# clauses now use ONE form, so a malformed flag cannot be hardened on one leg and
+# trusted on the other.
+for bad_unknown in '1' '0' '"true"' '"yes"'; do
+  reset_case
+  export R2_TEAMS=$'backups/teamA/'
+  export R2_DEFAULT_LIST="$TS_RECENT"
+  export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"unknown":%s,"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$bad_unknown" "$TS_RECENT")"
+  export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+  run_driver
+  assert_contains "$OUT" "eligibility scope: UNKNOWN (the watcher published no classification this poll" \
+    "133d. a MALFORMED unknown ($bad_unknown) is not a classification"
+  assert_not_contains "$OUT" "CONFIRMED — 0 org(s)" \
+    "133d. … so it never publishes a confirmed zero for it ($bad_unknown)"
+done
+# The mirror row, so the clause cannot be satisfied by ignoring the field
+# altogether: an ABSENT `unknown` is a producer that predates the publish and is
+# still trusted, exactly as this clause's own comment claims.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1}}' "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_contains "$OUT" "eligibility scope: CONFIRMED — 0 org(s)" \
+  "133d. an ABSENT unknown is still trusted (a producer that predates the publish)"
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
