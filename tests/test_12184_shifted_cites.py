@@ -540,7 +540,7 @@ def test_every_pinned_token_occurs_exactly_once_in_its_document() -> None:
     load-bearing rather than aspirational.
 
     ⛔ DERIVED, not transcribed: no count is written down here, because a transcribed count is the
-    figure-rot class this file exists to catch (a table of 21 literals would be stale the moment a
+    figure-rot class this file exists to catch (a table of per-token literals would be stale the moment a
     document legitimately mentions a site twice). The remedy for a genuine second mention is the
     file's own convention — carry enough TABLE context in the token to make it unique, and pin the
     second site as its own row.
