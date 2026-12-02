@@ -3191,7 +3191,10 @@ class TestMonospaceStackRendersAsAMonoFace:
 # check plus a root-marker curl, and the one status that issue does name is the
 # `200` of the apex `/privacy` deploy-completion poll). The OTHER shapes — a 301
 # onto the wrong target, a non-301 3xx, a 4xx, and any 1xx or any 2xx that is not
-# `200` (the `case`'s catch-all arm) — are `::error::`. ⛔ That set is
+# `200` — are `::error::`. ⛔ The wrong-target 301 is NOT a `case` arm: a `301`
+# hits `301) ;;`, falls through, and is failed by the `HOP_LOC` compare below the
+# `esac`; the `case`'s `*)` catch-all covers the STATUSES (any 1xx, any 2xx≠200,
+# any non-301 3xx, any 4xx). ⛔ That set is
 # CLOSED: the three stale shapes above are themselves "other answers" and they
 # warn+skip, so a complement framing (this comment said "Any OTHER answer" until
 # a review cycle caught it) asserts the opposite of what the gate does. ⛔ The two
@@ -3352,6 +3355,59 @@ def _deploy_workflow() -> dict:
     assert isinstance(workflow, dict), (
         ".github/workflows/deploy-pages.yml no longer parses as a YAML mapping")
     return workflow
+
+
+def _arm_region(lines: list[str], at: int) -> tuple[int, int]:
+    """The shell branch containing `lines[at]`: (opener index, terminator index).
+
+    ⛔ BOTH ENDS MATTER, and each was measured as a false PASS when omitted.
+    The opener is found BACKWARD (nearest `else` / line ending `then` / bare
+    `case` pattern), because an exit written on the OPENER's line — `else` →
+    `else exit 0` — is invisible to any window that starts at the message: the
+    arm's `::error::`/`exit 1` become dead code, the branch exits 0, and the
+    step ends green before the hop.
+
+    The terminator is the first `fi` / `esac` / `;;` at the opener's indent or
+    shallower — NOT the first terminator of any indent, which a nested
+    `if … fi` inside the arm would supply, ending the slice early and leaving
+    the arm's real `exit 0` outside it.
+    """
+    start = at
+    for j in range(at - 1, -1, -1):
+        s = lines[j].strip()
+        if not s:
+            continue
+        if s.startswith("else") or s.endswith("then") or (
+                s.endswith(")") and not s.startswith("(")):
+            start = j
+            break
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = len(lines) - 1
+    for j in range(at + 1, len(lines)):
+        s = lines[j].strip()
+        # A trailing `# …` must not hide the terminator: `301) ;;  # the
+        # fixture this step certifies` ends the arm before the next one, and
+        # reading it as an ordinary line ran the region on through the FOLLOWING
+        # arm — which then contributed its own `exit 1` and made a correct warn
+        # arm look like it exited both 0 and 1.
+        code_only = re.sub(r"\s+#.*$", "", s).strip()
+        if len(lines[j]) - len(lines[j].lstrip()) <= indent and (
+                code_only in ("fi", "esac") or code_only.startswith("fi ")
+                or code_only.startswith("fi;") or code_only.endswith(";;")):
+            end = j
+            break
+    return start, end
+
+
+def _exits_in(lines: list[str], start: int, end: int) -> set[str]:
+    """Every `exit N` token in `lines[start:end+1]`, INLINE INCLUDED.
+
+    Matched anywhere in the region rather than as a whole statement: an arm
+    written `echo "::error::…"; exit 1` on one line is behaviourally identical
+    to the committed form and must not red the pin.
+    """
+    return set(re.findall(r"\bexit ([0-9]+)", "\n".join(
+        ln.strip() for ln in lines[start:end + 1])))
 
 
 def _deploy_step(name_prefix: str) -> dict:
@@ -3726,7 +3782,13 @@ class TestProductRootMarkerContract:
             "the marker `if grep -qF …` has no closing `fi` at its own indent — "
             "an unreadable miss arm is not a passing one")
         miss_arm = "\n".join(arm_lines[gidx:close_at + 1])
-        exits = set(re.findall(r"(?m)^\s*exit ([01])\s*(?:;.*)?$", miss_arm))
+        # ⛔ EVERY `exit N` token, INLINE INCLUDED — not a line that IS `exit N`.
+        # The line-anchored form (`^\s*exit ([01])…$`) is blind to the same class
+        # this arm's siblings are pinned against: `echo "::error::…"; exit 1` on
+        # one line is behaviourally identical and redded the pin (a FALSE RED,
+        # measured), while an `exit 0` appended after the message on that same
+        # line went unseen — the shape that opens the #8605 false PASS.
+        exits = _exits_in(arm_lines, gidx, close_at)
         assert "1" in exits, (
             "the product-page marker miss no longer exits non-zero:\n"
             f"{miss_arm}\n"
@@ -3829,36 +3891,93 @@ class TestProductRootMarkerContract:
                 "annotates and the step continues: `TORTISE_HOST_CHECK=1` is "
                 "never written, the tortoise-host half skips green and nothing "
                 "else fetches the product URL — the #8605 false PASS on that arm.")
-            # ⛔ THE VERDICT MUST BE THE ARM'S OWN NEXT STATEMENT — not "some
-            # `exit 1` occurs nearby". Both looser forms measured GREEN over an
-            # arm that warn-and-continues:
+            # ⛔ THE VERDICT IS READ OVER THE ARM'S WHOLE REGION — its branch
+            # opener through its matching terminator — and every `exit N` in that
+            # region is collected, INLINE INCLUDED. Every narrower form measured
+            # GREEN over an arm that certifies nothing:
             #   - a fixed 3-line window reds a CORRECT arm once a comment is
             #     inserted below its message, and can borrow the NEXT arm's exit;
-            #   - a window truncated at the arm's first `fi` is worse still: a
-            #     nested `if [ -n "$STRICT" ]; then exit 1; fi` inside the arm ends
-            #     the window, its stray `exit 1` satisfies the test, and the arm's
-            #     REAL `exit 0` — the one that decides the job — sits outside the
-            #     slice. Measured on the hop-location arm (the gate's ONLY
-            #     deduction): that edit left ALL SEVEN pins in this class green
-            #     while the step exported TORTISE_HOST_CHECK=1 with a wrong
-            #     redirect target.
-            # Requiring the statement IMMEDIATELY after the message to BE the
-            # verdict leaves no room for either. Blank lines are already gone
-            # (comment lines were dropped when `code` was built), so the next
-            # non-empty line is the next code statement.
-            nxt = next(
-                (ln.strip() for ln in arm_lines_code[at + 1:] if ln.strip()), None)
-            assert nxt is not None and re.fullmatch(r"exit\s+1\s*(;;)?", nxt), (
-                f"the {arm_name!r} arm does not exit non-zero as its NEXT "
-                f"statement after its `::error::` message (found {nxt!r}):\n"
-                + "\n".join(arm_lines_code[at:at + 6]) + "\n"
+            #   - a window starting AT the message cannot see an exit written on
+            #     the OPENER's line, so `else` → `else exit 0` leaves the
+            #     `::error::`/`exit 1` as dead code: the branch exits 0, the step
+            #     ends green before the hop, TORTISE_HOST_CHECK=1 is never written
+            #     — the #8605 false PASS, with all seven pins green (measured);
+            #   - stopping at the arm's FIRST terminator lets a nested
+            #     `if [ -n "$STRICT" ]; then exit 1; fi` end the slice, so the
+            #     arm's REAL `exit 0` — the one that decides the job — is outside
+            #     it (measured green on the hop-location arm, the gate's ONLY
+            #     deduction).
+            # The region is delimited by INDENTATION: it starts at the nearest
+            # branch opener above the message and ends at the first terminator at
+            # that opener's indent or shallower. `exit N` is matched ANYWHERE in
+            # it, so `echo "::error::…"; exit 1` on one line still passes.
+            start, end = _arm_region(arm_lines_code, at)
+            exits = _exits_in(arm_lines_code, start, end)
+            assert exits == {"1"}, (
+                f"the {arm_name!r} arm does not exit non-zero, and ONLY "
+                f"non-zero, inside its own branch (exits found: "
+                f"{sorted(exits) or 'none'}):\n"
+                + "\n".join(arm_lines_code[start:end + 1]) + "\n"
                 "GitHub annotates the error and the step continues, so "
                 "TORTISE_HOST_CHECK=1 is never written, the tortoise-host half "
                 "skips green and nothing else fetches the product URL — the "
-                "#8605 false PASS on that arm. An `exit 1` that merely sits "
-                "SOMEWHERE in the arm does not count either: a nested "
-                "`if … exit 1 … fi` ends the slice early while the arm's real "
-                "`exit 0` decides the job.")
+                "#8605 false PASS on that arm. ⛔ The check is on the WHOLE "
+                "branch on purpose: an `exit 0` on the opener's line, or a "
+                "nested `if … exit 1 … fi` before a real `exit 0`, each restore "
+                "that false PASS while leaving every message intact.")
+
+        # (5b) THE TWO FAIL-OPEN ARMS ARE PINNED TOO. #677 says a stale subdomain
+        # must NEVER red this job, so flipping either `exit 0` to `exit 1` is a
+        # false RED on a healthy main — and neither is visible to any pin above,
+        # which all look at the `::error::` arms. Measured green before this pin,
+        # both of them.
+        warn_arms = (
+            ("tortoise host did not answer",
+             "did not answer ('${HOP:-no response}')"),
+            ("tortoise host answered a stale shape",
+             "answered $HOP_CODE instead of the 301 fixture"),
+        )
+        for arm_name, anchor in warn_arms:
+            at = next(
+                (i for i, ln in enumerate(arm_lines_code) if anchor in ln), None)
+            assert at is not None, (
+                f"the `Host preflight` step has no warn arm matching "
+                f"{arm_name!r} — the #677 propagation skip was removed or "
+                "rewritten, so a stale subdomain now reds this job.")
+            assert "::warning::" in arm_lines_code[at], (
+                f"the {arm_name!r} arm no longer emits `::warning::` at its "
+                "message — a stale subdomain must never red this job (#677).")
+            start, end = _arm_region(arm_lines_code, at)
+            exits = _exits_in(arm_lines_code, start, end)
+            assert exits == {"0"}, (
+                f"the {arm_name!r} warn arm no longer exits 0 (exits found: "
+                f"{sorted(exits) or 'none'}):\n"
+                + "\n".join(arm_lines_code[start:end + 1]) + "\n"
+                "This is the #677 propagation skip: a stale subdomain must leave "
+                "TORTISE_HOST_CHECK unset and let the tortoise.* half skip green, "
+                "NOT red the job. A hard failure here is a false RED on a "
+                "healthy deploy.")
+
+        # (5c) THE `case` PATTERNS ARE PINNED AS LITERALS. The documented shape
+        # set is a claim about WHICH statuses warn and which red, and a pattern
+        # edit rewrites that claim without touching a single message — so every
+        # pin above stays green. Measured on the committed workflow, all seven
+        # pins green under each of: `200|5??)` → `200|4??|5??)` (a deployed
+        # 403/404 would warn+skip — the #8605 false PASS this step retires),
+        # `200|5??)` → `2??|5??)` (204/206 warn, contradicting the documented set),
+        # and `*)` → `4??)` (the catch-all gone: a `308 → …` falls out of the
+        # `case`, satisfies the HOP_LOC compare below and exports
+        # TORTISE_HOST_CHECK=1 over a non-301 — measured in `bash`).
+        case_patterns = sorted(
+            s.split()[0] for s in (x.strip() for x in arm_lines_code)
+            if s and s.split()[0] in {"200|5??)", "301)", "*)"})
+        assert case_patterns == sorted(["*)", "200|5??)", "301)"]), (
+            "the `Host preflight` `case \"$HOP_CODE\" in` no longer declares "
+            "exactly the arms `200|5??)`, `301)` and `*)` (found: "
+            f"{case_patterns or 'none'}). The documented shape set is exhaustive "
+            "over that `case`, so a rewritten pattern silently moves a status "
+            "between warn+skip and ::error:: without changing any message — and "
+            "`*)` narrowed is a non-301 3xx accepted as the 301 fixture.")
 
         # (6) The step is not the OUTERMOST layer either. `verify-legal` carries
         # no job-level `continue-on-error` today; a truthy one is a SIBLING of
@@ -3943,13 +4062,21 @@ class TestProductRootMarkerContract:
             "the `Poll deploy completion` exhaustion arm no longer emits "
             "`::error::` at its message — it was downgraded to `::warning::`, so "
             "`verify-legal` can no longer red on a deploy that never completed.")
-        nxt = next((ln.strip() for ln in poll_lines[at + 1:] if ln.strip()), None)
-        assert nxt is not None and re.fullmatch(r"exit\s+[1-9]\d*", nxt), (
-            "the `Poll deploy completion` exhaustion arm does not exit non-zero "
-            f"as its NEXT statement after its `::error::` message (found {nxt!r}):\n"
-            + "\n".join(poll_lines[at:at + 5]) + "\n"
+        # ⛔ The whole BRANCH, not the next line: `if [ "$i" -eq … ]; then` →
+        # `… then exit 0; else` leaves the `::error::`/`exit 1` intact as dead
+        # code, certifies an incomplete deploy green on attempt 20, and was
+        # measured GREEN against a next-line-only assertion.
+        p_start, p_end = _arm_region(poll_lines, at)
+        p_exits = _exits_in(poll_lines, p_start, p_end)
+        assert p_exits == {"1"}, (
+            "the `Poll deploy completion` exhaustion arm does not exit non-zero, "
+            f"and ONLY non-zero, inside its own branch (exits found: "
+            f"{sorted(p_exits) or 'none'}):\n"
+            + "\n".join(poll_lines[p_start:p_end + 1]) + "\n"
             "GitHub annotates the error and the step continues, so this leg "
-            "certifies a deploy it never confirmed.")
+            "certifies a deploy it never confirmed. An `exit 0` on the opener's "
+            "line is the shape this reads for: the arm's message and `exit 1` "
+            "both survive, and the branch exits 0 anyway.")
 
         # (8) The poll's SUBSTANTIVE condition, not just its failure arm. Pinning
         # the `::error::`/`exit 1` shape alone certifies that an exhausted poll

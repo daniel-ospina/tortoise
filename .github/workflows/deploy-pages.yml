@@ -1482,7 +1482,7 @@ jobs:
       # merge: 46777882046 and 46680075818 both PRECEDE it and log the identical
       # red, so the red is the assertion's age, not that merge. ⛔ SCOPE, the same
       # way the counts above are scoped: that is a statement about the runs NAMED
-      # here and the 13 named in the shape-set rationale above — NOT about "every
+      # here and the 13 named in the shape-set rationale BELOW — NOT about "every
       # run since the inversion". A universal would be a number nothing measured:
       # 41 `Deploy Landing Pages` runs exist since #12031 merged
       # (2026-11-12T05:27Z), 8 were shape-sampled, and at least one of the rest
@@ -1558,10 +1558,12 @@ jobs:
       #   - the OTHER shapes are `::error::` + exit 1, and the split is stated as
       #     a CATCH-ALL rather than an enumeration of two: a `301` onto the wrong
       #     target, and EVERY OTHER STATUS — a non-301 3xx, a 4xx, and any 1xx or
-      #     any 2xx that is not `200` (`case`'s `*)` arm catches all of them).
-      #     ⛔ Stating the set as two named shapes was one shape short and read as
-      #     closed: a `204`/`206`/`1xx` reds the job and was named nowhere (a
-      #     review finding of this change). ⛔ THIS SET IS CLOSED, and the
+      #     any 2xx that is not `200` (`case`'s `*)` arm catches those STATUSES).
+      #     ⛔ The wrong-target 301 is NOT one of them: a `301` hits `301) ;;`,
+      #     falls through the `case`, and is failed by the `HOP_LOC` compare below
+      #     the `esac`. Stating the set as two named shapes was one shape short and
+      #     read as closed: a `204`/`206`/`1xx` reds the job and was named nowhere
+      #     (a review finding of this change). ⛔ THIS SET IS CLOSED, and the
       #     earlier wording ("ANY OTHER ANSWER") was false — the three stale
       #     shapes above ARE other answers, and they are warn+skip at two
       #     different constructs: NO ANSWER at the `if` above, and `200` / `5xx`
