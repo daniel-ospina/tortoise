@@ -928,6 +928,42 @@ def open_regular(path: Path, *, follow_symlinks: bool = False):
         yield raw
 
 
+def probe_restore_destination(destination: Path) -> str | None:
+    """Refuse, or return ``None`` when ``restore`` could append into ``destination``.
+
+    ⛔ READABILITY IS NOT WRITABILITY (review cycle 5, P2), and the difference is
+    an operator-facing false green: `--verify` rc 0 is the signal that authorises
+    deleting the quarantine — the tool's documented only copy of the dropped
+    records — so a green over a destination the undo cannot write is a licence to
+    destroy them. The probe this replaces opened `O_RDONLY` (the same
+    `open_regular` the readers use), so a REGULAR but unwritable day file passed
+    both arms while the append failed. Measured: `chmod 0400` on the purged day
+    file -> `--verify --stamp S` rc 0 printing "all 1 dropped capture(s) still
+    resolve", `--restore S` rc 2 `[Errno 13] Permission denied`.
+
+    This asks the question the APPEND asks, without writing a byte: `O_WRONLY |
+    O_APPEND` opens for writing and `O_APPEND` alone writes nothing, so the fd is
+    opened and closed unused. `O_NOFOLLOW` keeps the symlink refusal (`ELOOP`) and
+    `O_NONBLOCK` is what stops a FIFO destination from BLOCKING here — with no
+    reader it fails `ENXIO` at once instead of waiting, which is why the flag is
+    not optional (the same lesson as `open_regular`). A MISSING destination is not
+    a refusal: `restore` creates it.
+    """
+    try:
+        fd = os.open(destination,
+                     os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return (f"{destination} is a symlink — refusing to append through it; "
+                    f"a restore must not publish captured records to a path this "
+                    f"substrate does not own")
+        return f"cannot write into {destination}: {exc}"
+    os.close(fd)
+    return None
+
+
 @contextlib.contextmanager
 def open_quarantine_member(path: Path):
     """Open a quarantined ``.dropped.gz`` for reading — through `open_regular`,
@@ -1608,6 +1644,15 @@ def restore(root: Path, stamp: str) -> str | None:
             except OSError as exc:
                 return (f"cannot write into {destination}: {exc} — "
                         f"{restored} record(s) from earlier rows were restored")
+            # ⛔ AND THE WRITE ITSELF (review cycle 5, P2): the read above proves
+            # the destination is readable, never that it is writable, and a
+            # regular-but-unwritable day file passed it while the append below
+            # failed `EACCES`. Same probe the verifier uses, so the two answer the
+            # same question and cannot disagree again.
+            refusal = probe_restore_destination(destination)
+            if refusal is not None:
+                return (f"{refusal} — {restored} record(s) from earlier rows "
+                        f"were restored")
         if not pending:
             continue
         # ⛔ AN UNTERMINATED TAIL IS A MERGE HAZARD, and it is the common case
@@ -2034,6 +2079,20 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
                         f"{destination} is not a regular file, so `--restore` "
                         f"cannot put this row's records back into it — the purge "
                         f"is not proven reversible")
+                elif dst is not None:
+                    # ⛔ AND IT MUST BE WRITABLE (review cycle 5, P2). The arm
+                    # above closes the NON-REGULAR axis; a regular destination
+                    # with no write permission on it stayed green here while the
+                    # undo failed `EACCES`, which is the same restore/verify
+                    # disagreement one axis over — and the worse half of it,
+                    # because this rc 0 is what authorises discarding the
+                    # quarantine those records can no longer be restored from.
+                    # ONE probe, shared with `restore`, so the two cannot answer
+                    # differently.
+                    refusal = probe_restore_destination(destination)
+                    if refusal is not None:
+                        problems.append(
+                            f"{refusal} — the purge is not proven reversible")
             try:
                 with open_quarantine_member(path) as fh:
                     body = fh.read()

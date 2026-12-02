@@ -3160,3 +3160,46 @@ def test_restore_and_verify_agree_when_nothing_is_pending(tmp_path):
     day.unlink()
     _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
     assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
+
+
+def test_verify_refuses_a_destination_the_restore_cannot_write_to(tmp_path):
+    """Review cycle 5, P2 — readability is not writability, and the gap is a
+    green that authorises destroying the only copy.
+
+    The destination arm graded `S_ISREG`, and the restore-side probe opened via
+    `open_regular` — both `O_RDONLY`. A REGULAR destination with no write
+    permission therefore passed both while the append failed `EACCES`:
+
+        chmod 0400 <purged day>  --verify --stamp S -> rc 0, "all 1 dropped
+        capture(s) still resolve";  --restore S -> rc 2 EACCES
+
+    That rc 0 is what an operator reads before deleting `.dedupe/S` — the tool's
+    only copy of the dropped records — so the disagreement destroys them. The two
+    sides now ask the APPEND's question (`O_WRONLY | O_APPEND`, no write) through
+    one shared `probe_restore_destination`, so they agree by construction.
+
+    Mutation: make `probe_restore_destination` open `O_RDONLY` and this reds on
+    the verify assertion; delete the verifier's call and it reds the same way
+    while `restore` still refuses.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+
+    day.chmod(0o400)
+    try:
+        assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+            dedupe.EXIT_VERIFY_FAILED), (
+            "verify certified a purge as reversible over a destination the undo "
+            "cannot write — the green an operator reads before deleting the "
+            "quarantine those records exist nowhere else in")
+        assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_ERROR
+    finally:
+        day.chmod(0o600)
+
+    # Control: restoring the permission restores agreement the other way, so this
+    # is not a blanket refusal of the destination axis.
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
+    assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
