@@ -39,7 +39,7 @@ which is the over-block direction. So the harness below runs `bash -e -c`.
 `-e` is the part that is real, and it is what the runner sets — but it is NOT
 what kills the bare-call mutant, and saying so would be a false claim in the
 docstring of the test that exists to stop exactly that. MEASURED: under a plain
-`bash -c` harness (no `-e`) the pre-fix body still REDS 6 of the 10 pins, because
+`bash -c` harness (no `-e`) the pre-fix body still REDS all but ONE of the pins, because
 the visibility and warning-count pins grade what reached the log, not the exit
 status; only `assert done.returncode == 0` is defeated, and that pin reds
 anyway at its visibility assertion. So the harness models `-e` because the
@@ -964,14 +964,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                     # (`… was not confirmed while the issue stays OPEN`) was MISSED by the
                     # coordinator-only version, for the same reason.
                     # ⛔ THE TEST IS THE PIN'S OWN, AND ONLY THE SEGMENT'S (#14969 review
-                    # round 16, P1). Two earlier forms were measured wrong:
-                    #   · a pre-check over `rest[:m.start()]` with the FULL `_STATE_TERMS`
-                    #     — it fired on `CLOSED`, so a landed-case guard joined to its own
-                    #     consequent was cut at the `and` and refused:
-                    #     `(if the PATCH landed and it is CLOSED, no later tick writes the
-                    #     record)` RED here, GREEN at `cbdaaadd3b` (five spellings, measured).
-                    #     It was also REDUNDANT: this segment test already ends the guard
-                    #     on every shape it caught.
+                    # round 17). ⛔ THE PRE-CHECK THIS REPLACED WAS REDUNDANT, AND ITS
+                    # REMOVAL IS PINNED BY THE ROW BELOW — the first version of this
+                    # comment claimed the deletion closed five landed-case false blocks,
+                    # and that was FALSIFIED: those were the SEGMENT test scanning raw
+                    # `_STATE_TERMS`, already fixed before this commit (measured across six
+                    # heads). The pre-check could not fire on them at all — the text before
+                    # its `and` holds no state term. What it DID refuse is the degenerate
+                    # `(if the PATCH landed the issue is CLOSED and it is CLOSED)`
+                    # (`['closed']` with it, `[]` without), and that is the row that keeps
+                    # this deletion from being reverted silently.
                     # `_is_true_sub_case` reads `_plain()` first, so `_OPEN_` emphasis no
                     # longer defeats it either (it did at the raw `_STATE_TERMS` scan this
                     # replaced, measured).
@@ -999,6 +1001,14 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                             break
                     else:
                         return m.start()     # never closes: a new assertion
+                    # ⛔ THE PRICE OF ASKING THE PIN'S OWN TEST HERE, STATED (#14969
+                    # review round 17, P2): `_is_true_sub_case` reasons about `open`
+                    # ALONE, so a nested bracket stating a DIFFERENT state term no longer
+                    # ends the guard — `(if the PATCH landed (the issue is CLOSED) and …)`
+                    # went from `['closed']` to `[]` here. Same class as the residual
+                    # declared beside `_is_true_sub_case`, now reachable one bracket in;
+                    # what it buys is that `_OPEN_` emphasis can no longer defeat this
+                    # check (both directions measured).
                     if not _is_true_sub_case(rest[m.start():j + 1]):
                         return m.start()     # it claims OPEN: not the guard's
                     i = j + 1                # a hedge inside the guard
@@ -1031,7 +1041,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # the parent's `_ASSERT_START.search(rest)` back in place of `_guard_end` (re-
         # introducing the false block it exists to fix), and deleting the state-term check
         # (`re-opening the claim-inside-a-following-parenthetical bypass`), BOTH left
-        # 10/10 GREEN (measured). A comment that says "measured" is not a pin; this table
+        # every pin GREEN (measured). A comment that says "measured" is not a pin; this table
         # is the same measurement, executable, driving the REAL helpers in the direction
         # each one is supposed to grade.
         for _shape, _expected in (
@@ -1062,8 +1072,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             ("(if the PATCH landed and it is CLOSED, no later tick writes the record)", []),
             ("(if the PATCH landed and the issue was closed, no later tick writes the "
              "record)", []),
-            ("(if the PATCH cannot land because the token lacks scope, the issue stays "
-             "OPEN and no later tick writes the record)", []),
+            # …and what the PRE-CHECK (deleted above) uniquely refused, so that deletion
+            # is falsifiable: `['closed']` with it restored, `[]` at this head. (This row
+            # used to duplicate row 1 byte-for-byte, which pinned nothing.)
+            ("(if the PATCH landed the issue is CLOSED and it is CLOSED)", []),
+            # THE DECLARED COMMA MISS, EXECUTABLE — it grades `[]`, and that is the
+            # point: the row does not claim the pin is right, it pins WHICH trade was
+            # chosen. Drop `seg.split(",", 1)[0]` and it reds (`['open']`), so the next
+            # editor learns the cost from a failure instead of from a comment.
+            ("(if the PATCH did not land and the retry is cheap, the issue stays OPEN "
+             "and no later tick writes the record)", []),
         ):
             _graded = unnegated_state_terms(
                 _drop_conditional_clauses(_drop_true_sub_case_parens(_shape)))
