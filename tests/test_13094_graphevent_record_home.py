@@ -1257,19 +1257,43 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # instead: the only value ever assigned to `record_only_reading` is this template
     # formatted with exactly (count, graph_min) — no concatenation, no branch, no
     # second renderer.
-    tree = ast.parse((REPO_ROOT / "tortoise" / "event_record.py").read_text(encoding="utf-8"))
-    renderers = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
-                and t.value.id == "verdict" for t in node.targets)
-        and isinstance(node.targets[0], ast.Subscript)
-        and isinstance(node.targets[0].slice, ast.Constant)
-        and node.targets[0].slice.value == "record_only_reading"
-    ]
-    assert len(renderers) == 1, (
-        f"the reading is assigned in {len(renderers)} places — one template, one renderer")
-    value = renderers[0].value
+    # ⛔ AND ONE WRITER IS NOT THE ONLY WRITER (round-33 review, P2). The pin filtered on
+    # `ast.Assign`, and `verdict["record_only_reading"] += "…"` is an `AugAssign`,
+    # `verdict.update(record_only_reading=…)` a `Call`, `verdict |= {…}` an `AugAssign` —
+    # none is an `Assign`, so a guard whose own comment said "no concatenation, no branch,
+    # no second renderer" saw exactly one writer while a `graph_max > 1000` branch appended
+    # the round-30 `record_span` instruction on every feed above seq 1000 and the whole
+    # suite read green (measured). The pin now asks what WRITES the key, not what one
+    # node class looks like: every mutation of that subscript, and every `verdict.<x>(…)`
+    # call that could carry the key, is counted — AugAssign included.
+    def _is_reading_subscript(node: object) -> bool:
+        return (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+                and node.value.id == "verdict" and isinstance(node.slice, ast.Constant)
+                and node.slice.value == "record_only_reading")
+
+    record_tree = ast.parse(
+        (REPO_ROOT / "tortoise" / "event_record.py").read_text(encoding="utf-8"))
+    writers = []
+    for node in ast.walk(record_tree):
+        if isinstance(node, ast.Assign) and any(
+                _is_reading_subscript(t) for t in node.targets):
+            writers.append(("Assign", node))
+        elif isinstance(node, ast.AnnAssign) and _is_reading_subscript(node.target):
+            writers.append(("AnnAssign", node))
+        elif isinstance(node, ast.AugAssign) and _is_reading_subscript(node.target):
+            writers.append(("AugAssign", node))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and isinstance(node.func.value, ast.Name)
+              and node.func.value.id == "verdict"
+              and node.func.attr in {"update", "__setitem__", "setdefault"}
+              and any(k.arg == "record_only_reading" for k in node.keywords)):
+            writers.append((f"verdict.{node.func.attr}()", node))
+    assert len(writers) == 1, (
+        "the reading is written in "
+        f"{[(kind, getattr(n, 'lineno', '?')) for kind, n in writers]} — one template, one "
+        "writer; an `+=` or an `update()` is the second renderer a `format`-call pin cannot "
+        "see, and it is how round-30's false `record_span` instruction came back")
+    value = writers[0][1].value
     assert (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
             and value.func.attr == "format"
             and isinstance(value.func.value, ast.Name)
@@ -1279,6 +1303,16 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         "the reading is no longer `RECORD_ONLY_READING.format(count=…, graph_min=…)` — a "
         "branch, a concatenation or a second renderer at the call site is what the "
         f"template hash cannot see: {ast.dump(value)}")
+    # …AND THE RENDERED TEXT IS CHECKED ON A POPULATION THE BRANCH WOULD HAVE FIRED ON, not
+    # only on small-`graph_max` feeds: the reviewer's mutant opened at `graph_max > 1000`,
+    # above every population in this file.
+    big = er.compare([_row(1001, "a"), _row(1002, "b")],
+                     [_row(900, "old", "Other"), _row(1001, "a"), _row(1002, "b")])
+    assert big["verdict"] == "short"
+    assert big["record_only_reading"] == er.RECORD_ONLY_READING.format(
+        count=1, graph_min=1001), (
+        "a purge on a feed above seq 1000 must render the same template and nothing "
+        f"appended: {big['record_only_reading']!r}")
 
     purged_many = er.compare(
         [_row(1, "a")],
@@ -1682,6 +1716,28 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     assert set(checks) <= allowed_checks, (
         "a table CHECK that is not one of the three declared invariants — a retention "
         f"cut-off or a cap dressed as a constraint: {sorted(set(checks) - allowed_checks)}")
+    # ⛔ …AND POLICIES AND CHECKS ARE NOT THE ONLY PLACES A WINDOW CAN BE DECLARED
+    # (round-33 review, P2): a `BEFORE INSERT` trigger that raises for rows below a date
+    # floor is a retention rule in every sense, and it is neither a policy predicate nor a
+    # CHECK body — the reviewer's `graph_event_floor_trg` (spelled through
+    # `date_trunc('day', NEW.ts)`, so outside the lexicon too) passed this test GREEN. The
+    # FORM SET is pinned, not just the predicates: this migration declares a table, three
+    # policies, an index and a table-level grant — no trigger, no function, no rule, no
+    # procedure, and no column DEFAULT that is not one of the two declared ones (`{}`'s
+    # cast and `now()`). Anything else is a behaviour of its own and needs re-reading here.
+    forms = re.findall(r"\bcreate\s+(?:or\s+replace\s+)?(trigger|function|rule|procedure)\b",
+                       sql)
+    assert not forms, (
+        "this migration declares executable DDL ("
+        f"{sorted(set(forms))}) — a trigger/rule/function is where a retention floor or a "
+        "cap goes when it must stay invisible to a policy scan; re-read it and extend this "
+        "pin deliberately if it is genuinely needed")
+    assert not re.findall(r"\b(?:alter|create)\s+table\b[^;]*?\b(enable|disable)\s+trigger\b",
+                          sql), "the migration toggles a trigger"
+    defaults = {" ".join(d.split()) for d in re.findall(r"\bdefault\s+([^,\n]+)", sql)}
+    assert defaults <= {"'{}'::jsonb", "now()"}, (
+        "a column DEFAULT outside the declared pair — a `greatest(now(), '<a date>')` floor "
+        f"is a retention rule spelled as a default: {sorted(defaults)}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1814,6 +1870,32 @@ def test_the_mirror_is_the_only_record_caller_in_the_event_store():
             raise AssertionError(
                 f"event_store indexes the record module's __dict__ at line "
                 f"{node.lineno} — that is the verb table by another name")
+        # ⛔ …AND A MODULE THE FILE FETCHES BY STRING IS A MODULE THE ALIAS POPULATION
+        # NEVER SAW (round-33 review, P3). Every rule above starts from a NAME bound to
+        # the record module, so `importlib.import_module("tortoise.event_record")
+        # .record_rows(…)` — the same lazy-import idiom `_mirror_append` itself uses to
+        # dodge the cycle — produced no import node, no alias and an `Attribute` whose
+        # value is a `Call`, and the whole guard read GREEN (measured). The verb is a
+        # STRING here, so the string is what is refused: importing the record module
+        # dynamically, or naming a record verb in a string that is going to a getter.
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+            if text.split(".")[-1] == "event_record" or text in record_verbs:
+                raise AssertionError(
+                    f"event_store spells {text!r} as a STRING at line {node.lineno} — a "
+                    "dynamically imported module or a name-keyed verb bypasses the alias "
+                    "population entirely; import the module and call it directly")
+        if (isinstance(node, ast.Attribute) and node.attr in {"attrgetter", "methodcaller",
+                                                             "__getattribute__"}):
+            raise AssertionError(
+                f"event_store uses {node.attr} at line {node.lineno} — a verb reached "
+                "through a getter is a stored handle by another spelling")
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"__import__", "import_module", "attrgetter",
+                                     "methodcaller"}):
+            raise AssertionError(
+                f"event_store calls {node.func.id}() at line {node.lineno} — dynamic "
+                "import is how the record module arrives without an import node")
     by_alias: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)

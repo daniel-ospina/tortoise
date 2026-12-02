@@ -632,7 +632,21 @@ def record_span(conn: Any, *, org_id: str, graph_id: str,
 
     The AGGREGATE half of the census — the shape the graph readers need too
     (`capture_watermark`'s `max/min`, `webhook_delivery._head_seq`'s `max`,
-    `purge_overflow`'s count), which is why it is one statement and not three.
+    `purge_overflow`'s count).
+
+    ⛔ TWO STATEMENTS, AND THEREFORE TWO SNAPSHOTS (round-33 review, P3). The earlier
+    docstring said "one statement and not three", and that was FALSE of this body: the
+    totals and the per-type breakdown are separate `execute` calls, and the read path
+    never raises its isolation (`scope_connection` sets only the tenant GUC), so under
+    READ COMMITTED each statement takes its own snapshot. An armed mirror appending
+    between them can therefore make `count` disagree with `sum(by_type.values())` by the
+    rows appended in between — a census reading of two populations presented as one.
+    The residual is STATED rather than closed: closing it means either one statement or
+    an explicit snapshot, and either is a behaviour change this stage does not need
+    (nothing consumes the pair yet — see the "not on the serving path" note in
+    `record_rows`). A step-3 consumer that needs the two halves to agree must read them
+    in one statement or set the isolation itself, and the docstring says so instead of
+    claiming the problem away.
     """
     params: list[Any] = [org_id, graph_id]
     where = "org_id = %s AND graph_id = %s"
