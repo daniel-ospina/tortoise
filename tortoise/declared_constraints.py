@@ -79,7 +79,14 @@ CONSTRAINT_KINDS: tuple[str, ...] = (
 _CARDINALITY_KINDS = ("exclusive", "singleOwner")
 
 _COMPARATORS = ("<=", "<")
-_SCOPES = ("period", "currency", "status")
+#: ⛔ CLOSED TO WHAT IS ACTUALLY READ (#14924 review F5). `status` used to be
+#: here and in the template's comment, validated and then never consulted by
+#: `constraint_incompatibility._declared_verdict` — which reads `period` and
+#: `currency` only. A pack declaring it passed validation and changed nothing
+#: observable, which is the "accepted but not implemented" hazard this module's own
+#: docstring says is worse than a refusal. It is refused at load until something
+#: computes it.
+_SCOPES = ("period", "currency")
 
 #: The one constraint that needs no declaration, because it is not a business rule
 #: but a tautology of the unit: two PERCENTAGES of the same pool are shares of one
@@ -227,10 +234,19 @@ def declared_constraints(registry: Any = None) -> list[ConstraintSpec] | None:
     """
     try:
         if registry is None:
-            from .pack_registry import load_all
+            # ⛔ `load_all` is a METHOD on `PackRegistry`, not a module function
+            # (#14978 self-review, found while pinning F11). The original
+            # `from .pack_registry import load_all` raised ImportError on EVERY
+            # call, and the `except Exception` below turned that into `None` — the
+            # documented "catalog could not be read" value. So no pack-declared
+            # constraint was EVER loaded in production, `dispatch_connections`
+            # appended its "could not be read" warning, and nothing reddened:
+            # a silent, total failure of the pack seam this module exists for.
+            # The idiom below is the one `curation.py` and `pack_state.py` use.
+            from .pack_registry import PackRegistry, default_packs_dir
 
-            bundle = load_all()
-            registry = getattr(bundle, "registry", bundle)
+            registry = PackRegistry(default_packs_dir())
+            registry.load_all()
         packs = list(getattr(registry, "packs", {}).values())
     except Exception:
         return None

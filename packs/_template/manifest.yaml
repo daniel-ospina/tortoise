@@ -264,9 +264,12 @@ ontology:
   # common keys:
   #   id            unique inside the namespace
   #   on            the kind the constraint ranges over (prefixed: myapp:thing)
-  #   scope         [period, currency, status] — what must MATCH before two
-  #                 statements are comparable at all. A period scope is what stops
-  #                 "60 % in Q1" and "70 % in Q2" from being added together.
+  #   scope         [period, currency] — what must MATCH before two statements are
+  #                 comparable at all. A period scope is what stops "60 % in Q1" and
+  #                 "70 % in Q2" from being added together. ⛔ Closed to what the
+  #                 engine READS: `status` is not accepted, because nothing computes
+  #                 it — a declared scope no evaluator consults is not a constraint
+  #                 (#14924 review F5).
   #   description   one line; it rides the decision record when the rule fires
   #
   # Example:

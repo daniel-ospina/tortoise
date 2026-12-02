@@ -8,6 +8,8 @@ pack can extend with no code change.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from tortoise.connection_dispatch import (
@@ -34,7 +36,13 @@ from tortoise.declared_constraints import (
 
 CAPACITY = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
                           bound=20, unit="seat",
-                          capacity_by_unit={"person": "seat"})
+                          # ⛔ KEY = capacity unit, VALUE = demand unit that counts
+                          # against it — the direction `packs/_template/manifest.yaml`
+                          # and `declared_constraints.validate_constraint_rows` both
+                          # declare. #14924 review F4: this fixture used the INVERTED
+                          # `{"person": "seat"}`, which pinned the bug in place — the
+                          # documented shape never fired and no assertion could say so.
+                          capacity_by_unit={"seat": "person"})
 SUMBOUND = ConstraintSpec(id="allocation-targets", kind="sumBound",
                           on="portfolio:allocationTarget", bound=100, unit="pct",
                           comparator="<=", scope=("period",))
@@ -83,11 +91,56 @@ class TestTheNumbersDecide:
         assert check_pair("The licence.", "Twenty-five people need access.",
                           constraints=[CAPACITY]) is not None
 
+    def test_the_documented_capacity_direction_fires(self) -> None:
+        """#14924 review F4 — the FAIL-OPEN this fixture used to lock in.
+
+        `capacityByUnit` is documented everywhere as CAPACITY unit -> DEMAND unit
+        (`packs/_template/manifest.yaml`, this package's docstring, and
+        `validate_constraint_rows`'s own error text). The comprehension read the
+        opposite way, so a pack author who followed the shipped template got a rule
+        that validated, loaded, and never fired — silently. Both directions are
+        asserted here: the documented one must DECIDE, and the inverted one must not,
+        so neither can drift back into agreement with the other.
+        """
+        documented = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"seat": "person"})
+        assert check_pair("The vendor licence is 20 seats.",
+                          "Twenty-five people need access to the tool.",
+                          constraints=[documented]) is not None, (
+            "the shape the shipped template declares must fire — a declared rule "
+            "that never fires is the failure `declared_constraints`'s docstring "
+            "forbids")
+        inverted = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"person": "seat"})
+        assert check_pair("The vendor licence is 20 seats.",
+                          "Twenty-five people need access to the tool.",
+                          constraints=[inverted]) is None
+
     def test_a_whole_draw_is_an_exact_share(self) -> None:
         """"consumes the whole X" is all of X. Two whole draws of one pool collide."""
         verdict = check_pair("The onboarding programme consumes the whole L&D budget.",
                              "The certification drive consumes the whole L&D budget.")
         assert verdict is not None and "200%" in verdict.expression
+
+    def test_a_hedge_is_not_read_as_the_month(self) -> None:
+        """#14924 review F10 — the modal `may` is not a period.
+
+        Bare `may` (and `mar`/`sep`/`jan`) was in the period vocabulary with
+        `IGNORECASE` and no context guard, so "we may take 60 %" carried a period,
+        `_period_ok`'s one-sided branch abstained, and the pair was held — a recall
+        loss in the exact direction this leg exists to fix. A month still counts when
+        something only a DATE supplies it.
+        """
+        assert period_tokens("We may allocate 60% of the budget") == frozenset()
+        assert check_pair("We may take 60% of the budget.",
+                          "Fund B takes 70% of the budget.") is not None, (
+            "a modal hedge must not become a period mismatch — that abstention is "
+            "the `94 held / 0 written` failure this change exists to remove")
+        # …and the real month is still a period, by either accepted context.
+        assert "may" in period_tokens("We take 60% of the budget in May.")
+        assert "may" in period_tokens("We take 60% of the budget in May 2027.")
 
     # ── T-NAND-2b / 2c: the leg's own defect families, pinned ──────────────
     def test_two_different_periods_never_add(self) -> None:
@@ -192,6 +245,50 @@ class TestCandidatesAreAnchoredOnIdentity:
                  for b in scope["assertions"][i + 1:]]
         assert len(pairs) == len(set(pairs))
 
+    def test_a_declared_constraints_unit_anchors_a_scope(self) -> None:
+        """#14924 review F2 — generator 1 was DEAD CODE and nothing noticed.
+
+        It filtered `kind == "sum_le"`, a spelling absent from
+        `declared_constraints.CONSTRAINT_KINDS`, so `units` was always empty and the
+        generator emitted nothing while the PR body counted three live generators.
+        This arm drives it with a REAL `sumBound` declaration, so the mutant
+        `"sumBound" -> "sum_le"` reds here instead of sailing through.
+        """
+        bound = ConstraintSpec(id="allocation-targets", kind="sumBound",
+                               on="portfolio:allocationTarget", bound=100,
+                               unit="pct", comparator="<=", scope=("period",))
+        batch = _batch("Fund A takes 60% of the 2027 budget.",
+                       "Fund B takes 70% of the 2027 budget.",
+                       entities=(("growth fund",), ("income fund",)))
+        scopes = nand_candidates(batch, [{"name": "growth fund", "kind": ""},
+                                        {"name": "income fund", "kind": ""}],
+                                 constraints=[bound])
+        generators = {scope.get("generator") for scope in scopes}
+        assert "shared_constraint" in generators, (
+            "a declared sumBound's unit must anchor a candidate scope — without "
+            f"this generator the third candidate source does not exist: {generators}")
+
+    def test_question_scope_and_the_shared_row_builder_agree(self) -> None:
+        """#14924 review F12 — the docstring claimed a factoring that had not happened.
+
+        `question_scope` kept its own copy of `_assertion_rows`' filter while the
+        helper's docstring said they could not drift. Two copies of the filter that
+        decides which assertions exist IS the drift. This compares them directly, so
+        re-introducing a second copy that diverges reds.
+        """
+        from tortoise.connection_dispatch import _assertion_rows
+
+        batch = _batch("The office is in Lisbon.", "The office is in Porto.")
+        built = _assertion_rows(batch)
+        scoped = [(a["section"], a["index"], a["content"], a["tokens"])
+                  for scope in question_scope(batch, [{"name": "office", "kind": ""}])
+                  for a in scope["assertions"]]
+        expected = [(r["section"], r["index"], r["content"], r["tokens"])
+                    for r in built]
+        assert scoped == expected, (
+            "question_scope sees different assertions than the shared row builder — "
+            "the two filters that decide which assertions exist have drifted apart")
+
 
 # ── the triage: arithmetic first, then the token band, then the rung ───────
 class TestTheTriageOrder:
@@ -223,6 +320,14 @@ class TestTheTriageOrder:
                            for i, r in enumerate(rows)]}])
         assert stats["pairs"] <= 24
         assert stats["pairs_truncated"] > 0
+        # ⛔ The count is the TRUE unexamined number, not a re-count (#14924 review
+        # F8). The old counter added `len - i - 1` at every remaining outer index,
+        # reporting 45 here where 42 pairs were genuinely skipped.
+        total = 12 * 11 // 2
+        assert stats["pairs_truncated"] == total - stats["pairs"], (
+            f"pairs_truncated={stats['pairs_truncated']} but {total} pairs exist and "
+            f"{stats['pairs']} were examined — the number must be the pairs NOT "
+            "reached, or the receipt's honesty figure is arithmetic that over-reports")
 
 
 # ── the modular seam: a pack DECLARES, code computes ──────────────────────
@@ -259,5 +364,51 @@ class TestPacksDeclareTheBusinessRules:
 
     def test_no_declaration_is_not_a_claim_that_constraints_are_off(self) -> None:
         """``None`` means the catalog could not be read; ``[]`` means it declares
-        none. A caller must be able to tell those apart."""
-        assert declared_constraints(object()) in ([], None)
+        none. A caller must be able to tell those apart.
+
+        #14924 review F11: this assertion used to be `in ([], None)`, which accepts
+        BOTH — so deleting the `None` contract entirely left it green, and it DID
+        hide a total failure: the loader imported `load_all` from `pack_registry`,
+        where no such module-level function exists, so every call raised and answered
+        `None`. Both arms are driven here, against the real loading path.
+        """
+        import tortoise.pack_registry as pack_registry
+
+        original = pack_registry.PackRegistry.load_all
+
+        def _raise(self, *_a, **_k):
+            raise RuntimeError("catalog unreadable")
+
+        try:
+            pack_registry.PackRegistry.load_all = _raise
+            assert declared_constraints(None) is None, (
+                "an unreadable catalog must answer None, never an empty list — "
+                "the caller turns that into a warning rather than into 'no constraints'")
+        finally:
+            pack_registry.PackRegistry.load_all = original
+        # …and a catalog that loaded but declares nothing is [], not None.
+        assert declared_constraints(SimpleNamespace(packs={})) == [], (
+            "a catalog that declares none must answer [], so the two states "
+            "stay distinguishable")
+
+    def test_the_real_catalog_loader_is_not_a_missing_symbol(self) -> None:
+        """#14978 self-review — the pack seam was DEAD and reported as degraded.
+
+        `declared_constraints` reached for a module-level `load_all` in
+        `tortoise.pack_registry`; that symbol does not exist (it is a METHOD on
+        `PackRegistry`), so the import raised on every call and the `except
+        Exception` returned `None` — "catalog could not be read". Production loaded
+        zero declared constraints, and the only test asserted `in ([], None)`, so
+        both values passed and nothing could see it.
+
+        This arm does not stub anything: it calls the real loader and requires it to
+        produce a LIST. `None` here means the shipped product cannot read its own
+        pack catalog, which is the failure above, not a degraded environment.
+        """
+        loaded = declared_constraints(None)
+        assert loaded is not None, (
+            "declared_constraints(None) answered None — the documented meaning is "
+            "'the catalog could not be read'. Either the pack tree is unreadable in "
+            "this checkout or the loader symbol regressed; a silent None here turns "
+            "every declared business rule off while every gate stays green")
+        assert isinstance(loaded, list), type(loaded)

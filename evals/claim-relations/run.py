@@ -41,7 +41,9 @@ CHANGE_WORDS = (
 CONSTRAINTS = {
     "capacity_seats": [ConstraintSpec(
         id="licence-seats", kind="capacity", on="dev:licence", bound=20,
-        unit="seat", capacity_by_unit={"person": "seat"})],
+        # KEY = capacity unit, VALUE = the demand unit that counts against it
+        # (#14924 review F4 — the same direction the shipped template declares).
+        unit="seat", capacity_by_unit={"seat": "person"})],
     "pick_one": [ConstraintSpec(
         id="one-pick-per-slot", kind="singleOwner", on="decision:pick")],
 }

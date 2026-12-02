@@ -184,8 +184,10 @@ NLI_CONSTRAINT = "incompatible_under_constraint"
 
 #: The verdicts that may WRITE a NAND — one predicate, one place (#14924 row 5:
 #: "abstention must not write"). ``held`` is absent by construction: an inconclusive
-#: check writes nothing, and the same gate refuses a ``graph_only`` write for a pair
-#: the triage saw and declined (:func:`held_pairs`).
+#: check writes nothing. ⛔ This is currently the ONLY NAND write gate, because the
+#: extraction arm's ``FAMILY_NAND`` decisions are skipped before the write loop
+#: (`dispatch_connections`' ``if conn.family == FAMILY_NAND: continue``) — so there
+#: is no second write path for :func:`held_pairs` to veto yet. See its docstring.
 NAND_WRITING_VERDICTS: frozenset[str] = frozenset({NLI_CONTRADICTION, NLI_CONSTRAINT})
 
 #: The COSINE BASELINE's threshold — reported, never decisive.
@@ -1433,8 +1435,13 @@ def nand_candidates(embed_list: Mapping,
     except Exception:
         _quantities = None  # type: ignore[assignment]
     if _quantities is not None:
+        # ⛔ `sumBound`, the kind `declared_constraints.CONSTRAINT_KINDS` actually
+        # declares (#14924 review F2). This filtered `sum_le`, a spelling that exists
+        # nowhere in the closed vocabulary — `_specs_from_rows` drops any row whose
+        # kind is not in it, so `units` was ALWAYS empty and this generator never
+        # emitted a scope. The PR body counted three generators; two were live.
         units = {str(getattr(c, "unit", "")) for c in (constraints or ())
-                 if getattr(c, "kind", "") == "sum_le" and getattr(c, "unit", None)}
+                 if getattr(c, "kind", "") == "sumBound" and getattr(c, "unit", None)}
         groups: dict[str, list[dict]] = {}
         for row in rows:
             found = {q.unit.split(":", 1)[0] for q in _quantities(row["content"])}
@@ -1517,28 +1524,13 @@ def question_scope(embed_list: Mapping,
     contradict anything). Sorted, so the plan is reproducible.
     """
     by_subject: dict[frozenset[str], list[dict]] = {}
-    for section in ("points", "events"):
-        for i, item in enumerate(embed_list.get(section) or ()):
-            if not isinstance(item, Mapping):
-                continue
-            content = str(item.get("content") or "").strip()
-            if not content:
-                continue
-            names = frozenset(
-                _fold(n) for n in _iter_names(item.get("about_entities"))
-                if _fold(n))
-            if not names:
-                continue
-            tokens = _content_set(content)
-            if not tokens:
-                continue
-            by_subject.setdefault(names, []).append({
-                "index": i, "section": section, "content": content,
-                "tokens": tokens,
-                # The ORDERED view, which `_refutation_cues_in` needs: whether a
-                # cue is a refutation depends on the token that follows it
-                # (`rather than`, `not only`), and a set cannot see adjacency.
-                "token_seq": tuple(_content_tokens(content))})
+    # ⛔ THE SHARED ROW BUILDER, not a second copy of it (#14924 review F12). This
+    # function used to re-implement `_assertion_rows`' loop verbatim while the
+    # helper's docstring claimed they could not drift — the drift the factoring
+    # existed to prevent was already present, in the two copies of the filter that
+    # decides which assertions exist.
+    for row in _assertion_rows(embed_list):
+        by_subject.setdefault(row["names"], []).append(row)
     scopes: list[dict] = []
     for names, assertions in by_subject.items():
         if len(assertions) < 2:
@@ -1597,20 +1589,34 @@ def triage_pairs(
     verdicts: list[dict] = []
     for scope in scopes:
         assertions = list(scope.get("assertions") or ())
+        # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
+        # `len(assertions) - i - 1` at EVERY remaining outer index and break only the
+        # INNER loop, so it re-counted pairs already examined and re-counted across
+        # each subsequent `i` — measured 45 reported against 42 truly skipped at
+        # n=12, and 780 against 756 at n=40. A cap whose report is wrong is the same
+        # class as a cap that is not reported: `pairs_truncated` is the number the
+        # PR leans on for honesty, so it is computed from the pairs NOT reached.
+        total_pairs = len(assertions) * (len(assertions) - 1) // 2
+        reached = 0
+        capped = False
         for i, a in enumerate(assertions):
+            if capped:
+                break
             for b in assertions[i + 1:]:
                 if stats["pairs"] >= MAX_PAIRS_PER_FAMILY:
-                    # ⛔ A cap that is not reported reads exactly like a complete
-                    # search. Counted here and named in the receipt.
-                    stats["pairs_truncated"] += max(
-                        1, len(assertions) - i - 1)
+                    capped = True
                     break
+                reached += 1
                 if a["section"] == b["section"] and a["index"] == b["index"]:
                     continue
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
                     stats=stats, constraints=constraints))
+        # Pairs this scope NEVER REACHED — counted once, from the total. `capped`
+        # covers every scope after the one that hit the cap too, because the guard
+        # above sets it on the first pair it sees.
+        stats["pairs_truncated"] += total_pairs - reached
     return verdicts, stats
 
 
@@ -1846,10 +1852,21 @@ def writes_nand(verdict: Mapping) -> bool:
 def held_pairs(verdicts: Sequence[Mapping]) -> frozenset[frozenset[str]]:
     """The unordered content pairs the triage SAW and did not accept.
 
-    Read by the cross-arm veto: the extraction arm may declare a ``NAND`` verb of its
-    own, and when the triage has already looked at that pair and declined it, the
-    declared verb must not write one either. ``#14928`` measured four such operators —
-    every one of them ``source: graph_only`` with ``dispatch_verdicts: ["held"]``.
+    ⛔ **THIS HAS NO PRODUCT CALLER AT THIS HEAD, and the earlier docstring said it
+    was "read by the cross-arm veto" — it is not** (#14924 review F3). The claim was
+    in two places (here and the constant above) plus the PR body, and `git grep`
+    returned only the definition and the comment citing it. The reason is structural
+    rather than an omission: `dispatch_connections` SKIPS the extraction arm's
+    `FAMILY_NAND` decisions (`if conn.family == FAMILY_NAND: continue`) before the
+    write loop, so the triage's `writes_nand` gate is the only path that writes a
+    NAND and there is no second arm to veto.
+
+    It is kept as the INTERFACE that second arm must consult — a `held` pair must not
+    be written as a NAND by a model-declared verb (`#14928` measured four such
+    operators, every one `source: graph_only` with `dispatch_verdicts: ["held"]`) —
+    and it is what the fix that adds that arm will call. Until then it is a tested
+    helper with no live consumer, which is stated here rather than implied by a
+    docstring that reads as wiring.
     """
     out: set[frozenset[str]] = set()
     for verdict in verdicts:

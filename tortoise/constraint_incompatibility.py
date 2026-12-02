@@ -67,10 +67,30 @@ _WHOLE = re.compile(
 #: Closed period vocabulary. Two claims carrying DIFFERENT periods never compete —
 #: the Q1/Q2 defect class, which is the most likely way an arithmetic leg
 #: manufactures a new false-positive family if it is not a test.
+#: ⛔ MONTH NAMES ARE NOT HERE, and that is the fix for #14924 review F10: bare
+#: `may` is a MODAL VERB far more often than a month, and `IGNORECASE` with no
+#: context guard read "we may take 60 % of the budget" as a May claim, which
+#: `_period_ok`'s one-sided-period branch then turned into an abstention — a recall
+#: loss in the exact direction this leg exists to fix (the `94 held / 0 written`
+#: failure). Months are read by :data:`_CONTEXTUAL_MONTH` instead, which requires
+#: something only a date supplies: a year beside the name, or a date preposition
+#: before it. `mar`/`sep`/`jan` had the same shape at lower frequency.
 _PERIOD = re.compile(
-    r"\b(q[1-4]|h[12]|fy\s?\d{2,4}|20\d\d|19\d\d|"
-    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-    r"jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+    r"\b(q[1-4]|h[12]|fy\s?\d{2,4}|20\d\d|19\d\d)\b",
+    re.IGNORECASE)
+
+#: A month NAME, spelled out for the two context patterns below.
+_MONTH_NAMES = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+                r"jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|"
+                r"dec(?:ember)?")
+
+#: A month counts as a PERIOD only with date context (#14924 review F10). Two
+#: accepted shapes: a year beside the name ("May 2027", "May of 2027") and a date
+#: preposition before it ("in May", "during May", "as of May"). "We may allocate
+#: 60 %" matches neither, so the hedge cannot become a period mismatch.
+_CONTEXTUAL_MONTH = re.compile(
+    rf"\b({_MONTH_NAMES})\s+(?:of\s+)?(?:19|20)\d{{2}}\b"
+    rf"|\b(?:in|during|throughout|by|for|of)\s+({_MONTH_NAMES})\b",
     re.IGNORECASE)
 
 #: A count unit word → the canonical unit. Closed on purpose: a unit outside this
@@ -235,7 +255,14 @@ def period_tokens(text: str) -> frozenset[str]:
     """The periods a statement names, folded. Two DIFFERENT sets never compete."""
     if not isinstance(text, str):
         return frozenset()
-    return frozenset(m.group(1).lower().replace(" ", "") for m in _PERIOD.finditer(text))
+    tokens = {m.group(1).lower().replace(" ", "") for m in _PERIOD.finditer(text)}
+    # A month is dated only by its context (#14924 review F10) — see _CONTEXTUAL_MONTH.
+    # Normalised to its THREE-letter form, which is what `_FINE_PERIOD` names, so a
+    # full spelling ("January") compares at the same granularity as the bare one.
+    for match in _CONTEXTUAL_MONTH.finditer(text):
+        name = next(g for g in match.groups() if g)
+        tokens.add(name.lower()[:3])
+    return frozenset(tokens)
 
 
 #: The FINER period units. A shared year does not reconcile two different quarters:
@@ -288,12 +315,20 @@ def check_pair(a: str, b: str, *,
     1. **the implicit share rule** — two percentages of the SAME pool, in the same
        period, summing past 100. This needs no declaration because a percentage of
        one whole is arithmetic, not a business rule.
-    2. **declared ``sum_le`` constraints** — every quantity in the constraint's
-       unit, bound to the constraint's kind, summing past its bound. The declaration
-       supplies which things pool and what the bound is; the arithmetic is here.
+    2. **declared ``sumBound`` / ``capacity`` constraints** — every quantity in the
+       constraint's unit, bound to the constraint's kind, summing past its bound. The
+       declaration supplies which things pool and what the bound is; the arithmetic
+       is here.
+
+    ``kinds`` restricts the answer to verdict kinds the caller cares about. #14924
+    review F9: it used to be accepted and never read, so a caller filtering by kind
+    silently got every kind — the shape that reads as a working filter and is not
+    one. A filtered-out verdict does not end the search: the next source is tried,
+    and ``None`` still means "this leg cannot decide".
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return None
+    allowed = None if kinds is None else frozenset(str(k) for k in kinds)
     qa, qb = extract_quantities(a), extract_quantities(b)
     if not qa and not qb:
         return None
@@ -320,18 +355,28 @@ def check_pair(a: str, b: str, *,
                 continue
             total = sa.value + sb.value
             if total > 100:
-                return ConstraintVerdict(
-                    kind="sum_le",
+                # #14924 review F2: ONE vocabulary for one concept. This rule is a
+                # sum bound of 100 over one pool, so it mints `sumBound` — the kind
+                # `declared_constraints.CONSTRAINT_KINDS` declares and the declared
+                # leg returns. It used to mint the invented `sum_le`, a second
+                # spelling nothing declared and `check_pair(kinds=…)` could not match.
+                verdict = ConstraintVerdict(
+                    kind="sumBound",
                     constraint_id=SHARE_OF_ONE_WHOLE,
                     expression=(f"{_fmt(sa.value)}% + {_fmt(sb.value)}% = "
                                 f"{_fmt(total)}% of one {pool_a} — more than there is"),
                     terms=(sa, sb), bound=Fraction(100), unit="pct", period=period)
+                if allowed is None or verdict.kind in allowed:
+                    return verdict
 
     # ── 2. declared constraints ────────────────────────────────────────────
     for spec in constraints or ():
         decider = _declared_verdict(spec, a, b, qa, qb)
-        if decider is not None:
-            return decider
+        if decider is None:
+            continue
+        if allowed is not None and decider.kind not in allowed:
+            continue
+        return decider
     return None
 
 
@@ -386,9 +431,17 @@ def _declared_verdict(spec: Any, a: str, b: str,
         if not unit:
             return None
         mapped = dict(getattr(spec, "capacity_by_unit", {}) or {})
-        # Demand is any unit the declaration says counts against this capacity, plus
-        # the capacity's own unit (20 seats against 25 seats).
-        demand_units = {unit} | {str(k) for k, v in mapped.items() if str(v) == unit}
+        # ⛔ KEY is the CAPACITY's unit, VALUE is the demand unit that counts against
+        # it — the direction every other place in this tree declares (`packs/_template/
+        # manifest.yaml`'s `capacityByUnit: {seat: person}`, this package's own module
+        # docstring, and `declared_constraints.validate_constraint_rows`'s error text
+        # "must be a mapping of capacity unit → demand unit"). #14924 review F4: this
+        # comprehension used to read VALUE == unit, so the documented shape added
+        # nothing, `demand_units` stayed `{unit}`, and a pack author who followed the
+        # template shipped a rule that validated, loaded and NEVER FIRED — the exact
+        # failure `declared_constraints`'s docstring forbids. Pinned by
+        # tests/test_14924_nand_constraint.py::test_the_documented_capacity_direction_fires.
+        demand_units = {unit} | {str(v) for k, v in mapped.items() if str(k) == unit}
         cap_a = [q for q in qa if q.unit == unit]
         cap_b = [q for q in qb if q.unit == unit]
         dem_a = [q for q in qa if q.unit in demand_units]
