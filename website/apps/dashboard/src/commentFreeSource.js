@@ -98,8 +98,8 @@
 // loading={loading}'`, `cardsBlock`'s `OverviewConnectionCard state={onboarding}`),
 // which a literal masker leaves intact — so those guards would stay green under the
 // decoy-literal mutation. Named because an earlier revision of this note cited the
-// `SetupGuideCard` exemplar as proof, and it does not demonstrate the claim. So this module closes the
-// COMMENT hole only. The literal hole is closed behaviourally by
+// `SetupGuideCard` exemplar as proof, and it does not demonstrate the claim.
+// So this module closes the COMMENT hole only. The literal hole is closed behaviourally by
 // `captureRowsDom.test.jsx` (renders the component and counts rows) and is the
 // remaining half of #8410, which ports the rest to the DOM lane. ⛔ Do not read
 // this module as "the mount pins now read code": they read comment-free TEXT.
