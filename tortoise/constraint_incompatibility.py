@@ -311,7 +311,10 @@ def _period_ok(a: str, b: str, *, aware: bool) -> tuple[bool, tuple[str, ...]]:
 def check_pair(a: str, b: str, *,
                constraints: Sequence[Any] | None = None,
                kinds: Iterable[str] | None = None,
-               subjects: Iterable[str] | None = None) -> ConstraintVerdict | None:
+               subjects: Iterable[str] | None = None,
+               kinds_shared: Iterable[str] | None = None,
+               kinds_any: Iterable[str] | None = None,
+               ) -> ConstraintVerdict | None:
     """``ConstraintVerdict`` when the numbers make ``a`` and ``b`` impossible together.
 
     ``None`` means this leg cannot decide — and that is a RESULT, not a failure:
@@ -334,10 +337,14 @@ def check_pair(a: str, b: str, *,
     and ``None`` still means "this leg cannot decide".
 
     ``subjects`` is the pair's shared subject set (the entity names the caller
-    resolved). A DECLARED constraint is applied only when its ``on`` names one of
-    them — the declaration supplies the subject set, which is the whole point of
-    declaring rather than inferring (#14978 review NEW-2). ``None`` means "the caller
-    named these constraints deliberately" and applies them as given.
+    resolved), ``kinds_shared`` the kinds BOTH sides declare and ``kinds_any`` the
+    kinds EITHER side declares. A DECLARED constraint is applied only when its ``on``
+    names one of them — the declaration supplies the subject set, which is the whole
+    point of declaring rather than inferring (#14978 review NEW-2). ``sumBound`` is
+    gated on the SHARED set (its `on` names the terms, so both sides must be terms);
+    ``capacity`` on the ANY set (one side states the capacity, the other states demand
+    in a mapped unit). ``subjects=None`` means "the caller named these constraints
+    deliberately" and applies them as given.
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return None
@@ -384,7 +391,8 @@ def check_pair(a: str, b: str, *,
 
     # ── 2. declared constraints ────────────────────────────────────────────
     for spec in constraints or ():
-        decider = _declared_verdict(spec, a, b, qa, qb, subjects=subjects)
+        decider = _declared_verdict(spec, a, b, qa, qb, subjects=subjects,
+                                    kinds_shared=kinds_shared, kinds_any=kinds_any)
         if decider is None:
             continue
         if allowed is not None and decider.kind not in allowed:
@@ -447,6 +455,8 @@ def _on_matches(on: str, subjects: Iterable[str] | None) -> bool:
 def _declared_verdict(spec: Any, a: str, b: str,
                       qa: Sequence[Quantity], qb: Sequence[Quantity],
                       subjects: Iterable[str] | None = None,
+                      kinds_shared: Iterable[str] | None = None,
+                      kinds_any: Iterable[str] | None = None,
                       ) -> ConstraintVerdict | None:
     """One declared constraint, applied to one pair. ``None`` = it does not decide.
 
@@ -463,7 +473,23 @@ def _declared_verdict(spec: Any, a: str, b: str,
     comparator = str(getattr(spec, "comparator", "<=") or "<=")
     # The declared SUBJECT SET gates every kind (#14978 review NEW-2). Before this,
     # a rule applied to any pair carrying its unit, whatever the pair was about.
-    if not _on_matches(str(getattr(spec, "on", "")), subjects):
+    # ⛔ WHICH SET, by kind (#14978 review round 5, finding 1):
+    #   * `sumBound` — `on` is "the kind whose instances are the TERMS", so BOTH sides
+    #     must be instances. Gating this on a union let one instance plus one unrelated
+    #     metric through and summed them (`60 % allocation` + `71 % growth` -> 131 pct
+    #     -> a fabricated NAND).
+    #   * `capacity` — only the side STATING the capacity must be an instance; the other
+    #     states demand in a mapped unit (`capacityByUnit`), which is the documented
+    #     pattern and why the ANY set is right here.
+    kind_gate = (kinds_any if kind == "capacity" else kinds_shared)
+    # ⛔ A SET THE CALLER DID NOT SUPPLY IS NO VOTE, not a yes (#14978 review round 5).
+    # `_on_matches(x, None)` means "the caller named these constraints deliberately",
+    # which is right for a direct call — but OR-ing it beside a real `subjects` made
+    # every gate pass, so the round-2 assertion below would have passed on a
+    # fabrication. Only the sets actually provided are consulted.
+    provided = [s for s in (subjects, kind_gate) if s is not None]
+    if provided and not any(_on_matches(str(getattr(spec, "on", "")), s)
+                            for s in provided):
         return None
 
     if kind == "sumBound":

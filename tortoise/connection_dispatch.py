@@ -1325,6 +1325,36 @@ IMPL_MIN_SIMILARITY = 0.30
 # ── 5. NAND — question-scoped, NLI triage, cosine baseline reported ────────
 
 
+def _kinds_by_name(entities: Sequence[Mapping] | None) -> dict[str, str]:
+    """entity NAME -> its declared KIND, for the rows that will be gated.
+
+    A pack's `on` names a KIND (``on: portfolio:allocationTarget`` — "the kind whose
+    instances are the terms"), and the kind lives on ``entities[*]["kind"]``, never on
+    the ``about_entities`` names. Collected once and attached to every row that reaches
+    a scope, so the gate does not depend on which generator produced it (#14978 review
+    round 5, finding 2: it was attached only to `nand_candidates`' local rows, so an
+    exact-entity-set pair went through generator 2 with no kinds at all).
+    """
+    out: dict[str, str] = {}
+    for entity in entities or ():
+        if not isinstance(entity, Mapping):
+            continue
+        name = _fold(entity.get("name"))
+        kind = str(entity.get("kind") or "").strip()
+        if name and kind:
+            out[name] = kind
+    return out
+
+
+def _attach_kinds(rows: Sequence[dict], kind_by_name: Mapping[str, str]) -> None:
+    """Give each row the kinds its own entities declare. In place, idempotent."""
+    if not kind_by_name:
+        return
+    for row in rows:
+        row["kinds"] = frozenset(
+            kind_by_name[n] for n in row.get("names") or () if n in kind_by_name)
+
+
 def _assertion_rows(embed_list: Mapping) -> list[dict]:
     """The batch's assertions in ONE shape, with the entity set each references.
 
@@ -1432,25 +1462,9 @@ def nand_candidates(embed_list: Mapping,
     never silent.
     """
     rows = _assertion_rows(embed_list)
-    # ⛔ EVERY ROW CARRIES THE KINDS ITS ENTITIES DECLARE (#14978 review round 4,
-    # finding 1). A pack's `on` names a KIND (`on: portfolio:allocationTarget`, per
-    # `declared_constraints`' own worked example and the template), and the kind lives
-    # on `entities[*]["kind"]` — not on the `about_entities` NAMES. Gating the
-    # declaration on names alone made the DOCUMENTED case impossible: two different
-    # instances of the declared kind share no entity, so the pair was `held` with 0
-    # NAND rows. The rows are where the datum is in hand, so it is attached here once.
-    kind_by_name: dict[str, str] = {}
-    for entity in entities or ():
-        if not isinstance(entity, Mapping):
-            continue
-        name = _fold(entity.get("name"))
-        kind = str(entity.get("kind") or "").strip()
-        if name and kind:
-            kind_by_name[name] = kind
-    if kind_by_name:
-        for row in rows:
-            row["kinds"] = frozenset(
-                kind_by_name[n] for n in row["names"] if n in kind_by_name)
+    # Every row carries the kinds its entities declare (#14978 review round 4/5).
+    kind_by_name = _kinds_by_name(entities)
+    _attach_kinds(rows, kind_by_name)
     if len(rows) < 2:
         return []
     scopes: list[dict] = []
@@ -1477,6 +1491,9 @@ def nand_candidates(embed_list: Mapping,
         scopes.extend(_scopes_from_groups(groups, generator="shared_constraint"))
 
     # ── generator 2: today's exact-entity-set scope ────────────────────────
+    # ⛔ `question_scope` receives `entities` and attaches the kinds itself, so the
+    # pair asked HERE carries the same evidence as one asked by generator 1 or 3
+    # (#14978 review round 5, finding 2).
     for scope in question_scope(embed_list, entities):
         scope = dict(scope)
         scope["generator"] = "shared_question"
@@ -1565,6 +1582,9 @@ def question_scope(embed_list: Mapping,
     # decides which assertions exist.
     for row in _assertion_rows(embed_list):
         by_subject.setdefault(row["names"], []).append(row)
+    # The kinds each assertion's entities declare (#14978 review round 5, finding 2).
+    for assertions in by_subject.values():
+        _attach_kinds(assertions, _kinds_by_name(entities))
     scopes: list[dict] = []
     for names, assertions in by_subject.items():
         if len(assertions) < 2:
@@ -1792,24 +1812,25 @@ def _triage_one(
     except Exception:
         check_pair = None  # type: ignore[assignment]
     if check_pair is not None:
-        # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review NEW-2),
-        # and it is THE PAIR'S OWN EVIDENCE — its shared entity NAMES plus the KINDS
-        # either side declares — never the enclosing scope's `subject` label. Review
-        # round 3: two of three generators mint a label that is not an entity
-        # (generator 1 uses the synthetic `constraint:<unit>`), and NEW-1's cross-scope
-        # dedupe means a pair is asked exactly ONCE, so gating on that label silently
-        # suppressed TRUE declared rules. Review round 4: `on` names a KIND, so names
-        # alone still missed the documented case (two distinct instances of the
-        # declared kind share no entity) — the kinds are attached to each row in
-        # `nand_candidates`, where `entities` is in hand.
+        # ⛔ `kinds_shared` / `kinds_any` (#14978 review round 5, finding 1). `on`
+        # names "the kind whose instances are the TERMS", so a sumBound must be gated on
+        # kinds BOTH sides declare — a UNION let one instance plus one unrelated metric
+        # through, and the rule then summed two quantities of which only one was a term
+        # (measured: "60 % allocation" + "71 % growth" -> 131 pct -> NAND, a
+        # fabricated contradiction). A capacity is the documented exception: only the
+        # side STATING the capacity must be an instance, the demand side states demand
+        # in a mapped unit, so it is gated on the ANY set.
         names_a = a.get("names") or frozenset()
         names_b = b.get("names") or frozenset()
-        kinds = (a.get("kinds") or frozenset()) | (b.get("kinds") or frozenset())
-        pair_subjects = set(names_a & names_b) | set(kinds)
+        kinds_a = a.get("kinds") or frozenset()
+        kinds_b = b.get("kinds") or frozenset()
+        shared_names = set(names_a & names_b)
         constraint_verdict = check_pair(
             str(a.get("content") or ""), str(b.get("content") or ""),
             constraints=constraints or (),
-            subjects=pair_subjects or scope.get("subject") or ())
+            subjects=shared_names or scope.get("subject") or (),
+            kinds_shared=set(kinds_a & kinds_b),
+            kinds_any=set(kinds_a | kinds_b))
     if constraint_verdict is not None:
         record |= {
             "verdict": NLI_CONSTRAINT, "label": NLI_CONSTRAINT,

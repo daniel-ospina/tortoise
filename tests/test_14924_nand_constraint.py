@@ -629,3 +629,59 @@ class TestTheDeclaredGateReachesTheProductPath:
             nand_candidates(batch, ents, constraints=[allocation]),
             constraints=[allocation])
         assert not [v for v in verdicts if writes_nand(v)]
+
+    def test_one_instance_plus_one_unrelated_metric_does_not_fire(self) -> None:
+        """Round-5 finding 1 — `on` names the TERMS, so `sumBound` needs BOTH sides.
+
+        The round-5 gate took the UNION of the two sides' kinds, so a rule fired when
+        only ONE side was an instance of the declared kind and the other was an
+        unrelated metric — and `_declared_verdict` then summed the two, minting
+        "60 + 71 = 131 pct" as a NAND. That is the fabricated-contradiction class the
+        gate exists to stop, re-opened by the gate itself.
+        """
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        batch = {
+            "points": [
+                {"content": "Marketing allocation gets 60% in 2027.",
+                 "about_entities": ["Marketing allocation"]},
+                {"content": "Growth was 71% in 2027.",
+                 "about_entities": ["growth"]},
+            ], "events": [], "entities": [], "operators": [], "relations": [],
+        }
+        ents = [{"name": "Marketing allocation", "kind": "myapp:allocationTarget"},
+                {"name": "growth", "kind": "metric"}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        assert not [v for v in verdicts if writes_nand(v)], (
+            "only ONE side is an instance of the declared kind, so the other is not a "
+            "term of the bound — a union gate sums a metric into an allocation")
+        assert stats["constraint"] == 0
+
+    def test_a_capacity_fires_through_the_exact_entity_set_generator(self) -> None:
+        """Round-5 finding 2 — generator 2 builds its own rows, so kinds must reach it.
+
+        `question_scope` now attaches the kinds itself; before, an exact-entity-set
+        pair carried none, so a capacity lost its `on` gate whenever the two statements
+        named the same entities — the canonical case.
+        """
+        capacity = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"seat": "person"})
+        batch = {
+            "points": [
+                {"content": "The licence is 20 seats.",
+                 "about_entities": ["acme agreement", "vendor licence"]},
+                {"content": "Twenty-five people need access.",
+                 "about_entities": ["acme agreement", "vendor licence"]},
+            ], "events": [], "entities": [], "operators": [], "relations": [],
+        }
+        ents = [{"name": "acme agreement", "kind": "organisation"},
+                {"name": "vendor licence", "kind": "dev:licence"}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[capacity]),
+            constraints=[capacity])
+        assert len([v for v in verdicts if writes_nand(v)]) == 1
+        assert stats["constraint"] == 1
