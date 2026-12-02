@@ -1563,7 +1563,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 f"the successful resolve for {title!r} never ran; gh log={log!r}")
 
     def test_every_dash_an_editor_autoconverts_is_a_clause_boundary(self):
-        """Every dash a word processor substitutes for `—` ends the denial's reach.
+        r"""Every dash a word processor substitutes for `—` ends the denial's reach.
 
         ⛔ A BYPASS PINNED BY ITS MEASURED SHAPE (#14969 review round 13, P1). The
         boundary set carried `\s*—\s*` alone, so with an en dash, a spaced hyphen, a
@@ -1598,7 +1598,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "must widen only what ENDS a denial's reach, never what starts one")
 
     def test_a_CR_before_an_error_prefix_is_still_neutralised(self, tmp_path):
-        """A bare CR must not smuggle a fresh `::` line past the `[ledger]` marker.
+        r"""A bare CR must not smuggle a fresh `::` line past the `[ledger]` marker.
 
         ⛔ LATENT, AND STATED AS SUCH (#14969 review round 13, P2). `read` splits only
         on `\n`, so `\r::error::…` arrives intact, misses both literal arms and falls to

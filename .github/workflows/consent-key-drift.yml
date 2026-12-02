@@ -270,6 +270,18 @@ jobs:
                 # so that the reason SURVIVES as evidence on a green run, and a reader
                 # must not lose the only diagnostic to a missing newline.
                 while IFS= read -r line || [ -n "$line" ]; do
+                  # ⛔ STRIP A BARE CR FIRST (#14969 review round 13, P2). `read` splits
+                  # ONLY on `\n`, so a stderr line of `\r::error::…` arrives intact,
+                  # misses BOTH literal arms below, and falls to `*)` — which would emit
+                  # `    [ledger] \r::error::…`. Both line readers that matter treat `\r`
+                  # as a terminator (`ActionCommand.TryParseV2` reads the stream line by
+                  # line, so does Python's `splitlines`, which the pin uses), so that
+                  # stream then carries a FRESH line beginning `::`: the annotation the
+                  # `[ledger]` marker exists to prevent. Today's substrate emits 0 CR
+                  # bytes, so this is latent robustness, not the live #13192 shape — but
+                  # the comment's promise is absolute ("never with `::`"), so the stream
+                  # must deserve it. `${line//$'\r'/}` is a no-op on every CR-free line.
+                  line=${line//$'\r'/}
                   case "$line" in
                     '::warning::'*) echo "$line" >&2 ;;
                     '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;
