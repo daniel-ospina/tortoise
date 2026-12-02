@@ -388,6 +388,13 @@ def _ident_independent_unusable_cause() -> tuple[float, float, float]:
                 and "UNUSABLE" in reason
                 and "candidate-weighted" in reason
                 and f"n={survivor_n}" in reason
+                # The survivor's CAUSE and the ORIENTATION NAMES are asserted too: without
+                # these two, reading `survivor_cause` off the wrong orientation (which swaps
+                # `resolution` for `cap`, i.e. "unresolved" for the truth) or naming the
+                # WRONG orientation as unusable both leave every row green — measured, both
+                # mutants passed this row before these two conditions were added.
+                and "RESOLUTION" in reason
+                and "baseline-weighted" not in reason
                 and "not resolved" not in reason
                 and "did not converge" not in reason
                 and "below 1" not in reason
