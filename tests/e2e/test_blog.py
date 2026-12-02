@@ -480,7 +480,9 @@ def test_admin_gate_return_to_is_scoped_to_admin() -> None:
 
     ⛔ TWO ARMS, because the gate answers DOCUMENTS and ASSETS differently, and
     asserting 302 for both was the assertion over-reaching — the verdict recorded
-    on #11041 (2026-11-09) after this test sat red on trunk from 2026-11-05:
+    on #11041 (2026-11-09) after this test sat red on trunk from at least
+    2026-10-29 (the 401 arm landed 2026-10-03; `verify-blog` on run 40916872873,
+    job 123613173637, failed with the identical text):
 
       - a DOCUMENT path gets the `next=` redirect; the return-to allowlist proof
         lives here, and it is asserted for every document shape;
