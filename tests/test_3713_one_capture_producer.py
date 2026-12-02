@@ -1845,8 +1845,17 @@ def test_check_reports_reclaimable_bytes_separately_from_all_repeats(tmp_path):
     reclaimable — the R1 "two measures must not be conflated" rule applied to
     the byte column, on the numbers printed before a destructive run.
 
-    Mutation: print `redundant_bytes` and this row sees bytes the count does not
-    describe.
+    Mutation: `redundant_bytes_in_plain += redundant_bytes` (conflate the two
+    fields) and `report.redundant_bytes_in_plain` above that the count describes
+    catches it.
+
+    ⚠️ SCOPE — this row pins the MEASUREMENT, not the PRINT. An earlier version
+    of this docstring claimed "print `redundant_bytes` and this row sees bytes the
+    count does not describe"; that mutation leaves this row GREEN, because it
+    never calls `main`. The CLI's print IS pinned — by
+    `test_the_check_verdict_quotes_only_the_bytes_it_can_reclaim` — so the
+    mutation claim was misattributed, not the guard missing. Do not widen this
+    docstring back without adding a `capsys` + `main` call here.
     """
     root = tmp_path / "session-events"
     long_turns = _turns(6, text="x" * 40)
@@ -2091,3 +2100,144 @@ def test_the_check_verdict_quotes_only_the_bytes_it_can_reclaim(
     assert report.redundant_bytes_in_plain == expected, report.render("measure")
     assert report.redundant_bytes > report.redundant_bytes_in_plain, (
         "fixture produced no archive-only repeat, so this row would prove nothing")
+
+
+def test_restore_refuses_a_row_that_is_not_an_object(tmp_path):
+    """Review cycle 11, P2 — the documented undo path reported success over an
+    index it did not read.
+
+    The rowless arm refuses a manifest that names no rows while quarantined bytes
+    sit beside it, because the manifest is the ONLY thing that says which day a
+    `.dropped.gz` belongs to. A list whose entries are all NON-OBJECTS is the same
+    state one shape over: `restore` `continue`d each one, `restored` stayed 0, and
+    `main` printed "restore S complete" with exit 0 — while `verify` and
+    `quarantine_problems` refuse that exact on-disk shape.
+
+    Measured before the fix: `{"files": [5]}` beside a live `.dropped.gz` holding
+    the only copy of a dropped record -> `restore` rc 0, `verify --stamp` rc 3.
+
+    Mutation: `continue` instead of returning a problem, and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="damaged")
+    assert target is not None
+    gz = target / "2026-11-30.jsonl.dropped.gz"
+    assert gz.exists(), "fixture must quarantine bytes, or the row proves nothing"
+    (target / "manifest.json").write_text(json.dumps({"files": [5]}),
+                                        encoding="utf-8")
+
+    problem = dedupe.restore(root, "damaged")
+    assert problem is not None, (
+        "restore claimed success over a manifest whose rows it never read")
+    assert "not an object" in problem, problem
+    assert dedupe.main(["--root", str(root), "--restore", "damaged"]) == (
+        dedupe.EXIT_ERROR)
+
+
+def test_reclaim_counts_bytes_in_a_nested_quarantine(tmp_path, capsys):
+    """Review cycle 11, P2 — the figure an operator uses to decide "may I delete
+    the quarantine?" said "nothing there" over the only copy of dropped records.
+
+    `_print_reclaim` counted only DIRECT-child files of each stamp directory, so
+    a stamp holding a NESTED quarantine — the shape this module says exists on
+    boxes that ran a pre-guard version — printed
+    `0 bytes retained (deleting it frees these)`, and with nothing else retained
+    the tool then printed "quarantines hold no bytes", while
+    `quarantine_problems` refused that same tree.
+
+    Measured before the fix: a 303-byte nested `.dropped.gz` -> "0 bytes retained"
+    and "quarantines hold no bytes".
+
+    Mutation: `os.scandir(entry.path)` one level deep and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    nested = root / ".dedupe" / "run" / "2026-12-02"
+    nested.mkdir(parents=True)
+    payload = b'{"session_id": "kept-only-here"}\n'
+    with gzip.open(nested / "2026-11-30.jsonl.dropped.gz", "wb") as fh:
+        fh.write(payload)
+    retained = (nested / "2026-11-30.jsonl.dropped.gz").stat().st_size
+    assert retained > 0
+
+    code = dedupe.main(["--root", str(root), "--check", "--reclaim",
+                        "--today", TODAY.isoformat()])
+    out = capsys.readouterr().out
+    assert "quarantines hold no bytes" not in out, (
+        f"--reclaim reported an empty quarantine over {retained} retained "
+        f"bytes: {out}")
+    assert f"{retained} bytes" in out, (
+        f"--reclaim did not count the nested member's {retained} bytes: {out}")
+    # `--check` exits 0 here and that is CORRECT: its exit code answers "is there
+    # a redundant copy", not "is the quarantine readable" (that is `--verify`,
+    # which reds on this same tree with exit 3). The point of this row is the BYTE
+    # FIGURE, which must not read zero.
+    assert code == dedupe.EXIT_OK, code
+
+
+def test_verify_refuses_a_member_under_no_stamp(tmp_path):
+    """Review cycle 11, P3 — `--verify` read green over bytes nothing enumerated.
+
+    The no-stamp sweep exempted `nested.parent == base` on the premise that the
+    stamp loop covers a member sitting directly in `.dedupe/`. That loop
+    enumerates DIRECTORIES only, so the exemption covered nothing: a member
+    directly in `.dedupe/` was skipped by the sweep, skipped by the stamp loop
+    (it is not a directory), and skipped by `--reclaim` — read as clean by every
+    path and opened by none. Measured before the fix: a 72-byte
+    `.dedupe/2026-11-30.jsonl.dropped.gz` -> `verify ok = True`,
+    `quarantine_problems: []`.
+
+    `apply` cannot produce this shape, which is why it is P3 rather than a loss
+    vector — but "we cannot make it" is not "it is clean", and this tool exists to
+    keep those two apart.
+
+    Mutation: restore the `nested.parent == base` exemption and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    base = root / ".dedupe"
+    base.mkdir()
+    loose = base / "2026-11-30.jsonl.dropped.gz"
+    with gzip.open(loose, "wb") as fh:
+        fh.write(b'{"session_id": "orphan"}\n')
+
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok, "verify passed over a quarantine member under no stamp"
+    assert "NO stamp" in message, message
+    assert dedupe.main(["--root", str(root), "--verify", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_VERIFY_FAILED
+
+
+def test_the_abort_message_does_not_promise_an_unrunnable_restore(
+        tmp_path, monkeypatch, capsys):
+    """Review cycle 11, P3 — the abort advice named a recovery that cannot run in
+    the window it is most likely to print in.
+
+    The row is appended in memory and published by `_write_manifest`, so when THAT
+    write is what fails the `.dropped.gz` is on disk with NO manifest — and the
+    message still said "Nothing is lost: every dropped record is in the quarantine
+    and indexed by its manifest, so `--restore <stamp>` … tells you where you
+    are". Measured with `_write_manifest` raising OSError(28): stamp dir holds the
+    `.dropped.gz`, manifest absent, `--restore` fails with ENOENT, and the day file
+    was untouched (nothing was lost — the ADVICE was wrong).
+
+    Mutation: restore the single-sentence promise and this row reds.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    def boom(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(dedupe, "_write_manifest", boom)
+    code = dedupe.main(["--root", str(root), "--apply", "--stamp", "nos",
+                        "--today", TODAY.isoformat()])
+    err = capsys.readouterr().err
+    assert code == dedupe.EXIT_ERROR, err
+    assert "NOT restorable" in err, (
+        f"the abort advice did not name the unindexed case: {err}")
+    assert "every dropped record is in the quarantine" not in err, (
+        f"the abort advice still promises an index that was never written: {err}")

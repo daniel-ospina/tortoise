@@ -1172,7 +1172,22 @@ def restore(root: Path, stamp: str) -> str | None:
     restored = 0
     for row in files:
         if not isinstance(row, dict):
-            continue
+            # ⛔ A NON-OBJECT ROW IS NOT "NOTHING TO DO". The rowless arm above
+            # refuses a manifest that names no rows while quarantined bytes sit
+            # beside it, because the manifest is the ONLY thing that says which
+            # day a `.dropped.gz` belongs to. A list whose every entry is a
+            # non-object is the SAME state one shape over: `restore` skipped
+            # each one, `restored` stayed 0, and `main` printed "restore S
+            # complete" with exit 0 over a quarantine holding the only copy of a
+            # dropped record — while `verify`/`quarantine_problems` refuse that
+            # on-disk shape, so the undo path and the verifier disagreed about a
+            # state. Measured: {"files": [5]} beside a live `.dropped.gz` ->
+            # restore rc 0, verify rc 3. A damaged index cannot be undone by
+            # guessing which day each member belongs to, so refuse it.
+            return (f"{manifest_path}: a row is not an object "
+                    f"(got {type(row).__name__}) — its records cannot be "
+                    f"restored, so this manifest cannot be undone; "
+                    f"{restored} record(s) from earlier rows were restored")
         day = row.get("day")
         rel = row.get("quarantine")
         if not isinstance(day, str) or not isinstance(rel, str):
@@ -1433,6 +1448,20 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         # existing ones — and reporting it is what makes the state recoverable
         # (the operator moves the directory to a valid stamp name, preserving
         # every byte, and `--restore` accepts it again).
+        # ⛔ A MEMBER SITTING DIRECTLY IN `.dedupe/` IS UNDER NO STAMP, and the
+        # old exemption here (`nested.parent == base: continue`) skipped it on
+        # the premise that the stamp loop above covers it. That loop enumerates
+        # DIRECTORIES only, so nothing covered it: `--verify` read green and
+        # `quarantine_problems` returned [] over bytes no code had opened.
+        # Measured: a 72-byte `.dedupe/2026-11-30.jsonl.dropped.gz` -> verify ok
+        # True. `apply` cannot produce this shape, but "not producible by us" is
+        # not "readable as clean", and this tool's whole job is that distinction.
+        for loose in sorted(base.glob(f"*{QUARANTINE_SUFFIX}")):
+            problems.append(
+                f"{loose} sits directly in {base}/, under NO stamp directory — "
+                f"no manifest indexes it and its bytes were NOT read. It cannot "
+                f"be restored to a day file; if it holds data you need, inspect "
+                f"it before deleting it (`--reclaim` counts these bytes)")
         for nested in base.rglob(f"*{QUARANTINE_SUFFIX}"):
             if nested.parent == base or nested.parent.parent == base:
                 continue
@@ -1755,11 +1784,29 @@ def main(argv: list[str] | None = None) -> int:
         # no-op, and the operator's next move depends on which it was.
         if args.apply:
             print(f"refused: {exc}", file=sys.stderr)
+            # ⛔ NAME THE TWO REAL CASES. The single reassuring sentence here
+            # ("every dropped record is in the quarantine and indexed by its
+            # manifest, so `--restore` tells you where you are") is FALSE in the
+            # window it is most likely to print in: the row is appended in memory
+            # and published by `_write_manifest`, so if THAT write is what failed
+            # (the ENOSPC case this module's own suite injects) the `.dropped.gz`
+            # is on disk with NO manifest — and the recommended `--restore`
+            # refuses with "No such file or directory". Measured: `_write_manifest`
+            # raising OSError(28) -> stamp dir holds ['…dropped.gz'],
+            # manifest present False, `--restore` fails, while the day file was
+            # still untouched (2 records preserved). Nothing is lost either way;
+            # what must not be wrong is which state the operator is in.
             print("⚠️  an apply that aborted mid-run may already have rewritten "
-                  "earlier day files. Nothing is lost: every dropped record is "
-                  "in the quarantine and indexed by its manifest, so "
-                  f"`--restore {args.stamp or '<stamp>'}`, or a re-run of "
-                  "`--check`, tells you where you are.",
+                  "earlier day files. Which state you are in:\n"
+                  "  • a day file whose row WAS published is quarantined and "
+                  "indexed — `--restore <stamp>` puts its records back;\n"
+                  "  • a day file whose row was NEVER published is still intact "
+                  "on disk — nothing to undo for it;\n"
+                  "  • a `.dropped.gz` beside a missing or rowless manifest is "
+                  "NOT restorable (nothing names its day): re-run `--check`, "
+                  "inspect that stamp dir, and keep it until you have.\n"
+                  "`--verify --stamp <stamp>` tells you which of the three you "
+                  "are looking at.",
                   file=sys.stderr)
         else:
             print(f"refused: {exc}", file=sys.stderr)
@@ -1783,9 +1830,32 @@ def _print_reclaim(root: Path) -> None:
         raise OSError(f"cannot list {directory}: {exc}") from exc
     for entry in entries:
         if not entry.is_dir():
+            # ⛔ A MEMBER DIRECTLY IN `.dedupe/` IS STILL RETAINED BYTES. Skipping
+            # every non-directory here is the same false-clean as the one-level
+            # walk below, on the other axis: `--reclaim` reported nothing while a
+            # `.dropped.gz` sat in the directory it had just listed. Count it
+            # under its own name so the figure the operator uses to decide
+            # "may I delete this?" covers everything physically there.
+            if entry.is_file():
+                size = entry.stat().st_size
+                total += size
+                print(f"  {entry.name}: {size} bytes retained "
+                      f"(deleting it frees these)")
             continue
         size = 0
-        for inner in os.scandir(entry.path):
+        # ⛔ RECURSIVE, not one level. Counting only direct-child files reported
+        # a stamp directory holding a NESTED quarantine — the shape this module
+        # itself says exists on boxes that ran a pre-guard version — as
+        # `0 bytes retained (deleting it frees these)`, and with nothing else
+        # retained the tool then printed "quarantines hold no bytes". Meanwhile
+        # `quarantine_problems` DOES see that directory and refuses it. So the
+        # figure an operator uses to decide "may I delete the quarantine?" said
+        # "nothing there" over the only copy of dropped records. Measured: a
+        # 303-byte nested `.dropped.gz` -> "0 bytes retained", while
+        # `verify()` returned False on the same tree. Same false-clean the
+        # `chmod 000` fix closed, surviving one shape over (a directory, not a
+        # permission error).
+        for inner in Path(entry.path).rglob("*"):
             if inner.is_file():
                 size += inner.stat().st_size
         total += size
