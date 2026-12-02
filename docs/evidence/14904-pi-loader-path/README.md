@@ -171,9 +171,15 @@ back the file it had just written.
 Measured on a scratch HOME with no extension, running the real binary:
 
 ```text
-$ HOME=/tmp/r-a /usr/local/bin/pi mcp list        # entry in <repo>/.mcp.json
+$ HOME=/tmp/h-stub /usr/local/bin/pi mcp list        # entry in <repo>/.mcp.json
 No MCP servers configured. Add them to /tmp/h-stub/.pi/agent/mcp.json or .pi/mcp.json.
 ```
+
+The two `/tmp/...` paths in that message are the SAME one: pi derives the agent dir from the run's own
+`$HOME` (`dist/config.js::getAgentDir` — `PI_CODING_AGENT_DIR`, else `join(homedir(), ".pi", "agent")`),
+so the printed home can only ever be the home the command ran with. An earlier cut of this block printed
+`HOME=/tmp/r-a` above output naming `/tmp/h-stub` — a transcript from one environment pasted under a
+command from another, which reproduces nothing; re-measured here, the printed home equals the run's `$HOME`.
 
 and `tortoise mcp-status` greened the same config, because its live call probes the **endpoint**.
 
