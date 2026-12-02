@@ -310,7 +310,18 @@ jobs:
                     '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;
                     *)              echo "    [ledger] ${line}" >&2 ;;
                   esac
-                done < "$errf"
+                #: ⛔ `|| true` CLOSES THE SAME CLASS THE `mktemp` GUARD ABOVE CLOSES (#14969
+                #: review round 28, P2). This whole compound is a BODY statement of the `if`,
+                #: so the runner's `-e` applies to it: if the loop returns non-zero the script
+                #: ABORTS before the per-title `rc` warning below and before the `exit 0` that
+                #: keeps a GREEN reading green. The only way it can return non-zero is a
+                #: `>&2` write inside the body failing (a log stream already broken) —
+                #: MEASURED on the extracted function with fd 2 closed: exit 1, the trailing
+                #: warning never reached. Latent, not live (the runner hands the step a live
+                #: pipe), but the function's promise is absolute, so the stream must deserve it.
+                #: It only changes LOGGING — `rc` is captured above, and the warning below is
+                #: driven by `rc`, never by this loop — so masking it loses no diagnostic.
+                done < "$errf" || true
               fi
               rm -f "$errf" || true
               # A non-zero here is a LEDGER OPERATION failing, never the reading
