@@ -609,15 +609,19 @@ def _unresolved_submissions(
       spelling `self`/`cls`, a method whose first parameter is not the receiver, a
       receiver re-bound in the method body, and a receiver re-bound in a nested function.
       ⛔ THE CLAUSE MAP IS PER-DISJUNCT, AND IT IS MEASURED RATHER THAN CLAIMED (review
-      finding, P2): the guard is `if is_static or not params or params[0] != receiver:`.
-      `is_static` is pinned by row (27) — its fixture spells `self` first, so ONLY that
-      disjunct refuses it, and dropping it reds (27) alone (1 failed / 127 passed);
-      `params[0] != receiver` is pinned by row (35) — dropping it reds (35) alone; the body
-      re-bind and the nested re-bind are rows (29) and (28). ⛔ ONE DISJUNCT IS
-      DELIBERATELY NOT PINNED: `not params` (a method that takes NO parameter at all). No
-      row exercises it, and it cannot be reached silently — dropping it makes
-      `params[0]` an `IndexError` on an empty list rather than a false PASS — so it is
-      recorded here as unpinned rather than claimed as covered. What remains declared here
+      finding, P2): the guard is
+      `if is_static or not positional or positional[0] != receiver:` — the names are the
+      CODE's, not a paraphrase; an earlier draft of this map spelled them `params`, which
+      is not an identifier in the resolver. `is_static` is pinned by row (27) — its
+      fixture spells `self` first, so ONLY that disjunct refuses it, and dropping it reds
+      (27) alone (1 failed / 127 passed); `positional[0] != receiver` is pinned by row
+      (35); the body re-bind and the nested re-bind are rows (29) and (28). ⛔ ONE
+      DISJUNCT IS DELIBERATELY NOT PINNED: `not positional` (a method that takes NO
+      parameter at all). No row submits from one, so nothing grades it as a clean
+      refusal — but it is a LOUD gap, not a silent one: dropping the disjunct makes
+      `positional[0]` raise `IndexError: list index out of range` at the guard (measured),
+      never a `{}` PASS. The sibling POSITIONAL disjunct IS refused by a row — row (43)'s
+      `*, self` fixture has an empty positional list. What remains declared here
       is ARITY only.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
