@@ -164,9 +164,10 @@ _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::en
 #: this predicate adjudicates a state TERM and a negator in its own clause. It does not
 #: parse English, so a fold-back written with NO state term passes: `the matter is
 #: disputed` and `we are still waiting on it` both measure `[]`. (⛔ `the close is
-#: disputed` is NOT such an example — `close` is a state term at :169, so that one is
-#: refused; it was written here as a passing case and measured the opposite.) A negator
-#: before the term is read as a DENIAL, in both directions: `the issue was never closed`
+#: disputed` is NOT such an example — `close` is a state term in `_STATE_TERMS`
+#: below, so that one is refused; it was written here as a passing case and measured
+#: the opposite.) A negator before the term is read as a DENIAL, in both directions:
+#: `the issue was never closed`
 #: and `the issue is not open` both measure `[]`, and the second is a TRUE denial that
 #: stays green — an earlier draft of this comment claimed it was refused, which is false.
 #: The scope is DELIBERATELY narrow and the honest claim is "the graded phrasings in the
@@ -583,8 +584,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         landed) and not a promise that a tick will fix it.
 
         ⛔ §4.4 IS ANOTHER FILE'S PROSE, so its pins are on the MEANING, never on one
-        lexeme — the convention the sibling pin at `:408-409` documents ("a reword inside
-        one family stays green, dropping an arm does not"). Measured against the single
+        lexeme — the convention the sibling pin states verbatim ("a reword inside one
+        family stays green, dropping an arm does not"). Measured against the single
         lexemes this file used to carry: `check the issue itself` → `verify the issue's
         state first`, and `unless the refusal is a permissions one` → `unless the token has
         no `issues: write` scope`, both red the file while the row still said exactly the
