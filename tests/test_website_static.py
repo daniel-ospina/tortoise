@@ -18280,8 +18280,8 @@ class TestCssDesktopReachAndSpecificity:
 # `"exit" 0` all run an exit, and a `#` inside a QUOTED message does not begin a
 # comment. A substring regex gets each of those wrong in both directions, so the
 # pins below walk shlex tokens instead.
-_REACH_SEGMENT_SEPARATORS = {";", "&&", "||", "&"}
-_REACH_BLOCK_OPENERS = {"then", "do", "{"}
+_REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "&"}
+_REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
 _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
@@ -18295,7 +18295,9 @@ def _reach_tokens(code: str) -> list[str]:
     separates `;`/`&&`/`||`/parentheses so statement boundaries are visible.
     An unbalanced quote raises: there the raw words are returned, which is
     FAIL-CLOSED for the disarm test below (a literal `exit` word still counts)
-    and plainly visible to a reader as unstructured text.
+    and plainly visible to a reader as unstructured text. ⛔ shlex ends a comment
+    at ANY unquoted `#` where bash only does at a word start, so `exit#x` reads
+    as `exit` — a false RED of a spelling no workflow uses, noted not modelled.
     """
     try:
         lexer = shlex.shlex(code, posix=True, punctuation_chars=";&|()")
@@ -18306,58 +18308,88 @@ def _reach_tokens(code: str) -> list[str]:
         return code.split()
 
 
-def _reach_runs_an_exit(code: str) -> bool:
-    """True when some STATEMENT in `code` starts with `exit`/`break`.
+class _ReachBlock:
+    """One open bash block, as the token walk sees it.
 
-    A statement is one `;`/`&&`/`||`-separated segment, so `true; exit 0` counts
-    and `echo "… #677"; exit 0` counts (the message keeps its `#`). A command
-    PREFIX is looked past, because it runs what it prefixes: `time exit 0`,
-    `command exit 0`, `builtin exit 0`, `exec exit 0`, `env exit 0`, and the
-    option-bearing `time -p exit 0`. Two shapes deliberately do NOT count because
-    neither can end the step: an exit inside a subshell segment (`( exit 0 )`)
-    and one spelled as a command substitution (`x=$(exit 0)`), both of which only
-    set a variable or a child's status.
-
-    Not attempted here, and named in the caller's out-of-scope list rather than
-    half-covered: `eval "exit 0"`, a function DEFINED and then called
-    (`w() { exit 0; }; w`), a one-line compound conditional
-    (`if true; then exit 0; fi` — grading `then` segments would also red the
-    legitimate `if false; then exit 0; fi`), and disarms that are not words at
-    all (`for i in $(seq 1 0); do`).
+    `body_graded` says a statement in this body can run before the anchor: a
+    `do` body runs on the first pass, a `{` group runs as written, and a
+    `then`/`else`/`case` body runs only if a condition holds. `all_statements`
+    is True for the bodies whose EVERY statement runs (`{`, and a `then` whose
+    condition is the literal `true`/`:`) and False for a loop body, of which
+    only the FIRST statement is graded — the declared residual.
+    `reached` says the block was opened in a position that runs unconditionally,
+    and `consumed_first` records that this level's first statement has been
+    seen, so a `do` body's second statement is not graded.
     """
-    segment: list[str] = []
-    segments: list[list[str]] = []
-    for token in _reach_tokens(code):
-        if token in _REACH_SEGMENT_SEPARATORS:
-            segments.append(segment)
-            segment = []
-        else:
-            segment.append(token)
-    segments.append(segment)
-    for tokens in segments:
-        if tokens and tokens[0] == "(":
+
+    __slots__ = ("all_statements", "body_graded", "consumed_first", "kind",
+                 "reached")
+
+    def __init__(self, kind: str, body_graded: bool, reached: bool,
+                 all_statements: bool = False) -> None:
+        self.kind = kind
+        self.body_graded = body_graded
+        self.all_statements = all_statements
+        self.reached = reached
+        self.consumed_first = False
+
+
+def _reach_graded_here(stack: list[_ReachBlock]) -> bool:
+    """Whether a statement starting HERE runs unconditionally before the anchor."""
+    if not stack:
+        return True
+    top = stack[-1]
+    if not (top.reached and top.body_graded):
+        return False
+    return top.all_statements or not top.consumed_first
+
+
+def _reach_constant_true(tokens: list[str]) -> bool:
+    """True for the conditions bash cannot make false: `true` and `:`.
+
+    A `then` body whose whole condition is one of these runs unconditionally, so
+    `if true; then exit 0; fi` kills the step and must red the pin. Every other
+    condition is UNKNOWN to a token walk (it is not a shell), and grading an
+    unknown one is the false-RED direction — a legitimate fail-closed arm
+    (`if [ -z "$X" ]; then exit 1; fi`) sits exactly there. `if ! true` is NOT
+    constant-true (it can never run), so the `!` is kept in the token list.
+    """
+    return tokens in (["true"], [":"])
+
+
+def _reach_statement_disarms(tokens: list[str]) -> bool:
+    """True when this one STATEMENT starts with `exit`/`break`.
+
+    The tokens are one segment, already split at `;`/`&&`/`||` AND at the block
+    tokens (`then`/`do`/`else`/`fi`/…), so `true; exit 0`, `{ exit 0; }` and a
+    body written on its opener's own line (`then exit 0`) each yield a segment
+    starting at `exit` — the verdict does not depend on where a `;` was typed.
+    A command PREFIX is looked past, because it runs what it prefixes:
+    `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, `env exit
+    0`, and the option-bearing `time -p exit 0`. Two shapes deliberately do NOT
+    count because neither can end the step: an exit inside a subshell
+    (`( exit 0 )`, where the first token is `(`) and one spelled as a command
+    substitution (`x=$(exit 0)`, whose first token is the assignment), both of
+    which only set a variable or a child's status.
+    """
+    if tokens and tokens[0] == "(":
+        return False
+    i = 0
+    saw_prefix = False
+    while i < len(tokens):
+        token = tokens[i]
+        if token in {"{", "}", "!", "$"}:
+            i += 1
             continue
-        i = 0
-        saw_prefix = False
-        while i < len(tokens):
-            token = tokens[i]
-            if token in {"{", "}", "!", "$"}:
-                i += 1
-                continue
-            # `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`
-            # all run the exit they prefix, and `time -p exit 0` carries an
-            # option between them, so an option after a prefix is skipped too.
-            if token in _REACH_PREFIX_WORDS:
-                saw_prefix = True
-                i += 1
-                continue
-            if saw_prefix and token.startswith("-"):
-                i += 1
-                continue
-            break
-        if i < len(tokens) and tokens[i] in ("exit", "break"):
-            return True
-    return False
+        if token in _REACH_PREFIX_WORDS:
+            saw_prefix = True
+            i += 1
+            continue
+        if saw_prefix and token.startswith("-"):
+            i += 1
+            continue
+        break
+    return i < len(tokens) and tokens[i] in ("exit", "break")
 
 
 def _run_code_lines(body: str) -> list[tuple[int, str]]:
@@ -18406,18 +18438,27 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     1. **The anchor is resolved on code lines only**, by an ANCHORED match that
        must be UNIQUE; the helper FAILS CLOSED otherwise. A comment quoting the
        anchor used to win the lookup and silently disable the pin.
-    2. **Every statement at block depth 0**, plus **the first statement of every
-       block opened above the anchor**. Depth is COUNTED from tokens
-       (`then`/`do`/`{`/`case … in` against `fi`/`done`/`}`/`esac`), never
-       inferred from indentation — bash ignores leading whitespace, so a column
-       comparison grades a statement by where it happens to be typed. Measured
-       with the column rule: an `exit 0` at one stray space, at a tab, or pasted
-       from a neighbouring arm at four extra spaces was invisible (suite green,
-       warn-half dead). All three are red here.
+    2. **Statements are graded by BLOCK STRUCTURE, walked from tokens** — never
+       by an indentation column and never by counting a line's openers against
+       its closers. A statement runs unconditionally when it is at depth 0, or
+       is the first statement of a `do` body / any statement of a `{` group or a
+       `then` whose condition is the literal `true`/`:`. A `then`/`else`/`case`
+       body is CONDITIONAL: bash runs it only if a condition holds, so grading
+       it is the false-RED direction, and the message would then tell a
+       maintainer to delete a fail-closed guard that is already inside an `if`.
+       Measured with the earlier column rule: an `exit 0` at one stray space, at
+       a tab, or pasted from a neighbouring arm at four extra spaces was
+       invisible (suite green, warn-half dead). All three are red here.
     3. **Any spelling bash resolves to the word**, because the line is tokenised
        rather than searched: `\\exit 0`, `{ exit 0; }`, `true; exit 0`,
        `"exit" 0`, `ex"it" 0`, `e\\xit 0`, and a `#` inside a quoted message
        before a `; exit 0` (`echo "… #677"; exit 0`).
+    4. **A block body written on its OPENER's line**, because the walk splits
+       statements at the block tokens as well as at `;`/`&&`/`||`: `then exit 0`,
+       `do exit 0`, `{ exit 0; }`. Measured before this rule: `if true; then exit
+       0; fi` and `while true; do exit 0; done` as a step's first statement left
+       the pin GREEN (the `if`/`while` prefix made the segment not start at
+       `exit`), so a one-line edit still killed the step.
 
     Out of scope, stated plainly — a static token walk is not a shell:
 
@@ -18425,18 +18466,20 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       preserved region;
     - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
       green, deliberately);
-    - a block's SECOND-or-later statement (`if true; then` / `:` / `exit 0` /
-      `fi` is measured green) — only a block's first statement is graded;
+    - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
+      `done` is measured green) — only a `do` body's first statement is graded
+      (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
+      since nothing in those bodies can skip the next one);
+    - a `then`/`else` arm whose condition is not the literal `true`/`:`: the arm
+      runs only when its condition holds, so `if false; then …; else exit 0; fi`
+      is green (declared, not claimed);
+    - `case` arms: the `case … in` / `esac` pair is one ungraded body, so
+      `case "$X" in *) exit 0 ;; esac` is green (declared, not claimed).
     - `eval "exit 0"`, a function that is DEFINED and then called
-      (`w() { exit 0; }; w`), and a one-line compound conditional
-      (`if true; then exit 0; fi`) — grading those would also red the legitimate
-      `if false; then … fi` guard, so they are declared rather than half-covered;
+      (`w() { exit 0; }; w`) — neither is a statement this walk can follow;
     - a disarm that is not one of these words: a zero-iteration or narrowed loop
       (`for i in $(seq 1 0); do`) makes the poll dead and is measured green here —
-      the loop BOUND is pinned by presence elsewhere, not by this class;
-    - a construct whose tokens do not mark a block boundary (e.g. `case` arms are
-      not individually tracked beyond the `case … in` / `esac` pair).
-
+      the loop BOUND is pinned by presence elsewhere, not by this class.
     The older window scan elsewhere in this file grades a line RANGE — a
     different question, what is textually inside a slice — so it deliberately
     keeps its own rule set.
@@ -18452,32 +18495,111 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         "closed rather than grading nothing. More than one means the anchor is "
         "ambiguous and the pin would grade whichever came first.")
     k = candidates[0]
-    depth = 0
-    graded: set[int] = set()
-    for j in range(k):
-        tokens = _reach_tokens(lines[j][1])
-        leading_closes = 0
-        for token in tokens:
+    stack: list[_ReachBlock] = []
+    pending: dict | None = None
+    stmt: list[str] = []
+    stmt_graded = False
+    stmt_line = 0
+    disarms: dict[tuple[int, str], None] = {}
+
+    def finish() -> None:
+        nonlocal stmt
+        if stmt and stmt_graded and _reach_statement_disarms(stmt):
+            disarms[(lines[stmt_line][0], lines[stmt_line][1])] = None
+        stmt = []
+
+    def pop_arm() -> _ReachBlock | None:
+        if stack and stack[-1].kind in ("then", "else"):
+            return stack.pop()
+        return None
+
+    for line_idx in range(k):
+        for token in _reach_tokens(lines[line_idx][1]):
+            if token in _REACH_SEGMENT_SEPARATORS:
+                finish()
+                continue
+            if token == "elif" or token == "else":
+                # Same depth as the `if` it belongs to, so replace its arm
+                # rather than nesting under it.
+                finish()
+                arm = pop_arm()
+                reached = arm.reached if arm is not None else _reach_graded_here(stack)
+                if token == "else":
+                    pending = None
+                    stack.append(_ReachBlock("else", False, reached))
+                else:
+                    pending = {"graded": reached, "cond": [], "case": False}
+                continue
+            if token == "case":
+                finish()
+                pending = {"graded": _reach_graded_here(stack), "cond": [],
+                           "case": True}
+                if stack:
+                    stack[-1].consumed_first = True
+                continue
+            if token in _REACH_HEADER_KEYWORDS:
+                finish()
+                pending = {"graded": _reach_graded_here(stack), "cond": [],
+                           "case": False}
+                if stack:
+                    stack[-1].consumed_first = True
+                continue
+            if token == "then":
+                finish()
+                cond = pending["cond"] if pending is not None else []
+                reached = (pending["graded"] if pending is not None
+                           else _reach_graded_here(stack))
+                stack.append(_ReachBlock("then", _reach_constant_true(cond),
+                                         reached, all_statements=True))
+                pending = None
+                continue
+            if token == "do":
+                # A loop body's FIRST statement runs on the first pass through
+                # it, which is the shape the retry-loop mutant needs.
+                finish()
+                reached = (pending["graded"] if pending is not None
+                           else _reach_graded_here(stack))
+                stack.append(_ReachBlock("do", True, reached))
+                pending = None
+                continue
+            if token == "{":
+                finish()
+                stack.append(_ReachBlock("group", True,
+                                         _reach_graded_here(stack),
+                                         all_statements=True))
+                continue
+            if token == "in" and pending is not None and pending["case"]:
+                finish()
+                stack.append(_ReachBlock("case", False, pending["graded"]))
+                pending = None
+                continue
             if token in _REACH_BLOCK_CLOSERS:
-                leading_closes += 1
-            elif token not in _REACH_SEGMENT_SEPARATORS:
-                break
-        depth_before = max(0, depth - leading_closes)
-        if depth_before == 0:
-            graded.add(j)
-        opens = sum(1 for token in tokens if token in _REACH_BLOCK_OPENERS)
-        if "case" in tokens and "in" in tokens:
-            opens += 1
-        closes = sum(1 for token in tokens if token in _REACH_BLOCK_CLOSERS)
-        if opens > closes and j + 1 < k:
-            # A block's first body statement runs on the first pass through it.
-            graded.add(j + 1)
-        depth = max(0, depth_before + opens - closes)
-    return [
-        (lines[j][0], lines[j][1])
-        for j in sorted(graded)
-        if _reach_runs_an_exit(lines[j][1])
-    ]
+                finish()
+                pending = None
+                if token == "esac":
+                    while stack and stack[-1].kind != "case":
+                        stack.pop()
+                    if stack:
+                        stack.pop()
+                elif token == "fi":
+                    pop_arm()
+                elif stack and stack[-1].kind in ("do", "group"):
+                    stack.pop()
+                continue
+            if not stmt:
+                stmt_line = line_idx
+                stmt_graded = (pending["graded"] if pending is not None
+                               else _reach_graded_here(stack))
+                if stack:
+                    stack[-1].consumed_first = True
+            stmt.append(token)
+            if pending is not None:
+                pending["cond"].append(token)
+        # A newline ends a statement in bash too, so a line's last statement is
+        # finished here rather than merging into the next line's first one.
+        finish()
+    finish()
+    return sorted(disarms, key=lambda item: item[0])
 
 
 class TestGatedStepsAreReachable:
@@ -18494,10 +18616,24 @@ class TestGatedStepsAreReachable:
     Scope: this asserts reachability of the LAST statement each step needs — the
     poll's acceptance compare, and the host-map half's `TORTISE_HOST_CHECK`
     export — against a statement that runs `exit`/`break` at block depth 0, as
-    the first statement of a block opened above it, or in any spelling bash
-    resolves to the word. `_unconditional_disarms_before` lists what it declares
-    out of scope (`return`, `set -e`, `if false; then … fi`, `x=$(exit 0)`,
-    `( exit 0 )`, and a block's second statement).
+    the first statement of a `do` body, in every statement of a `{` group or a
+    `then` whose condition is the literal `true`/`:`, or in any spelling bash
+    resolves to the word — including a body written on its opener's own line
+    (`then exit 0`). A `then`/`else`/`case` body is CONDITIONAL and is never
+    graded: it runs only if a condition holds, and the pin's message would then
+    tell a maintainer to delete a fail-closed guard that is already inside an
+    `if`. `_unconditional_disarms_before` lists what it declares out of scope
+    (`return`, `set -e`, `if false; then … fi`, `x=$(exit 0)`, `( exit 0 )`, a
+    `do` body's second-or-later statement, and `case` arms).
+
+    Both directions are pinned by control bodies below, so a future tightening
+    cannot reintroduce the one-line false PASS and a future loosening cannot
+    reintroduce the false RED: a legitimate `if [ -z "$X" ]; then exit 1; fi`
+    (multi-line or one-line), the retry loop's own `break` reformatted onto its
+    own line, and a nested arm closed before a conditional `exit` must all stay
+    GREEN — while `if true; then exit 0; fi` and `while true; do exit 0; done`
+    must be RED (both measured GREEN before this revision, i.e. a one-line edit
+    that reads as conditional still killed the step).
 
     Measured, mutants applied to `.github/workflows/deploy-pages.yml` in scratch
     worktrees of the merge base `origin/main` 2f1a3dd52e3 (259 pins — the branch's
@@ -18506,17 +18642,18 @@ class TestGatedStepsAreReachable:
     step's first statement, each gave **259 passed, zero red** — the gap this
     class closes.
 
-    At this head (261 pins) each shape below reds the pin it targets: those two;
+    At this head (266 pins) each shape below reds the pin it targets: those two;
     the same `exit 0` as the poll loop body's first statement; as the preflight
     retry loop's first body statement (which also reds the pre-existing ordering
     pin — `2 failed, 259 passed`); `true; exit 0`; `{ exit 0; }`; `\\exit 0`;
     `"exit" 0`; `ex"it" 0`; `e\\xit 0`; `echo "… #677"` followed by `exit 0`; and
     the two shapes that defeated the earlier column rule — one stray space, a
     tab, and a four-space paste. Controls that must stay green, and do: a
-    format-only backslash continuation wrap (`261 passed`), a full re-indent of
-    the step's `run:` block, and ordinary prose containing `}` or `do` — a
-    substring rule reds the last one on a CORRECT workflow (measured), which is
-    why the tokens are parsed instead of searched.
+    format-only backslash continuation wrap, a full re-indent of the step's
+    `run:` block, the workflow's own `if …; then break; fi` reformatted onto
+    three lines, and ordinary prose containing `}` or `do` — a substring rule
+    reds the last one on a CORRECT workflow (measured), which is why the tokens
+    are parsed instead of searched.
     """
 
     def test_the_poll_cannot_be_exited_before_it_polls(self):
@@ -18572,3 +18709,130 @@ class TestGatedStepsAreReachable:
             "is never set, silently disabling the tortoise-host suite. Delete the "
             "statement or make it conditional; the warn-half must be reachable "
             "after the product assertion.")
+
+    # Control bodies for `_unconditional_disarms_before`, which the two pins
+    # above exercise only over the REAL workflow. These grade the helper
+    # directly, so a shape the workflow happens not to contain is still covered.
+    _REACH_ANCHOR = "POLL"
+
+    def _reach_disarms(self, before: str) -> list[tuple[int, str]]:
+        """`_unconditional_disarms_before` over a control body anchored at POLL."""
+        return _unconditional_disarms_before(
+            before + "\n" + self._REACH_ANCHOR + "\n", self._REACH_ANCHOR)
+
+    def test_a_base_level_early_exit_is_still_graded(self):
+        """Non-vacuity control: the helper still sees the disarm the pins exist for."""
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nexit 0") == [(1, "exit 0")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\ntrue; exit 0") == [
+            (1, "true; exit 0")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\n{ exit 0; }") == [
+            (1, "{ exit 0; }")]
+        # A command PREFIX still runs the exit it prefixes, option included.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\ntime -p exit 0") == [
+            (1, "time -p exit 0")]
+        # A continuation joins with NO separator, as bash does: `ex\` + `it 0`.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nex\\\nit 0") == [
+            (1, "exit 0")]
+
+    def test_a_conditional_arm_is_never_graded(self):
+        """A legitimate fail-closed arm runs only if its condition holds.
+
+        All three bodies are correct, fail-closed guards placed above the
+        anchor. Grading any of them is a false RED whose only remedies are
+        "delete the guard" or "make it conditional" — already true of each.
+        Measured on the previous revision: the two `exit 1` arms were listed as
+        disarms (the `then` body was treated as first-pass-unconditional and the
+        depth counter dropped its leading `fi`), and the retry loop reded the
+        moment its inline `…; then break; fi` was reformatted onto its own line.
+        """
+        for before in (
+                'if [ -z "$CANONICAL_PRODUCT_URL" ]; then\n  exit 1\nfi',
+                'if [ -z "$CANONICAL_PRODUCT_URL" ]; then exit 1; fi',
+                'for attempt in 1 2 3; do\n'
+                '  if [ "$TARGET_CODE" = "200" ]; then\n'
+                '    break\n'
+                '  fi\n'
+                '  sleep 5\n'
+                'done',
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} is a CONDITIONAL early-out above the anchor, so it "
+                "cannot kill the step unconditionally — but the helper graded "
+                f"it: {self._reach_disarms(before)!r}. A pin that cannot pass "
+                "on a correct deploy, whose message prescribes deleting a "
+                "fail-closed guard, is the false-RED class this file's history "
+                "is made of.")
+
+    def test_an_arm_bash_cannot_skip_is_graded(self):
+        """`if true` / `while true` cannot be skipped, so an `exit` there kills it.
+
+        Measured on the previous revision: every body below was GREEN. The walk
+        only inspected `;`/`&&`/`||`-separated segments whose FIRST token was
+        `exit`/`break`, so the arm's own `then exit 0` was one segment starting
+        at `if`/`while` and the disarm was invisible — a one-line edit that
+        reads as conditional while killing the whole step (the #14965/#14966
+        class). `if :` is included because bash's no-op is `true` in every way
+        that matters here.
+        """
+        for before in (
+                "if true; then exit 0; fi",
+                "while true; do exit 0; done",
+                "if :; then\n  exit 0\nfi",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` unconditionally when the step starts "
+                "(its condition cannot be false), but the helper reported no "
+                "disarm — the step would report success without ever reaching "
+                "the anchor, while every content pin stays green.")
+
+    def test_a_closed_nested_block_does_not_collapse_the_enclosing_depth(self):
+        """A line-leading `fi` must not turn the enclosing arm into depth 0.
+
+        Both bodies are semantically identical and both `exit` inside the outer
+        `if`, i.e. conditionally. Measured on the previous revision: the body
+        with the inner `if` closed on its own line listed `[(4, 'exit 1')]`, and
+        the same body with the inner `if` closed inline stayed `[]` — the depth
+        counter subtracted a leading `fi` twice (`depth_before` and `closes`),
+        so a nested block collapsed to depth 0 and formatting decided the
+        verdict. Only correct bookkeeping keeps both GREEN.
+        """
+        for before in (
+                'if [ -n "$A" ]; then\n'
+                '  if [ "$A" = "x" ]; then\n'
+                '    echo nested\n'
+                '  fi\n'
+                '  exit 1\n'
+                'fi',
+                'if [ -n "$A" ]; then\n'
+                '  if [ "$A" = "x" ]; then echo nested; fi\n'
+                '  exit 1\n'
+                'fi',
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} exits only inside `if [ -n \"$A\" ]`, so it is not "
+                "an unconditional disarm — but the helper graded it: "
+                f"{self._reach_disarms(before)!r}. A leading close token must "
+                "not be subtracted twice; the enclosing arm's depth survives it.")
+
+    def test_the_declared_residuals_stay_green(self):
+        """Declared, not claimed: the shapes the docstring puts out of scope.
+
+        Green here is the HONEST boundary, not an oversight — each is named in
+        `_unconditional_disarms_before`'s docstring, and the realistic ones (a
+        `do` body's later statement, a `case` arm) are also stated in the PR
+        body. Pinned so a future widening is a deliberate change with this
+        control updated, never a silent extra false RED on a correct workflow.
+        """
+        for before in (
+                "for junk in 1; do\n  echo start\n  exit 0\ndone",  # 2nd do stmt
+                "x=$(exit 0)",                       # cannot end the step
+                "( exit 0 )",                        # subshell
+                'case "$JUNK" in *) exit 0 ;; esac',  # case arms not tracked
+                "if false; then :; else exit 0; fi",  # else arm is conditional
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} is declared OUT OF SCOPE by the helper's docstring "
+                "but was graded. Widen the scope deliberately (and update this "
+                "control and the docstring) rather than by accident — an arm "
+                "that only runs under a condition must never red a correct "
+                "workflow.")
