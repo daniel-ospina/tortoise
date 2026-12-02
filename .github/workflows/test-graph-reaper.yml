@@ -636,11 +636,32 @@ jobs:
             echo "verdict=${verdict} execute_ran=${ran} — leaving the issue open"
             exit 0
           fi
+          # ⛔ THE SUBSTRATE'S DIAGNOSTICS ARE `::error::` WORKFLOW COMMANDS, and on
+          # THIS path a non-zero exit is bookkeeping, not a red run. Left on stderr
+          # they would annotate a GREEN run with `Error: … this failing run IS the
+          # alert` — the phantom-red perception this fix removes from the check
+          # surface, moved onto the annotations surface. ⛔ INDENTING THEM IS NOT
+          # ENOUGH: the runner TRIMS LEADING WHITESPACE BEFORE it matches a command
+          # (`ActionCommand.TryParseV2` — `message = message.TrimStart()`), so
+          # `    ::error::…` still annotates. Each captured line is therefore
+          # re-emitted behind a LITERAL marker, so it cannot begin with `::` even
+          # after trimming, and `::warning::` is passed through unchanged — on this
+          # path a warning IS a warning. The evidence stays in the log, inert.
           rc=0
           bash .github/scripts/auto-file-issue.sh resolve \
             --title 'test-graph-reaper: a run needs adjudication (#14559)' \
             --why "A clean scheduled run (#14559) after an actual reap: reapable=0 after the sweep, resident total inside the band, no failed deletions. ${RUN_URL}" \
+            2>"$REAPER_WORKDIR"/reaper-resolve.err \
             || rc=$?
+          if [ -s "$REAPER_WORKDIR"/reaper-resolve.err ]; then
+            while IFS= read -r line; do
+              case "$line" in
+                '::warning::'*) echo "$line" >&2 ;;
+                '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;
+                *)              echo "    [ledger] ${line}" >&2 ;;
+              esac
+            done < "$REAPER_WORKDIR"/reaper-resolve.err
+          fi
           # A non-zero here is the ledger being UNREADABLE, never the sweep
           # disagreeing: a failed search closes nothing (the incident stays OPEN
           # and the next green run retries), so this is a warning on a green run

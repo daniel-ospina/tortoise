@@ -692,6 +692,24 @@ class TestReviewFindings:
         # still be VISIBLE on the run page.
         assert "::warning::" in done.stdout and "ledger" in done.stdout, (
             f"the failed resolve was swallowed instead of warned on: {done.stdout}")
+        # …and the substrate's diagnostics must not arrive as `::error::` WORKFLOW
+        # COMMANDS on a green run: the runner then annotates it "Error: … this
+        # failing run IS the alert", which is the phantom red this fix exists to
+        # remove, moved onto the annotations surface. The text must survive as
+        # evidence; the command must not survive as a command.
+        assert "issue search failed" in done.stderr, (
+            f"the substrate's diagnostic was dropped entirely — the log must keep "
+            f"the reason: {done.stderr!r}")
+        # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
+        # `message = message.TrimStart()` BEFORE it matches `::`, so a merely
+        # INDENTED line still annotates. This assertion models `lstrip`, which is
+        # why an indentation-only "fix" fails here instead of certifying a no-op.
+        offenders = [ln for ln in done.stderr.splitlines()
+                     if ln.lstrip().startswith("::")
+                     and not ln.lstrip().startswith("::warning::")]
+        assert not offenders, (
+            f"a green run carries workflow-command annotations (a leading-whitespace "
+            f"prefix is NOT inert — the runner trims it): {offenders}")
 
 
 # ── 6. the file must actually RUN on the diffs it guards ─────────────────────
