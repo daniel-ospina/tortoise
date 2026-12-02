@@ -404,10 +404,10 @@ through its existing store-sync leg, then apply a retention (seal/compress with
 
 The producer decision, stated once so a later lane does not re-litigate it:
 
-* **The survivor is the product's own seam** (`tortoise/pi-hooks/`, the durable
+- **The survivor is the product's own seam** (`tortoise/pi-hooks/`, the durable
   spool). It has a working drain, a content-derived `capture_key` that makes a
   second POST an upsert, and it is the artifact this repo ships.
-* **The losers are retired in code, not by remembering to.** `#14695` extends
+- **The losers are retired in code, not by remembering to.** `#14695` extends
   the install's #3713 guard to agent-infra's `reflect-hook.ts`: after
   `assert_seam_target` has verified the replacement is on disk, it is renamed to
   `reflect-hook.ts.disabled` — a name Pi's loader does not load — so the retire
@@ -423,7 +423,7 @@ The producer decision, stated once so a later lane does not re-litigate it:
   agent-infra#1671 (reduce both recorders to the shim) and the loader-rule
   tripwire is tortoise#14724. **This PR adds no third guard** — the owner
   rejected one, and a guard here would be the symptom-fix, not the fix.
-* **What follows for `session-events/`: the WRITER goes, the DATA stays.**
+- **What follows for `session-events/`: the WRITER goes, the DATA stays.**
   `reflect-hook` was the substrate's only writer, so retiring it makes this
   directory stop growing — and it stays exactly where it is. Every record keeps
   its drain (`tortoise/session_events_drain.py`), its seal
@@ -435,7 +435,7 @@ The producer decision, stated once so a later lane does not re-litigate it:
 carrying exactly **one** producer (`reflect-hook.ts` present, the product seam
 not installed):
 
-```
+```text
 ~/.tortoise/session-events/   36 settled day-files (today excluded), 137 MB
                               26,352 records
                               26,339 distinct session_ids
