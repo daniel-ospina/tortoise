@@ -945,6 +945,21 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 if (word in _GUARD_ANTECEDENT_WORDS
                         and not re.search(rf"\b(?:{_STATE_TERMS})\b",
                                           rest[:m.start()], re.I)):
+                    # ⛔ A COORDINATOR'S OWN PART OF THE CONDITION CANNOT STATE A STATE.
+                    # `(if the PATCH did not land and the issue stays OPEN and no later
+                    # tick writes the record)` read that claim as part of the ANTECEDENT,
+                    # where the negator-before-OPEN licence then excused it: CAUGHT at
+                    # `4215b4f8fb`, MISSED at `cbdaaadd3b` (measured). A SUBORDINATOR
+                    # (`because`/`since`/`though`/`while`) genuinely continues the
+                    # condition; `and` continues it only to the next assertion boundary,
+                    # and if THAT segment states a state term the guard ends HERE — so the
+                    # claim is graded instead of being deleted with the guard.
+                    if word == "and":
+                        nxt = _ASSERT_START.search(rest, m.end())
+                        seg = rest[m.end():nxt.start() if nxt else len(rest)]
+                        if re.search(rf"\b(?:{_STATE_TERMS})\b",
+                                     seg.split(",", 1)[0], re.I):
+                            return m.start()
                     i = m.end()              # still inside the antecedent
                     continue
                 if m.group(0) == "(":
