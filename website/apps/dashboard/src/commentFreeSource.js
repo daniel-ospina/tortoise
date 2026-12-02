@@ -102,20 +102,29 @@
 // the direction BACKWARDS: it said they "would stay green under the decoy-literal
 // mutation". Measured, they carry no string literals, so a literal mask leaves the
 // REAL code matching AND blanks a decoy written in a literal — masking would RED a
-// decoy there, i.e. it would help them, not hurt them. Only the `id=…` pins are
-// actually broken by masking.
+// decoy there, i.e. it would help them, not hurt them. What masking actually
+// breaks is narrower and not the `id=…` pins alone: those two, AND `cardsBlock`'s
+// own container anchor — `const CARDS_OPEN = '<div className="cards">'`
+// (`overviewSettings.test.js:68`), located by `ovText.indexOf(CARDS_OPEN)` at
+// `:85` — which masking turns into a `-1` with the markup intact (measured). Any
+// exemption list has to name that one too.
 //
 // ⛔ AND THE LITERAL HOLE HAS NO BEHAVIOURAL COVER TODAY — say it plainly rather than
 // pointing at a suite that cannot see it. An earlier revision claimed
 // `captureRowsDom.test.jsx` closes it; that file renders `HarnessStatusCard` with
 // fabricated props, mentions `MemorySources` NOWHERE, and its own header states it
 // "cannot see that `main.jsx` still mounts it" — so it covers a ROW, never this
-// CENSUS. Porting the census to the DOM lane is the REMAINDER of #8410. The in-place
+// CENSUS. ⛔ AND IT IS NOT "THE REMAINDER OF #8410": that issue is about five OTHER
+// tripwires (`mintTripwire`, `keyConfirmDisclosureTripwire`,
+// `deleteGraphErrorTripwire`, `tdzDepsTripwire`, `wizardConnectTripwire`) and its
+// 5/5 indicator can be closed without this census being touched — an earlier
+// revision of this note pointed there and was wrong. It has its own ticket now,
+// #14989. The in-place
 // mechanism that could close it is `jsxSourceProbe.js::extractAll`, which masks
 // literal BODIES and drops a match that STARTS inside one; this module cannot adopt
 // it as-is, because it must hand callers the literal text their `id=…` pins assert
-// on. So: the COMMENT hole is closed here, the LITERAL hole is open and unfiled
-// beyond #8410. ⛔ Do not read this module as "the mount pins now read code": they
+// on. So: the COMMENT hole is closed here, the LITERAL hole is open and tracked as
+// #14989. ⛔ Do not read this module as "the mount pins now read code": they
 // read comment-free TEXT.
 import { parseModule } from './wizardRenderedCopy.js'
 

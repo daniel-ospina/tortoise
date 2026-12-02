@@ -246,8 +246,14 @@ test('#14907: the Copy control carries the COMMAND — the same sentence the spe
     'the copy labels must not be literals in the component')
 
   button.click()
-  // The click's handler is async (it awaits the clipboard); let it settle.
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // POLLED, not ticked (#14959 review P2, and this file's own `waitUntil` note):
+  // `lastCopied` is assigned after the handler's `await`, so a slow clipboard
+  // outruns a single tick exactly as a React commit does. Measured with an
+  // artificial 120 ms write: the tick reds this test, the poll does not.
+  await waitUntil(
+    () => assert.equal(lastCopied, captureCopySentence(SUPPORTED, 'off')),
+    'the clipboard must receive the sentence, not the bare verb',
+  )
   assert.equal(lastCopied, captureCopySentence(SUPPORTED, 'off'),
     'the clipboard receives the sentence, not the bare verb')
   // The spec's own sentence for the stop direction, verbatim — including the
@@ -255,6 +261,13 @@ test('#14907: the Copy control carries the COMMAND — the same sentence the spe
   assert.equal(lastCopied,
     'Stop recording Tortoise sessions on this machine: run '
     + `\`tortoise record off --harness ${SUPPORTED}\`. Leave the MCP connection in place.`)
+  // The label is a RENDER, so it is polled separately from `lastCopied` — the mock
+  // assigns that before React commits, and asserting the label on the strength of
+  // the clipboard poll reds (measured) even with no latency at all.
+  await waitUntil(
+    () => assert.ok(norm(button.textContent).includes(CAPTURE_COPY_OK_LABEL)),
+    'the control must report the copy happened',
+  )
   assert.ok(norm(button.textContent).includes(CAPTURE_COPY_OK_LABEL),
     'the control reports the copy happened')
 })
@@ -263,10 +276,11 @@ test('#14907: the start direction copies the START sentence with the on-command'
   const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
   const button = rowOf(container, SUPPORTED).querySelector('button')
   button.click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(lastCopied,
-    'Start recording Tortoise sessions on this machine: run '
-    + `\`tortoise record on --harness ${SUPPORTED}\`.`)
+  const expected = 'Start recording Tortoise sessions on this machine: run '
+    + `\`tortoise record on --harness ${SUPPORTED}\`.`
+  // polled for the same reason as the stop direction above
+  await waitUntil(() => assert.equal(lastCopied, expected), 'the start sentence must be copied')
+  assert.equal(lastCopied, expected)
 })
 
 test('#14907: a refused clipboard write says so — a failure never reads as a success', async () => {
@@ -275,12 +289,29 @@ test('#14907: a refused clipboard write says so — a failure never reads as a s
   const button = rowOf(container, SUPPORTED).querySelector('button')
   button.click()
   // ⛔ A BARE TICK IS NOT A SETTLE — the same class this file's `waitUntil` helper
-  // exists to remove, left in the one test that predates it (#14959 review P2).
-  // Measured: with the tick, `npm test` reds this test roughly 1 run in 7
+  // exists to remove, left in the one test that still predates it (#14959 review
+  // P2). Measured: with the tick, `npm test` reds this test roughly 1 run in 7
   // (`actual ['…a refused clipboard write says so…'] vs expected []`, a 25 ms
   // clipboard write beating the tick) — which is also why this PR's own
   // "1213 / 0 failed" was not reliably reproducible. The outcome is a React
   // commit, so it is polled, like its siblings.
+  // ⚠️ SCOPE, because "the one" is how a next reviewer stops looking. This file's
+  // remaining bare tick is at the OVERLAPPING-PRESS test, and it is deliberate: it
+  // asserts `deferred.length` — that both handlers REACHED the clipboard — which a
+  // poll cannot express and whose own note says so. ⛔ The two `lastCopied` ticks
+  // were NOT safe and an earlier revision of this note called them so: `lastCopied`
+  // is assigned after the handler's `await`, so a slow clipboard outran them too
+  // (measured with a 120 ms write). They are polled now, as is this one — and so
+  // are the two in "the outcome is SPOKEN", which were the worst of the set.
+  //
+  // ⚠️ DECLARED RESIDUAL, measured with the same 120 ms mock: the two FLASH-WINDOW
+  // tests ("RE-ANNOUNCEABLE", "the VISIBLE half") still red under that probe, and
+  // they are left that way ON PURPOSE — they drive the 1600 ms revert with
+  // `vi.useFakeTimers()`, so an injected latency is a FAKED timer that a zero-width
+  // `advanceTimersByTimeAsync(0)` never flushes. That is a property of injecting
+  // latency into a fake-timer test, not a race: their clipboard mock resolves with
+  // no delay, and the latency they would need to survive does not exist. A test that
+  // needed to be slow-clock-safe would have to drive the window differently.
   await waitUntil(
     () => assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL),
     'the refusal must be reported',
@@ -331,7 +362,11 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   const button = rowOf(container, SUPPORTED).querySelector('button')
   const nameBefore = button.getAttribute('aria-label')
   button.click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // polled, not ticked: the assertion below reads a React commit (#14959 review P2)
+  await waitUntil(
+    () => assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL),
+    'the press must announce its outcome',
+  )
   assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
     'the press announces its outcome')
   assert.equal(button.getAttribute('aria-label'), nameBefore,
@@ -343,7 +378,11 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   const second = render(<HarnessStatusCard state={{ session_recording: true }} />)
   const failRegion = rowOf(second.container, SUPPORTED).querySelector('[role="status"]')
   rowOf(second.container, SUPPORTED).querySelector('button').click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // the failure arm is a React commit too — polled, not ticked (#14959 review P2)
+  await waitUntil(
+    () => assert.equal(norm(failRegion.textContent), CAPTURE_COPY_FAILED_LABEL),
+    'the failure arm must speak the failure',
+  )
   assert.equal(norm(failRegion.textContent), CAPTURE_COPY_FAILED_LABEL)
 })
 
@@ -397,7 +436,11 @@ test('#14907: the mounted guard RE-ARMS — the copy still works under StrictMod
   // Mutation, measured: drop `mountedRef.current = true` from the effect body
   // (`harnessStatusCard.jsx`, the setup half) and this reads `''` instead of OK.
   // That is the whole falsifier — the guard now has both directions pinned.
-  vi.useFakeTimers()
+  // ⛔ REAL TIMERS, NO `advanceTimersByTime` (#14959 review P2): a fake-timer test
+  // cannot survive a slow clipboard at all, because the latency itself is faked and
+  // a zero-width advance never flushes it (measured: this test red under a 120 ms
+  // probe while it still used fake timers). Nothing here tests the flash window, so
+  // real timers + polling is the shape that holds.
   try {
     const { container } = render(
       <React.StrictMode><HarnessStatusCard state={{ session_recording: true }} /></React.StrictMode>,
@@ -405,13 +448,21 @@ test('#14907: the mounted guard RE-ARMS — the copy still works under StrictMod
     const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
     const button = rowOf(container, SUPPORTED).querySelector('button')
     assert.ok(button, 'precondition: the control renders under StrictMode')
-    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
-    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
-      'a copy under StrictMode announces its outcome — the mounted guard must re-arm on setup')
+    // ⛔ NO BARE TICK, AND NO `advanceTimersByTime(0)` (#14959 review P2): the
+    // clipboard round-trip is a promise, and a 120 ms write outran a zero advance
+    // (measured — this test red under the latency probe). Polling under REAL timers
+    // is the shape that survives it, so the flash window is simply not controlled
+    // here: nothing below depends on it, `cleanup()` clears the timer, and the
+    // 1600 ms revert is far outside this assertion.
+    await act(async () => { button.click() })
+    await waitUntil(
+      () => assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL),
+      'a copy under StrictMode must announce its outcome — the mounted guard re-arms on setup',
+    )
     assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
       'and the visible label shows it too')
   } finally {
-    vi.useRealTimers()
+    cleanup()
   }
 })
 
