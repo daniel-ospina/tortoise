@@ -63,7 +63,10 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 //     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
 //     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
 //     there is no scalar to read off the AST. Every ATTRIBUTE around them is read
-//     off the element (cycle 8), and so is the Close button's `autoFocus`;
+//     off the element (cycle 8), and so is the Close button's `autoFocus`; the
+//     handler's own REACHABILITY (an early `return` in its body) is not graded by
+//     any static read and belongs to the executed covers named at the end of this
+//     header, not to this file;
 //   * the prop BUNDLE's own keys (`order:`, `surface:`) — object literals, not
 //     JSX elements, so there is no element to read them from;
 //   * the dead ARCHIVED block is read by AST too now, and grading it that way
@@ -621,6 +624,15 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // identical (Tab and Escape are disjoint keys); the pin names the BRANCH, not
   // its joinery. Tolerating a brace cannot create a false PASS: the call is still
   // required.
+  // ⛔ EXACTLY ONE `onKeyDown`, asserted BEFORE the two body pins below. Those are
+  // text matches over the opening tag, so they certify the FIRST duplicate while
+  // React keeps the LAST (`react-dom` renders `{onKeyDown: a, onKeyDown: b}` as
+  // `b`): appending `onKeyDown={() => {}}` after the real handler left the static
+  // suite 1206/0 GREEN with the Tab containment dead at runtime — Escape survived
+  // only through the document-level listener (#14960 review P1). Uniqueness is the
+  // caller's to assert, the same contract every other selector here states.
+  assert.equal(namedAttributes(dialogNode(), 'onKeyDown').length, 1,
+    'exactly one `onKeyDown` on the dialog — a SECOND one wins at runtime and no text pin can see it')
   assert.match(dialog,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?(?:else\s+)?if \(e\.key === 'Escape'\)\s*\{?\s*closeComingSoon\(\)/,
     'Escape closes')
@@ -710,8 +722,24 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   assert.equal(settingsMounts.length, 1,
     `exactly one <MemorySources> mount spreads the bundle WITHOUT overriding \`order\` — found ${settingsMounts.length}`
     + ' (Settings takes the bundle order; the wizard mount spreads it and overrides the order)')
-  assert.ok(!overriddenAfter(settingsMounts[0].node, 'surface'),
-    'no spread may FOLLOW the Settings mount\'s `surface` — a later spread wins at runtime and no static pin can see it')
+  // ⛔ THE GUARD IS ABOUT THE BUNDLE SPREAD, NOT A NAMED PROP. The Settings mount
+  // carries NO `surface` attribute (it arrives inside the bundle), so
+  // `overriddenAfter(node, 'surface')` returned early at its `if (!named.length)`
+  // line and this assert could never fail — an INERT guard whose message claimed
+  // protection it did not provide (#14960 review, measured:
+  // `{...memorySourcesProps} {...{ surface: DEMAND_SURFACE_WIZARD }}` left the
+  // file 16/0 GREEN while the live Settings mount lost the sessions panel, the
+  // per-harness card and the extract switch). What can actually override the
+  // bundle is a spread AFTER it, so that is what is refused.
+  const settingsAttrs = settingsMounts[0].node.openingElement.attributes
+  const bundleAt = settingsAttrs.findIndex(
+    (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
+  assert.ok(bundleAt >= 0, 'the Settings mount spreads `{...memorySourcesProps}`')
+  assert.ok(!settingsAttrs.slice(bundleAt + 1).some((a) => a.type === 'JSXSpreadAttribute'),
+    'no spread may FOLLOW `{...memorySourcesProps}` on the Settings mount — a later spread wins at runtime '
+    + 'and can override the bundle (`surface`, `order`), and no static pin could resolve it')
+  assert.equal(namedAttributes(settingsMounts[0].node, 'surface').length, 0,
+    'the Settings mount takes `surface` from the bundle — overriding it here is the WIZARD mount\'s job')
   // #3514: the surface a click came from rides the SAME bundle (Settings is the
   // default) and the wizard overrides it, so no mount can forget to say where
   // its click came from — and a third mount cannot appear without one. #3513 §2
