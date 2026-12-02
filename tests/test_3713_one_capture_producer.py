@@ -838,32 +838,112 @@ def test_restore_of_a_corrupt_quarantine_is_an_error_not_a_traceback(tmp_path):
     assert dedupe.main(["--root", str(root), "--restore", "bad"]) == dedupe.EXIT_ERROR
 
 
-def test_apply_fsyncs_the_quarantine_before_publishing_a_day_file(tmp_path,
-                                                                 monkeypatch):
-    """Review F4, cycle 3.  The destructive side is fsynced; the quarantine was
-    only `close()`d, so a crash could make the day file's loss durable while the
-    dropped bytes were not — and `--restore` would then refuse on a sha mismatch,
-    leaving the records unrecoverable.  Measured with strace: no fsync on the gz
-    fd, and the stamp directory never synced.
+def test_apply_fsyncs_the_quarantine_and_the_manifest_before_the_day_file(
+        tmp_path, monkeypatch):
+    """Reviews F4 (cycle 3) and F1 (cycle 4).  The ORDER is the property, not a
+    count: the quarantined bytes must be durable, and the manifest's own RENAME
+    must be durable (a directory fsync — fsyncing the temp file is not the same
+    thing), BEFORE any day file is replaced.  Both mutations named in the cycle-3
+    row survived a `len(calls) >= 4` assertion, so that assertion pinned nothing.
 
-    Mutation: drop `_write_quarantine`'s fsync / `_fsync_dir` and the count falls
-    under four.
+    Observed before the cycle-4 fix: the trace showed the stamp directory synced
+    only BEFORE each manifest write, so the last row — the only row of a
+    single-file run — rode a rename that was never directory-synced.
+
+    Mutation: drop `_fsync_dir(target)` from `_write_manifest` and the
+    "manifest replace is followed by a dir fsync" assertion reds; drop
+    `_write_quarantine`'s fsync and the "gz fsync precedes the day replace"
+    assertion reds.
     """
     root = tmp_path / "session-events"
     _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
-    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
 
-    calls: list[int] = []
-    real_fsync = os.fsync
+    trace: list[tuple[str, str]] = []
+    real_fsync, real_replace = os.fsync, os.replace
 
-    def counting(fd):
-        calls.append(fd)
+    def fsync(fd):
+        try:
+            trace.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+        except OSError:                                    # pragma: no cover
+            trace.append(("fsync", "?"))
         return real_fsync(fd)
 
-    monkeypatch.setattr(os, "fsync", counting)
-    dedupe.apply(root, today=TODAY, stamp="sync")
-    # gz + its directory, manifest tmp, day tmp + its directory.
-    assert len(calls) >= 4, f"only {len(calls)} fsync(s) — something is unsynced"
+    def replace(src, dst, **kwargs):
+        trace.append(("replace", str(dst)))
+        return real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    dedupe.apply(root, today=TODAY, stamp="order")
+
+    day_replace = next(i for i, (op, path) in enumerate(trace)
+                       if op == "replace" and path == str(day))
+    quarantine_fsyncs = [i for i, (op, path) in enumerate(trace)
+                         if op == "fsync" and path.endswith(".dropped.gz")]
+    assert quarantine_fsyncs, f"the quarantined bytes were never fsynced: {trace}"
+    assert max(quarantine_fsyncs) < day_replace, (
+        f"the day file was replaced before its quarantine was durable: {trace}")
+
+    stamp_dir = str(root / ".dedupe" / "order")
+    manifest_replaces = [i for i, (op, path) in enumerate(trace)
+                         if op == "replace" and path.endswith("manifest.json")]
+    assert manifest_replaces, trace
+    assert min(manifest_replaces) < day_replace, (
+        f"the day file was replaced before ANY manifest naming it: {trace}")
+    # NOTE: a trailing manifest write AFTER the loop is legitimate (it re-stamps
+    # the same rows), so the assertion is "the first one precedes the replace",
+    # not "all of them do".
+    for idx in manifest_replaces:
+        assert any(op == "fsync" and path == stamp_dir
+                   for op, path in trace[idx + 1:]), (
+            f"a manifest rename was not followed by a directory fsync, so its "
+            f"dirent is not durable: {trace}")
+
+
+def test_verify_accepts_a_kept_copy_that_lives_in_a_deferred_day_file(tmp_path):
+    """Review F2, cycle 4.  `verify`'s stamp branch read only SETTLED files, so a
+    kept copy sitting in a deferred one (today, or one a restore just re-dated)
+    was reported as a LOST capture — a false refusal on a healthy substrate, and
+    this module's own words for that are "how an operator learns to ignore the
+    check".
+
+    Mutation: iterate `plain_day_files` and this row reds with a "present NEITHER"
+    message while the record is visibly in the substrate.
+    """
+    root = tmp_path / "session-events"
+    kept = _record("x", _turns(2))
+    _write_day(root, date(2026, 11, 28), [kept])
+    _write_day(root, date(2026, 11, 30), [kept, _record("y", _turns(3))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="s2")
+    assert target is not None
+
+    # Make the day holding the kept copy DEFERRED (a writer is back on it), which
+    # is exactly the state a `--restore` leaves behind.
+    os.utime(root / "2026-11-28.jsonl", (time.time(), time.time()))
+    ok, message = dedupe.verify(root, "s2", today=TODAY)
+    assert ok, message
+
+
+def test_apply_does_not_report_a_clean_verdict_over_repeats_it_printed(
+        tmp_path, capsys):
+    """Review F3, cycle 4.  `--apply` printed `nothing to do — no redundant record`
+    and exited 0 while the report directly above it said `redundant records = 2`
+    — the same false-clean cycle 3 removed from `--check`, left in the apply path.
+
+    Mutation: restore the unconditional "nothing to do" line and this row reds.
+    """
+    root = tmp_path / "session-events"
+    rec = _record("a", _turns(2))
+    _write_day(root, date(2026, 11, 30), [rec])
+    _write_day(root, TODAY, [rec, rec], aged=False)
+
+    assert dedupe.main(["--root", str(root), "--apply", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_OK
+    out = capsys.readouterr().out
+    assert "nothing to do — no redundant record" not in out
+    assert "nothing reclaimable" in out
+
 
 
 def test_check_sees_a_repeat_that_lives_only_in_the_deferred_today_file(tmp_path):

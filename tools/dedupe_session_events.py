@@ -719,10 +719,20 @@ def _fsync_dir(directory: Path) -> None:
 
 
 def _write_manifest(target: Path, manifest: dict) -> None:
-    """Atomically (re)write the quarantine's index.
+    """Atomically (re)write the quarantine's index, and make the RENAME durable.
 
     Called BEFORE each day file is replaced, so the index never lags the
     destruction it describes (see the write-ahead note in :func:`apply`).
+
+    ⛔ FSYNCING THE TEMP FILE IS NOT FSYNCING THE RENAME.  `os.replace` changes a
+    directory entry, and a directory entry is only durable once the DIRECTORY is
+    fsynced — so a manifest written this way could survive as bytes with no dirent
+    pointing at them, leaving the day file's destruction durable and its
+    quarantine unreachable.  Measured with an os.fsync/os.replace trace: the stamp
+    directory was synced only BEFORE each manifest write (by the previous
+    iteration), so the LAST row — the only row of a single-file run — rode a
+    rename that was never directory-synced.  `_publish` already does this for the
+    day file; the index gets the same treatment.
     """
     body = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     tmp = target / f".{MANIFEST_NAME}.tmp"
@@ -731,6 +741,7 @@ def _write_manifest(target: Path, manifest: dict) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, target / MANIFEST_NAME)
+    _fsync_dir(target)
 
 
 def _split_kept(data: bytes) -> list[bytes]:
@@ -973,7 +984,13 @@ def verify(root: Path, stamp: str | None = None, *,
         return False, f"cannot read {manifest_path}: {exc}"
     present: set[tuple[str, str]] = set()
     sealed: set[tuple[str, str]] = set()
-    for path in plain_day_files(root, today=today, now=now):
+    # ⛔ EVERY day file, deferred ones included.  A kept copy can legitimately sit
+    # in a file this tool would not REWRITE (today's, or one a restore just
+    # appended to, which re-dates its mtime) — and reading only the settled set
+    # reported such a capture as LOST on a healthy substrate: a false refusal,
+    # which is how an operator learns to ignore the check (measured: `verify S2`
+    # -> ok=False while the same run printed `is X still in the substrate? True`).
+    for path, _kind in classified_day_files(root, today=today, now=now):
         for line in read_lines(path):
             fp = line.fingerprint
             if fp is not None:
@@ -1098,7 +1115,18 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {note}")
             print(after.render("after"))
             if target is None:
-                print("\nnothing to do — no redundant record")
+                # ⛔ The verdict may not read cleaner than the report directly
+                # above it.  Repeats can exist and be unreclaimable (sealed, or in
+                # a file a writer may still be on); saying "no redundant record"
+                # there is the same false-clean cycle 3 removed from `--check`.
+                if before.redundant_records:
+                    print(f"\nnothing reclaimable — {before.redundant_records} "
+                          f"repeat(s) remain, all in "
+                          f"{ARCHIVE_DIRNAME}/ or in DEFERRED file(s) "
+                          f"({before.deferred_files}) which this tool does not "
+                          f"rewrite")
+                else:
+                    print("\nnothing to do — no redundant record")
                 return EXIT_OK
             print(f"\nquarantine: {target}")
             print(f"records moved: {before.records - after.records} "
