@@ -8842,9 +8842,19 @@ def _cmd_record(args) -> int:
                   "hooks document as the recorder, so it went with it — run "
                   "`tortoise record on --harness cursor` to put both back.")
         else:
+            # ⛔ "ONLY THE RECORDER WAS REMOVED" IS A CLAIM ABOUT THE REST OF THE
+            # RUN (#14935 review round 7, P2). When the recorder files were
+            # already gone, the report's own first sentence says "no recorder
+            # files were present to remove" — and this one contradicted it two
+            # lines later, in the same output. `changed_artifacts` is the
+            # derived answer to "what did this run REMOVE" (the field the
+            # sentence above already reads), so the clause follows it instead
+            # of asserting a removal nothing performed.
             print("Nothing else to remove: the per-turn memory READ half "
-                  f"({', '.join(read_scripts)}) was not installed here, so "
-                  "only the recorder was removed.")
+                  f"({', '.join(read_scripts)}) was not installed here"
+                  + (", so only the recorder was removed."
+                     if result.changed_artifacts
+                     else ", and no recorder files were present either."))
     elif harness == "pi":
         from tortoise.capture_install import PI_VOLUNTEER_EXTENSION_NAME
         read_name = PI_VOLUNTEER_EXTENSION_NAME
@@ -8854,6 +8864,18 @@ def _cmd_record(args) -> int:
                   "directory as the recorder, so it went with it — run "
                   "`tortoise record on --harness pi` to put both back.")
         else:
+            # ⛔ THIS ARM KEEPS ITS LITERAL, and the asymmetry with Cursor is the
+            # FACT, not an oversight (#14935 review round 7). The else-arm is
+            # reachable only when something changed (a `not result.changed` run
+            # returns above as a no-op), and for Pi the only thing that can
+            # change is an artifact: it has no registration document, so
+            # `changed` true implies `changed_artifacts` non-empty. Cursor can
+            # reach the arm having removed nothing — its seam also writes a
+            # registration into `hooks.json`, which is exactly the run that
+            # printed "no recorder files were present" and then "only the
+            # recorder was removed" in one report. Conditioning THIS arm on
+            # `changed_artifacts` would be a guard whose value cannot vary,
+            # which the review contract counts as dead weight.
             print("Nothing else to remove: the per-turn memory READ "
                   f"extension ({read_name}) was not installed here, so only "
                   "the recorder was removed.")

@@ -947,6 +947,37 @@ def test_cursor_off_does_not_claim_the_read_half_on_a_capture_only_install(
     assert "not installed here" in combined
 
 
+def test_cursor_off_does_not_claim_the_recorder_went_when_none_did(
+        cli, home):
+    """The else-arm of the per-seam accounting must not assert the OTHER half
+    of the run (#14935 review round 7, P2 — measured on the real CLI).
+
+    `record off --harness cursor` on a box whose two hook scripts are already
+    gone still writes the registration subtraction, so `changed` is true while
+    nothing was deleted: the report prints "no recorder files were present to
+    remove" and then, from the accounting arm, "so only the recorder was
+    removed" — two contradictory sentences in one report. The clause was a
+    hardcoded literal; `changed_artifacts` is the derived answer to "what did
+    this run REMOVE" and is what the sentence above already reads.
+
+    Mutation: drop the `result.changed_artifacts` condition (restore the
+    unconditional "so only the recorder was removed") -> REDs here."""
+    assert install_capture("cursor", home=home).ok
+    cursor_layout = hook_install.get_layout("cursor")
+    cursor_root = hook_install.default_root(cursor_layout, home)
+    for spec in cursor_layout.scripts:
+        (cursor_root / cursor_layout.hooks_dir / spec.name).unlink()
+
+    result = cli("record", "off", "--harness", "cursor")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "no recorder files were present" in combined, (
+        "precondition: nothing was unlinked, so the report says so")
+    assert "only the recorder was removed" not in combined, (
+        "no recorder file was removed in this run — the accounting arm must "
+        f"not claim one was; got:\n{combined}")
+
+
 def test_cursor_off_says_the_read_half_went_when_it_did(cli, home):
     """The POSITIVE polarity of the Cursor derivation (#14935 review round 5).
 
