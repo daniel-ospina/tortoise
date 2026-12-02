@@ -63,13 +63,19 @@ No MCP servers configured. Add them to <HOME>/.pi/agent/mcp.json or .pi/mcp.json
 
 ### 1b · the `mcp-client` EXTENSION
 
-`agent-infra/extensions/mcp-client/index.ts` → `resolveMcpConfigPaths` (`grep -n 'export function
-resolveMcpConfigPaths' index.ts` → `:1247`):
+`$HOME/.pi/agent/extensions/mcp-client/index.ts` (the DEPLOYED build, `c34d984b…`) →
+`resolveMcpConfigPaths` (`grep -n 'export function resolveMcpConfigPaths' index.ts` → `:1247`):
 
 * **repo layer** — walk **up** from the cwd looking for `.mcp.json` (`:1268`), stopping at the git
   top-level when one resolves; absent is normal.
 * **base layer** — `~/.pi/agent/.mcp.json` (`:1288`), resolved **whether or not** a repo file was found.
 * merged **per server, then per field**, the more specific layer winning each field it SETS.
+
+⛔ THOSE OFFSETS ARE THE DEPLOYED BUILD'S. Run the same `grep` at agent-infra's committed source
+(`999c7eb1…`) and you get `:1351` (`mergeMcpLayers` `:910`, `resolveMcpJsonPath` `:1322`); the two files
+are identical over this region, offset by the 104 lines the later build added. Printing one path's offsets
+beside the other path's digest is the same confusion §1b's last paragraph was rewritten to end — so the
+path above is named, not implied.
 
 Its eager mechanism is **`lazy`** (tested as `cfg.lazy === true`), plus `timeoutMs`.
 

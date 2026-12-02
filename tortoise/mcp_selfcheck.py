@@ -333,7 +333,8 @@ _TOML_HARNESSES = frozenset({"codex"})
 #: The extension that gives pi its SECOND MCP loader.
 _PI_MCP_CLIENT = "mcp-client"
 #: pi's built-in MCP support is the `builtin:mcp` resource; this is how a settings
-#: file disables it (`docs/mcp.md` §"Other MCP extensions").
+#: file disables it (`docs/mcp.md` §"Replace the built-in MCP support" — the heading is
+#: cited exactly, because an earlier note named a §"Other MCP extensions" that does not exist).
 _PI_BUILTIN_MCP = "builtin:mcp"
 
 
