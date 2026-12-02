@@ -716,3 +716,53 @@ class TestTheDeclaredGateReachesTheProductPath:
         assert _on_matches("dev:licence", ["vendor licence"])
         assert not _on_matches("myapp:allocationTarget", ["acme"]), (
             "the gate must still refuse a pair that is not about the declared kind")
+
+    def test_two_distinct_instances_of_the_declared_kind_fire(self) -> None:
+        """Round-4 finding 1 — `on` names a KIND, and the kind is on `entity["kind"]`.
+
+        The documented case is *"the kind whose instances are the terms"*: two
+        different instances of the declared kind share NO entity, so a gate built from
+        `about_entities` names alone held them and wrote nothing — the class #14924
+        exists to remove, one level deeper than round 3. `nand_candidates` receives
+        `entities` with their kinds, so the rows carry them.
+        """
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        batch = {
+            "points": [
+                {"content": "Marketing allocation gets 60% in 2027.",
+                 "about_entities": ["Marketing allocation"]},
+                {"content": "Engineering allocation gets 70% in 2027.",
+                 "about_entities": ["Engineering allocation"]},
+            ], "events": [], "entities": [], "operators": [], "relations": [],
+        }
+        ents = [{"name": "Marketing allocation", "kind": "myapp:allocationTarget"},
+                {"name": "Engineering allocation", "kind": "myapp:allocationTarget"}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        assert len([v for v in verdicts if writes_nand(v)]) == 1, (
+            "two instances of the DECLARED KIND must fire its rule even though they "
+            "share no entity — `on` names a kind, not a name")
+        assert stats["constraint"] == 1
+
+    def test_an_unrelated_entity_kind_still_refuses_the_rule(self) -> None:
+        """…and the fabrication stays refused THROUGH THE PRODUCT PATH, not just
+        `check_pair`: the pair's entities carry a kind, it is simply not the declared
+        one."""
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        batch = {
+            "points": [
+                {"content": "We spend 30% on 2027 marketing.",
+                 "about_entities": ["acme"]},
+                {"content": "Growth was 71% in 2027.", "about_entities": ["acme"]},
+            ], "events": [], "entities": [], "operators": [], "relations": [],
+        }
+        ents = [{"name": "acme", "kind": "organisation"}]
+        verdicts, _stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        assert not [v for v in verdicts if writes_nand(v)]
