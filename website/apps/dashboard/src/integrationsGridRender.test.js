@@ -301,11 +301,25 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   // Whitespace-tolerant on purpose (#14960 cycle 4): the exact single-line form
   // reddened a prettier reflow and an added `aria-atomic="true"`, i.e. it graded
   // SPELLING. The mount pins 40 lines below tolerate both; so does this.
-  // …and attribute-ORDER-tolerant (#14960 cycle 6): `aria-atomic="true"` inserted
-  // in the MIDDLE reddened the previous form, while appending it did not — an
-  // asymmetry that graded spelling rather than the region.
-  assert.match(mainCode,
-    /<span\b[^>]*\bclassName="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"[^>]*>\s*\{wizardStepAnnounce\}\s*<\/span>/,
+  // …and an ATTRIBUTE SET, not an attribute ORDER (#14960 cycle 7): the ordered
+  // regex above tolerated an INSERTED attribute but reddened a behaviour-identical
+  // REORDER (`role` first, or `aria-live` first) — grading spelling one level up,
+  // which is the defect every conversion in this file exists to remove. The
+  // element is selected through the same AST the grid and the dialog use, by
+  // class AND by the child it renders (`main.jsx` has another `.sr-only` span —
+  // the copy-outcome region — so the class alone graded the wrong one, measured),
+  // and its attributes are asserted independently off the opening tag.
+  const announce = jsxElementsNamed(mainAst(), 'span').find(({ node }) =>
+    staticClassName(node.openingElement) === 'sr-only'
+      && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}'))
+  assert.ok(announce,
+    'the sr-only announcement region must still exist — the row told the user the step count')
+  const { openingElement } = announce.node
+  const spanTag = mainCode.slice(openingElement.start, openingElement.end)
+  const spanEl = mainCode.slice(announce.node.start, announce.node.end)
+  assert.match(spanTag, /\brole="status"/, 'role=status')
+  assert.match(spanTag, /\baria-live="polite"/, 'aria-live=polite')
+  assert.match(spanEl, /\{wizardStepAnnounce\}/,
     'the sr-only region still renders the announced string')
 })
 
