@@ -283,7 +283,12 @@ class TestTheArchivedDoorsDroppedArgsAreRefusedAtTheDestination:
         # so a bare `\b{arg}\b` search is satisfied on EVERY refusal — measured: the
         # deleted `dropped += [k for k in ("text","page") …]` left both `-tag` cases
         # GREEN even after the first attempt at this fix.
-        with pytest.raises(ValueError, match=rf"search_knowledge: [^\u2014]*\b{arg}\b"):
+        # ⛔ Bounded by the FIRST BACKTICK, not by the em dash: the head clause's
+        # separator is pinned by no test, so softening `—` to `-` (one character) made
+        # `[^—]*` span the remedy tail again and re-opened exactly this hole (measured
+        # by the gate review). The remedy tail is entirely backticked, so a backtick
+        # boundary grades the HEAD clause by construction.
+        with pytest.raises(ValueError, match=rf"search_knowledge: [^`]*\b{arg}\b"):
             probe.search_knowledge(mode=mode, tag="t", **stale)
         assert reads == [], (
             f"{stale!r} on mode={mode!r} must be REFUSED before the read — it is a "
@@ -705,6 +710,31 @@ class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
         except json.JSONDecodeError:
             return [], True  # a brace that will not parse IS an example we cannot read
         return keys, bool(keys)
+
+    def test_the_shape_classifier_reads_an_example_and_rejects_a_bare_mention(self):
+        """⛔ THE CLASSIFIER ITSELF, pinned on the four spellings that decided its shape.
+
+        The per-document floor above can only fire for a document whose EVERY mention is
+        a non-example, and no such document exists in this tree — so the classifier was
+        graded by nothing: reverting it to either earlier form (find-anywhere, or
+        leading-bracket-only) left the whole gate green (measured by the gate review).
+        These four cases are what make the difference observable: the table cell and the
+        prose parenthetical must NOT be examples (the false-BLOCK twin), and the client's
+        `call_tool("…", {…})` spelling and the paren form must be (the false-PASS half).
+        """
+        cls = type(self)
+        assert cls._kwargs_in(
+            " | **PASS** | 915 ms | list[5] of dict{id, …} |") == ([], False), (
+            "a bare mention in a table cell must not read as an example — otherwise the "
+            "document is graded on whatever bracket happens to follow it")
+        assert cls._kwargs_in('( "decision reversal …") returned the') == ([], False), (
+            "a prose parenthetical is not an example, and must not enter the graded set")
+        assert cls._kwargs_in(', {"mode": "tag", "point_kind": "claim"})') == (
+            ["mode", "point_kind"], True), (
+            "the client's `call_tool(\"<door>\", {...})` spelling must be read — an "
+            "undeclared kwarg there shipped green under the leading-bracket-only parser")
+        assert cls._kwargs_in('(mode="full_text", kind="statement")') == (
+            ["mode", "kind"], True), "the parenthesised call form must be read"
 
     def test_the_doc_examples_use_only_kwargs_the_door_declares(self):
         import inspect
