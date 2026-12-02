@@ -18275,56 +18275,113 @@ class TestCssDesktopReachAndSpecificity:
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
 
 
+# An `exit`/`break` WORD, however it is spelled inline: bare, `\exit`, `{ exit 0; }`,
+# `true; exit 0`, `exec exit 0`. The lookarounds keep `exit_code` and `$exit` out.
+_REACH_DISARM = re.compile(r"(?<![\w$])(?:exit|break)(?=\s|;|\}|$)")
+# A line that OPENS a block, so the line after it is a first body statement.
+_REACH_BLOCK_OPEN = re.compile(r"(?:\bthen|\bdo)\s*$")
+
+
+def _run_code_lines(body: str) -> list[tuple[int, int, str]]:
+    """`(first physical line, indent, code)` for a `run:` body's code lines only.
+
+    Comments are dropped and backslash continuations are joined, matching what
+    the neighbouring pins do before any structural read — but for a sharper
+    reason here: the ANCHOR is found among these lines, and a comment that
+    QUOTES the anchor would otherwise be found first. A step documenting itself
+    (this file's steps do) would then resolve the anchor to a comment, take its
+    indentation from that comment, and grade nothing. Measured on the previous
+    revision: a one-line decoy comment above the body turned both pins green
+    with an `exit 0` inserted directly below the marker check.
+    """
+    out: list[tuple[int, int, str]] = []
+    pending: tuple[int, int, str] | None = None
+    for i, ln in enumerate(body.splitlines()):
+        stripped = ln.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        code = stripped.split(" #", 1)[0].rstrip()
+        if not code:
+            continue
+        if pending is not None:
+            start, indent, text = pending
+            joined = text[:-1].rstrip() + " " + code
+            if code.endswith("\\"):
+                pending = (start, indent, joined)
+            else:
+                out.append((start, indent, joined))
+                pending = None
+            continue
+        indent = len(ln) - len(ln.lstrip())
+        if code.endswith("\\"):
+            pending = (i, indent, code)
+            continue
+        out.append((i, indent, code))
+    if pending is not None:
+        out.append(pending)
+    return out
+
+
 def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str]]:
     """Every `exit`/`break` that runs unconditionally before `anchor`, in a `run:` body.
 
     `anchor` names the statement the pin needs to stay REACHABLE; `body` must be
-    the PARSED step body (`_deploy_step(…)["run"]`), not a text slice of the
-    file: a slice keeps the YAML indentation of `- name: …` (base 6) while the
-    script's own statements sit at 10, so nothing ever matches the base and the
-    pin asserts nothing. Measured on a raw slice: an inserted `exit 0` at the
-    script's base indent was invisible (`disarms == []`).
+    the PARSED step body (`_deploy_step(…)["run"]` or
+    `_deploy_preflight_step()["run"]`), not a text slice of the file: a slice
+    keeps the YAML indentation of `- name: …` (base 6) while the script's
+    statements sit at 10, so nothing ever matches the base and the pin asserts
+    nothing. Measured on the raw slice `_deploy_preflight_body()`: an `exit 0`
+    inserted at the script's base indent was invisible and the suite stayed green.
 
-    The levels graded are the anchor's and every SHALLOWER one — i.e. the blocks
-    that ENCLOSE the anchor — because that is where an unconditional statement
-    kills what follows. Two consequences worth stating, both measured:
+    Graded, all three measured to be load-bearing:
 
-    - A shallower-only rule (base indent alone) misses the commonest place the
-      mistake is typed: as the first statement of the loop body the anchor lives
-      in. That line is deeper than base but still runs unconditionally, on the
-      first iteration, before the anchor.
-    - A deeper-than-the-anchor statement is inside an `if`/`case` arm and is the
-      fail-closed machinery itself, so it correctly passes: in these two steps
-      every legitimate `exit` that can fire before the anchor sits deeper than
-      it (`Host preflight`: `exit 1`s at +2 inside the marker arms, anchor at 0;
-      `Poll deploy completion`: the success `break` and fail `exit 1` at +2
-      inside the acceptance `if`, anchor at +2).
+    1. **The anchor is resolved on code lines only**, by an ANCHORED match that
+       must be UNIQUE, and the helper FAILS CLOSED otherwise. A comment quoting
+       the anchor used to win the lookup and silently disable the pin.
+    2. **The anchor's own block and every block enclosing it** (`indent <=
+       anchor_indent`). A shallower-only rule misses the block the anchor lives
+       in; grading deeper lines unconditionally would flag the fail-closed arms
+       themselves.
+    3. **The first body statement of every block opened above the anchor**
+       (`… then` / `… do`), at ANY depth. A loop body's first statement runs
+       unconditionally on its first iteration, so it kills what follows exactly
+       as a base-indent `exit` would — and it is where the mistake gets typed
+       when the work sits inside a retry loop.
 
-    Scope, stated plainly: this is a statement-keyword test, not a shell model.
-    It does not see `return`, a `set -e` abort, an `if false; then … fi` wrapper,
-    or an exit spelled as an argument (`x=$(exit 0)`); it does catch an exit
-    prefixed inline on a graded line (`true; exit 0`, `foo && exit 0`).
+    Out of scope, stated plainly: this is a statement-keyword test, not a shell
+    model. It does not see `return`, a `set -e` abort, an `if false; then … fi`
+    wrapper around a preserved region, an exit spelled as an argument
+    (`x=$(exit 0)`), or a block opened by a construct spelled on one line deeper
+    than the anchor. The older window scan elsewhere in this file grades a line
+    RANGE — a different question, what is textually inside a slice — so it
+    deliberately keeps its own rule set rather than sharing this one.
     """
-    lines = body.splitlines()
-    idx = next((i for i, ln in enumerate(lines) if anchor in ln), None)
-    assert idx is not None, (
-        f"the step's body no longer contains {anchor!r} — the statement this pin "
-        "needs to stay reachable moved or was removed")
-    anchor_indent = len(lines[idx]) - len(lines[idx].lstrip())
-    disarm = re.compile(r"(?:^|[;&|]\s*)(?:exit|break)\b")
-    disarms = []
-    for i in range(idx):
-        ln = lines[i]
-        stripped = ln.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        # Skip a trailing comment before grading: `foo # exit 0` is prose.
-        code = stripped.split(" #", 1)[0]
-        if (len(ln) - len(ln.lstrip())) > anchor_indent:
-            continue
-        if disarm.match(code) or disarm.search(code):
-            disarms.append((i, stripped))
-    return disarms
+    lines = _run_code_lines(body)
+    candidates = [
+        k
+        for k, (_i, _indent, code) in enumerate(lines)
+        if re.match(r"\s*" + re.escape(anchor), code)
+    ]
+    assert len(candidates) == 1, (
+        f"expected exactly one code line anchored by {anchor!r} in this step's "
+        f"`run:` body, found {len(candidates)}. Zero means the statement this pin "
+        "needs to stay reachable moved, was renamed, or is reached by a different "
+        "spelling (e.g. an `exit 0` prefixed onto the same line) — the pin fails "
+        "closed rather than grading nothing. More than one means the anchor is "
+        "ambiguous and the pin would grade whichever came first.")
+    k = candidates[0]
+    anchor_indent = lines[k][1]
+    graded: set[int] = set()
+    for j in range(k):
+        if lines[j][1] <= anchor_indent:
+            graded.add(j)
+        elif _REACH_BLOCK_OPEN.search(lines[j][2]) and j + 1 < k:
+            graded.add(j + 1)
+    return [
+        (lines[j][0], lines[j][2])
+        for j in sorted(graded)
+        if _REACH_DISARM.search(lines[j][2])
+    ]
 
 
 class TestGatedStepsAreReachable:
@@ -18340,25 +18397,27 @@ class TestGatedStepsAreReachable:
 
     Scope: this asserts reachability of the LAST statement each step needs — the
     poll's acceptance compare, and the host-map half's `TORTISE_HOST_CHECK`
-    export — against an `exit`/`break` in that statement's own block or any block
-    enclosing it. It is a statement-keyword test, not a shell model: `return`, a
-    `set -e` abort, and an `if false; then … fi` wrapper around a preserved
-    region are out of scope (see `_unconditional_disarms_before`).
+    export — against an `exit`/`break` in that statement's own block, in any
+    block enclosing it, or as the first statement of any block opened above it.
+    See `_unconditional_disarms_before` for the spellings it covers and the ones
+    it declares out of scope (`return`, `set -e`, `if false; then … fi`,
+    `x=$(exit 0)`).
 
     Measured, mutants applied to `.github/workflows/deploy-pages.yml` in scratch
-    worktrees of THIS commit's parent (259 pins, `origin/main` 2f1a3dd52e3):
+    worktrees of `origin/main` 2f1a3dd52e3 (259 pins — this branch's merge base;
+    its first parent `e3ad63bd7e5` already carries the two new pins):
 
     - `exit 0` inserted immediately after the marker check's `fi`, which kills
       the whole tortoise warn-half → **259 passed, zero red**.
     - `exit 0` inserted as the poll step's first statement, which kills the poll
       → **259 passed, zero red**.
 
-    Both are red below, as is the same `exit 0` typed as the loop body's first
-    statement — the block the anchor actually lives in — and the inline spelling
-    `true; exit 0`. Measured on THIS commit: each of those three reds exactly one
-    pin (`1 failed, 260 passed`), while a format-only edit (wrapping the poll's
-    `curl` line with a backslash continuation) stays green (`261 passed`) — a false RED
-    on a pure reflow would be its own defect here.
+    At this head (261 pins) each of the four mutant shapes below reds exactly one
+    pin (`1 failed, 260 passed`): the two above, the same `exit 0` typed as the
+    poll loop body's first statement, and the inline spelling `true; exit 0`. A
+    format-only edit (wrapping the poll's `curl` line with a backslash
+    continuation) stays green (`261 passed`) — a false RED on a pure reflow would
+    be its own defect here.
     """
 
     def test_the_poll_cannot_be_exited_before_it_polls(self):
@@ -18388,14 +18447,15 @@ class TestGatedStepsAreReachable:
 
         The product assertion is deliberately FIRST (a stale subdomain must not
         skip it), and everything below it — the `HOP` probe, the `case` whose
-        200/5xx arms are the two verdict shorthands and whose `*` arm fails
-        closed, the host-map compare, the `TORTISE_HOST_CHECK=1` export — is the
-        warn-only propagation half. Putting an `exit 0` between the assertion and
-        that export removes the half while leaving the assertion intact:
-        `verify-legal` keeps reding on the product page exactly as designed, so
-        nothing looks wrong, and the tortoise-host suite is silently switched off
-        (`TORTISE_HOST_CHECK` never written) — the same disarm the export pin
-        guards against, reached from the line above instead of by deleting it.
+        `200|5??)` arm is the warn shorthand, whose `301)` arm is the certified
+        fixture and whose `*` arm fails closed, the host-map compare, the
+        `TORTISE_HOST_CHECK=1` export — is the warn-only propagation half.
+        Putting an `exit 0` between the assertion and that export removes the
+        half while leaving the assertion intact: `verify-legal` keeps reding on
+        the product page exactly as designed, so nothing looks wrong, and the
+        tortoise-host suite is silently switched off (`TORTISE_HOST_CHECK` never
+        written) — the same disarm the export pin guards against, reached from
+        the line above instead of by deleting it.
 
         Reads the PARSED step body on purpose: the raw text slice
         (`_deploy_preflight_body`) carries the file's YAML indentation, so every
