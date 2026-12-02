@@ -181,6 +181,11 @@ class ConstraintVerdict:
     bound: Fraction
     unit: str
     period: tuple[str, ...] = ()
+    #: The pack's own one-line justification. #14978 review NEW-7: the shipped
+    #: template tells a pack author this "rides the decision record when the rule
+    #: fires", and it did not — `as_record()` had no such key, so the audit's
+    #: class (d) reader lost the reason exactly where it is most useful.
+    description: str = ""
 
     def as_record(self) -> dict:
         return {
@@ -192,6 +197,7 @@ class ConstraintVerdict:
             "period": list(self.period),
             "terms": [{"value": str(q.value), "unit": q.unit, "verbatim": q.verbatim}
                       for q in self.terms],
+            "description": self.description,
         }
 
 
@@ -304,7 +310,8 @@ def _period_ok(a: str, b: str, *, aware: bool) -> tuple[bool, tuple[str, ...]]:
 
 def check_pair(a: str, b: str, *,
                constraints: Sequence[Any] | None = None,
-               kinds: Iterable[str] | None = None) -> ConstraintVerdict | None:
+               kinds: Iterable[str] | None = None,
+               subjects: Iterable[str] | None = None) -> ConstraintVerdict | None:
     """``ConstraintVerdict`` when the numbers make ``a`` and ``b`` impossible together.
 
     ``None`` means this leg cannot decide — and that is a RESULT, not a failure:
@@ -325,6 +332,12 @@ def check_pair(a: str, b: str, *,
     silently got every kind — the shape that reads as a working filter and is not
     one. A filtered-out verdict does not end the search: the next source is tried,
     and ``None`` still means "this leg cannot decide".
+
+    ``subjects`` is the pair's shared subject set (the entity names the caller
+    resolved). A DECLARED constraint is applied only when its ``on`` names one of
+    them — the declaration supplies the subject set, which is the whole point of
+    declaring rather than inferring (#14978 review NEW-2). ``None`` means "the caller
+    named these constraints deliberately" and applies them as given.
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return None
@@ -371,7 +384,7 @@ def check_pair(a: str, b: str, *,
 
     # ── 2. declared constraints ────────────────────────────────────────────
     for spec in constraints or ():
-        decider = _declared_verdict(spec, a, b, qa, qb)
+        decider = _declared_verdict(spec, a, b, qa, qb, subjects=subjects)
         if decider is None:
             continue
         if allowed is not None and decider.kind not in allowed:
@@ -380,8 +393,42 @@ def check_pair(a: str, b: str, *,
     return None
 
 
+def _on_matches(on: str, subjects: Iterable[str] | None) -> bool:
+    """Whether a declaration's `on` (the KIND it ranges over) names a shared subject.
+
+    ⛔ #14978 review NEW-2 — THE FABRICATED-CONTRADICTION FIX. `_declared_verdict`
+    used to read `unit`, `bound`, `comparator` and `scope` and NEVER `spec.on`, so a
+    rule declaring `on: myapp:allocationTarget, unit: pct` fired on *"we spend 30 %
+    on marketing"* + *"growth was 71 % last year"* — two statements about nothing the
+    pack declared — and `writes_nand` let it land as a NAND. That is the exact class
+    this module exists to remove, re-created by the seam that fixes it: without the
+    declaration the same pair is `held`.
+
+    The declaration supplies the SUBJECT SET, as :mod:`tortoise.declared_constraints`
+    says it does. `on` is a prefixed kind (`myapp:allocationTarget`), while a scope's
+    subjects are entity NAMES (``"vendor licence"``) — so the comparison is the one
+    the vocabularies actually support: the kind's own name, matched against a subject
+    (exact after folding, or as a word inside it). ``"licence"`` matches ``"vendor
+    licence"``; ``"allocationTarget"`` matches nothing about ``"acme"``.
+
+    ``subjects=None`` keeps the caller's explicit choice — the eval names the
+    constraint per case, so it is not second-guessed here.
+    """
+    if subjects is None:
+        return True
+    wanted = _fold_pool(str(on or "").rsplit(":", 1)[-1])
+    if not wanted:
+        return False
+    for subject in subjects:
+        folded = _fold_pool(str(subject))
+        if folded and (folded == wanted or wanted in folded.split()):
+            return True
+    return False
+
+
 def _declared_verdict(spec: Any, a: str, b: str,
                       qa: Sequence[Quantity], qb: Sequence[Quantity],
+                      subjects: Iterable[str] | None = None,
                       ) -> ConstraintVerdict | None:
     """One declared constraint, applied to one pair. ``None`` = it does not decide.
 
@@ -393,6 +440,10 @@ def _declared_verdict(spec: Any, a: str, b: str,
     kind = str(getattr(spec, "kind", ""))
     scope = tuple(getattr(spec, "scope", ()) or ())
     comparator = str(getattr(spec, "comparator", "<=") or "<=")
+    # The declared SUBJECT SET gates every kind (#14978 review NEW-2). Before this,
+    # a rule applied to any pair carrying its unit, whatever the pair was about.
+    if not _on_matches(str(getattr(spec, "on", "")), subjects):
+        return None
 
     if kind == "sumBound":
         unit = getattr(spec, "unit", None)
@@ -401,13 +452,12 @@ def _declared_verdict(spec: Any, a: str, b: str,
             return None
         if "period" in scope and not _period_ok(a, b, aware=True)[0]:
             return None
-        if "currency" in scope:
-            # A currency scope means the two amounts must be in ONE currency; a
-            # Quantity carries its unit, so a mismatch is already a mismatch.
-            units_a = {q.unit.split(":", 1)[0] for q in qa}
-            units_b = {q.unit.split(":", 1)[0] for q in qb}
-            if unit in units_a and unit in units_b and not (units_a & units_b):
-                return None
+        # ⛔ `currency` is NOT a scope any more (#14978 review NEW-4): the branch
+        # that used to live here was dead — it tested `unit in units_a and unit in
+        # units_b and not (units_a & units_b)`, whose first two conjuncts make the
+        # third impossible — and `extract_quantities` never produces a money quantity
+        # in the first place (value_model owns money), so the token had no domain.
+        # `declared_constraints.validate_constraint_rows` refuses it at load now.
         left = [q for q in qa if q.unit == unit]
         right = [q for q in qb if q.unit == unit]
         if not left or not right:
@@ -424,11 +474,19 @@ def _declared_verdict(spec: Any, a: str, b: str,
                         f"{_fmt(total)} {unit}, and the bound is {op} "
                         f"{_fmt(ceiling)} {unit}"),
             terms=(left[0], right[0]), bound=ceiling, unit=unit,
-            period=_period_ok(a, b, aware=True)[1])
+            period=_period_ok(a, b, aware=True)[1],
+            description=str(getattr(spec, "description", "") or ""))
 
     if kind == "capacity":
         unit = getattr(spec, "unit", None)
         if not unit:
+            return None
+        # ⛔ The PERIOD scope applies to every kind, not only `sumBound` (#14978
+        # review NEW-3). It was guarded in the sumBound branch alone while
+        # `validate_constraint_rows` accepts `scope` on any kind — so a pack
+        # declaring "these are comparable only in the same period" on a capacity got
+        # Q1 compared against Q2 and a NAND written across them.
+        if "period" in scope and not _period_ok(a, b, aware=True)[0]:
             return None
         mapped = dict(getattr(spec, "capacity_by_unit", {}) or {})
         # ⛔ KEY is the CAPACITY's unit, VALUE is the demand unit that counts against
@@ -474,7 +532,9 @@ def _declared_verdict(spec: Any, a: str, b: str,
             expression=(f"{_fmt(dem.value)} {dem.unit} of demand against a capacity of "
                         f"{_fmt(cap.value)} {cap.unit} — {_fmt(dem.value)} {op} "
                         f"{_fmt(cap.value)}"),
-            terms=(cap_q, dem_q), bound=cap.value, unit=unit)
+            terms=(cap_q, dem_q), bound=cap.value, unit=unit,
+            period=_period_ok(a, b, aware=True)[1],
+            description=str(getattr(spec, "description", "") or ""))
     return None
 
 

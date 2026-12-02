@@ -19,6 +19,16 @@ pack's author would believe the engine is enforcing a rule it never checks. So
 :mod:`tortoise.constraint_incompatibility` computes, and anything else is a LOAD
 error naming what is missing.
 
+⚠️ **The two CARDINALITY kinds are the exception, and it is stated here rather than
+left to a reader's inference** (#14978 review NEW-5). `exclusive` and `singleOwner`
+are answered by :func:`slot_cardinality` — "can this kind hold one value?", decided
+once per kind instead of once per pair by a model — and that function's only caller
+at this head is `evals/claim-relations`. **The capture path does not consult it yet**,
+so a pack declaring either is validated and honoured by nothing in the product. They
+are kept in the vocabulary because refusing them would delete a designed feature;
+the wiring is tracked on #14924. `sumBound` and `capacity` are computed and gated;
+the cardinality half is not.
+
 Declaration (beside `relations:` under `ontology:`, because a constraint is a
 statement about the pack's own kinds):
 
@@ -79,14 +89,17 @@ CONSTRAINT_KINDS: tuple[str, ...] = (
 _CARDINALITY_KINDS = ("exclusive", "singleOwner")
 
 _COMPARATORS = ("<=", "<")
-#: ⛔ CLOSED TO WHAT IS ACTUALLY READ (#14924 review F5). `status` used to be
+#: ⛔ CLOSED TO WHAT IS ACTUALLY READ (#14924 review F5, NEW-4). `status` used to be
 #: here and in the template's comment, validated and then never consulted by
-#: `constraint_incompatibility._declared_verdict` — which reads `period` and
-#: `currency` only. A pack declaring it passed validation and changed nothing
-#: observable, which is the "accepted but not implemented" hazard this module's own
-#: docstring says is worse than a refusal. It is refused at load until something
-#: computes it.
-_SCOPES = ("period", "currency")
+#: `constraint_incompatibility._declared_verdict` — a pack declaring it passed
+#: validation and changed nothing observable, which is the "accepted but not
+#: implemented" hazard this module's own docstring says is worse than a refusal.
+#: `currency` went the same way for a different reason: the branch that read it was
+#: DEAD (its `unit in units_a and unit in units_b` conjuncts made `not (units_a &
+#: units_b)` impossible) and `extract_quantities` never produces a money quantity at
+#: all, so a currency could not mismatch here. Both are refused at load until
+#: something computes them.
+_SCOPES = ("period",)
 
 #: The one constraint that needs no declaration, because it is not a business rule
 #: but a tautology of the unit: two PERCENTAGES of the same pool are shares of one
@@ -166,14 +179,21 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
             continue
         if not str(row.get("on") or "").strip():
             errors.append(f"{where}: missing `on` (the kind the constraint ranges over)")
+        # ⛔ `comparator` is validated for EVERY kind that consumes it (#14978 review
+        # NEW-6). It used to be checked inside the `sumBound` branch alone while
+        # `_declared_verdict`'s capacity branch read it too — so `comparator: banana`
+        # (or `>`, or `==`) passed load and silently meant `<`, changing the verdict
+        # rule for a pair of EQUAL values from "no verdict" to "verdict". The module
+        # promises a malformed declaration is a LOAD error, not a silently disabled
+        # (or silently strengthened) rule.
+        comp = str(row.get("comparator") or "<=").strip()
+        if comp not in _COMPARATORS:
+            errors.append(f"{where}: comparator must be one of {list(_COMPARATORS)}")
         if kind == "sumBound":
             if row.get("bound") is None:
                 errors.append(f"{where}: `sumBound` needs `bound`")
             if not str(row.get("unit") or "").strip():
                 errors.append(f"{where}: `sumBound` needs `unit`")
-            comp = str(row.get("comparator") or "<=").strip()
-            if comp not in _COMPARATORS:
-                errors.append(f"{where}: comparator must be one of {list(_COMPARATORS)}")
         if kind == "capacity":
             if row.get("bound") is None:
                 errors.append(f"{where}: `capacity` needs `bound`")

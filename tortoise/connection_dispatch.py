@@ -1587,6 +1587,10 @@ def triage_pairs(
                    "baseline_flags": 0, "baseline_misses": 0,
                    "pairs_truncated": 0, "cost_usd": 0.0}
     verdicts: list[dict] = []
+    # Content pairs already asked, across EVERY scope (#14978 review NEW-1).
+    asked: set[frozenset[str]] = set()
+    # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
+    # unexamined count even though a duplicate pair is no longer counted twice.
     for scope in scopes:
         assertions = list(scope.get("assertions") or ())
         # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
@@ -1609,6 +1613,19 @@ def triage_pairs(
                 reached += 1
                 if a["section"] == b["section"] and a["index"] == b["index"]:
                     continue
+                # ⛔ DEDUPE ON THE PAIR, not on the scope's assertion list (#14978
+                # review NEW-1). `nand_candidates` removes already-seen ASSERTIONS
+                # from a scope, but this loop re-enumerates every pair among the ones
+                # kept — so a pair the earlier scope already asked came back as soon
+                # as a later scope kept both members for other pairs' sake. Measured
+                # on a plain 3-point batch with no constraints and no model: two NAND
+                # operator ROWS for one distinct pair, and `stats.pairs` 4 for 3.
+                # `main` could not do this (question_scope partitions by exact entity
+                # set), so it is a regression this PR introduced.
+                pair_key = frozenset((str(a["content"]), str(b["content"])))
+                if pair_key in asked:
+                    continue
+                asked.add(pair_key)
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
@@ -1741,9 +1758,13 @@ def _triage_one(
     except Exception:
         check_pair = None  # type: ignore[assignment]
     if check_pair is not None:
+        # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review
+        # NEW-2). The scope's own subject list IS the pair's shared entity set, which
+        # is what a pack's `on` names; without it a `sumBound` on `allocationTarget`
+        # fired on "30 % marketing" + "71 % growth" and wrote a NAND.
         constraint_verdict = check_pair(
             str(a.get("content") or ""), str(b.get("content") or ""),
-            constraints=constraints or ())
+            constraints=constraints or (), subjects=scope.get("subject") or ())
     if constraint_verdict is not None:
         record |= {
             "verdict": NLI_CONSTRAINT, "label": NLI_CONSTRAINT,
