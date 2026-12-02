@@ -66,7 +66,14 @@ const NEXT_TOP_DEF = 'function setClaimPendingMarker'
 // markup, that fails CLOSED (the list is no longer the three components) and
 // the fix is to say so here, never to widen the matcher back.
 const CARDS_OPEN = '<div className="cards">'
-function cardsBlock(source) {
+function cardsBlock(rawSource) {
+  // ⛔ STRIP INSIDE THE HELPER, not at the call sites (#14907 review round 5): this
+  // is also called on SCRATCH-MUTATED text by the whitelist test, so the strip has
+  // to travel with the text. Without it, `{/* <OverviewConnectionCard … /> */}`
+  // satisfied the three-cards pin with the Overview rendering no calm cards at all.
+  // Offsets are identical (the stripper is length-preserving), so every anchor
+  // below is stable against `rawSource`.
+  const source = commentFreeSource(rawSource)
   const ovStart = source.indexOf(OVERVIEW_POPULATED)
   const setStart = source.indexOf(SETTINGS_SECTION)
   assert.ok(ovStart > -1 && setStart > -1, 'overview + settings anchors present')
@@ -230,7 +237,10 @@ test('#3245: the BackupsCard has exactly ONE home — the API Keys branch, never
   // card moving is a product decision, so this pin is deliberately two-way: if
   // it is relocated or deleted, update this test in the SAME PR and say where
   // its replacement home is pinned instead.
-  const sites = [...src.matchAll(/<BackupsCard\b/g)].map((m) => m.index)
+  // read the comment-free source: a `{/* <BackupsCard … /> */}` used to keep the
+  // "exactly ONE home" pin green while the API Keys tab rendered no card at all
+  // (#14907 review round 5, measured).
+  const sites = [...mountCode.matchAll(/<BackupsCard\b/g)].map((m) => m.index)
   assert.equal(sites.length, 1,
     `expected exactly one <BackupsCard> render site, got ${sites.length} ` +
     '(the component DEFINITION is `function BackupsCard`, so a second match means a second mount)')
@@ -238,7 +248,7 @@ test('#3245: the BackupsCard has exactly ONE home — the API Keys branch, never
   const graphsStart = src.indexOf(GRAPHS_SECTION)
   assert.ok(keysStart > -1 && graphsStart > -1, 'keys + graphs branch anchors present')
   assert.ok(graphsStart > keysStart, 'the Graphs branch follows the API Keys branch (else the slice is empty)')
-  const keysText = src.slice(keysStart, graphsStart)
+  const keysText = mountCode.slice(keysStart, graphsStart)
   assert.ok(keysText.includes('<h2>API Keys</h2>'), 'the slice really is the API Keys branch (non-vacuity guard)')
   const [site] = sites
   assert.ok(site > keysStart && site < graphsStart,
@@ -313,7 +323,11 @@ test('DE2E-2/6: SettingsTab has all FOUR homes (P3: Setup guide, GitHub connect,
   const tabDef = src.indexOf(SETTINGS_TAB_DEF)
   const nextDef = src.indexOf(NEXT_TOP_DEF, tabDef)
   assert.ok(tabDef > -1 && nextDef > tabDef, 'SettingsTab component span')
-  const tabText = src.slice(tabDef, nextDef)
+  // ⛔ AND THE HOMES THEMSELVES ARE MOUNTS (#14907 review round 5): with a raw
+  // `src` slice, a commented-out Memory sources home kept "Memory sources home
+  // renders the grid" green. Anchors are located in `src`, read from `mountCode`
+  // — the offsets are identical by construction.
+  const tabText = mountCode.slice(tabDef, nextDef)
   assert.ok(tabText.includes('id="settings-setup-guide-heading"'), 'Setup guide home')
   assert.ok(tabText.includes('id="settings-github-heading"'), 'GitHub connect home')
   assert.ok(tabText.includes('id="settings-memory-heading"'), 'Memory sources home')

@@ -103,6 +103,13 @@ function CaptureAction({ harness, mode }) {
   // keeps. One monotonic counter: a stale continuation returns without touching
   // label, announcement or timer.
   const pressRef = React.useRef(0)
+  // ⛔ AND AN UNMOUNT IS A STALE CONTINUATION TOO (#14907 review round 5, measured):
+  // `mode` goes null when the Organization switch flips off, which UNMOUNTS this
+  // action block — the cleanup below has already run, so a write that settles
+  // afterwards armed a fresh flash timer on a dead component (vi.getTimerCount()
+  // === 1 after unmount). Benign under React, but the contract stated here is
+  // "the timer is cancelled on unmount", so it is made true.
+  const mountedRef = React.useRef(true)
   const copy = async () => {
     const press = (pressRef.current += 1)
     // ⛔ CLEAR BEFORE THE OUTCOME, NOT ONLY IN THE TIMER (#14907 review round 3,
@@ -120,7 +127,8 @@ function CaptureAction({ harness, mode }) {
     } catch {
       ok = false
     }
-    if (press !== pressRef.current) return // a later press already owns the row
+    // a later press owns the row, or the row is gone: touch nothing.
+    if (!mountedRef.current || press !== pressRef.current) return
     const shown = ok ? CAPTURE_COPY_OK_LABEL : CAPTURE_COPY_FAILED_LABEL
     setLabel(shown)
     // The announcement carries only the OUTCOME: which harness and which
@@ -145,6 +153,7 @@ function CaptureAction({ harness, mode }) {
     }, ok ? 1600 : 4000)
   }
   React.useEffect(() => () => {
+    mountedRef.current = false
     if (timerRef.current) clearTimeout(timerRef.current)
   }, [])
   return (

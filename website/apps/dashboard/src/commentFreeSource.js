@@ -1,49 +1,54 @@
-// commentFreeSource — the ONE way a source pin in this package may read JSX/JS.
+// commentFreeSource — how the mount pins in this package read `main.jsx`.
 //
-// ⛔ WHY THIS EXISTS (#14907 review round 4, measured twice). Several always-run
+// ⛔ WHY THIS EXISTS (#14907 review rounds 2-5, each measured). Several always-run
 // gates in this package are SOURCE PINS: they read `main.jsx` as text and assert
 // that a component is mounted once, that a mount passes the prop the screen needs.
 // A text pin is satisfied by the TEXT ITSELF, so a commented-out mount kept every
 // suite GREEN while the screen rendered nothing:
 //   · `{/* <HarnessStatusCard … /> */}`  → 16/16 and 1205/1205 green, no rows;
-//   · `{/* <MemorySources {…} /> */}`    → 16/16 and 1205/1205 green, no rows.
-// and a hand-rolled regex stripper made it WORSE, not better: `main.jsx` carries a
-// LINE comment containing `/*` (`// route (`/auth/*`) …`), which opened a fake
-// block comment that ate ~1400 lines of live code — a second mount written inside
-// that hole passed the "exactly one mount" pin.
+//   · `{/* <MemorySources {…} /> */}`    → 16/16 and 1205/1205 green, no rows;
+//   · `{/* <BackupsCard … /> */}`        → the "exactly ONE home" pin green.
+// and a hand-rolled regex stripper made it WORSE: `main.jsx` carries a LINE comment
+// containing `/*` (`` // route (`/auth/*`) ``), which opened a fake block comment
+// that ate 1410 lines of live code — a second mount written inside that hole
+// passed the "exactly one mount" pin.
 //
-// So the stripper is a real lexer (`@babel/parser`, already a devDependency and
-// already the tool `securityHeaders.test.js` uses for exactly this reason), and it
-// changes NOTHING but the comment ranges. Two properties are deliberate:
+// So this is a real lexer, and it changes NOTHING but the comment ranges. Two
+// properties are deliberate and each is pinned in `commentFreeSource.test.js`:
 //
 //   1. LENGTH-PRESERVING — each comment becomes spaces, so byte offsets in the
-//      result are identical to the input. A caller may slice the stripped text at
-//      an offset it computed from the raw text (or vice versa) without drift, and
-//      `a/*c*/b` cannot become the different token `ab`.
+//      result are identical to the input. A caller may locate an anchor in the raw
+//      text and slice the stripped text (or vice versa) without drift.
 //   2. NO CODE TRANSFORMATION — no reformatting, no transpile, so the pins see the
-//      original spelling of what they assert (the same rule `securityHeaders`'
-//      commentStrippedSource states: esbuild was rejected because it preserves
-//      comments inside object literals, which is where every stamp lives).
-import { parse } from '@babel/parser'
+//      original spelling of what they assert (the rule `securityHeaders.test.js`
+//      states: esbuild was rejected there because it rewrites comments inside
+//      object literals, which is where every stamp lives).
+//
+// NOT a second babel config: it uses `wizardRenderedCopy.js::parseModule`, the
+// module that documents itself as "The ONE Babel parse config for main.jsx", so
+// the plugin set cannot drift from the probe's. (`wizardArchived.test.js`'s
+// `stripCommentsExact` is the same algorithm; unifying the two is #3102's, and
+// this module is deliberately not a third opinion on the algorithm.)
+import { parseModule } from './wizardRenderedCopy.js'
 
 /**
  * `source` with every comment replaced by spaces of the same length.
  *
- * Throws if the source does not parse — a stripped source that silently came back
- * as unparsed text is precisely the false PASS this helper exists to prevent, so
- * a parse error must be loud.
+ * Throws when the source carries NO comments: an empty range list would make this
+ * a silent no-op returning raw source — the false PASS it exists to prevent, and
+ * exactly the failure its sibling documents ("Fail CLOSED: an empty list turns
+ * this into a no-op, which would silently re-open the hole above"). A parse error
+ * throws too, for the same reason.
  */
-export function commentFreeSource(source, { jsx = true } = {}) {
-  const ast = parse(source, {
-    sourceType: 'module',
-    plugins: jsx ? ['jsx'] : [],
-    // A comment-only artifact is not an error; `errorRecovery` is deliberately NOT
-    // enabled — a file this package cannot parse is a tree problem, not a comment.
-  })
-  const ranges = (ast.comments ?? [])
+export function commentFreeSource(source) {
+  const ranges = (parseModule(source).comments ?? [])
     .map((c) => [c.start, c.end])
     .sort((a, b) => a[0] - b[0])
-  if (ranges.length === 0) return source
+  if (ranges.length === 0) {
+    throw new Error(
+      'commentFreeSource: the source carries no comments, so stripping it would be '
+      + 'a no-op and every mount pin below would be satisfiable by text that is not code')
+  }
   let out = ''
   let at = 0
   for (const [start, end] of ranges) {

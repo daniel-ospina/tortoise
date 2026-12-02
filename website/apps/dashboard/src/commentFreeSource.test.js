@@ -1,0 +1,73 @@
+// commentFreeSource.test.js — the stripper every mount pin in this package
+// depends on, pinned here so its two properties cannot be quietly relaxed.
+//
+// The sibling `testSupport.test.js` exists for the same reason and says it: a
+// stripper is what a dozen vocabulary/tripwire guards rely on, so its behaviour
+// gets its own pins rather than being exercised only through its consumers.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { commentFreeSource } from './commentFreeSource.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const mainjsx = readFileSync(join(here, 'main.jsx'), 'utf8')
+
+test('#14907: the strip is LENGTH-PRESERVING (offsets computed on the raw text stay valid)', () => {
+  // The mount pins locate anchors in `src` and read `mountCode`; that is only
+  // sound because the two strings share every offset. Dropping the
+  // `' '.repeat(end - start)` padding for `''` reds here and nowhere else.
+  const out = commentFreeSource(mainjsx)
+  assert.equal(out.length, mainjsx.length, 'one space per stripped byte')
+  // and the file's own last lines survive at the same offset
+  assert.equal(out.slice(-200), mainjsx.slice(-200))
+})
+
+test('#14907: the strip changes NOTHING outside a comment', () => {
+  const out = commentFreeSource(mainjsx)
+  for (let i = 0; i < mainjsx.length; i += 1) {
+    if (out[i] !== mainjsx[i]) {
+      assert.equal(out[i], ' ', `offset ${i} changed to something other than a space`)
+    }
+  }
+  // no comment marker survives, in any spelling the package uses
+  assert.equal((out.match(/\{\/\*/g) || []).length, 0, 'no JSX comments left')
+  assert.equal((out.match(/\*\//g) || []).length, 0, 'no block-comment closers left')
+  assert.equal((out.match(/\/\/ /g) || []).length, 0, 'no line comments left')
+})
+
+test('#14907: a `/*` inside a `//` comment does not open a block (#14918/#14907 round 4)', () => {
+  // THIS is the shape that ate 1410 lines of `main.jsx` under the regex stripper:
+  const src = '// route (`/auth/*`) must match\nconst A = 1\nconst B = 2\n/* real */\nconst C = 3\n'
+  const out = commentFreeSource(src)
+  assert.ok(out.includes('const A = 1'), 'code after the line comment survives')
+  assert.ok(out.includes('const B = 2'), 'and code after that')
+  assert.ok(out.includes('const C = 3'), 'and code after a REAL block comment')
+  assert.ok(!out.includes('real'), 'while the real block comment is gone')
+})
+
+test('#14907: a JSX comment is stripped and its live sibling survives', () => {
+  const src = 'const X = (<div>\n{/* <MemorySources {...p} /> */}\n<MemorySources {...p} />\n</div>)\n'
+  const out = commentFreeSource(src)
+  assert.equal((out.match(/<MemorySources/g) || []).length, 1,
+    'the commented mount must not count — the live one must')
+})
+
+test('#14907: a URL and a regex survive (the false-RED direction)', () => {
+  const src = "const u = 'https://app.example.com/x' + /\\/\\*/.source\n/* note */\nconst y = 1\n"
+  const out = commentFreeSource(src)
+  assert.ok(out.includes("'https://app.example.com/x'"), 'the URL is code, not a comment')
+  assert.ok(out.includes('/\\/\\*/'), 'the regex is code')
+  assert.ok(!out.includes('note'), 'the comment is gone')
+})
+
+test('#14907: a source with NO comments THROWS rather than returning itself', () => {
+  // Fail CLOSED: returning the raw source would silently make every mount pin
+  // satisfiable by commented-out text again — the hole this module closes.
+  assert.throws(() => commentFreeSource('const x = 1\n'), /carries no comments/)
+})
+
+test('#14907: a source that does not parse THROWS (loud, never a silent pass)', () => {
+  assert.throws(() => commentFreeSource('const = /* c */\n'))
+})
