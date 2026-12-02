@@ -625,12 +625,18 @@ class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
 
         from tortoise import mcp_server
 
-        door = "tortoise_search_knowledge"
-        params = inspect.signature(mcp_server.tortoise_search_knowledge).parameters
         root = Path(__file__).resolve().parents[1]
         graded: dict[str, list[str]] = {}
 
-        for rel in ("docs/INGEST_CONTRACT.md", "client/README.md"):
+        # ⛔ DRIVEN FROM `EXAMPLES`, not from a copy of it: the first cut of this rewrite
+        # declared the subject list in `EXAMPLES` and then iterated a hand-written tuple,
+        # so a document added to the declaration would have been silently ungraded —
+        # inertness one layer out from the one this guard exists to close.
+        for rel, door in self.EXAMPLES:
+            # ⛔ The signature is read PER ENTRY, and the assertions run per entry too: the
+            # earlier cut asserted after the loop, where `door`/`params` still held the LAST
+            # entry's values — harmless only while both documents name the same door.
+            params = inspect.signature(getattr(mcp_server, door)).parameters
             names: list[str] = []
             for line in (root / rel).read_text(encoding="utf-8").splitlines():
                 for m in re.finditer(re.escape(door), line):
@@ -652,9 +658,6 @@ class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
                             names += [k for k in json.loads(tail[:end])]
                         except json.JSONDecodeError:
                             pass
-            graded[rel] = names
-
-        for rel, names in graded.items():
             assert names, (
                 f"{rel}: no example of {door} was READ here — the document's spelling has "
                 "drifted away from this parser, so this arm grades nothing for it (a no-op "
@@ -664,6 +667,8 @@ class TestEveryDocExampleOfTheDestinationCallsItWithAKeywordItHas:
                     f"{rel}: an example passes {name}= to {door}, which does not declare it "
                     f"(it declares {', '.join(params)}). The call the document teaches is "
                     "refused at the wire, and nothing else reads it.")
+            graded[rel] = names
+
         total = sum(len(v) for v in graded.values())
         assert total >= 3, (
             f"only {total} example kwargs were read — the parser has stopped matching the "
