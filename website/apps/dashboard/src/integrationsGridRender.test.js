@@ -67,8 +67,9 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 //     handler's own REACHABILITY (an early `return` in its body) is not graded by
 //     any static read and belongs to the executed covers named at the end of this
 //     header, not to this file;
-//   * the prop BUNDLE's own keys (`order:`, `surface:`) — object literals, not
-//     JSX elements, so there is no element to read them from;
+//   * the prop BUNDLE's own keys (`state:`, `order:`, `surface:`) — object literals,
+//     not JSX elements, so there is no element to read them from. All three are
+//     pinned, `state:` because its absence is what blanks the panel;
 //   * the dead ARCHIVED block is read by AST too now, and grading it that way
 //     edits nothing in `main.jsx`. ⛔ `#2361` does NOT freeze that block
 //     byte-for-byte (a claim this sentence carried for one commit):
@@ -924,6 +925,14 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // full static suite 1206/0 (the row claiming the bundle declares it stayed
   // green with the key gone).
   assert.match(mainCode, /order: DATA_SOURCES_ORDER,/, 'the prop bundle declares the order explicitly')
+  // ⛔ `state:` IS THE KEY WHOSE ABSENCE BLANKS THE PANEL (#14960 review P2,
+  // PRE-EXISTING residual — unpinned on `main` too): `MemorySources` early-returns on
+  // `if (!state)` and renders "Couldn't load memory sources — refresh to try again.",
+  // so deleting this ONE line made BOTH live mounts (Settings and the wizard step)
+  // render the error card with the whole static suite 1206/0 GREEN. `order:` and
+  // `surface:` were pinned here and this one was not; the header's residue bullet
+  // named only those two, which read as if the bundle class were covered.
+  assert.match(mainCode, /\bstate: onboarding,/, 'the prop bundle carries the LIVE onboarding state — without it both live mounts render the error card')
   // ⛔ THE SETTINGS MOUNT, SELECTED OFF THE AST — not by its spelling. The regex
   // `/<MemorySources \{\.\.\.memorySourcesProps\} \/>/` graded LAYOUT: putting the
   // spread on its own line, or adding a benign `data-testid`, reddened the row
