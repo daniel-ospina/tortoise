@@ -3414,6 +3414,20 @@ def _deploy_step(name_prefix: str) -> dict:
     return matches[0]
 
 
+def _statements_of_a_line(ln: str) -> str:
+    """One canonical spelling of a shell line for EQUALITY pins.
+
+    A re-spacing is not a change of gate. `>>"$GITHUB_ENV"` is the same append
+    as `>> "$GITHUB_ENV"`, and grading the raw text redded it with a message
+    saying the export was no longer run as a live command — true of a comment,
+    false of a cosmetic edit (measured on the committed step). Inner whitespace
+    runs and the spacing around the redirect operator are therefore collapsed.
+    """
+    out = re.sub(r"\s+", " ", ln).strip()
+    out = re.sub(r"\s*(>>?)\s*", r" \1 ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
 def _deploy_preflight_step() -> dict:
     """The `verify-legal` `Host preflight` step as a PARSED mapping."""
     return _deploy_step("Host preflight")
@@ -3910,7 +3924,14 @@ class TestProductRootMarkerContract:
         # unset while every assertion above stays perfect.
         write_line = 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"'
         _live = [re.sub(r"\s+#.*$", "", ln).strip() for ln in code.splitlines()]
-        assert any(ln == write_line for ln in _live), (
+        # INNER WHITESPACE IS NOT A SPELLING OF THE GATE. `>>"$GITHUB_ENV"` is
+        # the same append to the shell, and grading the raw text REDDED it with a
+        # message saying the export was "no longer run as a live (uncommented,
+        # undiverted) command" — true of a comment, false of a re-spacing
+        # (measured on the committed step). A pin that reds a cosmetically
+        # equivalent line is a pin the next author weakens.
+        _norm = [_statements_of_a_line(ln) for ln in _live]
+        assert any(ln == write_line for ln in _norm), (
             "the `Host preflight` step no longer runs `" + write_line + "` as "
             "a live (uncommented, undiverted) command. The assertions above it "
             "could stay perfect while the export is commented out or sent to "
@@ -3926,7 +3947,7 @@ class TestProductRootMarkerContract:
         #     and the value is empty. Measured: the driven step's env file reads
         #     `TORTISE_HOST_CHECK=1` then `TORTISE_HOST_CHECK=`.
         # Both measured GREEN on every other pin in this class.
-        export_writes = [ln for ln in _live if "TORTISE_HOST_CHECK" in ln]
+        export_writes = [ln for ln in _norm if "TORTISE_HOST_CHECK" in ln]
         assert export_writes == [write_line], (
             "the `Host preflight` step MENTIONS `TORTISE_HOST_CHECK` on "
             f"{len(export_writes)} CODE line(s): {export_writes}. It must appear "
@@ -3958,6 +3979,35 @@ class TestProductRootMarkerContract:
             "grading the `\"$GITHUB_ENV\"` spelling alone left that unquoted "
             "writer green — the measured effect is an EMPTY env file after a "
             "green preflight: the #8605 false PASS with every other pin green.")
+        # ⛔ THE MENTION COUNT GRADES THE NAME, SO A RUN-TIME-BUILT DESTINATION
+        # NAMES NOTHING. Measured, one inserted line AFTER the export and every
+        # pin in this class green:
+        #     G=GITHUB_; F="${G}ENV"; : > "${!F}"
+        # the env file went from `TORTISE_HOST_CHECK=1` (21 bytes) to EMPTY, the
+        # flag never reached the suite, and the tortoise half skipped green —
+        # the same #8605 shape, one indirection further out. So grade the WRITER
+        # side too: after the export this step has no reason to redirect
+        # anywhere, and a redirect it does not own is a write to a file no pin
+        # here can name. `/dev/null` sinks and fd duplications (`2>&1`) are
+        # spelled out as allowed, so only a real file target reds.
+        def _redirects_to_a_file(ln: str) -> bool:
+            bare = re.sub(r"(?:[0-9]?&?>>?|&>)\s*/dev/null\b", "", ln)
+            bare = re.sub(r"[0-9]?>&[0-9-]", "", bare)
+            return ">" in bare or re.search(r"\btruncate\b", bare) is not None
+
+        # The index comes from the NORMALISED list (the assertion above proves
+        # the export is in it), so a re-spacing of the export cannot raise here.
+        _after_export = _live[_norm.index(write_line) + 1:]
+        _late_writers = [ln for ln in _after_export if _redirects_to_a_file(ln)]
+        assert _late_writers == [], (
+            "the `Host preflight` step REDIRECTS to a file after the export: "
+            f"{_late_writers}. The export's destination is a NAME this class "
+            "grades; a writer after it needs no name at all (measured: "
+            "`G=GITHUB_; F=\"${G}ENV\"; : > \"${!F}\"` emptied the env file "
+            "after a green preflight while every other pin here stayed green, "
+            "so TORTISE_HOST_CHECK never reached the suite and the tortoise "
+            "half skipped green — #8605). Nothing after the export needs a "
+            "redirect; `/dev/null` and `2>&1` are allowed.")
         # (The `GITHUB_ENV=/dev/null` rebind pin that used to sit here is
         # SUBSUMED by the mention count above: a rebind is a second mention, so
         # it reds there first and a second assertion could never fire.)
@@ -4100,7 +4150,12 @@ class TestProductRootMarkerContract:
             "warn-arm label pin below cannot find it")
         esac_at = next(
             (i for i in range(case_at + 1, len(arm_lines))
-             if arm_lines[i].strip() == "esac"), None)
+             # A trailing `# …` is a COMMENT, not part of the `esac` — the same
+             # rule the `fi` handler applies two hundred lines up, where
+             # `fi  # end of marker check` is named as a measured false RED.
+             # Requiring the bare token redded an annotated close with a message
+             # saying the `case` had NO `esac` at all (measured).
+             if re.sub(r"\s+#.*$", "", arm_lines[i]).strip() == "esac"), None)
         assert esac_at is not None, (
             'the `case "$HOP_CODE" in` has no `esac` — the pin cannot bound the '
             "arm set it grades")
@@ -4158,7 +4213,9 @@ class TestProductRootMarkerContract:
             "removed, so a 301 onto the wrong target is no longer checked")
         export_at = next(
             (i for i, ln in enumerate(arm_lines)
-             if re.sub(r"\s+#.*$", "", ln).strip() == write_line), None)
+             if _statements_of_a_line(
+                 re.sub(r"\s+#.*$", "", ln)) == write_line),
+            None)
         assert export_at is not None and export_at > loc_at, (
             "`TORTISE_HOST_CHECK=1` is not exported AFTER the hop-location "
             "compare, so the host-map comparison cannot gate the export")
@@ -4580,8 +4637,16 @@ class TestProductRootMarkerContract:
         # with no `=`, no builtin and no expansion for the patterns above to
         # read: measured, `for P in 200; do :; done` inserted above the success
         # condition left all 10 pins GREEN with `P` forced.
+        # ⛔ `read`/`readarray`/`mapfile` are only the NAMED members of the
+        # family. `for P;` and `for P do` bind the operand too — the implicit
+        # `"$@"` spelling, which needs no `in` — so a pattern that requires `in`
+        # left `set -- 200; for P; do :; done` GREEN with the operand forced to
+        # 200 (measured: the poll's success condition then passed while the real
+        # probe answered 404). Both forms are refused, and the committed
+        # `for attempt in 1 2 3` / `for i in $(seq …)` do not match it.
         for_write = re.compile(
-            r"(?<![\w$])for\s+(?:" + "|".join(_guarded) + r")\s+in\b")
+            r"(?<![\w$])for\s+(?:" + "|".join(_guarded)
+            + r")(?:\s+in\b|\s*;|\s+do\b)")
         for lines, where in ((code_lines, "Host preflight"),
                              (poll_lines, "Poll deploy completion")):
             hits = [ln for ln in lines if for_write.search(ln)]
