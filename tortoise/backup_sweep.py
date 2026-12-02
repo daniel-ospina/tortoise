@@ -535,6 +535,46 @@ def _label_counts_provenance() -> dict[str, Any]:
     }
 
 
+def _coerce_state_count(value: Any) -> int:
+    """An ``int`` count from operator-writable state, or 0 when it is not one.
+
+    #12136 (review P3): ``state.json`` is writable out-of-band and
+    :func:`read_graph_state` type-checks nothing, so ``node_count`` can be
+    ``"abc"``, ``[1]`` or a dict. ``int()`` on any of those raises, and
+    ``_sweep_org``'s per-graph isolation turns that into ``status: error`` with
+    NO state write — so the corrupt value is never overwritten and EVERY later
+    sweep of that graph repeats it until an operator re-baselines. Reading it as
+    0 means "no usable prior count", which is what the guards can honestly
+    compare against (they skip rather than accuse).
+    """
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _coerce_state_label_counts(value: Any) -> dict[str, int]:
+    """A usable previous per-label census, or ``{}`` if ANY entry is not a count.
+
+    Same corruption surface as :func:`_coerce_state_count`, one level deeper: a
+    dict whose VALUES are not numbers reaches ``_check_per_label_drift``'s
+    ``prev_n <= 0`` and raises there. The WHOLE census is dropped rather than the
+    unusable entries, because dropping entries individually would silently drop
+    a label out of the comparison — i.e. it would blind the guard to exactly the
+    kind of drop it exists to catch. A sweep that accepts the graph re-stamps a
+    clean census, so the condition heals (#12136 review P3).
+    """
+    if not isinstance(value, dict):
+        return {}
+    counts: dict[str, int] = {}
+    for label, count in value.items():
+        try:
+            counts[str(label)] = int(count)
+        except (TypeError, ValueError):
+            return {}
+    return counts
+
+
 def _split_structural_label_breaches(
     breaches: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -1225,18 +1265,16 @@ def _backup_graph(
                 "graph_id": graph_id, "count": count}
 
     prior = read_graph_state(storage, org_id, graph_id)
-    prev_node_count = int(prior.get("node_count") or 0)
+    prev_node_count = _coerce_state_count(prior.get("node_count"))
     # `state.json` is operator-writable and `read_graph_state` does not type-check,
-    # so a TRUTHY non-dict here (a string, a list) is a real input shape. Left
-    # unguarded it reaches `_check_per_label_drift`'s `.items()` and raises out of
-    # the sweep, and per-graph isolation turns EVERY sweep of that graph into
-    # `status: error` with no state write — a graph that never backs up again
-    # (review P3). Normalise it to "no baseline census": the guard then has
+    # so a TRUTHY non-dict or a dict of non-numbers is a real input shape. Left
+    # unguarded it reaches `_check_per_label_drift`'s `.items()`/`prev_n <= 0` and
+    # raises out of the sweep, and per-graph isolation turns EVERY sweep of that
+    # graph into `status: error` with no state write — a graph that never backs up
+    # again (review P3). Normalise it to "no baseline census": the guard then has
     # nothing to compare, which is the conservative reading of a value the code
-    # cannot interpret.
-    prev_label_counts_raw = prior.get("label_counts")
-    prev_label_counts: dict[str, int] = (
-        prev_label_counts_raw if isinstance(prev_label_counts_raw, dict) else {})
+    # cannot interpret, and the next accepted sweep re-stamps a clean one.
+    prev_label_counts = _coerce_state_label_counts(prior.get("label_counts"))
 
     # ── #12136: WHICH content definition produced the baseline census this
     # sweep is about to compare against. Stamped on every accepted run and

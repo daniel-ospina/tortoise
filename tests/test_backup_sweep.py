@@ -1630,6 +1630,41 @@ def test_sweep_non_dict_state_fields_do_not_error(shared_proj):
             backup_sweep._label_counts_provenance()["digest"]
 
 
+def test_sweep_uncoercible_state_fields_do_not_error(shared_proj):
+    """#12136 (review P3): corrupt LEAF values in `state.json` must not raise
+    either — the container being a dict is not enough.
+
+    `read_graph_state` type-checks nothing, so `node_count` can be `"abc"`
+    (`int()` → ValueError) and a census can be a dict of non-numbers
+    (`_check_per_label_drift`'s `prev_n <= 0` → TypeError). Either raise becomes
+    `status: error` through per-graph isolation, with no state write, so the
+    corrupt value survives and every later sweep repeats it — a graph that never
+    backs up again. Both normalise to "no usable prior count/census", and the
+    accepted sweep re-stamps, so the corruption heals.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": "abc",
+                "label_counts": {"Point": "abc"},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        state = read_graph_state(store, "team_x", "default")
+        assert state["node_count"] == 1, state
+        assert state["label_counts"] == {"Point": 1}, state
+
+
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
     """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
     must not be read as data loss — and the reprieve is exactly ONE sweep.
