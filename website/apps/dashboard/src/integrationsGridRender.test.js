@@ -51,11 +51,14 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // off text: an attribute of the ELEMENT, read from the AST, because every text
 // window form was satisfiable from OUTSIDE the element (see `wizardMount()` and
 // the mount pins in the `§2` test), so no prop VALUE the LIVE mounts declare is
-// read through a text window any more. What remains is named, so that no sentence
-// above can claim more than the file does:
+// read through a text window any more: every LIVE mount's NAMED prop is read off
+// the element itself. What remains is graded as TEXT for a stated reason:
 //   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
 //     sibling's props — the `<MemorySources` CENSUS and the Settings mount's
-//     `<MemorySources {...memorySourcesProps} />` literal;
+//     `<MemorySources {...memorySourcesProps} />` literal. A SPREAD is the case
+//     the AST cannot answer at all (`overriddenAfter()` says why), so the
+//     Settings mount's bundle is graded by its literal, and the two LIVE mounts
+//     that carry named props are graded on the element;
 //   * the dialog's `onKeyDown` HANDLER BODY (its Tab-containment and Escape
 //     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
 //     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
@@ -142,23 +145,24 @@ function mountsWithSurface(name) {
 // Kept local and deliberately the same contract as `staticClassName()`: a
 // DYNAMIC value (`aria-label={label}`) is still `null`, i.e. not the pinned one.
 function staticAttributeValue(openingElement, name) {
-  for (const attr of openingElement.attributes) {
-    if (attr.type !== 'JSXAttribute' || !attr.name || attr.name.name !== name) continue
-    const value = attr.value
-    if (!value) return null
-    if (value.type === 'StringLiteral') return value.value
-    if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
-      return value.expression.value
-    }
-    return null
+  // ⛔ THE LAST OCCURRENCE, NOT THE FIRST — the same rule `attributeIdentifier()`
+  // states. The JSX fold is LAST-WRITER-WINS, so a duplicate attribute appended
+  // after the pinned one wins at runtime and a FIRST-match read certifies a value
+  // the element does not have. Measured (#14960 cycle 9): appending
+  // `role={undefined}` to the sr-only region left this file 16/16 GREEN while
+  // esbuild emitted `{ className: 'sr-only', role: 'status', role: void 0, … }`,
+  // i.e. the live region had NO role and the row said `role=status`.
+  const attr = openingElement.attributes
+    .filter((a) => a.type === 'JSXAttribute' && a.name && a.name.name === name)
+    .pop()
+  const value = attr && attr.value
+  if (!value) return null
+  if (value.type === 'StringLiteral') return value.value
+  if (value.type === 'JSXExpressionContainer' && value.expression.type === 'StringLiteral') {
+    return value.expression.value
   }
   return null
 }
-
-// Does the element's OWN attribute list carry `name` at all? `attributeIdentifier()
-// deliberately answers only the `{identifier}` shape, so it cannot see
-// `wizardHarness={a ? b : null}`; a pin that asks "is this prop ON the element"
-// needs presence, and the ELEMENT, not a text window (#14960 cycle 7 P2).
 
 // The element's attribute VALUE node, with the `{…}` container unwrapped, or
 // `null` when the attribute is absent — so a pin can assert the SHAPE of the
@@ -334,6 +338,24 @@ test('#3513: the step renders the grid through the ONE shared component', () => 
   // mount's `wizardHarness` moved onto a neighbouring `<div>` left the whole
   // static suite 1206/0 GREEN. `wizardMount()` selects the element.
   const mount = wizardMount()
+  // ⛔ …AND IT MUST STILL SPREAD THE SHARED BUNDLE. This row used to assert the
+  // spread (`main.jsx`'s `{...memorySourcesProps}`) and the cycle-7 rewrite of it
+  // into an attribute read DROPPED that half, leaving nothing in the suite that
+  // required the wizard mount to pass `state` at all: moving the spread onto the
+  // dead ARCHIVED mount left the static suite 1206/0 GREEN, while at runtime
+  // `MemorySources` early-returns on `if (!state)` and the whole Data-sources step
+  // renders "Couldn't load memory sources — refresh to try again." (`main`'s own
+  // file reds on that mutant, 2 failed — so this was a regression, not a gap.)
+  // The spread must PRECEDE the explicit props, or it would override them.
+  const attrsOf = (element) => element.openingElement.attributes
+  const spreadAt = attrsOf(mount).findIndex(
+    (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
+  assert.ok(spreadAt >= 0,
+    'the wizard mount must spread `{...memorySourcesProps}` — without `state` the panel renders its error card')
+  const orderAt = attrsOf(mount).findIndex(
+    (a) => a.type === 'JSXAttribute' && a.name && a.name.name === 'order')
+  assert.ok(orderAt >= 0 && spreadAt < orderAt,
+    'the spread must PRECEDE the explicit `order` — after it, the spread would override it')
   assert.equal(attributeIdentifier(mount, 'order'), 'DATA_SOURCES_ORDER',
     'the wizard mount must pass the explicit order')
   // #3514: `surface` is BACK, and this time it is READ — it is the request
