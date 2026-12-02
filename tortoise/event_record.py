@@ -451,9 +451,17 @@ def _scoped_read(conn: Any, org_id: str):
     read failure is what propagates on the failure arm: the caller acts on the
     read, and a read that failed has no rows to keep.
 
-    ⚠️ RESIDUAL, DISCLOSED RATHER THAN REPAIRED (the shape
-    `record_projection._journal_is_export` states for its own savepoint): an
-    AUTOCOMMIT connection is refused below rather than silently read unscoped —
+    ⚠️ WHAT "LEAVES THE TRANSACTION OPEN" MEANS FOR A BORROWED HANDLE (round-2
+    review, P3): `SAVEPOINT` opens a transaction block, and this door never ends
+    one, so a connection that arrived IDLE leaves INTRANS — the state
+    `record_serve.open_record` already parks its handle in on purpose
+    (`record_writer._park_connection`), bounded by
+    `IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` and reset on the next borrow. It is the
+    stated contract ("the transaction boundary belongs to the caller"), not a leak,
+    and a pooled borrower still owes the end-of-use rollback it owed before.
+
+    ⚠️ RESIDUAL, DISCLOSED RATHER THAN REPAIRED (the shape `record_projection._journal_is_export` states for its own savepoint): an AUTOCOMMIT connection is
+    refused below rather than silently read unscoped —
     `SAVEPOINT` outside a transaction block is `25P01`, and on autocommit the
     transaction-local `set_config` is discarded the moment its statement ends, so
     the policy would read an empty GUC and deny every row. The production door
@@ -671,13 +679,22 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
       own aggregate, read BEFORE the walk): when it disagrees with
       ``len(graph_rows)`` the walk did not see the whole feed and no verdict
       about coverage is available.
-    * ``short`` — the record is measurably behind: a lower `max_seq`, a smaller
-      count, a missing type, an `event_id` the graph holds and the record does
-      not (or one the record holds and the graph does not), or an `event_id` that
-      sits at a DIFFERENT `seq` in the two populations — a re-paired coordinate.
+    * ``short`` — the two populations DISAGREE: a smaller record count, a missing
+      type, an `event_id` the graph holds and the record does not, an `event_id`
+      the RECORD holds and the graph does not, or an `event_id` that sits at a
+      DIFFERENT `seq` in the two populations — a re-paired coordinate. ⛔
+      "Disagree" is not "behind": the record is append-only while the graph purges,
+      so a retention-purged tenant legitimately holds MORE rows than the graph, and
+      the verdict still says ``short`` because these are two different populations
+      and this census does not get to guess why (round-2 review, P3 — the earlier
+      wording said "measurably behind" and under-described its own verdict).
       BOTH counts are always named, and each of these is counted in the verdict
       (``missing_event_ids``, ``extra_event_ids``, ``reordered_event_ids``), so the
-      report is actionable without a second query.
+      report is actionable without a second query. When the ONLY difference is
+      record-side rows, the verdict ALSO carries ``record_only_reading``: the two
+      readings that shape admits (a retention purge, or an over-broad read), the
+      ``graph_min_seq`` that separates what a `seq`-ordered purge can leave from
+      what it cannot, and the `ts`-based purge that can leave any hole at all.
     * ``covered`` — counts agree, per-type counts agree, the `event_id` sets are
       equal, every `event_id` sits at the same `seq` in both populations, and
       `max_seq` agrees. ⚠️ `covered` is about the POPULATION the
@@ -691,6 +708,7 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         "record_rows": len(record_rows_),
         "graph_total": graph_total,
         "graph_max_seq": None,
+        "graph_min_seq": None,
         "record_max_seq": None,
         "missing_types": [],
         "missing_event_ids": 0,
@@ -758,9 +776,15 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         return verdict
     graph_max = max((s for s in graph_seqs if s is not None), default=None)
     record_max = max((s for s in record_seqs if s is not None), default=None)
+    #: The GRAPH's surviving minimum. It is what makes the purge reading checkable
+    #: from THIS verdict (`purge_overflow` deletes the oldest first, so a purge leaves
+    #: every absent `seq` below it) — the RECORD's own minimum (`record_span`) cannot
+    #: answer that, because every extra row is IN the record (round-2 review, P2).
+    graph_min = min((s for s in graph_seqs if s is not None), default=None)
 
     verdict |= {
         "graph_max_seq": graph_max,
+        "graph_min_seq": graph_min,
         "record_max_seq": record_max,
         "missing_types": sorted(t for t in graph_types if t not in record_types),
         "missing_event_ids": len(missing),
@@ -796,9 +820,14 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         # time.
         coverage_deficit = (
             bool(missing) or bool(reordered) or bool(verdict["missing_types"])
-            or (graph_max is not None and record_max is not None
-                and graph_max > record_max)
         )
+        # ⛔ `graph_max > record_max` IS NOT ITS OWN ARM (round-2 review, P3): it is
+        # IMPLIED by the three above. If the graph's maximum `seq` were above the
+        # record's, the row that carries it is either absent from the record
+        # (``missing``) or present at a DIFFERENT `seq` (``reordered``) — a row
+        # present at ITS OWN `seq` cannot lower the record's maximum. Checking it
+        # too read as a fourth safeguard while being unreachable, which is the
+        # shape an audit trusts and never exercises.
         if extra and not coverage_deficit:
             verdict["record_only_reading"] = (
                 f"every graph row is present at its own `seq`; the {len(extra)} "
@@ -808,14 +837,18 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
                 "a backfill would be the wrong response; (2) the read was OVER-"
                 "BROAD (a dropped tenant filter, a bypassing role), so it pulled in "
                 "another tenant's or another graph's rows. ⛔ The discriminator is "
-                "`seq`, and it is only as sharp as the purge: `purge_overflow` "
-                "deletes ORDER BY `seq` ASC, so it leaves everything absent from "
-                "the graph BELOW the surviving minimum `seq` — a purge by that "
-                "path never leaves a hole. `purge_expired` deletes on `ts`, and a "
-                "caller-supplied `ts` need not agree with `seq` order, so a "
-                "HOLE can be a `ts` purge too. Do not read \"not a prefix\" as "
-                "\"wrong scope\" on its own: run `record_span` and check whether "
-                "the absent `seq`s are all below its `min_seq`.")
+                "`seq` and it is only as sharp as the purge: `purge_overflow` "
+                "deletes ORDER BY `seq` ASC, so the oldest go first, every absent "
+                "`seq` sits BELOW this verdict's `graph_min_seq` "
+                f"({graph_min}), and NOTHING absent sits above a surviving row. "
+                "⛔ Compare against `graph_min_seq` — the GRAPH's surviving "
+                "minimum — never against `record_span`'s `min_seq`, which is the "
+                "RECORD's: every extra row is IN the record, so that comparison "
+                "is false in exactly the purge case it would be asked about "
+                "(round-2 review, P2). `purge_expired` deletes on `ts`, and a "
+                "caller-supplied `ts` need not agree with `seq` order, so an "
+                "absent `seq` ABOVE `graph_min_seq` can still be a `ts` purge: "
+                "that is the WEAKER signal, never the tie-breaker.")
         return verdict
     verdict["verdict"] = COVERED
     return verdict

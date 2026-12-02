@@ -911,6 +911,65 @@ def test_a_failed_read_recovers_to_its_own_savepoint(monkeypatch):
         f"the failed read leaked its savepoint: {sqls!r}")
 
 
+def test_a_failing_savepoint_cleanup_is_loud_and_never_masks_the_read_error(
+        monkeypatch, caplog):
+    """A cleanup that cannot be issued must NAME the dirty transaction (P2).
+
+    The recovery IS the safety property, so its own failure must not look like the
+    harmless "the read answered nothing" case: a caller whose transaction is left
+    ABORTED (25P02) sees its next statement fail and any `commit()` become a
+    ROLLBACK. BOTH arms are pinned — the SUCCESS arm is not benign either (the rows
+    just read are discarded with the raise) — and the failure arm must still
+    propagate the READ's error, not the cleanup's, because that is what the caller
+    can act on.
+    """
+    conn = _FakeRecord(rows=[(7, "2026-12-01T00:00:00+00:00", "PointAdded",
+                              "ev-7", {"n": 7})])
+
+    def _boom(_conn):
+        raise RuntimeError("the connection died during cleanup")
+
+    monkeypatch.setattr(er, "_close_read_savepoint", _boom)
+    with caplog.at_level("WARNING", logger="tortoise.event_record"), \
+            pytest.raises(RuntimeError, match="died during cleanup"):
+        er.record_rows(conn, org_id="o", graph_id="g")
+    assert any("may now be ABORTED" in r.getMessage() for r in caplog.records), (
+        f"a failed cleanup after a SUCCESSFUL read logged nothing: {caplog.records}")
+    assert conn.rolled_back == 0, "the cleanup failure fell back to a bare rollback"
+
+    # The failure arm: the READ's error wins, the cleanup's is only the warning.
+    caplog.clear()
+
+    def _scope_boom(_conn, _org_id):
+        raise ValueError("the tenant scope could not be applied")
+
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", _scope_boom)
+    with caplog.at_level("WARNING", logger="tortoise.event_record"), \
+            pytest.raises(ValueError, match="tenant scope"):
+        er.record_rows(conn, org_id="o", graph_id="g")
+    assert any("may now be ABORTED" in r.getMessage() for r in caplog.records), (
+        "a failed cleanup after a FAILED read logged nothing")
+
+
+def test_an_autocommit_connection_is_refused_by_name():
+    """`25P01` by driver error is not a diagnosis; a refusal is (P3).
+
+    `set_config(..., true)` is transaction-local, so on an autocommit connection the
+    policy reads an empty GUC and denies every row — and `SAVEPOINT` outside a
+    transaction block raises `25P01` anyway. The door refuses BEFORE any statement,
+    so an injected handle gets a sentence naming the fix instead of a driver error.
+    """
+    conn = _FakeRecord(rows=[])
+    conn.autocommit = True
+    with pytest.raises(RuntimeError, match="INSIDE a transaction"):
+        er.record_rows(conn, org_id="o", graph_id="g")
+    assert conn.statements == [], (
+        f"an autocommit connection reached a statement: {conn.statements!r}")
+    with pytest.raises(RuntimeError, match="INSIDE a transaction"):
+        er.record_span(conn, org_id="o", graph_id="g")
+    assert conn.statements == [], conn.statements
+
+
 def test_a_connect_failure_is_named_apart_from_an_insert_failure(monkeypatch):
     """P3-4: "the record is unreachable" and "the statement was refused" differ.
 
@@ -1035,28 +1094,39 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     assert purged["extra_event_ids"] == 1, purged
     reading = purged.get("record_only_reading")
     assert reading, f"a record-only row published no retention reading: {purged}"
-    assert "RETENTION" in reading and "min_seq" in reading, reading
+    assert "RETENTION" in reading and "graph_min_seq" in reading, reading
+    assert purged["graph_min_seq"] == 1, purged
     # ⛔ `purge_expired` deletes on `ts`, not `seq`, and a caller-supplied `ts` need
     # not agree with `seq` order — so the reading must NOT promise that a purge
-    # leaves a contiguous prefix. It names the sharp test (absent seqs below the
-    # record's own `min_seq`) instead, or an operator hunts a tenancy bug that is
-    # a `ts` purge.
-    assert "CONTIGUOUS PREFIX" not in reading, reading
+    # leaves a contiguous prefix. Lowercased, so a re-introduction in any casing
+    # reds it (round-2 review, P3: the earlier assertion pinned the ALL-CAPS spelling
+    # only, which no candidate wording uses).
+    assert "prefix" not in reading.lower(), reading
+    # ⛔ …and it must NOT send the operator to `record_span`'s `min_seq`, which is the
+    # RECORD's oldest row: every extra row is IN the record, so "absent seqs below
+    # it" is false in exactly the purge case it would be asked about (round-2
+    # review, P2).
+    assert "run `record_span`" not in reading, reading
+    assert "graph_min_seq" in reading, reading
 
-    # ⛔ ALL FOUR deficit arms suppress it, each pinned — dropping one from
-    # `coverage_deficit` would leave the operator told to ignore a real hole.
-    gap = er.compare([_row(1, "a"), _row(2, "b")], [_row(1, "a")])
-    assert gap["verdict"] == er.SHORT and "record_only_reading" not in gap, gap
+    # ⛔ EVERY deficit arm suppresses the reading, AND every negative case carries an
+    # EXTRA — otherwise `if extra and …` short-circuits and the arm is never
+    # consulted, so the assertion would pass with the arm deleted (round-2 review,
+    # P2: the first cut of this test asserted four arms while protecting none).
+    gap = er.compare([_row(1, "a"), _row(2, "b")], [_row(1, "a"), _row(3, "c")])
+    assert gap["verdict"] == er.SHORT, gap
+    assert gap["extra_event_ids"] == 1 and gap["missing_event_ids"] == 1, gap
+    assert "record_only_reading" not in gap, gap
     permuted = er.compare([_row(1, "a"), _row(2, "b")],
-                          [_row(1, "b"), _row(2, "a")])
+                          [_row(2, "a"), _row(1, "b"), _row(3, "c")])
     assert permuted["verdict"] == er.SHORT, permuted
+    assert permuted["extra_event_ids"] == 1 and permuted["reordered_event_ids"] == 2, permuted
     assert "record_only_reading" not in permuted, permuted
-    mapped = er.compare([_row(1, "a", "PointRetracted")],
-                        [_row(1, "a", "EntityMutated")])
+    mapped = er.compare([_row(1, "a", "PointRetracted"), _row(2, "b")],
+                        [_row(1, "a", "EntityMutated"), _row(2, "b"), _row(3, "c")])
     assert mapped["verdict"] == er.SHORT, mapped
+    assert mapped["extra_event_ids"] == 1 and mapped["missing_types"] == ["PointRetracted"], mapped
     assert "record_only_reading" not in mapped, mapped
-    behind = er.compare([_row(5, "a")], [_row(5, "a"), _row(4, "b")])
-    assert behind["record_only_reading"], behind
 
     # …and NO extras at all publishes nothing: two graph rows sharing one
     # `event_id` is `short` by count, but the reading would then say "0 extra
