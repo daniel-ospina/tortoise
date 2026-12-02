@@ -629,9 +629,22 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
         """Enough of a connection for the refusal path only."""
 
     class _Graph:
-        """Enough of a graph for `read_after`'s domain check only."""
+        """Enough of a graph for `read_after`'s domain check only.
+
+        ⛔ `g` IS WHAT MAKES THIS DOUBLE REACH THE QUERY (round 14, P3-1).
+        `read_after` reaches the graph as `proj.g.query(...)`
+        (`event_store.py:1065`), so a double with no `g` raised `AttributeError`
+        BEFORE `query` — the guard then could not fire under any mutation and
+        merely misstated its own mechanism. With `self.g = self` the door really
+        does ask, and `queried` records whether it got that far.
+        """
+
+        def __init__(self):
+            self.g = self
+            self.queried = False
 
         def query(self, cypher, params=None, timeout=None):
+            self.queried = True
             raise AssertionError("the domain check must refuse before any query")
 
     accepted = (10, 10.0, decimal.Decimal("10"))
@@ -639,11 +652,15 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
                float("nan"), None)
     # ⛔ BOTH DOORS ARE DRIVEN (round 13, P3): a pin whose name claims a two-sided
     # agreement and calls one side is the "claimed coverage that did not exist"
-    # class. `read_after` is given a graph double that REFUSES to be queried, so
-    # reaching a query means the domain check let the value through.
+    # class. And each leg now asserts BOTH halves of the domain check's promise:
+    # an ACCEPTED value must reach the graph (proving it got past the check), and a
+    # REFUSED one must NOT (proving the refusal happens before any query). `queried`
+    # is what makes the graph door's own guard observable rather than dead weight
+    # (round 14, P3-1).
     for value in accepted:
+        graph = _Graph()
         for door in (lambda v: er.record_rows(_Conn(), org_id="o", graph_id="g", limit=v),
-                     lambda v: event_store.read_after(_Graph(), 0, limit=v)):
+                     lambda v: event_store.read_after(graph, 0, limit=v)):
             try:
                 door(value)
             except ValueError as exc:  # pragma: no cover - the assertion below
@@ -651,9 +668,14 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
                     f"a door refused {value!r}, which the other accepts: {exc}") from None
             except Exception:
                 pass  # past the domain check: this leg's subject
+        assert graph.queried, (
+            f"the graph door never asked the graph for {value!r} — either the domain "
+            "check refused a value the record door accepts, or the double cannot be "
+            "reached as `proj.g` and this pin proves nothing")
     for value in refused:
+        graph = _Graph()
         for door in (lambda v: er.record_rows(_Conn(), org_id="o", graph_id="g", limit=v),
-                     lambda v: event_store.read_after(_Graph(), 0, limit=v)):
+                     lambda v: event_store.read_after(graph, 0, limit=v)):
             try:
                 door(value)
             except ValueError:
@@ -663,6 +685,9 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
                     f"a door accepted {value!r} and failed later with "
                     f"{type(exc).__name__}: {exc}") from exc
             raise AssertionError(f"a door ACCEPTED {value!r}")
+        assert not graph.queried, (
+            f"a door asked the graph for a page of {value!r}: the refusal must come "
+            "BEFORE any query")
 
 
 MAX_PAGE_BEYOND = er.MAX_PAGE + 1
@@ -685,6 +710,39 @@ def test_the_default_page_size_is_the_door_it_mirrors_default():
         "the default page IS the door's default, never its maximum")
     sig = inspect.signature(er.record_rows)
     assert sig.parameters["limit"].default == er.DEFAULT_PAGE
+
+
+def test_a_caller_supplied_column_list_cannot_reach_the_statement():
+    """P3 (round 14, finding 4): an identifier is not a bind parameter.
+
+    `record_rows` joins `columns` into the `SELECT`, and Postgres binds VALUES, not
+    names — so every other caller-influenced value on that statement (`after_seq`,
+    `types`, `limit`) is a parameter while this one is INTERPOLATED by
+    construction. Nothing passes a custom list today, which is why this is latent
+    rather than exploitable; it is pinned now because step 3/4's reader is the first
+    caller that would pass a reader-derived list, and the module already holds the
+    allowlist (`MIRRORED_COLUMNS`) the check needs.
+
+    The refusal must come BEFORE any statement: a filter applied after the SQL is
+    built is the failure mode, not the fix.
+    """
+    conn = _FakeRecord(rows=[(7, "ev-7")])
+    assert er.record_rows(conn, org_id="o", graph_id="g",
+                          columns=("seq", "event_id")) == [
+        {"seq": 7, "event_id": "ev-7"}], (
+        "a SUBSET of the mirrored columns is the supported ask, not a refusal")
+    assert any(sql.startswith("SELECT seq, event_id FROM public.graph_event")
+               for sql, _params in conn.statements), (
+        f"the subset was not the statement's select list: {conn.statements!r}")
+
+    for bad in (("seq", "event_id FROM public.graph_event; DROP TABLE points--"),
+                ("*",), ("seq", "secret")):
+        untouched = _FakeRecord()
+        with pytest.raises(ValueError, match="subset of"):
+            er.record_rows(untouched, org_id="o", graph_id="g", columns=bad)
+        assert untouched.statements == [], (
+            f"{bad!r} reached a statement — the allowlist must refuse before any "
+            "SQL is built, not filter after it")
 
 
 def test_a_connect_failure_is_named_apart_from_an_insert_failure(monkeypatch):

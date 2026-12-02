@@ -398,6 +398,10 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
     refused, because reporting a page nobody asked for describes a call that never
     happened) and `bool` is refused explicitly (`int(True) == True`, so the value
     test alone would let `True` through as a 1-row page).
+
+    ``columns`` must be a subset of :data:`MIRRORED_COLUMNS`: those names are joined
+    into the ``SELECT`` (an identifier cannot be a bind parameter), so anything else
+    is REFUSED rather than interpolated.
     """
     raw = limit
     try:
@@ -414,6 +418,21 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
     from .record_projection import scope_connection
 
     cols = list(columns)
+    # ⛔ A COLUMN NAME IS NOT A BIND PARAMETER (review round 14, P3-4). Every other
+    # caller-influenced value on this statement (`after_seq`, `types`, `limit`) is a
+    # bind; an identifier cannot be, because Postgres binds VALUES and not names — so
+    # a caller-supplied name is INTERPOLATED by construction. `columns` is kept (a
+    # reader may want a subset) and checked against the module's own allowlist, so a
+    # name outside the mirror contract is a REFUSAL and never reaches a statement.
+    # Nobody passes this today; step 3/4's reader-derived column list is the first
+    # caller that would.
+    unknown = [c for c in cols if c not in MIRRORED_COLUMNS]
+    if unknown:
+        raise ValueError(
+            f"columns must be a subset of {MIRRORED_COLUMNS}, got {unknown!r}. A "
+            "column name cannot be a bind parameter, so an unvalidated one is "
+            "INTERPOLATED into the SELECT — the allowlist is what keeps a "
+            "caller-supplied identifier out of the statement.")
     select = ", ".join(cols)
     params: list[Any] = [org_id, graph_id, int(after_seq)]
     where = "org_id = %s AND graph_id = %s AND seq > %s"
@@ -496,11 +515,15 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
       ``len(graph_rows)`` the walk did not see the whole feed and no verdict
       about coverage is available.
     * ``short`` — the record is measurably behind: a lower `max_seq`, a smaller
-      count, a missing type, or an `event_id` the graph holds and the record does
-      not. BOTH counts are always named, so the report is actionable without a
-      second query.
+      count, a missing type, an `event_id` the graph holds and the record does
+      not (or one the record holds and the graph does not), or an `event_id` that
+      sits at a DIFFERENT `seq` in the two populations — a re-paired coordinate.
+      BOTH counts are always named, and each of these is counted in the verdict
+      (``missing_event_ids``, ``extra_event_ids``, ``reordered_event_ids``), so the
+      report is actionable without a second query.
     * ``covered`` — counts agree, per-type counts agree, the `event_id` sets are
-      equal, and `max_seq` agrees. ⚠️ `covered` is about the POPULATION the
+      equal, every `event_id` sits at the same `seq` in both populations, and
+      `max_seq` agrees. ⚠️ `covered` is about the POPULATION the
       caller handed over; it is not a statement that future writers will not
       diverge. The mirror's own arming and the deficit map are what speak to
       that, and this function cannot see either.
