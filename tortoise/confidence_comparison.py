@@ -2,7 +2,7 @@
 
 Why this module exists
 ----------------------
-``docs/architecture/DECISION-REVERSAL.md`` §4.2 labels a log line
+``docs/architecture/SUPPORT-DRIFT.md`` §4.2 labels a log line
 ``leader_credible`` from ``P(leader_now > leader_prev)``. That is a Beta
 "probability of superiority":
 

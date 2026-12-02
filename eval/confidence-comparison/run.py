@@ -14,7 +14,7 @@ with answers that do not come from the maths.
 
 WHY THIS FILE EXISTS AT ALL
 ---------------------------
-``docs/architecture/DECISION-REVERSAL.md`` §4.2's ``P(B>A)`` recipe was reviewed
+``docs/architecture/SUPPORT-DRIFT.md`` §4.2's ``P(B>A)`` recipe was reviewed
 AFTER it merged and found scaled by the quadrature weight sum. It reached ``main``
 because no artifact existed whose job was to ask "does this computation produce the
 right answer?". A unit test pinning ``0.917302`` would not have caught it either: it
