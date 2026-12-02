@@ -1103,7 +1103,9 @@ so it reads as absent and stays silent, while `null` / `[]` / `0` / `""` /
 ⚠️ The same applies to a DROPPED content entry inside an otherwise readable
 census: `{"label_counts": {"Point": null}}` coerces to `{}` with `Point`
 refused, which is recorded content, so it fires — while a refused BOOKKEEPING
-label stays silent. A
+label stays silent, and a NON-OBJECT census (`null`, `[]`, …) is refused as a
+whole, names no label, and is therefore `steady-0` too (at a readable total of
+0 there is no content to lose). A
 **readable `node_count: 0` beside a census that names CONTENT labels** is
 self-inconsistent (the count and the census are two independent round trips, so
 a re-baseline racing an import can write it), so its total is unknown too and a

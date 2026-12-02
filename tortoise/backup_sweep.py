@@ -1646,10 +1646,21 @@ def _backup_graph(
     # coercer already says which labels it refused; a refused CONTENT label is
     # content, a refused bookkeeping label stays silent (the chronic-empty
     # legacy population must not be accused hourly).
+    # ⛔ ONLY ENTRY-LEVEL REFUSALS COUNT (#12136 review round 16, P2): a
+    # NON-OBJECT census is refused as a whole, and the coercer reports it with a
+    # descriptive sentinel (`"<entire census: not an object>"`), not a label
+    # name — so an unguarded `dropped_labels` scan matched that sentinel and
+    # fired on `{"node_count": 0, "label_counts": null}`, a baseline whose total
+    # is a READABLE zero and whose census names nothing at all (a census that
+    # records no content stays silent: at a readable 0 there is nothing to
+    # lose). The `isinstance` gate keeps this arm to "a refused CONTENT LABEL
+    # inside an object census", which is the shape it was built for.
     content_census_without_a_total = (
         prev_node_count == 0
         and (any(label not in content_labels for label in prev_label_counts)
-             or any(label not in content_labels for label in dropped_labels)))
+             or (isinstance(raw_census, dict)
+                 and any(label not in content_labels
+                         for label in dropped_labels))))
     # ⛔ THE `Meta` SIGNAL IS EMITTED WHERE IT IS TRUE — inside the `steady-0`
     # return below, never here (#12136 review round 13, P2). At this point the
     # outcome is not decided: the 0-node arm may fire (a coerced/unknown prior

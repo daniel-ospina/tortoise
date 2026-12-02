@@ -2080,6 +2080,12 @@ def test_sweep_meta_beside_a_zero_count_is_flagged_not_accused(shared_proj,
     # `{}` with `dropped == ["Point"]`, so the shape must fire like the readable
     # `{"Point": 1}` above — otherwise the coerced half reads as steady-0.
     ({"Point": None}, "data_loss_candidate"),
+    # …but only an ENTRY-level refusal: a refused bookkeeping entry stays silent
+    # (the chronic-empty population), and a NON-OBJECT census is refused as a
+    # whole — its sentinel is not a label, and at a readable total of 0 there is
+    # no content to lose, so that shape is `steady-0` too.
+    ({"EpMeta": None}, "empty_skipped"),
+    (None, "empty_skipped"),
 ])
 def test_sweep_zero_count_beside_a_content_census_is_unknown(shared_proj, census,
                                                              expected):
