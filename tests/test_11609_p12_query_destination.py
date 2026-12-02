@@ -1,13 +1,19 @@
 """The `tortoise_query` destination — the invariants that OUTLIVE the archived door.
 
 #11609 lane P12 archived `tortoise_query` (owner ruling 2026-11-12: everything outside the
-approved 27 is removed, not forwarded). Five suites went with it —
+approved 27 is removed, not forwarded). FOUR suites went with it —
 `test_12500_query_args_dropped`, `test_12372_entity_type_dropped`,
-`test_12455_text_filters_dropped`, `test_12582_kind_typeerror`, `test_10602_query_limit_bound`
-— because each pinned an ARGUMENT SURFACE of that one handler
+`test_12455_text_filters_dropped`, `test_12582_kind_typeerror` — because each pinned an
+ARGUMENT SURFACE of that one handler
 (`filters=`, `text=`, `page=`, `entity_type=` on a structural read) which no longer exists:
 `search_knowledge` does not accept those arguments, so the defect each one forbade is no
 longer expressible on the surface rather than fixed somewhere else and left untested.
+⛔ `test_10602_query_limit_bound` did NOT go: it held three subjects that were never about
+the door (a census doc, the served skills, the retirement map), and those stayed in that
+file. Its twelve door-bound cases left, and the half of the invariant that outlived the
+door is pinned HERE (below) — the two files are a pair, not a handoff (#11609 lane P12
+review, finding 6, corrected against the tree: this paragraph used to count five gone and
+list the file that is still on it).
 
 ⛔ This file is what makes that deletion honest. It pins the three invariants that were
 NOT about the door's spelling, at the destination that now carries them:
@@ -29,6 +35,7 @@ Each test is written to fail if the property is removed, not to restate the impl
 from __future__ import annotations
 
 import inspect
+import re
 
 import pytest
 
@@ -252,3 +259,213 @@ class TestThePointersAndAliasesResolve:
         result = mcp_server.tortoise_paginated_query(kind=True)
         assert isinstance(result, dict) and "error" in result, result
         assert "kind must be a string" in result["error"], result["error"]
+
+
+# ── 4. the alias kept the door's `filters=` CONTRACT (#11609 P12 review, finding 1) ──────
+
+
+class TestTheDeprecatedAliasKeepsTheDoorsFilterContract:
+    """`tortoise_paginated_query` is the one live door that still takes `filters=`.
+
+    The archived `tortoise_query` did three things with that dict before it reached
+    `_paginated_query`, in this order: promote `include_retracted` out of it into the
+    parameter, drop the SDK's private switches (`_public_filters`, #7983), refuse a
+    reserved key with a structured message. The first draft of the alias's re-pointed body
+    spread the RAW dict instead, and the review measured what that costs on a live,
+    `http_policy=True` tool: a bare `TypeError` for `include_retracted` and for
+    `kind`/`skip`/`limit`, the read ledger switch passed through as a property filter
+    (the #6146 wrong-empty class), and a malformed payload silently read as "no filters".
+
+    Each case below fails on that draft, and they fail for different reasons on purpose —
+    a single "it does not crash" assertion would pass on a body that dropped the filters
+    silently, which is the defect next door.
+    """
+
+    def _sdk(self, monkeypatch):
+        from tortoise import mcp_server
+
+        calls: list[dict] = []
+
+        class _SDK:
+            def _paginated_query(self, kind=None, *, skip=0, limit=20,
+                                 include_retracted=False, **filters):
+                calls.append({"kind": kind, "skip": skip, "limit": limit,
+                              "include_retracted": include_retracted,
+                              "filters": dict(filters)})
+                return {"results": [], "total": 0, "hasMore": False}
+
+        monkeypatch.setattr(mcp_server, "_get_org_sdk", lambda: _SDK())
+        return calls
+
+    def test_a_property_filter_still_reaches_the_accessor(self, monkeypatch):
+        from tortoise import mcp_server
+
+        calls = self._sdk(monkeypatch)
+        mcp_server.tortoise_paginated_query(filters={"status": "live"})
+        assert calls and calls[0]["filters"] == {"status": "live"}, calls
+
+    def test_include_retracted_in_the_dict_is_promoted_not_a_duplicate_keyword(
+            self, monkeypatch):
+        """Base honoured the intent; the raw spread raised
+        `TypeError: _paginated_query() got multiple values for keyword argument
+        'include_retracted'` — a raise, before `_safe` could answer a refusal."""
+        from tortoise import mcp_server
+
+        calls = self._sdk(monkeypatch)
+        out = mcp_server.tortoise_paginated_query(filters={"include_retracted": True})
+        assert not (isinstance(out, dict) and "error" in out), out
+        assert calls, "the read never happened — the promotion dropped the call"
+        assert calls[0]["include_retracted"] is True, (
+            f"the caller's tombstone intent was not promoted: {calls[0]}")
+        assert "include_retracted" not in calls[0]["filters"], calls[0]
+
+    def test_an_explicit_true_wins_over_the_dict_value(self, monkeypatch):
+        """#888's precedence, carried: an explicit `include_retracted=True` is the caller's
+        word and a `False` inside the dict cannot turn it off.
+
+        ⚠️ It is ONE-WAY, and that is the restored contract rather than a gap in it: the
+        parameter's default is `False`, so "explicitly False" and "omitted" are the same
+        value at this binding — the door promotes the dict's value unless the parameter is
+        already True. Stated because the archived handler's comment ("explicit param
+        wins") reads stronger than the code it sits on, and a test asserting the stronger
+        reading reds against the real behaviour."""
+        from tortoise import mcp_server
+
+        calls = self._sdk(monkeypatch)
+        mcp_server.tortoise_paginated_query(include_retracted=True,
+                                            filters={"include_retracted": False})
+        assert calls[0]["include_retracted"] is True, calls[0]
+        assert "include_retracted" not in calls[0]["filters"], calls[0]
+
+    @pytest.mark.parametrize("key", ["kind", "skip", "limit"])
+    def test_a_reserved_filter_key_is_refused_not_a_duplicate_keyword(
+            self, monkeypatch, key):
+        from tortoise import mcp_server
+
+        calls = self._sdk(monkeypatch)
+        out = mcp_server.tortoise_paginated_query(filters={key: 1})
+        assert isinstance(out, dict) and "error" in out, (
+            f"filters={{{key!r}: 1}} must answer the documented refusal, not "
+            f"{out!r}")
+        assert "Reserved filter key" in out["error"], out["error"]
+        assert calls == [], (
+            "the refusal must fire BEFORE the read — a collision is a caller error, "
+            f"never a query: {calls}")
+
+    def test_the_read_ledger_switch_cannot_be_set_from_the_filter_dict(
+            self, monkeypatch):
+        """#7983 on this door: `_record_reads` is an SDK switch, not a property. Left in
+        the dict it became a property filter, so the page came back EMPTY (`total: 0`)
+        with no error — a caller-controlled switch on a measurement, and the #6146
+        wrong-empty shape on a served read."""
+        from tortoise import mcp_server
+
+        calls = self._sdk(monkeypatch)
+        mcp_server.tortoise_paginated_query(
+            filters={"_record_reads": False, "status": "live"})
+        assert calls, calls
+        assert "_record_reads" not in calls[0]["filters"], (
+            f"the private switch was forwarded as a property filter: {calls[0]}")
+        assert calls[0]["filters"] == {"status": "live"}, calls[0]
+
+    def test_a_malformed_filter_payload_is_a_typeerror_not_a_silent_drop(self):
+        """A string that is not JSON used to pass `_parse` through and be read as "no
+        filters" — the whole collection returned as if the filter had been applied."""
+        from tortoise import mcp_server
+
+        with pytest.raises(TypeError):
+            mcp_server.tortoise_paginated_query(filters="not json at all")
+
+
+# ── 5. no text a client reads may name a name that resolves NOWHERE (findings 3 + 4) ─────
+
+
+class TestNoServedTextNamesAnArchivedDoor:
+    """A served pointer to an ARCHIVED name is a call the client cannot make and no shim
+    can answer — the archived name is in NEITHER registry, which is exactly why the
+    #9664 guard (keyed on `RETIRED_TOOL_REGISTRY`) could not see it.
+
+    This guard is DERIVED from `archive/MANIFEST.json`, so the next archive is covered
+    without anyone remembering to list it, and it reads BOTH halves a model consumes: the
+    server instructions sent on `initialize`, and every served `description` — including
+    the RETIRED rows, because `build_retired_tools` advertises `spec.description` too.
+
+    Measured before this fix: `_MCP_INSTRUCTIONS` named `tortoise_query` (archived) and
+    `tortoise_search`'s description recommended it by name.
+    """
+
+    TOKEN = re.compile(r"tortoise_[a-z0-9_]+")
+
+    def _archived(self) -> set[str]:
+        from tools import archive_surface as arch
+
+        names = {e["symbol"] for e in arch.load_manifest()["entries"]
+                 if e["kind"] == arch.MCP_TOOL}
+        # Non-vacuity: the population is the manifest, so make sure it is not empty and
+        # that the batch this file is about is IN it — otherwise a manifest that lost its
+        # rows would make every assertion below pass over nothing.
+        assert names, "no mcp-tool rows in archive/MANIFEST.json — this guard is vacuous"
+        assert "tortoise_query" in names, sorted(names)
+        return names
+
+    def _named(self, text: str | None, archived: set[str]) -> set[str]:
+        """Whole-token hits only: `tortoise_query` is a PREFIX of
+        `tortoise_query_points_by_tag`, which is LIVE, and a substring test would report
+        the live name as a hit (the #9664 prefix artifact)."""
+        return set(self.TOKEN.findall(text or "")) & archived
+
+    def test_the_matcher_reads_whole_names_not_prefixes(self):
+        archived = self._archived()
+        assert self._named("use tortoise_query(kind=...) now", archived) == {
+            "tortoise_query"}
+        assert self._named("use tortoise_query_points_by_tag('x')", archived) == set(), (
+            "the live tag alias is reported as an archived name — the matcher is reading "
+            "prefixes, not names")
+
+    def test_the_initialize_instructions_name_no_archived_tool(self):
+        from tortoise import mcp_server
+
+        named = self._named(mcp_server._MCP_INSTRUCTIONS, self._archived())
+        assert named == set(), (
+            "the MCP `initialize` instructions tell every client to call a tool that "
+            f"resolves nowhere: {sorted(named)}. A name archived in #11609 has no shim — "
+            "point at its live destination instead")
+
+    def test_no_served_description_names_an_archived_tool(self):
+        from tortoise import tool_registry as tr
+
+        archived = self._archived()
+        measured = {}
+        for tool in (*tr.TOOL_REGISTRY, *tr.RETIRED_TOOL_REGISTRY):
+            named = self._named(getattr(tool, "description", None), archived)
+            if named:
+                measured[tool.name] = sorted(named)
+        assert measured == {}, (
+            "these served tool descriptions recommend an ARCHIVED name, which no client "
+            f"can call and no shim answers: {measured!r}. Fix the description — do not "
+            "widen this guard silently")
+
+    @staticmethod
+    def _a_retired_handler():
+        """A shim's ORIGINAL handler: FastMCP refuses `*args`, so it takes no arguments."""
+        return {}
+
+    def test_the_retired_rows_are_in_scope_because_their_descriptions_are_served(self):
+        """The half that made finding 4 invisible: `tortoise_search` is RETIRED, and
+        `build_retired_tools` still advertises its `description` — the sdist does not
+        stop being served because the row moved to the retired registry."""
+        from tortoise import mcp_server
+        from tortoise import tool_registry as tr
+
+        retired = {t.name: t for t in tr.RETIRED_TOOL_REGISTRY}
+        assert "tortoise_search" in retired, (
+            "the row this guard was written for left the retired registry — re-measure "
+            "the population rather than deleting this assertion")
+        shims = mcp_server.build_retired_tools(
+            tr.RETIRED_TOOL_REGISTRY, {n: self._a_retired_handler for n in retired})
+        served = shims["tortoise_search"]
+        assert retired["tortoise_search"].description in served.description, (
+            "the shim no longer advertises the retired row's own description — if that "
+            "changes, this guard's retired-row arm must be re-measured, because the "
+            "defect it covers (a served description naming an archived name) would then "
+            "have no carrier")

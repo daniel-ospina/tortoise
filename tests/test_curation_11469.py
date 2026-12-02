@@ -5516,3 +5516,36 @@ def test_a_layer_at_the_bound_refuses_because_the_server_caps_there():
     reader = mod.MCPReader(_event_surface([], reported=mod.EVENT_READ_CEILING), None)
     with pytest.raises(C.CurationRefused, match=r"at or above"):
         reader.read_events({"counts": {"Event": mod.EVENT_READ_CEILING}})
+
+
+def test_the_reader_owns_the_mode_discriminator():
+    """`MCPReader._q` must not be able to land on a different `search_knowledge` arm.
+
+    #11609 lane P12 review, finding 8: the helper's docstring claimed "`mode` is set FIRST
+    and `args` spread after it, so a caller can never silently override the
+    discriminator", but `{"mode": "full_text", **args}` is the opposite — a later `mode`
+    in `args` WINS in a dict display. Latent (no caller passes one today), yet the census'
+    guards are built on the answer this arm gives, so the property the comment claimed is
+    now enforced rather than merely asserted: a caller-supplied `mode` is REFUSED, not
+    silently overwritten (an explicit argument that changes nothing is the
+    accepted-and-dropped shape this module fixes everywhere else).
+
+    Non-vacuous: on the pre-fix expression this passes `mode="hybrid"` through and the
+    wire call below carries it — so the `pytest.raises` reds and the second assertion reds
+    on the same body.
+    """
+    mod = _tool_module()
+    calls: list[tuple[str, dict]] = []
+
+    def call(name, args):
+        calls.append((name, dict(args)))
+        return {"results": [], "total": 0, "hasMore": False}
+
+    reader = mod.MCPReader(call, None)
+    with pytest.raises(ValueError, match="discriminator"):
+        reader._q(mode="hybrid")
+    assert calls == [], (
+        f"a refused discriminator must not reach the wire: {calls}")
+    reader._q(offset=0, limit=3)
+    assert calls and calls[0][0] == "tortoise_search_knowledge", calls
+    assert calls[0][1].get("mode") == "full_text", calls

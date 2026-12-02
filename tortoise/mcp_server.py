@@ -124,8 +124,15 @@ if "pytest" not in sys.modules:
 # volunteer-turn.sh registered via `tortoise install <harness>`).
 _MCP_INSTRUCTIONS = (
     "You are connected to Tortoise, an epistemic memory graph. "
-    "tortoise_search / tortoise_query surface durable facts from prior "
-    "sessions; tortoise_session_capture ingests a session transcript. "
+    # ⛔ THE NAMES HERE ARE SERVED ON EVERY `initialize` — they must be names a client
+    # can actually call (#11609 lane P12 review, finding 3). This text named
+    # `tortoise_query`, which the P12 archive removed from BOTH registries (no shim, no
+    # forwarding row), so every connecting client was pointed at a name that resolves
+    # nowhere; it also still named `tortoise_session_capture`, which is RETIRED and only
+    # answers through the #3883 shim. Both are replaced by their live destinations, read
+    # from `RETIRED_USE_INSTEAD` rather than chosen here.
+    "tortoise_search_knowledge surfaces durable facts from prior "
+    "sessions; tortoise_mine_knowledge_from_session ingests a session transcript. "
     "Only persist information that is durable, factual, and reusable — "
     "not transient task chatter. Cite what you act on, and prefer the "
     "structured pointKinds over free text. If a search/query returns "
@@ -4587,6 +4594,19 @@ def _public_filters(filters: Any) -> dict:
     return {k: v for k, v in filters.items() if k not in PRIVATE_FILTER_KEYS}
 
 
+#: ⛔ NO *LIVE* HANDLER READS THIS TABLE ANY MORE, AND IT STAYS ANYWAY (#11609 lane P12
+#: review, finding 2). Its one reader was `tortoise_query`'s `entity_type` refusal, and
+#: that door is ARCHIVED — but the frozen handler in
+#: `archive/mcp-tools/b12-last-three/tortoise_query.py` reads BOTH names at its
+#: ``_ENTITY_TYPE_REMEDY.get(...)`` line, and that record's restore recipe is "copy each
+#: block back into the file named in ITS OWN banner". Deleting the table would leave every
+#: archive gate green and make a restore `NameError` on its first refused entity type —
+#: the derived gate for this obligation is
+#: `tests/test_archive.py::TestRestoreDependenciesResolve::\
+#: test_every_free_name_in_a_frozen_handler_resolves_in_its_module`, which is why "no live
+#: reader" is not "dead code" here. The table and the archive record leave together or not
+#: at all (same reasoning as the `_is_terminal_status` import in this module's header).
+#:
 #: #12372 — where to enumerate each entity type, once `tortoise_query`'s
 #: structural/tag arms have refused it. EVERY entry either completes in one
 #: call, or states the bound it hits and where the layer's SIZE comes from —
@@ -4730,7 +4750,41 @@ def tortoise_paginated_query(kind: str | None = None,
             f"{type(kind).__name__} ({kind!r}). Omit kind= for no kind filter "
             f"(a falsy value such as False/0 already means that), or pass the kind "
             f"name (#12582).")})
-    extra = filters if isinstance(filters, dict) else {}
+    # ⛔ THE DOOR'S `filters=` CONTRACT DID NOT TRAVEL WITH THE DELEGATION (#11609 lane
+    # P12 review, finding 1 — measured on a live `http_policy=True` tool). The first draft
+    # of this body took `extra = filters if isinstance(filters, dict) else {}` and spread
+    # it into the call, which is a DIFFERENT contract from the archived `tortoise_query`'s
+    # three steps, and each step's absence is a served defect:
+    #   · `include_retracted` inside the dict was not promoted to the parameter, so
+    #     `filters={"include_retracted": True}` collided with the binding and raised a bare
+    #     `TypeError: _paginated_query() got multiple values ...` BEFORE `_safe` was
+    #     entered (a raise, not even the structured refusal);
+    #   · `kind` / `skip` / `limit` inside the dict hit the same duplicate-keyword raise
+    #     instead of the documented "Reserved filter key" refusal;
+    #   · a non-mapping (an unparseable JSON string) was silently read as "no filters" —
+    #     the accepted-and-dropped class — where `_public_filters` raises `TypeError`;
+    #   · and `_record_reads` was passed THROUGH as a property filter, so a remote caller
+    #     could still switch the read ledger off / get `total: 0` on a served read (#7983,
+    #     the #6146 wrong-empty class).
+    # Restored verbatim in ORDER (promote, scrub, refuse) because the order is the contract:
+    # promotion first so `include_retracted` cannot be mistaken for a reserved-key
+    # collision, the scrub before the refusal so a private switch is never reported as a
+    # property name.
+    if isinstance(filters, dict) and "include_retracted" in filters:
+        filters = dict(filters)
+        if not include_retracted:
+            include_retracted = bool(filters.pop("include_retracted"))
+        else:
+            filters.pop("include_retracted")
+    from tortoise.security import _RESERVED_FILTER_KEYS
+
+    _filters = _public_filters(filters)
+    _collide = sorted(set(_filters) & _RESERVED_FILTER_KEYS)
+    if _collide:
+        return _SafeError({"error": (
+            f"Reserved filter key: {_collide[0]!r}. This name collides with "
+            f"internal query parameters (kind, skip, limit, kind_<n>). "
+            f"Rename the property.")})
     # ⛔ The ACCESSOR, not the container: this row's declared `sdk_method` is
     # `_paginated_query` (#4337's validator reads the handler's first hop), and claiming
     # `search_knowledge` would both falsify that cell and trip the #4122 read-through-write
@@ -4740,7 +4794,7 @@ def tortoise_paginated_query(kind: str | None = None,
     # `RETIRED_USE_INSTEAD` pointer still names the container because that is what NEW
     # callers should adopt.
     return _safe(_get_org_sdk()._paginated_query, kind, skip=skip, limit=limit,
-                 include_retracted=include_retracted, **extra)
+                 include_retracted=include_retracted, **_filters)
 
 
 def tortoise_check_structure() -> list[dict]:
