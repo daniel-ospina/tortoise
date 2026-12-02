@@ -350,6 +350,73 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "§4.4 tells the operator to add a `Resolved` note BY HAND on the "
             f"author-unverified arm — the note EXISTS, so that duplicates it: {author_rows}")
 
+    def test_the_AT_the_close_arm_names_UNVERIFIED_not_still_open(self, tmp_path):
+        """⛔ THE THIRD BUCKET — the state this fix was written for, and the one no
+        assertion reached (measured as a reviewer mutant: deleting the clause and its
+        §4.4 row left both suites green).
+
+        `af_close_issue` distinguishes a PATCH the API *refused* (BEFORE the close, the
+        ledger is still OPEN, `it stays OPEN`) from one whose RESPONSE did not confirm
+        `state=closed` — and the second is a THIRD state, not "still OPEN": the write may
+        have LANDED. If it did, the issue IS closed and `af_resolve` then matches nothing
+        open and reports "nothing to resolve" on every later tick, so nobody ever writes
+        the resolution note. Folding that into the OPEN bucket — which an earlier wording
+        did — is how a lost record reads as "still waiting", and it is the same class of
+        error as the AFTER-close conflation one bucket up.
+
+        Pinned on both surfaces an operator reads: the warning (the only signal on a GREEN
+        run) and §4.4's row, whose remedy must be "check the issue itself" — NOT "add the
+        note by hand" (they may have to, but only once they have CONFIRMED the close
+        landed) and not a promise that a tick will fix it.
+        """
+        stub, _calls = _stub(tmp_path, 1)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        warns = [ln for ln in _streams(done).splitlines()
+                 if ln.lstrip().startswith("::warning::")]
+        assert warns, "no warning on the resolve-failure path at all"
+
+        def _plain(s: str) -> str:
+            return s.replace("*", "").lower()
+
+        # ⛔ Judged on the AT-the-close CLAUSE, not on the whole string: "unverified"
+        # also appears in the AFTER-close author arm, so a string-wide substring test
+        # stays green when this clause says "still OPEN" (measured as a reviewer mutant).
+        text = " ".join(warns)
+        clauses = [c for c in text.split(";") if "no later tick writes the record" in _plain(c)]
+        assert clauses, (
+            "the warning stopped saying that a landed close is never followed by a "
+            f"record — the reason an operator must check the issue itself: {text!r}")
+        at = " ".join(clauses)
+        assert "unverified" in _plain(at), (
+            "the AT-the-close response is no longer named as UNVERIFIED — folded back "
+            f"into 'still OPEN', a landed close reads as 'still waiting': {at!r}")
+        assert "still open" not in _plain(at), (
+            f"the AT-the-close state is described as 'still OPEN' again: {at!r}")
+
+        section = ((ROOT / "docs" / "infra-runbook.md").read_text(encoding="utf-8")
+                   .split("\n### 4.4 ", 1)[1].split("\n## ", 1)[0])
+        rows = [ln for ln in section.splitlines() if ln.startswith("|")]
+        unverified = [ln for ln in rows if "unverified" in _plain(ln)]
+        assert unverified, (
+            "§4.4 lost the UNVERIFIED row — the only place an operator is told to "
+            "CHECK the issue before acting on a close whose response did not confirm it")
+        assert any("check the issue itself" in _plain(ln) for ln in unverified), (
+            f"§4.4's UNVERIFIED row lost its 'check the issue itself' remedy: {unverified}")
+        assert not [ln for ln in unverified if "still open" in _plain(ln)], (
+            f"§4.4 files the AT-the-close state as still OPEN again: {unverified}")
+
+        # …and the sibling row the same table needs, because a permissions-class refusal
+        # is this workflow's own named hazard and the substrate hides its HTTP status.
+        refused = [ln for ln in rows if "refused" in _plain(ln)]
+        assert refused, f"§4.4 lost the refused-PATCH row: {rows}"
+        assert any("permission" in _plain(ln) for ln in refused), (
+            "§4.4's refused-PATCH row promises a retry unconditionally — a token "
+            "without `issues: write` is refused identically on EVERY tick and the "
+            f"substrate discards the PATCH's HTTP status, so the fix is the credential: {refused}")
+
     def test_a_TEMP_FILE_FAILURE_still_leaves_a_green_reading_green(self, tmp_path):
         """⛔ The fix's OWN new arm, pinned: `mktemp` is a bare command under the
         runner's `-e`, so a full/unwritable `$TMPDIR` would redden the green reading
