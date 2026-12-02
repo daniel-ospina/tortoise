@@ -2002,6 +2002,43 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert not [ln for ln in passthrough if "[ledger]" in ln], (
             f"the warning was re-marked as the error stream: {passthrough}")
 
+    def test_a_broken_log_stream_cannot_abort_the_green_arm(self, tmp_path):
+        """The `done < "$errf" || true` guard, PINNED (#14969 review round 28, P2).
+
+        That guard exists so a failing `>&2` write inside the drain loop cannot abort
+        `resolve_ledger` under the runner's `-e` — the #13192 class arriving through its
+        own fix, on a GREEN reading. Its comment says "MEASURED on the extracted function
+        with fd 2 closed", and the comment was the only thing saying it: deleting the
+        guard left every pin in this file GREEN (measured).
+
+        The shape has to close fd 2 AROUND the call, because that is the only way `>&2`
+        fails; a whole-step run re-opens fd 2 with the `2>"$errf"` redirection and never
+        reaches it. MEASURED both ways here: as shipped rc=0, with the guard removed rc=1.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        depth, i = 0, script.index("{", start)
+        while True:
+            if script[i] == "{":
+                depth += 1
+            elif script[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        fn = script[start:i + 1]
+        stub, _calls = _stub(tmp_path, 1)             # the ledger cannot be read
+        done = subprocess.run(
+            ["bash", "-e", "-c",
+             f'{fn}\nexec 2>&-\nresolve_ledger "a title" "a why"\n'],
+            cwd=str(ROOT), capture_output=True, text=True, timeout=120,
+            env={**os.environ, "GH_TOKEN": "stub",
+                 "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, (
+            "a BROKEN log stream aborted the green arm — the `done < \"$errf\" || true` "
+            f"guard is gone, so a green reading can be reddened by bookkeeping; "
+            f"rc={done.returncode}")
+
     def test_a_HEALTHY_ledger_search_warns_NOTHING(self, tmp_path):
         """The false direction of the same guard: a resolve that SUCCEEDS on a green
         reading must produce NO warning and NO annotation — three `::warning::` every
