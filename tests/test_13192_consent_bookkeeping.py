@@ -1361,6 +1361,20 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
              "OPEN and no later tick writes the record)", True),
             ("(if the PATCH did not land that is a retryable fault — the issue stays "
              "OPEN and no later tick writes the record)", True),
+            # ⛔ THE OTHER DASHES, PINNED HERE TOO (#14969 review round 13, P1).
+            # `_ASSERT_START` (in `_guard_end`) had the same em-dash-only gap as
+            # `_CLAUSE_BREAK`, and a claim joined to the guard by an en dash, a spaced
+            # hyphen, a doubled hyphen or an ellipsis was read as part of the guard's
+            # own segment instead of a new assertion. These rows red the mutant that
+            # reverts `_ASSERT_START` alone (measured: 1 failed, 12 passed).
+            ("(if the PATCH did not land that is a retryable fault – the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault - the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault -- the issue stays "
+             "OPEN and no later tick writes the record)", True),
+            ("(if the PATCH did not land that is a retryable fault… the issue stays "
+             "OPEN and no later tick writes the record)", True),
             # The TRUE sub-case, which must stay GREEN — otherwise this pin blocks the
             # very artifact the file exists to protect.
             ("(if the PATCH landed it is CLOSED and no later tick writes the record)",
