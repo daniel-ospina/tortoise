@@ -193,8 +193,10 @@ class TestSemanticsTable:
 
     def test_fork_unsure_at_lww(self):
         # #2407: the deferral record is LWW — a repeat "not sure yet" answer
-        # re-stamps, never a set-once 409 (the set-once contract belongs to
-        # the fork VALUE, which stays None until an explicit self/build pick).
+        # re-stamps, never a set-once 409. ⛔ The parenthetical here used to read
+        # "the set-once contract belongs to the fork VALUE", which stage 6
+        # retired one screen up: the fork writer is `CHANGEABLE_WHILE_OPEN` now,
+        # and a deferral also writes `fork = NULL` over an existing answer.
         assert PER_KEY_SEMANTICS["fork_unsure_at"] == LWW
 
     def test_status_version_server_owned(self):

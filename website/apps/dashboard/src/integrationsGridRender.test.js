@@ -22,6 +22,18 @@ const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
+// Source pins are satisfied by a COMMENT holding the same text (#14907 review
+// round 2: a commented-out mount left every gate green). These two pins are the
+// ones that gate a mount, so they read the code with comments removed.
+// The `//` arm refuses a match right after `:` so `https://…` survives.
+function withoutComments(text) {
+  return text
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1')
+}
+const mountCode = withoutComments(src)
+
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
 // top-level branch. Anchored on the exact guard so a renumber fails loud.
 function dataSourcesBranch() {
@@ -262,9 +274,20 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // mount left 210/210 dashboard tests green; adding a second
   // `<HarnessStatusCard state={state} surface={surface} />` left 65/65 of the
   // wiring suites green.
-  assert.equal((src.match(/<HarnessStatusCard\b/g) || []).length, 1,
+  //
+  // ⛔ THESE TWO READ `mountCode`, NOT `src` — A TEXT PIN IS SATISFIED BY THE
+  // TEXT ITSELF. Review round 2 measured it: wrapping the mount in a JSX comment
+  // (`{/* <HarnessStatusCard … /> */}`) leaves this file 16/16 and the whole
+  // 1205-test suite GREEN while Settings → Memory sources renders NO rows and no
+  // Copy control at all. Stripping comments first is what makes the pin about
+  // CODE. KNOWN LIMIT, stated rather than hidden: this is still a source scan, so
+  // one literal that renders N cards (`{[0,1].map(…)}`) satisfies the count — an
+  // evasion nobody writes by accident. The behavioural fix is to render
+  // `MemorySources` in the DOM lane and count `.harness-status` rows, which is
+  // why that lane exists; until then this is the always-run backstop.
+  assert.equal((mountCode.match(/<HarnessStatusCard\b/g) || []).length, 1,
     'exactly one mount — a second one would render a second, unpinned card')
-  assert.match(src, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
+  assert.match(mountCode, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
     'the mount must pass the LIVE state, or every row reads `off` with no action')
   // a mount that passes nothing falls back to 'wizard' (fail-closed): the
   // component default must not be 'settings', which would publish the manual

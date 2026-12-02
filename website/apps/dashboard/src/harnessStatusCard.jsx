@@ -115,9 +115,18 @@ function CaptureAction({ harness, mode }) {
     // The timer is CANCELLED on unmount rather than merely value-guarded: this
     // row is reconciled in place across state changes, so a pending timer from
     // a previous mode would truncate the next flash (#2935 round 4).
+    // The timer restores the VISUAL label AND clears the announcement. Clearing
+    // it is not cosmetic: `setAnnounce(shown)` is the only assignment, and React
+    // bails out when the same string is set again, so a region left holding
+    // "Copied" would stay silent on the next press that copies — the announcement
+    // would fire once per row and never again (#14907 review round 2, measured).
+    // Emptying it here means the region is back to "nothing said" before the
+    // user's next press, so every press announces.
     if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(
-      () => setLabel(CAPTURE_COPY_LABEL), ok ? 1600 : 4000)
+    timerRef.current = setTimeout(() => {
+      setLabel(CAPTURE_COPY_LABEL)
+      setAnnounce('')
+    }, ok ? 1600 : 4000)
   }
   React.useEffect(() => () => {
     if (timerRef.current) clearTimeout(timerRef.current)
