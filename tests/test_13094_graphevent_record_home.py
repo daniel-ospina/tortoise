@@ -129,8 +129,9 @@ class _Cursor:
         # last statement's parameters (that one carries the table list).
         #
         # The AGGREGATE door asks a different question through the same method, so
-        # the double answers by STATEMENT — a `record_span` leg on the posture row
-        # would read `count=None` and pass for the wrong reason.
+        # the double answers by STATEMENT — without that dispatch a `record_span` leg
+        # dies on the posture row's 2-tuple (`ValueError: not enough values to unpack
+        # (expected 3, got 2)`, measured) instead of reading its aggregate.
         sql = self._owner.statements[-1][0] if self._owner.statements else ""
         if sql.startswith("SELECT count(*), max(seq), min(seq)"):
             return self._owner.span
@@ -898,19 +899,26 @@ def test_the_read_door_leaves_the_callers_transaction_open():
         f"set on the caller's transaction: {sqls!r}")
     assert any(s.startswith("RELEASE SAVEPOINT ") for s in sqls), (
         f"the savepoint was left open on the caller's handle: {sqls!r}")
-    # ⛔ PRESENCE IS NOT ORDER (review round 23, P3-1). Rolling the savepoint back
-    # BEFORE the read would undo the tenant GUC first, so the SELECT runs with an
-    # empty GUC and the RLS policy denies every row — a silent zero-row read. The
-    # only way to catch that is to pin the POSITION of the read between the two
-    # savepoint statements.
+    # ⛔ PRESENCE IS NOT ORDER (review round 23, P3-1), AND NEITHER IS ORDER ALONE
+    # (round 24, P3). Rolling the savepoint back BEFORE the read would undo the tenant
+    # GUC first, so the SELECT runs with an empty GUC and the RLS policy denies every
+    # row — a silent zero-row read. The same silent shape arrives from the other side:
+    # applying the `set_config` AFTER the read keeps `SAVEPOINT < SELECT < ROLLBACK`
+    # intact and still reads unscoped, which is why the SCOPE POSITION is pinned here
+    # too, not just the savepoint's.
     opened = next(i for i, s in enumerate(sqls) if s.startswith("SAVEPOINT "))
     read = next(i for i, s in enumerate(sqls)
                 if s.startswith("SELECT ") and "public.graph_event" in s)
     closed = next(i for i, s in enumerate(sqls)
                   if s.startswith("ROLLBACK TO SAVEPOINT "))
     assert opened < read < closed, (
-        "the read must be issued INSIDE the savepoint, after the tenant scope is "
-        f"applied and before it is rolled back: {sqls!r}")
+        "the read must be issued INSIDE the savepoint, before it is rolled back: "
+        f"{sqls!r}")
+    scoped = next(i for i, s in enumerate(sqls)
+                  if "set_config('app.current_org_id'" in s)
+    assert scoped < read, (
+        "the tenant scope must be applied BEFORE the read, or the RLS policy denies "
+        f"every row and the door returns a silent zero: {sqls!r}")
 
 
 def test_the_span_door_takes_the_same_savepoint_as_the_page_door():
@@ -1184,18 +1192,21 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     assert "run `record_span`" not in reading, reading
     assert "graph_min_seq" in reading, reading
 
-    # ⛔ THE SUPPRESSOR IS PINNED ON THE TWO ARMS THAT ARE INDEPENDENTLY REACHABLE
-    # (review round 23, P2 — the earlier cut of this comment claimed "ALL FOUR
-    # arms, each pinned", which was false: every leg above either suppresses
-    # through `bool(missing)` or has NO extras, so `if extra and not
-    # coverage_deficit` short-circuited on the first conjunct and the whole
-    # expression could be replaced with `False` with the suite green).
-    # `missing_types` and `graph_max > record_max` are SUBSETS of the other two by
-    # construction — a type absent from the record implies an absent `event_id`,
-    # and a graph `seq` above the record's maximum is either absent or reordered —
-    # so they are belts, not separately reachable arms. The legs below carry
-    # EXTRAS **and** one deficit each, which makes that arm the only thing
-    # suppressing the reading.
+    # ⛔ WHAT WAS ACTUALLY UNPINNED, MEASURED RATHER THAN PARAPHRASED (review round 24,
+    # P2/P3). On the pre-round-23 tree EVERY leg here either suppressed through
+    # `bool(missing)` or carried NO extras, so which conjunct was doing the work could
+    # not be read off the suite: deleting `bool(verdict["missing_types"])` red the row
+    # (through the `mapped` leg below), but deleting `graph_max > record_max` changed
+    # nothing (`46 passed`) — that conjunct is the BELT, implied once the population is
+    # pairable (`event_record.py` says so beside it). The two legs below carry EXTRAS
+    # **and** one deficit each, which isolates `bool(missing)` and `bool(reordered)`;
+    # `bool(verdict["missing_types"])` is isolated by `mapped` and the collapse arm by
+    # `duplicated`. ⛔ An earlier cut of THIS comment claimed `missing_types` was a
+    # subset of the `event_id` arms "by construction" — measurably FALSE (graph
+    # `a@1 PointRetracted, b@2` against record `a@1 EntityMutated, b@2, c@3` reads
+    # missing 0, reordered 0, `graph_max` 2 <= 3, `missing_types` the only deficit),
+    # which is the same defect class this PR keeps producing: a comment that reads as
+    # diligence over an arm nobody measured.
     gap_with_extras = er.compare([_row(1, "a"), _row(2, "b")],
                                  [_row(1, "a"), _row(3, "c")])
     assert gap_with_extras["verdict"] == er.SHORT, gap_with_extras
