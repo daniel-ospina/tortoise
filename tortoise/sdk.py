@@ -31245,32 +31245,32 @@ class TortoiseSDK:
             raise ValueError(
                 f"search_knowledge: unknown mode {mode!r}. Valid modes: "
                 f"{', '.join(self.SEARCH_KNOWLEDGE_MODES)}")
-        # ⛔ #12500 CARRIED HERE FROM THE ARCHIVED `tortoise_query` (#11609 lane P12).
-        # `min_confidence` and `order_by` are consumed by the HYBRID arm only; the
-        # `full_text` and `tag` arms read through `_paginated_query` /
-        # `_query_points_by_tag`, which declare neither, so a value set here used to be
-        # ACCEPTED and DROPPED — the unfiltered population served as if the floor had
-        # applied, which is the #6146 wrong-answer-indistinguishable-from-right class the
-        # door refused above its arms. The door is archived, so the refusal moves to the
-        # read it was protecting rather than dying with the spelling. The defaults
-        # (`min_confidence=0.0`, `order_by="relevance"`) are the "not set" spellings and
-        # stay served; the refusal names the arm that CAN apply each one, because a
-        # refusal that does not say where to go is a dead end.
+        # ⛔ #12500 / #12372 / #12455 CARRIED FROM THE ARCHIVED `tortoise_query` (#11609
+        # lane P12): FOUR arguments that door REFUSED are accepted-and-dropped here.
+        # `min_confidence` / `order_by` are hybrid-only; `entity_type` / `filters=` are
+        # taken by neither `_paginated_query` nor `_query_points_by_tag`. Served, each
+        # answers as if it applied (the #6146 class): `entity_type="operator"` returned
+        # the POINTS population with an authoritative `total` (#12372), `status=` the
+        # whole tag (#12455). "Not set" spellings stay served; `filters=` IS forwarded on
+        # `full_text`, so only `tag` refuses it.
         if mode in ("full_text", "tag"):
             dropped = []
             if min_confidence:
                 dropped.append("min_confidence")
             if order_by not in (None, "", "relevance"):
                 dropped.append("order_by")
+            if entity_type not in (None, "", "point"):
+                dropped.append("entity_type")
+            if mode == "tag" and filters:
+                dropped.append("filters")
             if dropped:
                 raise ValueError(
                     f"search_knowledge: {', '.join(dropped)} cannot be applied on "
-                    f"mode={mode!r} — that arm reads through the exact accessor, which "
-                    f"takes no confidence floor and no ordering, so the value would be "
-                    f"DROPPED and the unfiltered rows served as if it applied (#12500). "
-                    f"Use mode='hybrid' (the ranked read) for "
-                    f"{'these knobs' if len(dropped) > 1 else 'this knob'}, or omit "
-                    f"{'/'.join(dropped)} to read the exact population.")
+                    f"mode={mode!r} — that arm reads the exact accessor, which applies no "
+                    f"confidence floor, no ordering, no entity type and no filters, so the "
+                    f"value would be DROPPED and the rows served as if it applied (#12500, "
+                    f"#12372, #12455). Use mode='hybrid' for the knobs it applies, or "
+                    f"omit {'/'.join(dropped)} to read the exact population.")
         if mode == "hybrid":
             return self._tortoise_fts_query(
                 query=query, kind=kind, entity_type=entity_type,
