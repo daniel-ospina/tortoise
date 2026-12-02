@@ -309,6 +309,31 @@ def _healthy_stub(tmp_path: Path) -> tuple[Path, Path]:
     return stub, calls
 
 
+def _partly_failing_stub(tmp_path: Path) -> tuple[Path, Path]:
+    """A `gh` that fails ONLY the middle title's ledger search, recording its calls.
+
+    ⛔ THE MIXED OUTCOME IS THE ARM A STICKY `rc` CORRUPTS (#14969 review round 13).
+    Every other stub here drives all-fail or all-succeed, so `local errf line;
+    rc=${rc:-0}` — which never RESETS the rc between titles — passed all ten pins
+    (measured). It makes a SUCCESSFUL resolve warn `the '<title>' ledger could not be
+    resolved (exit 7)`: a false statement to the operator, emitted by the one signal a
+    green run produces, about a title that was in fact resolved.
+    """
+    stub = tmp_path / "stub-mixed"
+    stub.mkdir()
+    calls = tmp_path / "gh-calls-mixed.log"
+    gh = stub / "gh"
+    gh.write_text("#!/bin/sh\n"
+                  f'printf "%s\\n" "$*" >> "{calls}"\n'
+                  # the title reaches `gh` URL-ENCODED inside the query, so match the
+                  # one word that identifies this title rather than its spaced spelling
+                  'case "$*" in *HALF*) exit 7 ;; esac\n'
+                  f"echo '{_NO_MATCH_JSON}'\n"
+                  "exit 0\n")
+    gh.chmod(0o755)
+    return stub, calls
+
+
 class TestAGreenReadingIsNeverReddenedByBookkeeping:
     # ⛔ NO PIN ON THE SUBSTRATE'S DOCSTRING (#13192 review cycle 3). An earlier cut
     # asserted the sentence "a green run must not be reddened by bookkeeping" in
@@ -442,6 +467,34 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert len(warnings) == len(TITLES), (
             f"expected one warning per unresolved title ({len(TITLES)}), got "
             f"{len(warnings)}: {warnings}")
+
+    def test_a_MIXED_resolve_warns_only_for_the_title_that_failed(self, tmp_path):
+        """⛔ ONE TITLE FAILING IS NOT ALL OF THEM (#14969 review round 13).
+
+        `rc` is declared INSIDE `resolve_ledger` (`local rc=0 errf line`), so it is per
+        title by construction — but no pin exercised a MIXED outcome, and a sticky rc
+        (`local errf line; rc=${rc:-0}`) passed all ten (measured). The operator then
+        reads `the '<title>' ledger could not be resolved (exit 7)` about a title that
+        RESOLVED, on a green run, where the warning is the only signal.
+        """
+        stub, calls = _partly_failing_stub(tmp_path)
+        done = _bash(_script(), cwd=ROOT, env={
+            "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
+            "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        assert done.returncode == 0, done.stderr
+        warnings = [ln for ln in _streams(done).splitlines()
+                    if ln.lstrip().startswith("::warning::")]
+        assert len(warnings) == 1, (
+            f"expected exactly ONE warning (the one title whose search failed), got "
+            f"{len(warnings)} — a sticky rc carries a failure onto a title that "
+            f"RESOLVED: {warnings}")
+        assert "only HALF configured" in warnings[0], (
+            f"the warning names a title that RESOLVED, not the one that failed: "
+            f"{warnings[0]!r}")
+        log = unquote(calls.read_text(encoding="utf-8")) if calls.is_file() else ""
+        for title in TITLES:
+            assert title in log, (
+                f"the resolve for {title!r} never ran; gh log={log!r}")
 
     def test_the_AFTER_close_arms_name_what_is_actually_wrong(self, tmp_path):
         """⛔ `af_actor_ok` IS REACHED ONLY AFTER THE POST SUCCEEDED.
@@ -812,15 +865,23 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: is the whole of what closes it. THE SAME MISS APPLIES INSIDE A BRACKET, since
         #: the paren pass reads `_guard_end` too: `(if the PATCH did not land it is
         #: retried, the issue stays OPEN and no later tick writes the record)` measures
-        #: GREEN (measured at this head) — one residual, both spellings.
+        #: GREEN (measured at this head) — one residual, both spellings. ⛔ AND A HEDGE
+        #: PARENTHETICAL CAN NOW CARRY THE DENIAL THAT LETS IT THROUGH (#14969 review round
+        #: 13): `(if the PATCH landed (it was not a 500), the issue stays OPEN and no later
+        #: tick writes the record)` is RED at `6bdd0b4fc9` and GREEN here, because the
+        #: `not` inside the bracket that used to END the guard now belongs to it and
+        #: `_is_true_sub_case` reads it as the guard's denial. Same class (a comma-
+        #: introduced claim deleted with the guard), wider reachable inputs — stated here
+        #: rather than discovered again.
         #: ⛔ THE BRACKET HAS THE SAME TRADE, AND ITS COST IS THE MIRROR (#14969 review
         #: round 11). Without `\(` a claim inside a following parenthetical was deleted
         #: (`… retried (the issue stays OPEN) and …`, measured GREEN), so the bracket IS
         #: a boundary; the price is the shape measured at `6bdd0b4fc9` — a conditional
         #: whose OWN parenthetical cut the guard before its consequent and graded
         #: `(if the PATCH landed (as the response would say) it is CLOSED …)` as a claim
-        #: (a FALSE BLOCK). `_guard_end` pays neither: a BALANCED bracket belongs to the
-        #: guard, an UNBALANCED one is a boundary.
+        #: (a FALSE BLOCK). `_guard_end` pays neither: a balanced bracket THAT STATES NO
+        #: STATE TERM belongs to the guard, and any other bracket — one claiming a state,
+        #: or one that never closes — is a boundary.
         _ASSERT_START = re.compile(
             rf"[.;:]|\s*—\s*|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
 
@@ -830,7 +891,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             {"and", "because", "since", "though", "although", "while"})
 
         def _guard_end(rest: str) -> int | None:
-            """Where the conditional's own text stops, or `None` if it runs to the end.
+            r"""Where the conditional's own text stops, or `None` if it runs to the end.
 
             ⛔ A COORDINATOR OR SUBORDINATOR CAN CONTINUE THE ANTECEDENT, and terminating
             the guard on one of them BEFORE the conditional has stated a state term cuts
@@ -899,6 +960,39 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # the same boundaries as the clause pass, so the bracket and the clause forms
         # cannot disagree — the same reason both read `_CLAUSE_CONNECTIVES`.
         unguarded = _drop_true_sub_case_parens(at)
+        # ⛔ THE RULE TABLE, EXECUTED (#14969 review round 13). Every trade recorded in
+        # this file used to be established by a HAND run that nothing re-executed: putting
+        # the parent's `_ASSERT_START.search(rest)` back in place of `_guard_end` (re-
+        # introducing the false block it exists to fix), and deleting the state-term check
+        # (`re-opening the claim-inside-a-following-parenthetical bypass`), BOTH left
+        # 10/10 GREEN (measured). A comment that says "measured" is not a pin; this table
+        # is the same measurement, executable, driving the REAL helpers in the direction
+        # each one is supposed to grade.
+        for _shape, _expected in (
+            # FALSE BLOCKS the two rules exist to prevent: no term may survive
+            ("(if the PATCH cannot land because the token lacks scope, the issue stays "
+             "OPEN and no later tick writes the record)", []),
+            ("(if the PATCH landed and the token has scope, it is CLOSED and no later "
+             "tick writes the record)", []),
+            ("(if the PATCH landed (as the response would say) it is CLOSED and no "
+             "later tick writes the record)", []),
+            # BYPASSES: the claim is separated from the guard and must be graded
+            ("if the PATCH did not land it is CLOSED, so the issue stays OPEN", ["open"]),
+            ("if the PATCH did not land it is CLOSED and the issue stays OPEN", ["open"]),
+            ("if the PATCH did not land it is retried (no later tick writes the record), "
+             "leaving the issue OPEN", ["open"]),
+            ("if the PATCH did not land it is retried (the issue stays OPEN) and no "
+             "later tick writes the record", ["open"]),
+            ("if the PATCH landed nothing is recorded and the issue stays OPEN and no "
+             "later tick writes the record", ["open"]),
+            ("; if the PATCH did not land it is retried, thus the issue stays OPEN and "
+             "no later tick writes the record", ["open"]),
+        ):
+            _graded = unnegated_state_terms(
+                _drop_conditional_clauses(_drop_true_sub_case_parens(_shape)))
+            assert _graded == _expected, (
+                f"the conditional-guard rule changed — {_shape!r} graded {_graded}, "
+                f"expected {_expected}; the comments above claim both directions")
         unguarded = _drop_conditional_clauses(unguarded)
         # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
         # `UNVERIFIED` lives inside a conditional states no state at all: wrapping the
