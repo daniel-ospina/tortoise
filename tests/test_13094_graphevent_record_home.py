@@ -1222,6 +1222,21 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         "4577bf4f56f798e7bd59234026e9714694049c5202477d3a793b5703ff11df13"), (
         "the retention reading changed — re-read it as operator-facing guidance, then "
         f"re-pin its hash deliberately: {reading}")
+    # ⛔ ONE RENDERING IS NOT THE READING (round-31 review, P1). The paragraph is an
+    # f-string over `len(extra)` and `graph_min`, so the hash above pins only the
+    # 1-extra case — and BOTH legs in this file publish exactly one extra row, so a
+    # multi-row purge rendered freely: the reviewer's branch emitted round-30's harmful
+    # `record_rows` instruction for `len(extra) > 1` and every pin above read green.
+    # The COUNT is the only thing a different population may change, so the other
+    # rendering is bound to the frozen text by construction.
+    purged_many = er.compare(
+        [_row(1, "a")],
+        [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")])
+    assert purged_many["record_only_reading"] == reading.replace(
+        "the 1 extra row(s)", "the 3 extra row(s)"), (
+        "the reading is rendered per population — the extra-row COUNT is the only thing "
+        "a different population may change, so a second rendering must be the frozen "
+        f"text with its count: {purged_many['record_only_reading']}")
     assert "run `record_span`" not in reading, reading
     # ⛔ …and it must NOT send the operator to `record_span`'s `min_seq`, which is the
     # RECORD's oldest row: every extra row is IN the record, so "absent seqs below
@@ -1508,9 +1523,17 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
     # dropped FIRST and the scan reads what would actually execute.
     ddl = "\n".join(line for line in sql.splitlines()
                     if not line.lstrip().startswith("--")).lower()
-    assert not re.search(r"\bunique\b[^;]*\bseq\b", ddl), (
-        "seq must not be unique: the graph does not enforce that, and the mirror "
-        "must not refuse a row its authority holds")
+    # ⛔ PROHIBIT THE MECHANISM, NOT AN ORDERING (round-31 review, P2). Round 30 made
+    # this case-insensitive but kept `unique` … `seq` in that ORDER, so the ordinary
+    # column-level spelling — `seq bigint NOT NULL CHECK (seq >= 0) UNIQUE`, whose only
+    # `unique` comes AFTER the only `seq` — stayed green, and the harm is the one this
+    # pin names: the mirror refusing a row its authority holds (the graph itself admits
+    # a duplicated `(seq, event_id)`). The PRIMARY KEY is this table's ONLY key, so ANY
+    # second uniqueness declaration is the error, whatever order it is spelled in.
+    assert "unique" not in ddl, (
+        "the record home declares uniqueness somewhere other than its PRIMARY KEY — "
+        "`seq` must not be unique (the graph does not enforce that, and the mirror must "
+        f"not refuse a row its authority holds): {ddl!r}")
     for index in ("idx_graph_event_seq", "idx_graph_event_type_seq", "idx_graph_event_ts"):
         assert index in sql, f"{index} is the ordered scan the census found"
     assert "ENABLE ROW LEVEL SECURITY" in sql, "a record table without RLS is a hole"
@@ -1544,11 +1567,34 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # after the operator, and the cap spelling with no `limit` is scanned too.
     for pattern in (r"\bdelete\s+from\b", r"\btruncate\b", r"\bretention\b",
                     r"\bmax_events\b", r"\blimit\b", r"\bfetch\s+first\b",
-                    r"\binterval\b", r"\bnow\(\)\s*-",
+                    r"\binterval\b", r"\bnow\(\)\s*[-+]",
                     r"\b(?:ts|recorded_at)\s*(?:>=|<=|>|<|between)\s*(?=\S|$)"):
         assert not re.search(pattern, sql), (
             f"the record home must not carry {pattern!r} — a cap or a retention "
             f"window here is a second policy nobody reviews as policy: {sql!r}")
+    # ⛔ THE LEXICON WAS THE WHOLE PROBLEM (round-31 review, P2). Every round added
+    # spellings to that tuple and the next mutant stepped AROUND the column: `ts::date >`
+    # and `date_trunc('day', recorded_at) >` (a cast or a wrapper between column and
+    # operator) and `'2026-06-01'::timestamptz < ts` (operand first) all walked through,
+    # each a hard-coded retention cut-off baked into the tenancy policy. So the
+    # PREDICATES are pinned instead of the words that might express one: every
+    # `USING (...)` / `WITH CHECK (...)` body this migration declares must be one of the
+    # two ALLOWED tenancy predicates, and a third body — whatever its lexicon — is the
+    # error. Belt: the lexicon above still catches a window spelled outside a policy.
+    allowed = {"org_id = current_setting('app.current_org_id', true)", "true"}
+    bodies: list[str] = []
+    for match in re.finditer(r"\b(?:using|with\s+check)\s*\(", sql):
+        depth, index = 1, match.end()
+        while index < len(sql) and depth:
+            depth += {"(": 1, ")": -1}.get(sql[index], 0)
+            index += 1
+        bodies.append(" ".join(sql[match.end():index - 1].split()))
+    assert len(bodies) == 5, (
+        f"this migration declares {len(bodies)} policy predicate(s) — pin the count, so "
+        f"a NEW policy is re-read as policy and not slipped in: {bodies}")
+    assert set(bodies) <= allowed, (
+        "a policy predicate other than the tenancy pair is a retention window or a cap "
+        f"declared where nobody reviews it as policy: {sorted(set(bodies) - allowed)}")
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -1640,6 +1686,30 @@ def test_the_mirror_is_the_only_record_caller_in_the_event_store():
                     f"event_store takes {bound.attr!r} off the record module into a "
                     f"local name at line {node.lineno} — a verb handle bypasses the "
                     "attribute scan this guard is built on")
+    # ⛔ A HANDLE IS A HANDLE WHATEVER SYNTACTIC SHAPE CARRIES IT (round-31 review, P3).
+    # Walking assignment FORMS missed `{"rows": _er.record_rows}` called through its
+    # key, `map(event_record.record_rows, …)`, `key=_er.record_span`, `partial(...)` and
+    # `getattr(_er, "record_rows")` — all measured green with the three legitimate calls
+    # untouched. So the rule is stated on the ATTRIBUTE ITSELF: a record verb may be
+    # referenced ONLY as the `func` of a call on the module. Any other position is the
+    # error, which closes every carrier at once instead of one statement shape per round.
+    sanctioned = {
+        id(node.func) for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in aliases
+        and node.func.attr in record_verbs
+    }
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in aliases and node.attr in record_verbs
+                and id(node) not in sanctioned):
+            raise AssertionError(
+                f"event_store references {node.value.id}.{node.attr} at line "
+                f"{node.lineno} in a position other than a direct call — a stored, "
+                "passed or keyed verb handle bypasses the attribute scan, and the "
+                "boundary is those three CALLS")
     by_alias: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
