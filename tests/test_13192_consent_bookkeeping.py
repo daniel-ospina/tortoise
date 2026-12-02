@@ -181,7 +181,16 @@ _NEGATOR = re.compile(
 #: (if the issue stays OPEN, no tick will retry)` read `did not confirm` as the denial for
 #: the guard's OPEN and went GREEN (measured). The assertion a state word belongs to does
 #: not cross a bracket.
-_CLAUSE_BREAK = re.compile(r";|,|\s+—\s+|\band\b|[()]")
+_CLAUSE_BREAK = re.compile(
+    r";|,|\s+—\s+|\b(?:and|but|so|which|while|yet|whereas|leaving|then)\b|[()]")
+#: ⛔ AN ESCAPE CONNECTIVE IS A CLAUSE BOUNDARY. "A negator governs it" is not "a negator
+#: is present before it": with the boundary set stopping at `and`, the `not` in `did NOT
+#: confirm` (which negates CONFIRM) excused every later state term, so six AT mutants and
+#: two SKIP mutants went GREEN — `…did not confirm it leaves the state UNVERIFIED but
+#: leaves the ISSUE open…`, `…while the issue stays OPEN…`, `…it closes nothing so the
+#: issue remains OPEN`, and three more. `but`/`so`/`which`/`while`/`yet`/`whereas`/
+#: `leaving`/`then` begin a NEW assertion and therefore END the denial's reach.
+#: Measured: all eight red, and every green in the decision table above stays green.
 
 
 def unnegated_state_terms(text: str, terms: str = _STATE_TERMS) -> list[str]:
@@ -635,10 +644,17 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # this predicate is written down ONCE; a second vocabulary is the defect it
         # closed, one arm over.
         _NEG_ALTERNATION = "not|never|no|nobody|neither|nor|without"
+        # ⛔ THE PATTERN ONLY LOCATES A CONDITIONAL — it must NOT demand a negator.
+        # Requiring one refused a conditional that states only CLOSED
+        # (`(if the PATCH landed it is CLOSED)`) and one whose negator sat in the form
+        # `nobody ever writes the record` before this vocabulary was unified: both are
+        # CORRECT artifacts and both false-RED (measured, three phrasings).
+        # `_is_true_sub_case` is the SOLE gate — no OPEN, or OPEN preceded by a negator —
+        # and it reads the ONE `_NEG_ALTERNATION` vocabulary, so this pin cannot drift
+        # back into two.
         _true_sub_case = re.compile(
-            r"\((?:if|unless|otherwise|where|when)\b[^()]*"
-            rf"(?:\b(?:{_NEG_ALTERNATION})\b)[^()]*\)")
-        # ⛔ BUT A NEGATOR ANYWHERE IN THE PAREN IS NOT ENOUGH — an OPEN claim can be the
+            r"\([^()]*\b(?:if|unless|otherwise|where|when)\b[^()]*\)")
+        # ⛔ A NEGATOR ANYWHERE IN THE PAREN IS NOT ENOUGH — an OPEN claim can be the
         # ANTECEDENT rather than the consequent. Measured GREEN against the negator-only
         # test: `(if the issue stays OPEN, no tick will retry …)` — it opens with `if`,
         # carries `no`, was removed, and its OPEN claim went with it. The true sub-case
@@ -646,6 +662,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # stays OPEN`); an inverted one presupposes OPEN as the condition.
         # So: a conditional paren may state CLOSED freely (the landed branch), but it may
         # state OPEN only when a negator PRECEDES that OPEN inside the paren.
+        # ⛔ AND THE PATTERN MUST NOT DEMAND A NEGATOR ITSELF: it used to, so a conditional
+        # that states only CLOSED — `(if the PATCH landed it is CLOSED)` — never matched,
+        # was never removed, and RED on the CLOSED it legitimately states. Three correct
+        # artifacts were refused (measured). `_is_true_sub_case` is the SOLE gate; the
+        # pattern only has to find a conditional, wherever in the paren it starts.
         _OPEN_WORD = re.compile(r"\bopen\b")
         _NEG_WORD = re.compile(rf"\b(?:{_NEG_ALTERNATION})\b")
 
