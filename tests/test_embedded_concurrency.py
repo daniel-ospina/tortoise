@@ -6,6 +6,7 @@ SIGKILL mid-sweep, lock release on SIGKILL).
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import inspect
 import os
@@ -221,15 +222,15 @@ class _WriterProgress:
     "orphans remain" teardown assertion.
 
     ⛔ THE FIRST READ IS NOT SILENCE. The child is a fresh `[sys.executable,
-    "-c", …]`, so ITS START-UP (interpreter import; for a real writer, once the
-    cold embedder load) lands before any line can exist, and that cost belongs
-    to the HOST. Charging it to `bound_s` is the defect this seam removes:
-    measured on one contended core, the first line arrived after 1.51 s at
-    60-way and 4.92 s at 150-way contention, while EVERY subsequent gap stayed
-    0.30-0.31 s at every level (a sleeping child wakes on time) — i.e. `bound_s`
-    bounds cadence, start-up is the only term that tracks load. Passing
-    `startup_s` gives that first read its own budget; the per-line bound is
-    unchanged for every read after it.
+    "-c", …]`, so ITS START-UP (interpreter import — the cold embedder load
+    that used to sit there is stubbed out, #10914) lands before any line can
+    exist, and that cost belongs to the HOST. Charging it to `bound_s` is the
+    defect this seam removes: measured on one contended core, the first line
+    arrived after 1.51 s at 60-way and 4.92 s at 150-way contention, while
+    EVERY subsequent gap stayed 0.30-0.31 s at every level (a sleeping child
+    wakes on time) — i.e. `bound_s` bounds cadence, start-up is the only term
+    that tracks load. Passing `startup_s` gives that first read its own budget;
+    the per-line bound is unchanged for every read after it.
     """
 
     def __init__(self, proc, label, bound_s=None, startup_s=None):
@@ -239,7 +240,7 @@ class _WriterProgress:
         # `None` keeps the historical behaviour (first line bounded by
         # `bound_s`), so every existing caller is unchanged; a caller with a
         # tight cadence bound (`_WRITER_PROGRESS_BOUND_S` is 40 s for the real
-        # writers, 0.6 s for the fake one) passes this instead.
+        # writers, and the fake writer uses 0.5-0.6 s) passes this instead.
         self.startup_s = self.bound_s if startup_s is None else startup_s
         self._lines: list[str] = []
         self._q: queue.Queue[str | None] = queue.Queue()
@@ -511,9 +512,17 @@ def test_every_writer_spawner_passes_the_bounded_env():
 #: `[sys.executable, "-c", …]` child pays the host's interpreter start-up before
 #: it can print its first line, and that cost belongs to the HOST, not to the
 #: writer's cadence. Measured on one core, first line: 0.01 s idle, 1.51 s at
-#: 60-way contention, 4.92 s at 150-way — against the 0.6 s per-line bound below,
-#: while every SUBSEQUENT gap stayed 0.30-0.31 s at every level. That is how
-#: `test-carve-out (b)` reddened on 94e250da5a92 with `lines seen: '<none>'`.
+#: 60-way contention, 4.92 s at 150-way — against per-line bounds of 0.5-0.6 s
+#: below, while every SUBSEQUENT gap stayed 0.30-0.31 s at every level. That is
+#: how `test-carve-out (b)` reddened on 94e250da5a92 with `lines seen: '<none>'`.
+#:
+#: 30 s is ~6x the worst start-up measured here (4.92 s). ⛔ Do not re-derive it
+#: by multiplying that measurement by the ARM64 pool's ~7.9x whole-suite ratio:
+#: 4.92 s ALREADY carries this host's contention, while the 7.9x was measured
+#: against an idle hosted baseline (~0.01-0.1 s for interpreter start-up), so the
+#: product double-counts load and demands ~39 s for a term the factor does not
+#: govern.
+#:
 #: Pinned on both sides in
 #: `test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is`, so it
 #: can neither drift to "no bound" (the pre-fix shape #10045 replaced) nor climb
@@ -565,7 +574,9 @@ def test_the_writer_wait_is_a_progress_bound_not_a_wall_clock():
     `test-carve-out (b)` on 94e250da5a92 (`pi-runner-vm-4`, ARM64) with
     `lines seen: '<none>'` — the first-line trip, reproduced out of pytest at
     60-way core contention. The cadence half is untouched: the silent-writer
-    test below still trips at 0.5 s after the first line.
+    test below still trips at 0.5 s — and it passes the allowance for its own
+    first read for the same reason, so the trip it measures is the one AFTER a
+    line has arrived.
     """
     bound = 0.6
 
@@ -599,14 +610,57 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
       started and then gone silent, so `startup_s` never buys a wedged child
       30 s of grace after some progress.
     """
-    # Bounded on both sides: below, the allowance must clear the host cost it
-    # exists for (measured 1.51 s at 60-way / 4.92 s at 150-way contention, and
-    # the ARM64 pool class is ~7.9x a hosted box); above, it must stay far below
-    # the smallest per-test `--timeout` the workflow declares (300 s), so a
-    # genuine start-up hang still reports by name instead of as a pytest-timeout.
-    assert 10.0 <= _FAKE_WRITER_STARTUP_S <= 120.0, (
-        f"_FAKE_WRITER_STARTUP_S={_FAKE_WRITER_STARTUP_S:g}s no longer sits "
-        "between the measured start-up cost and the suite's per-test timeout")
+    # Bounded on BOTH sides, each derived rather than remembered: the lower
+    # bound from the start-up measured for this exact child shape (4.92 s at
+    # 150-way contention on one core; 1.51 s at 60-way), the upper bound from
+    # the per-test `--timeout` the workflow actually declares — a literal here
+    # would be the "remembered number" the sibling pin below refuses.
+    measured_worst_startup_s = 4.92
+    assert 3 * measured_worst_startup_s <= _FAKE_WRITER_STARTUP_S, (
+        f"_FAKE_WRITER_STARTUP_S={_FAKE_WRITER_STARTUP_S:g}s leaves under 3x "
+        f"margin over the measured start-up ({measured_worst_startup_s:g}s) — a "
+        "loaded host would trip its own allowance, which is the false red this "
+        "seam exists to remove (#10045)")
+    workflow = (Path(__file__).resolve().parent.parent
+                / ".github" / "workflows" / "python-ci.yml")
+    declared = "\n".join(line.split("#", 1)[0]
+                        for line in workflow.read_text().splitlines())
+    per_test = {int(n) for n in re.findall(r"--timeout=(\d+)", declared)}
+    assert per_test, "the workflow declares no per-test --timeout= at all"
+    # TWO start-up reads in this test (one per arm) plus ~4 s of sleeps: the
+    # allowance must leave the whole test far inside the harness's kill, or a
+    # start-up hang returns as the unattributable pytest-timeout #10045 is about.
+    worst_case_s = 2 * _FAKE_WRITER_STARTUP_S + 15
+    assert worst_case_s < min(per_test), (
+        f"this test's worst case is {worst_case_s:g}s "
+        f"(2 start-up allowances x {_FAKE_WRITER_STARTUP_S:g}s + 15s of sleeps) "
+        f"against a per-test --timeout= of {min(per_test)}s")
+
+    # THE DEFECT WAS A CALL SITE, so the sites are pinned by source: a
+    # helper-only pin cannot see a caller that drops the argument (the same
+    # doctrine as `test_the_writer_death_test_bounds_every_wait`). Every
+    # explicit sub-second fake-writer bound — 0.5 s and 0.6 s today — must pass
+    # the allowance, or the child's start-up is charged to its cadence again.
+    tree = ast.parse(Path(__file__).read_text())
+    tight_sites = []
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call)
+                and getattr(call.func, "id", None) == "_WriterProgress"):
+            continue
+        kw = {k.arg: k.value for k in call.keywords if k.arg}
+        bound = kw.get("bound_s")
+        if not (isinstance(bound, ast.Constant)
+                and isinstance(bound.value, (int, float))
+                and bound.value < 1.0):
+            continue  # the real writers' 40 s default already absorbs start-up
+        tight_sites.append(call.lineno)
+        assert "startup_s" in kw, (
+            f"line {call.lineno}: a sub-second per-line bound {bound.value:g}s "
+            "still bounds the child's FIRST read, so start-up is charged to "
+            "cadence again — the #10045 false red this seam removes")
+    assert tight_sites, (
+        "found no explicit sub-second `bound_s=` call site — this pin would "
+        "pass vacuously")
 
     slow_start = _fake_writer(lines=2, gap=0.0, start_sleep=1.5)
     seen = _WriterProgress(slow_start, "slow starter", bound_s=0.6,
@@ -637,7 +691,13 @@ def test_a_silent_writer_is_a_named_hang_not_a_blank_timeout():
     `orphans remain` teardown assertion instead).
     """
     proc = _fake_writer(lines=1, gap=0.0, tail_sleep=30)
-    prog = _WriterProgress(proc, "stalled writer w9", bound_s=0.5)
+    # `startup_s` for the FIRST read only: the child is a fresh interpreter, and
+    # charging its start-up to this 0.5 s cadence bound is the same #10045 false
+    # red the test above now avoids — at a bound 0.1 s TIGHTER than the one that
+    # reddened `test-carve-out (b)` on 94e250da5a92. `elapsed` below is measured
+    # on the SECOND read, so the allowance cannot mask what this test asserts.
+    prog = _WriterProgress(proc, "stalled writer w9", bound_s=0.5,
+                           startup_s=_FAKE_WRITER_STARTUP_S)
     assert prog.next_line() == "WROTE 0\n"
     start = time.monotonic()
     with pytest.raises(AssertionError) as exc:
