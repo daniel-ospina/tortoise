@@ -1092,6 +1092,74 @@ def test_openclaw_off_does_not_claim_the_read_half_when_the_plugin_was_absent(
     assert "not installed here" in combined
 
 
+def test_openclaw_off_does_not_mistake_a_leftover_file_for_the_read_half(
+        cli, home):
+    """#14935 review round 8 (P2): the ARM keyed on the plugin DIRECTORY.
+
+    Its predicate was `plugin_dir in str(action)`, which every `removed <file
+    inside the dir>` action satisfies AND the `removed <dir>` / `left <dir> in
+    place` actions satisfy too. So a box where `index.mjs` — the entry that
+    carries `before_prompt_build` — had already been deleted, with a README left
+    behind, was told the memory-injection half "went with the recorder" in a run
+    that deleted only a README. The honest predicate is the ENTRY FILE, the same
+    way the Cursor and Pi arms key on their artifact's name.
+
+    Mutation: restore `any(plugin_dir in str(action) …)` -> REDs here."""
+    state = home / ".openclaw"
+    state.mkdir()
+    (state / "openclaw.json").write_text(
+        json.dumps({"plugins": {"entries": {}}}, indent=2) + "\n")
+    assert install_capture("openclaw", home=home).ok
+    plugin_dir = state / "extensions" / "tortoise"
+    entry = plugin_dir / capture_install.OPENCLAW_ENTRY_NAME
+    assert entry.is_file(), "precondition: the plugin entry landed"
+    entry.unlink()
+    leftovers = sorted(p.name for p in plugin_dir.iterdir())
+    assert leftovers, "precondition: the install left files beside the entry"
+
+    result = cli("record", "off", "--harness", "openclaw")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert not entry.exists()
+    assert "Also removed" not in combined, (
+        "the entry carrying the read half was never on disk, so no read half "
+        f"was removed — the arm must key on the entry, not the directory; got:"
+        f"\n{combined}")
+
+
+def test_cursor_off_does_not_call_the_read_half_the_recorder(cli, home):
+    """#14935 review round 8 (P2): `changed_artifacts` is the UNION over the
+    seam, and "the recorder was removed" is a claim about the recorder alone.
+
+    A Cursor box whose recorder script is already gone while the injection half
+    is still installed removes exactly one artifact — `session-start.sh` — and
+    the report said "the recorder was removed" over it. The recorder set is the
+    removed artifacts minus the account's read-half names
+    (`read_half_artifact_names`), derived from the layout.
+
+    Mutation: key the sentence on `result.changed_artifacts` (the union) -> REDs
+    here, and the sibling "read half absent, recorder present" row still passes,
+    which is what makes this row the missing polarity."""
+    layout = hook_install.get_layout("cursor")
+    assert install_capture("cursor", home=home).ok
+    root = hook_install.default_root(layout, home)
+    read_spec = next(s for s in layout.scripts if s.event == "sessionStart")
+    recorder_spec = next(s for s in layout.scripts if s.event != "sessionStart")
+    (root / layout.hooks_dir / recorder_spec.name).unlink()
+    assert (root / layout.hooks_dir / read_spec.name).is_file()
+
+    result = cli("record", "off", "--harness", "cursor")
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "Also removed: the per-turn memory READ half" in combined, (
+        "the read half WAS here and went — the accounting must still say so")
+    assert "the recorder was removed" not in combined, (
+        "no recorder file was unlinked in this run (the read half is not the "
+        f"recorder); got:\n{combined}")
+    assert "the per-turn read half was" in combined, (
+        "the sentence must name what actually went; got:\n" + combined)
+
+
 # ── The delete gate: PROOF of authorship, never a body sniff ─────────────
 
 

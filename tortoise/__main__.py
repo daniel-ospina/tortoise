@@ -7397,6 +7397,38 @@ _READ_HOOK_DOCUMENTS: dict[str, tuple[str, str]] = {
 READ_HALF_SCRIPT_NAME = "volunteer-turn.sh"
 
 
+def read_half_artifact_names(harness: str) -> frozenset[str]:
+    """The ARTIFACTS a seam's ``record off`` removes that are NOT the recorder.
+
+    ⛔ THE REPORT ASKS TWO DIFFERENT QUESTIONS, and only one of them is
+    ``changed_artifacts`` (#14935 review round 8, P2). That field is the union
+    over the seam — everything this run removed — while the sentence "the
+    RECORDER was removed" is about the capture artifact alone. Two seams ship a
+    per-turn memory-READ artifact inside the same removal pass, so a run that
+    removed only that one is not a recorder removal at all:
+
+      * cursor — ``sessionStart`` is the injection half (``_cursor_layout``
+        names ``session-end`` the capture half, #2122);
+      * pi — ``tortoise-volunteer.ts`` is an extension beside the recorder.
+
+    The other seams need no entry: claude and codex register the read hook
+    SEPARATELY, so ``record off`` never removes it (``read_hook_registered`` is
+    how the report measures those), and openclaw carries the read half INSIDE
+    the plugin entry that is the recorder, so its artifact is the recorder's.
+
+    Derived from the layouts rather than from literals, so a renamed script
+    moves with the seam instead of silently falling back to "recorder".
+    """
+    if harness == "cursor":
+        from tortoise.hook_install import get_layout
+        return frozenset(spec.name for spec in get_layout("cursor").scripts
+                         if spec.event == "sessionStart")
+    if harness == "pi":
+        from tortoise.capture_install import PI_VOLUNTEER_EXTENSION_NAME
+        return frozenset({PI_VOLUNTEER_EXTENSION_NAME})
+    return frozenset()
+
+
 def read_hook_document(harness: str, root: str | Path) -> Path | None:
     """The registration document the per-turn READ hook is written into.
 
@@ -8940,8 +8972,24 @@ def _cmd_record(args) -> int:
     # alone, so an OpenClaw box whose plugin directory was already gone was
     # told "the recorder was removed" about a run that unlinked nothing. The
     # field that answers "what did this run REMOVE" is `changed_artifacts`.
-    if result.changed_artifacts:
+    # ⛔ AND THAT FIELD IS STILL A UNION (#14935 review round 8, P2): two seams
+    # remove a READ-half artifact in the same pass, so a Cursor box whose
+    # recorder script was already gone and whose injection half was still
+    # installed printed "the recorder was removed" over a run that removed only
+    # the injection. The recorder set is the removed artifacts MINUS the read
+    # half — `read_half_artifact_names` — and it is empty for the seams whose
+    # read half is not an artifact at all.
+    read_half_removed = read_half_artifact_names(harness)
+    recorder_removed = [name for name in result.changed_artifacts
+                        if name not in read_half_removed]
+    if recorder_removed:
         print(f"{harness} recording is off — the recorder was removed.")
+    elif result.changed_artifacts:
+        # ONLY A READ-HALF ARTIFACT WENT. Saying so is the honest form: the
+        # recorder was already absent, and claiming it as removed is the exact
+        # defect this branch fixes (#14935 review round 8).
+        print(f"{harness} recording is off — no recorder files were present "
+              "to remove; the per-turn read half was.")
     else:
         print(f"{harness} recording is off — no recorder files were present "
               "to remove; the entry that enabled it was removed.")
@@ -9027,7 +9075,7 @@ def _cmd_record(args) -> int:
             print("Nothing else to remove: the per-turn memory READ half "
                   f"({', '.join(read_scripts)}) was not installed here"
                   + (", so only the recorder was removed."
-                     if result.changed_artifacts
+                     if recorder_removed
                      else ", and no recorder files were present either."))
     elif harness == "pi":
         from tortoise.capture_install import PI_VOLUNTEER_EXTENSION_NAME
@@ -9063,9 +9111,16 @@ def _cmd_record(args) -> int:
         # installed the plugin reports `off` with an empty action list, and
         # claiming a removal there would point the user at `record on` for a
         # seam they never had.
-        from tortoise.capture_install import openclaw_home
-        plugin_dir = str(openclaw_home(Path.home()))
-        if any(plugin_dir in str(action) for action in result.actions):
+        from tortoise.capture_install import OPENCLAW_ENTRY_NAME
+        # ⛔ THE ENTRY, NOT THE DIRECTORY (#14935 review round 8, P2). The
+        # directory string appears in every `removed <file inside it>` action
+        # AND in the `removed <dir>`/`left <dir> in place` ones, so matching it
+        # answered yes for a run that deleted only a README — reporting that a
+        # memory-injection half went with the recorder when the entry that
+        # carries `before_prompt_build` was never on disk. The entry file is
+        # what makes the claim true, the same way the Cursor and Pi arms key on
+        # their artifact's name.
+        if OPENCLAW_ENTRY_NAME in result.changed_artifacts:
             print("Also removed: the per-turn memory READ half "
                   "(`before_prompt_build` -> `prependContext`, in the same "
                   "plugin entry as the recorder). OpenClaw loads both from "
