@@ -3287,12 +3287,15 @@ def _classify(harness: str, *, project_dir: Path | None = None
                 detail=(f"no MCP loader could be CREDITED for {harness} on this box, so "
                         f"no config file can be read at all (declared layers: "
                         f"{', '.join(HARNESS_CONFIG_PATHS.get(harness, ())) or 'none'})"),
-                fix=(f"check `~/.pi/agent/settings.json` `extensions`: a global "
-                     f"`!`/`-` token that steps out of its base directory (e.g. "
-                     f"`!../**`) cannot be evaluated from here, so it is treated as "
-                     f"disabling; otherwise enable {harness}'s MCP support (for pi: "
-                     f"keep the built-in enabled, or install the `mcp-client` "
-                     f"extension), then re-run `tortoise onboard --harness {harness}`"),
+                # ⛔ AND THE SETTINGS PATH IS RESOLVED, NOT SPELLED (round 27, P2). The
+                # tokens this sentence talks about were read from
+                # `_pi_agent_dir()/settings.json`; printing the literal
+                # `~/.pi/agent/settings.json` sends a `PI_CODING_AGENT_DIR` box to a file
+                # pi never reads — #14904 one environment variable over, in the sentence
+                # that explains the fix — and it named pi's file even for a harness whose
+                # loader model this module does not know. Only the OVERRIDE-CAPABLE
+                # harness whose agent dir is resolved gets the hint.
+                fix=_no_loader_fix(harness),
                 configs_read=read)
         # ⛔ THE TRUST ANSWER COMES FIRST. `loader-ignores-file`'s remedy is "run
         # `tortoise onboard --harness …`", which is the command the user just ran when a
@@ -4061,6 +4064,27 @@ def _entry_declares_credential(harness: str, static: Verdict,
     # still DECLARES a credential, so a headerless-with-oauth entry is not a
     # credential-less one (see `_declares_credential`).
     return _declares_credential(entry or {})
+
+
+def _no_loader_fix(harness: str) -> str:
+    """The remedy for `no-loader`, naming the settings file the PREDICATE read.
+
+    ⛔ A LITERAL `~/.pi/agent/settings.json` IS THE #14904 BUG ONE VARIABLE OVER (round 27,
+    P2). The override tokens are read from `_pi_agent_dir()/settings.json`, so on a
+    `PI_CODING_AGENT_DIR` box the literal points at a file pi does not read — the symptom
+    presents as "nothing in my settings explains this". The path is resolved here, and it
+    is offered only for a harness whose override list this module actually models: pi's
+    agent dir is meaningless for a harness whose loader was never loaded.
+    """
+    if harness == "pi":
+        overrides = f"check `{_pi_agent_dir() / 'settings.json'}` `extensions` for a "
+    else:
+        overrides = f"check {harness}'s extension-override settings for a "
+    return (f"{overrides}global `!`/`-` token that steps out of its base directory "
+            f"(e.g. `!../**`) cannot be evaluated from here, so it is treated as "
+            f"disabling; otherwise enable {harness}'s MCP support (for pi: keep the "
+            f"built-in enabled, or install the `mcp-client` extension), then re-run "
+            f"`tortoise onboard --harness {harness}`")
 
 
 def check(harness: str = "pi", *, project_dir: Path | None = None,

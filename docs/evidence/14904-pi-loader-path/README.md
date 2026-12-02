@@ -293,10 +293,17 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
   size, line count, mtime and digest). What that makes genuinely open:
   (a) nothing verifies WHICH build a box runs, so a box on the older build is modelled as the merge
   build, and a repo `url`-only entry then loses a base-layer credential that `--offline` credits;
-  (b) on `cmux` `write_config(scope="user")` writes `~/.pi/agent/mcp.json`, which the OLDER loader
-  reads only as a FALLBACK (`resolveMcpJsonPath` prefers the first `.mcp.json` walking up from the
-  cwd), so a user-scope write is credited by this module while the running loader would prefer a
-  repo file — measured: with `repo/.mcp.json={"other"}` and `~/.pi/agent/.mcp.json={"tortoise"}`,
+  (b) on `cmux` `write_config(scope="user")` writes `~/.pi/agent/.mcp.json` — the extension's
+  layer — which the OLDER loader reads only as a FALLBACK (`resolveMcpJsonPath` prefers the first
+  `.mcp.json` walking up from the cwd), so a user-scope write is credited by this module while the
+  running loader would prefer a repo file. ⛔ AN EARLIER CUT NAMED `~/.pi/agent/mcp.json` HERE: that
+  is the BUILT-IN's user layer (no dot), which pi reads directly with no fallback at all, so the
+  sentence paired a real write with the wrong file and its own measurement contradicted it. The
+  write target is the dot-prefixed one, measured: `write_config("pi", <repo>, scope="user")`
+  returns `wrote=['<home>/.pi/agent/.mcp.json']`, and the DEPLOYED build's fallback is
+  `join(homedir(), ".pi", "agent", ".mcp.json")`
+  (`$HOME/.pi/agent/extensions/mcp-client/index.ts:616`, sha `9e21edd0…`). Measured end to end:
+  with `repo/.mcp.json={"other"}` and `~/.pi/agent/.mcp.json={"tortoise"}`,
   `classify("pi")` returns `resolves-unprobed` naming the USER layer while the loaded build reads
   the REPO one. Fail-open, and it is the #14904 shape one layer down — named here rather than fixed,
   because the fix is version detection, which is a larger change than this PR's subject. No box

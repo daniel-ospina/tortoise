@@ -913,13 +913,18 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             # the disabled-ness UNDECIDED, and undecided disables by policy, while pi
             # ENABLES the builtin on that box (measured). The remedy sentence then told
             # the user to keep enabled what was already enabled. Both causes are named.
+            # ⛔ AND THE SETTINGS PATH IS RESOLVED, NOT SPELLED (round 27, P2): the
+            # predicate reads `_pi_agent_dir()/settings.json`, so a literal
+            # `~/.pi/agent/settings.json` on a `PI_CODING_AGENT_DIR` box points at a file
+            # pi does not read — #14904 one environment variable over, in the sentence
+            # that explains the fix.
             f"{harness}: no MCP loader could be CREDITED on this box, so NO config "
             f"file would be read — nothing written. Check "
-            f"`~/.pi/agent/settings.json` `extensions` for a global `!`/`-` token that "
-            f"steps out of its base directory (`!../**` cannot be evaluated from "
-            f"here, so it is treated as disabling); otherwise enable {harness}'s MCP "
-            f"support (for pi: keep the built-in MCP support enabled, or install the "
-            f"`mcp-client` extension), then re-run "
+            f"`{mcp_selfcheck._pi_agent_dir() / 'settings.json'}` `extensions` for a "
+            f"global `!`/`-` token that steps out of its base directory (`!../**` cannot "
+            f"be evaluated from here, so it is treated as disabling); otherwise enable "
+            f"{harness}'s MCP support (for pi: keep the built-in MCP support enabled, or "
+            f"install the `mcp-client` extension), then re-run "
             f"`tortoise onboard --harness {harness}`")
         return out
     loader_for_entry = loaders[0].name if loaders else None
