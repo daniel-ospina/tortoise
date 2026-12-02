@@ -1265,14 +1265,24 @@ else
     # are one test at every value the SHELL can compare — including the
     # fractional band on the NEGATIVE side, where truncation toward zero used to
     # make §2 silent while this gate refused (#14981 review round 14, F2).
-    # NOT a universal over every possible number (#14981 review round 15, R1):
-    # above 2^53 jq renders `floor|tostring` in EXPONENTIAL form (`1e+16`), which
-    # `[` cannot compare, so §2 errors behind its `2>/dev/null` and goes silent
-    # while this gate's jq comparison still refuses. Measured at 1e15 (agree) and
-    # 1e16 (diverge). The band is unreachable from a real clock — the age is
-    # `now - last_poll_at` — and it is the PRE-EXISTING truncation band, one
-    # magnitude further out; it fails OPEN, the direction this gate is allowed
-    # to fail.
+    # NOT a universal over every possible number (#14981 review rounds 15-16):
+    # the legs agree until the value stops fitting what `[` can COMPARE, and past
+    # that §2 errors behind its `2>/dev/null` and goes silent while this gate's
+    # jq comparison still refuses. TWO renderings reach that point — jq's
+    # EXPONENTIAL form from `1e16` on (`1e+16`), and a 19-20 digit integer above
+    # 2^63, which jq renders plainly but `[` still cannot parse. Measured on this
+    # tree, one value per row (`jq -r '.watcher.age_minutes|floor|tostring'` then
+    # `[ "$v" -gt 30 ]` vs this gate's jq compare):
+    #   9007199254740994 (2^53+2)  -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1e15                       -> plain  -> §2 FILES  §1 refuses  (AGREE)
+    #   1e16                       -> 1e+16  -> §2 SILENT §1 refuses  (DIVERGE)
+    #   9.999e18 (> 2^63)          -> plain  -> §2 SILENT §1 refuses  (DIVERGE)
+    # ⛔ 2^53 is NOT this boundary — it is the float-precision limit, and both
+    # legs still agree clear across it. An earlier version of this note said 2^53
+    # and was wrong (measured, round 16 R1); so was "one magnitude further out".
+    # The band is unreachable from a real clock (the age is `now - last_poll_at`),
+    # it is PRE-EXISTING (the truncation mutant diverges inside the same band),
+    # and it fails OPEN — the direction this gate is allowed to fail inside.
     SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded as $d | $d == null or $d == false)' >/dev/null 2>&1; then
     # #14984 (raised by PR #14985's review): a DEGRADED eligibility poll
