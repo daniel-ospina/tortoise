@@ -813,7 +813,9 @@ def _pi_builtin_subjects(name: str, *, project: bool = True) -> tuple[str, ...]:
     list's `rel` is a function of the AGENT dir, which this module does not resolve, so
     offering `../builtin:<name>` there would let a global `+../builtin:mcp` FORCE-INCLUDE
     a builtin pi has excluded — a false green. A `..`-bearing token in the global list
-    falls through to `_pi_override_spans_parent` and answers `_UNDECIDED` instead.
+    therefore does not match an exact subject: an EXCLUSION goes through
+    `_pi_override_spans_parent` and DISABLES (undecided is never evidence the builtin
+    runs), and a `+`/`-` answers `_UNDECIDED`.
     """
     return (name, f"../{name}") if project else (name,)
 
@@ -871,7 +873,7 @@ def _pi_builtin_state(tokens: list[str], name: str, *,
             # `!builtin:mcp` read as "no answer" (a false credit).
             if subject:
                 verdicts = [_pi_override_matches(subject, candidate)
-                            for candidate in _pi_builtin_subjects(name, project=True)]
+                            for candidate in _pi_builtin_subjects(name, project=is_project)]
                 if (any(v is True for v in verdicts)
                         or any(v is _UNDECIDED for v in verdicts)
                         or _pi_override_spans_parent(subject)):
@@ -920,6 +922,12 @@ def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
         subject = token[1:]            # byte-exact, as pi matches it
         if token.startswith("!"):
             if subject:
+                # ⛔ THE SAME PER-LIST SUBJECT AS THE `+`/`-` ARM (round 21, P2). This
+                # hardcoded `project=True`, so a GLOBAL `!../builtin:mcp` matched the
+                # project-only `../builtin:<name>` subject and answered a definite
+                # DISABLED — while the rule above says a `..`-bearing global token
+                # answers UNDECIDED (still DISABLED, but through
+                # `_pi_override_spans_parent`). Same outcome, but the doc has to be true.
                 verdicts = [_pi_override_matches(subject, candidate)
                             for candidate in _pi_builtin_subjects(
                                 name, project=True)]
@@ -1851,12 +1859,13 @@ def _entry_validation_error(entry: dict) -> str | None:
           `https://xn--<ZWSP>/mcp`, `https://a<ZWJ>b/mcp` (a false PASS, so a `--live`
           run can green an entry pi never registered); and
         - a label UTS46 REMAPS ONTO A LOOPBACK NAME is ACCEPTED by pi and REJECTED
-          here — measured `http://ｌocalhost/mcp` (FULLWIDTH LATIN SMALL L),
-          `http://local<ZWSP>host/mcp` and `http://１２７.０.０.１/mcp`, each graded
-          `auth requires an https URL, or http on localhost …` under an `auth` entry
-          that pi connects (a false BLOCK). ⚠️ `http://ⓛocalhost/mcp` (CIRCLED LATIN
-          SMALL L) is in the OTHER direction: pi rejects it too, so it is a false PASS
-          like the first bullet — an earlier cut of this list filed it under this one.
+          here — measured `http://ⓛocalhost/mcp` (CIRCLED LATIN SMALL L),
+          `http://ｌocalhost/mcp` (FULLWIDTH LATIN SMALL L), `http://local<ZWSP>host/mcp`
+          and `http://１２７.０.０.１/mcp`, each graded `auth requires an https URL, or http
+          on localhost …` under an `auth` entry that pi connects (a false BLOCK).
+          ⚠️ `ⓛocalhost` was briefly filed under the FIRST bullet by a "correction" that
+          did not re-measure — `new URL("http://ⓛocalhost/mcp").hostname` is `localhost`
+          and `validateMcpServerConfig` ACCEPTS it, so it belongs HERE. Corrected back.
 
         Closing either needs an IDNA implementation, which is a larger change than this
         PR's subject and carries its own false-block risk on internationalised domains,
