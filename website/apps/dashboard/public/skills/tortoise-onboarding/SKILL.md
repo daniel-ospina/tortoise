@@ -101,7 +101,7 @@ Branch on what you find:
 | `completed_steps` already contains `harness-connected` | Tell the user their agent is already connected; stop (idempotent). Post-completion re-entry is a no-op — the onboarding tools retire from tools/list once the org completes. |
 | `restart_pending` is the boolean `true` (`completed_steps` has `connection-written` but not `harness-connected`) | The MCP config is already WRITTEN — the file is on disk; only the restart verification is outstanding. Do **NOT** re-walk §2–§3 (and do not re-litigate the collision protocol against a config that already holds the answer). Confirm the config is intact, tell the user to relaunch from a NEW shell, then proceed to §4. |
 | `restart_pending` is `'unavailable'` | The server could not read the graph. This is NEITHER "pending" NOR "not pending" — a graph outage must never be read as "the config is already written". Re-read before acting, and do not tell the user the config is written. |
-| `fork` is `null` (never chosen) | **Do NOT guess or persist a fork** — the fork card is a human decision, once per organization (presentation fork, never a billing gate). Tell the user the fork card is waiting in the dashboard wizard and re-read the state after they choose. |
+| `fork` is `null` (never chosen) | **Do NOT guess or persist a fork** — the fork card is a human decision (presentation fork, never a billing gate). Tell the user the fork card is waiting in the dashboard wizard and re-read the state after they choose. The answer is **changeable while setup is unfinished** (#14907 stage 6 — the server accepts a different value until the Organization is complete, and for any org that did not INHERIT its fork: a compact org's inherited answer is final), so if the user changes their mind, that is a normal edit on the card, not an error: point them at it rather than claiming the choice is permanent. |
 | `fork` is `'build'` | Connect as usual; the build fork completes on the two acts the server OBSERVES — `harness-connected` + `first-points-filed` — never on a catalog render, and not decide-based — so no decide nudge is required later. |
 | `fork` is `'self'` | Connect as usual; the decide nudge (section 4) applies later. |
 | First connect on a fresh org | Proceed to section 2. |
@@ -894,6 +894,67 @@ toggle. The label is declared once, in the disclosure's single source of truth
 rendered from there by both this prompt and the dashboard; the same file names
 the `settings-memory-heading` anchor so a UI rename cannot silently drift the
 sentence a user reads. **Do not re-type the path anywhere** — print the render.
+
+### Stopping: TWO different actions, and they are not interchangeable
+
+An agent asked to "stop recording" MUST ask (or work out from the request) WHICH
+of the two the user means. They are different acts with different reach, and
+doing the wrong one is a silent, org-wide or machine-local surprise:
+
+| the user means | the action | where it runs |
+|---|---|---|
+| stop for the WHOLE Organization — captures are refused for every machine | `tortoise_manage_sources(action="disable", source="agent_sessions")` (CLI on hosted: `PATCH /v1/onboarding/state` with `{"session_recording": false}`) | server-side; no terminal needed |
+| stop on THIS machine — the recorder is removed locally, the Organization's setting is untouched | `tortoise record off --harness <harness>` | in a shell on that machine |
+
+- **`tortoise record off --harness <harness>`** is the local act (#14907 stage
+  5). It removes the recorder this repo installed for that harness — the hook
+  scripts and their registration entries for `claude`, the HOME-scoped
+  `hooks.json` entries for `codex` / `cursor`, or the `tortoise-capture.ts`
+  extension for `pi` — and it is the MERGE-INVERSE of `tortoise install
+  <harness>`: a foreign hook in the same event, a file that does not look like
+  ours, and the MCP config are all left untouched. It is idempotent (a
+  second run reports there was nothing to stop) and it never removes the
+  per-turn READ hook (`volunteer-turn.sh` / `tortoise-volunteer.ts`), which is a
+  separate capability installed by its own verb.
+  ⛔ ON `claude` AND `cursor` THE SEAM ALSO CARRIES A SESSION-START MEMORY
+  INJECTION HOOK, and `record off` removes it, because those two ship as ONE
+  install contract (#2122 grades the pair as one generation) and the claude
+  `SessionStart` hook also DRAINS the capture spool — leaving it behind would
+  keep filing sessions. The CLI says so in its last line, and `tortoise install
+  <harness>` puts both halves back. Tell the user that, rather than claiming only
+  recording changed.
+- **`tortoise record on --harness <harness>`** is its inverse: the same
+  CAPTURE-SEAM call `tortoise install` makes (idempotent; a re-run is the upgrade
+  path) — it does **not** install the per-turn read hook, which is a separate
+  capability (`tortoise install pi` installs both). On
+  `claude`, `codex` and `cursor` it prints one more line, because the recorder
+  is not the whole gate there: the machine must also export `TORTOISE_CAPTURE=1`
+  (see §2's consent block). `pi`'s extension install IS its opt-in, so nothing
+  further gates it. `codex` also prints the TRUST requirement (Codex will not
+  RUN an untrusted hook) and `cursor` the IDE-only limitation — so do not shorten
+  either into "recording is on" when you report back.
+- **The Settings row keeps reading `Recording` after a local stop, and that is
+  not a bug to report as one.** That word is derived from the last CAPTURE
+  RECEIPT the server saw (`session_capture_receipt_<harness>`), and
+  `tortoise record off` is a local act that makes no API call — so the server's
+  last observation stands, and no new receipt is filed by this machine until
+  recording is turned back on. Say it that way — "stopped on this machine;
+  Settings still shows the last session the server saw" — and never tell the user
+  the row will flip on its own. If they ask what WOULD change it, there are
+  exactly two server-side conditions: the Organization's recording switch goes
+  off (the row reads `Off` before the receipt is even read), or the last captured
+  session for that harness is deleted (`DELETE /v1/sessions/{id}` recomputes the
+  bucket and clears an orphaned receipt). Anything else they try locally will
+  leave the row as it is, and that is the honest answer.
+- **These are NOT MCP tools** (#14907: "we don't add it to the MCP"). Stopping a
+  recorder is a local act that needs the shell, and the dashboard's Settings row
+  hands the user the sentence to give you rather than a button that cannot reach
+  their machine.
+- **Never claim the Organization switch stopped local recording**, and never
+  claim a local removal stopped the Organization: say which one you did, and if
+  the user's meaning was ambiguous, ask before acting. `tortoise hooks status` /
+  `tortoise hooks upgrade` are internal diagnostics — do not show them to the
+  user as the way to stop anything.
 
 ## 6. Choose what Tortoise remembers (data sources — #3513)
 

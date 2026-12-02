@@ -64,7 +64,7 @@ const PROSE_CENSUS = {
   // row's `<pre className="snippet">{HARNESS_CAPTURE_INSTALL[h]}</pre>`, which
   // moved with its row into `harnessStatusCard.jsx` — this census is the prose
   // written IN main.jsx, so it follows the node out. Its rendered copy is pinned
-  // by `harnessDisclosureDom.test.jsx` (the DOM lane) instead of by name here.
+  // by `captureRowsDom.test.jsx` (the DOM lane, #14907) instead of by name here.
   'snippet:expression': 1,
   'snippet:inline': 1,
   'snippet:local-const': 1,

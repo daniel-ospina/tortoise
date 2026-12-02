@@ -1482,15 +1482,22 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # citing a line that holds different text.
     # ⛔ AND A FIFTH TIME, from this follow-up: its comment rewordings are a net
     # **+17** ABOVE all three rows (on top of the #8722 +49 above), so
-    # `21272`/`21715`/`22157` are `21289`/`21732`/`22174` here. Still re-derived
-    # per row on the live file with `grep -nF`, never by adding to a previous
-    # number — the SYMBOLS are unchanged, only the lines.
-    ("tortoise/projection/__init__.py", 21289, '("Object", "name", "FULLTEXT")',
-     "`tortoise/projection/__init__.py:21289`"),
-    ("tortoise/projection/__init__.py", 21732, "def _create_fulltext_index(",
-     "`:21732`"),
-    ("tortoise/projection/__init__.py", 22174,
-     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22174`"),
+    # `21272`/`21715`/`22157` became `21289`/`21732`/`22174`.
+    # ⛔ AND A SIXTH, from this branch's OWN `projection` edit: the `fork`-mutability
+    # sentence in `_rebuild_all_replay`'s `# ── Onboarding state snapshot (#4641) ──`
+    # block (the one containing "a lost change is a wrong checklist"), rewritten for
+    # #14907 stage 6 above all three rows (`+5/-2`, net `+3`),
+    # so `21289`/`21732`/`22174` are `21292`/`21735`/`22177` here — the rows below
+    # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 moved
+    # together, which is the two-carriers rule the #8722 hop above states. Still
+    # re-derived per row on the live file with `grep -nF`, never by adding to a
+    # previous number — the SYMBOLS are unchanged, only the lines.
+    ("tortoise/projection/__init__.py", 21292, '("Object", "name", "FULLTEXT")',
+     "`tortoise/projection/__init__.py:21292`"),
+    ("tortoise/projection/__init__.py", 21735, "def _create_fulltext_index(",
+     "`:21735`"),
+    ("tortoise/projection/__init__.py", 22177,
+     "for label, fields in _FULLTEXT_INDEX_LABEL_FIELDS:", "`:22177`"),
 )
 
 

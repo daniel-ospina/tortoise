@@ -3,15 +3,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CAPTURE_ACTION_START,
+  CAPTURE_ACTION_STOP,
   CAPTURE_STATES,
+  captureActionForHarness,
   captureClaimForHarness,
+  captureCopySentence,
+  captureRecordCommand,
   captureErrorForHarness,
   captureStatusForHarness,
   captureStatusLabelForHarness,
-  harnessAttributionForHarness,
   lastErrorForHarness,
 } from './captureStatus.js'
-import { HARNESS_ATTRIBUTION, HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
+import { HARNESS_CAPTURE_SUPPORT } from './harnesses.js'
 
 test('canonical 4-state vocabulary is off → install-pending → waiting → active', () => {
   assert.deepEqual(CAPTURE_STATES, ['off', 'install-pending', 'waiting', 'active'])
@@ -22,7 +26,7 @@ test('recording off-switch ⇒ every harness reads off, even with probe + receip
   assert.equal(captureStatusForHarness(st, 'claude'), 'off')
 })
 
-test('recording on, no probe ⇒ install-pending (the derivation; the row\'s POINTER render is proved in harnessDisclosureDom.test.jsx)', () => {
+test('recording on, no probe ⇒ install-pending (the derivation; the row\'s render is proved in captureRowsDom.test.jsx)', () => {
   const st = { session_recording: true }
   assert.equal(captureStatusForHarness(st, 'claude'), 'install-pending')
 })
@@ -115,7 +119,7 @@ test('#3782: an UNOBSERVED harness resolves to install-pending, not a future pro
     'present',
     'an observed receipt yields the present-tense sentence')
   // (2) the EXACT live state from #3782: recording on, probe null, receipt null
-  //     → the honest pending state Settings renders as "not yet observed"
+  //     → the honest pending state the rows render as `No sessions yet`
   assert.equal(
     captureClaimForHarness({ session_recording: true, install_probe_claude: null, session_capture_receipt_claude: null }, 'claude'),
     'install-pending',
@@ -259,28 +263,17 @@ test('#3428: GIVEN capture capability, the tense follows the RECEIPT', () => {
 // re-capture when it has one, and the current caller's declaration when it does
 // not), and `install_probe_<h>` names the harness on the probe POST. No
 // credential→harness binding exists for tt_/tk_ keys, so the server OBSERVES the
-// capture / install signal and not the harness. The state VOCABULARY stays
-// `active` / `waiting` and the state WORDS stay plain; the disclosure is a
-// separate, renderable per-row ATTRIBUTION.
+// capture / install signal and not the harness.
 //
-// This EXECUTES the helpers main.jsx renders from (`harnessAttributionForHarness`
-// beside the harness name, `captureErrorForHarness` for the failure line) rather
-// than scanning source. It pins each helper's DECISION; it cannot pin that
-// main.jsx calls them — this file cannot see main.jsx's call sites at all, so
-// deleting a render site would leave it green. (The render is the whole point
-// of the fix, and the e2e suite never opens Settings.)
-//
-// NAMED MUTATIONS that reinstate the defect — each must RED this test:
-//   RECEIPT_LABEL_CLAIMS_SERVER_OBSERVATION
-//     In `captureStatus.js`, make `harnessAttributionForHarness` return null, or
-//     return the constant unconditionally.
-//   FAILURE_ROW_NAMES_HARNESS_UNDISCLOSED
-//     Drop the `lastErrorForHarness` leg of the predicate — a failed first
-//     capture (no receipt, no probe ⇒ `install-pending`) then renders
-//     `Last attempt — …` under a harness name with no disclosure.
-// The state-vocabulary and plain-label assertions stay green under both, which
-// is exactly the split the fix exists to preserve.
-test('#3700: the per-harness attribution is disclosed on the row, not baked into a state word', () => {
+// ⛔ #14907 stage 4 DELETED the per-row attribution fragment that used to
+// disclose that (`HARNESS_ATTRIBUTION` + `harnessAttributionForHarness`), and
+// this file moved with it: the row is now a plain state word plus ONE real
+// ACTION (`tortoise record on|off --harness <h>`), and an action that names the
+// machine it acts on supersedes a caveat that only disclaimed an attribution.
+// What survives here is the property that made the fragment necessary in the
+// first place — the state WORDS stay plain, so the derivation never upgrades a
+// caller-declared fact into a server claim.
+test('#3700: the state words stay PLAIN — no harness attribution is baked into one', () => {
   const st = {
     session_recording: true,
     session_capture_receipt_claude: '2026-09-23T00:00:00Z',
@@ -288,73 +281,73 @@ test('#3700: the per-harness attribution is disclosed on the row, not baked into
   }
 
   // (1) the state VOCABULARY is unchanged — this is the API the derivation
-  //     and the panel read.
+  //     and its renders read.
   assert.equal(captureStatusForHarness(st, 'claude'), 'active')
   assert.equal(captureStatusForHarness(st, 'pi'), 'waiting')
 
-  // (2) the state WORDS are plain. The attribution is about the HARNESS, not
-  //     the state, so baking it into a state word (the pre-#3700-clean shape
-  //     `active (…)`) is what read as though the STATE were agent-reported —
-  //     and it collided with the row's own server text. Moving it back into a
-  //     label must fail here.
-  assert.equal(captureStatusLabelForHarness(st, 'claude'), 'active')
-  assert.equal(captureStatusLabelForHarness(st, 'pi'), 'installed — waiting for first capture')
-  assert.ok(!captureStatusLabelForHarness(st, 'claude').includes(HARNESS_ATTRIBUTION),
-    'the attribution must not be baked into a state word')
-  assert.ok(!captureStatusLabelForHarness(st, 'pi').includes(HARNESS_ATTRIBUTION),
-    'the attribution must not be baked into a state word')
+  // (2) the state WORDS are plain, and #14907 replaced the jargon with the
+  //     owner's words: `Recording` / `No sessions yet` / `Off`. Baking a
+  //     harness note into a label is what once read as though the STATE were
+  //     agent-reported, so a label carrying one must fail here.
+  assert.equal(captureStatusLabelForHarness(st, 'claude'), 'Recording')
+  assert.equal(captureStatusLabelForHarness(st, 'pi'), 'No sessions yet')
+  for (const h of ['claude', 'pi', 'cursor']) {
+    const word = captureStatusLabelForHarness(st, h)
+    assert.ok(!/harness reported by your agent/i.test(word),
+      'the attribution must not be baked into a state word')
+  }
+  // The banned pre-#14907 wordings cannot come back through the table: every
+  // state, rendered, over one literal list of the four canonical states.
+  const everyWord = [
+    { session_recording: false },                                   // off
+    { session_recording: true },                                    // install-pending
+    { session_recording: true, install_probe_claude: 't' },         // waiting
+    { session_recording: true, session_capture_receipt_claude: 't' },  // active
+  ].map((state) => captureStatusLabelForHarness(state, 'claude')).join(' | ')
+  assert.ok(!/not yet observed|waiting for first capture/i.test(everyWord),
+    `the owner-banned wordings are gone from every state: ${everyWord}`)
 
-  // (3) the renderable ATTRIBUTION is returned for a SUPPORTED row in either of
-  //     the two states whose key embeds a harness, and for any supported row with
-  //     a recorded per-harness FAILURE (3b); null otherwise.
-  assert.equal(HARNESS_ATTRIBUTION, 'harness reported by your agent')
-  assert.equal(harnessAttributionForHarness(st, 'claude'), HARNESS_ATTRIBUTION,
-    'receipt state names a harness')
-  assert.equal(harnessAttributionForHarness(st, 'pi'), HARNESS_ATTRIBUTION,
-    'probe state names a harness')
-  // a row with no per-harness signal at all records no failure, so there is
-  // nothing to disclose.
-  assert.equal(harnessAttributionForHarness(st, 'cursor'), null,
-    'install-pending with no failure')
-  assert.equal(harnessAttributionForHarness({ session_recording: true }, 'claude'), null)
-  assert.equal(harnessAttributionForHarness(null, 'claude'), null)
-  assert.equal(harnessAttributionForHarness({ session_recording: false }, 'claude'), null)
-
-  // (3b) a first capture that failed leaves an `install-pending` row with a
-  //      recorded per-harness error, so those
-  //      SUPPORTED rows must disclose the harness too: the earlier
-  //      "state ∈ {active, waiting}" predicate left this surface live.
-  const failRow = { session_recording: true, session_capture_last_error_codex: 'Upgrade your plan.' }
-  assert.equal(captureStatusForHarness(failRow, 'codex'), 'install-pending')
-  assert.equal(harnessAttributionForHarness(failRow, 'codex'), HARNESS_ATTRIBUTION,
-    'a recorded per-harness failure names a harness even with no receipt or probe')
-  assert.equal(harnessAttributionForHarness(
-    { session_recording: false, session_capture_last_error_pi: 'x' }, 'pi'), HARNESS_ATTRIBUTION,
-    'a stale failure on a supported row is still that row naming a harness')
-  // An UNSUPPORTED row renders the registry reason and NOTHING per-harness — no
-  // pill and no failure line (main.jsx) — so the predicate must apply the same
-  // support gate: neither a state key nor a recorded failure for an unsupported
-  // harness may produce a disclosure.
+  // (3) the ONE ACTION a row offers, derived from the same status. `null` is a
+  //     real answer: `off` is the Organization switch (a local recorder verb
+  //     cannot turn it back on) and an unsupported harness has no recorder.
+  assert.equal(captureActionForHarness(st, 'claude'), 'off', 'a recording row offers stop')
+  assert.equal(captureActionForHarness(st, 'pi'), 'on', 'an unobserved row offers start')
+  assert.equal(captureActionForHarness({ session_recording: true }, 'claude'), 'on',
+    'install-pending offers start (record on is idempotent, so it is never wrong)')
+  assert.equal(captureActionForHarness({ session_recording: false }, 'claude'), null,
+    'the Organization switch is off — no local action can change that')
   assert.equal(HARNESS_CAPTURE_SUPPORT['claude-web'], false)
-  assert.equal(harnessAttributionForHarness(
-    { session_recording: true, 'session_capture_last_error_claude-web': 'x' }, 'claude-web'),
-  null, 'an unsupported row renders no per-harness fact, so the predicate must not fire')
-  assert.equal(harnessAttributionForHarness(
-    { session_recording: true, 'session_capture_receipt_claude-web': 't' }, 'claude-web'), null)
+  assert.equal(captureActionForHarness(st, 'claude-web'), null,
+    'no recorder → no action, never an instruction that cannot work')
 
-  // (4) the sibling FAILURE sub-line reads a key whose harness is a CALLER
+  // (4) the COPIED sentence carries the command the CLI actually has. The stop
+  //     sentence is the spec's, verbatim, including the MCP clause that
+  //     `tortoise record off` keeps (#14907: "Leave the MCP connection in
+  //     place"). The start sentence mirrors it without a clause that would be
+  //     false in that direction (nothing is being left in place).
+  assert.equal(captureCopySentence('claude', 'off'),
+    'Stop recording Tortoise sessions on this machine: run '
+    + '`tortoise record off --harness claude`. Leave the MCP connection in place.')
+  assert.equal(captureCopySentence('claude', 'on'),
+    'Start recording Tortoise sessions on this machine: run '
+    + '`tortoise record on --harness claude`.')
+  assert.equal(captureRecordCommand('pi', 'on'), 'tortoise record on --harness pi')
+  // The visible sentence and the copied one are the SAME words up to the
+  // command — one derivation, so a button cannot copy something else.
+  assert.ok(captureCopySentence('codex', 'off').startsWith(CAPTURE_ACTION_STOP.slice(0, -1) + ':'))
+  assert.ok(captureCopySentence('codex', 'on').startsWith(CAPTURE_ACTION_START.slice(0, -1) + ':'))
+
+  // (5) the sibling FAILURE sub-line reads a key whose harness is a CALLER
   //     declaration — the REST capture resolves it
   //     `stored or claimed`, the MCP capture records the request's own harness
-  //     (#4898) — so it is the same defect class. It renders inside a
-  //     `role="alert"` live region, so it carries the failure ALONE and must be
-  //     null (not an empty string) when there is no error, since the caller uses
-  //     it as its own render guard. The row's attribution (3) is what discloses
-  //     the harness; a caveat in here would be announced as part of the failure
-  //     and would collide with server detail ending in `)` or `.`.
+  //     (#4898). It renders inside a `role="alert"` live region, so it carries
+  //     the failure ALONE and must be null (not an empty string) when there is
+  //     no error, since the caller uses it as its own render guard.
   const errState = { ...st, session_capture_last_error_claude: 'timed out' }
   assert.equal(captureErrorForHarness(errState, 'claude'), 'Last attempt — timed out')
-  assert.ok(!captureErrorForHarness(errState, 'claude').includes(HARNESS_ATTRIBUTION),
-    'the alert must not carry the attribution')
+  assert.ok(!/harness reported by your agent/i.test(
+    captureErrorForHarness(errState, 'claude')),
+  'the alert must not carry an attribution')
   assert.equal(captureErrorForHarness({ ...st, session_capture_last_error_claude: 'Upgrade your plan.' }, 'claude'),
     'Last attempt — Upgrade your plan.',
     'server detail ending in a full stop must not be followed by a caveat')
@@ -365,16 +358,11 @@ test('#3700: the per-harness attribution is disclosed on the row, not baked into
     'the raw accessor keeps returning the bare message')
   assert.equal(captureErrorForHarness(st, 'claude'), null)
 
-  // (5) an undeclared harness keeps the honest no-signal label. #5450: the
-  // label states what the server OBSERVED (nothing), never the conclusion
-  // "not installed" drawn from that absence — the browser cannot stat the
-  // user's filesystem, so non-installation is a fact the server cannot have.
-  // The exact-value assertion IS the pin: ANY re-wording, honest or not, moves
-  // the value and reddens here. A regex "class guard" sat beside it and was
-  // DELETED: it matched only the literal old phrasing ("not yet installed"
-  // slipped through), so it added no discriminating power over this line while
-  // reading as though it covered the whole defect class.
-  assert.equal(captureStatusLabelForHarness(st, 'cursor'), 'not yet observed')
-  assert.equal(captureStatusLabelForHarness(null, 'claude'), 'off')
-  assert.equal(captureStatusLabelForHarness({ session_recording: false }, 'claude'), 'off')
+  // (6) an undeclared harness keeps the honest plain label. #5450: the label
+  //     states what the server OBSERVED (nothing), never the conclusion "not
+  //     installed" drawn from that absence — the browser cannot stat the user's
+  //     filesystem, so non-installation is a fact the server cannot have.
+  assert.equal(captureStatusLabelForHarness(st, 'cursor'), 'No sessions yet')
+  assert.equal(captureStatusLabelForHarness(null, 'claude'), 'Off')
+  assert.equal(captureStatusLabelForHarness({ session_recording: false }, 'claude'), 'Off')
 })

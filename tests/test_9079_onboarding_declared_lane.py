@@ -740,8 +740,9 @@ def test_the_org_still_reaches_complete_when_the_handle_guard_is_armed(
         f"node={node}"
     )
     assert node.get("fork") == _os.FORK_SELF, (
-        "the set-once fork write was lost — it is never re-asked, so losing it "
-        "is a permanent regression for the org"
+        "the fork write was lost — the answer steers which checklist the org "
+        "completes against, so losing it silently changes what the org is asked "
+        "to do"
     )
     assert "team-named" in _os.completed_steps(proj, ORG), (
         "the completed-step edge was lost; the gate reads edges, not the node "

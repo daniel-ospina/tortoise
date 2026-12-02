@@ -9,6 +9,7 @@ import {
   WIZARD_STEPS, WIZARD_FORK_OPTIONS, BUILD_CATALOG_PLACEHOLDER,
   resolveBuildCatalog, orgNameError, LEGACY_LABELS, forkStepState,
   durableKeyName,
+  forkAnswerChangeable,
   wizardStageLabel, wizardStepSub, wizardStepAnnouncement,
 } from './wizardFlow.js'
 
@@ -58,10 +59,25 @@ test('#3218: fork copy is first-person, names the SDK on the build branch, and n
   // as one self-contradicting sentence (the reported defect).
   assert.match(unsure.description, /any time/i, 'the deferral path names the later answer')
   assert.doesNotMatch(unsure.description, /pick once|once per/i,
-    'the set-once consequence belongs on the step sub, not on the deferral option')
-  // the step sub keeps the TRUE set-once fact (server: 409 fork_already_set)
-  assert.match(WIZARD_STEPS[1].sub, /once per Organization/i,
-    'the step states the set-once consequence — it is the only place it can be said')
+    'a "pick once" claim on the deferral option would contradict the deferral')
+  // ⛔ #14907 stage 6 — THE SET-ONCE CLAIM IS GONE, because the rule it stated is
+  // gone: `state.py::write_fork` now accepts a different answer while the
+  // Organization's setup is unfinished (`CHANGEABLE_WHILE_OPEN`, **OVERRIDES**
+  // the old `SET_ONCE` + 409 `fork_already_set`). The inverse pin below keeps the
+  // retired wording from creeping back — a "you choose once" sentence would now
+  // be a false claim about a server that accepts a second answer.
+  // ⛔ AND NOTHING REPLACES IT ON THE SUB (final review, P2): the changeability
+  // is stated on the CARD (`forkAnswerChangeable`), which is the only place that
+  // knows about a COMPACT Organization. THIS COMMENT said the sub states it —
+  // wrong, and a future editor following it would restore a claim the pin below
+  // forbids.
+  // ⛔ AND THE LEDE MAKES NO CHANGEABILITY CLAIM AT ALL (final review, P2): it
+  // renders for every Organization, and a COMPACT one cannot change its answer —
+  // the CARD states the changeability where it applies (`forkAnswerChangeable`).
+  assert.doesNotMatch(WIZARD_STEPS[1].sub, /can change it/i,
+    'the lede must not promise a change a compact Organization cannot make')
+  assert.doesNotMatch(WIZARD_STEPS[1].sub, /once per|pick once/i,
+    'the retired set-once claim must not come back: the server accepts a change')
 })
 
 test('offline fallback mirrors the 3 canonical catalog module names (W8 #2004 endpoint contract)', () => {
@@ -111,6 +127,44 @@ test('LEGACY_LABELS archived-not-deleted (A0 rollback path, DE2E-1)', () => {
   ])
 })
 
+// #14907 stage 6: the fork answer is changeable while setup is unfinished.
+// The predicate MIRRORS the server's gate (`state.py::write_fork` accepts a
+// change only while the OnboardingState node is `active`), so a wrong answer
+// here is either a control that 409s or a locked control the server would have
+// accepted. Everything it must NOT treat as changeable is listed, because the
+// fail-closed direction is the one that cannot mislead.
+test('#14907: the fork answer is changeable until setup is finished', () => {
+  assert.equal(forkAnswerChangeable({ status: 'active', fork: 'self' }), true,
+    'an open Organization accepts a change')
+  assert.equal(forkAnswerChangeable({ status: 'active', onboarding_complete: false }), true)
+  assert.equal(forkAnswerChangeable({ status: 'complete', fork: 'self' }), false,
+    'a complete Organization keeps its answer — the server 409s')
+  assert.equal(forkAnswerChangeable({ status: 'active', onboarding_complete: true }), false,
+    'the wire verdict outranks the node status (a grandfathered org is complete)')
+  // ⛔ An unread projection is NOT a lock: the SERVER is the gate, and a
+  // first-run user's projection arrives a beat late — locking on that beat is the
+  // "resume lands on a dead card" defect (found by the browser lane, pinned by
+  // `test_fork_answer_is_changeable_while_setup_is_open`).
+  assert.equal(forkAnswerChangeable({ status: 'unavailable', onboarding_complete: 'unavailable' }), true,
+    'graph down: let the user try; the server answers 503 and the card says so')
+  assert.equal(forkAnswerChangeable(null), true, 'an unloaded projection must not disable the card')
+  assert.equal(forkAnswerChangeable(undefined), true)
+  // ⛔ A COMPACT Organization inherited its fork at creation and is never asked
+  // the card (#2005 ind.4); `write_fork` refuses a change for it, so the card
+  // must not offer one — regardless of status. Mutation: drop this arm and an
+  // active compact org gets enabled options whose click 409s.
+  assert.equal(forkAnswerChangeable({ status: 'active', compact: true, fork: 'self' }), false,
+    'an inherited answer is not changeable on this card')
+  assert.equal(forkAnswerChangeable({ status: 'active', compact: false }), true,
+    'compact=false is not a lock')
+  // `onboarding_complete` is served as the STRING 'unavailable' on a graph-down
+  // read, which is truthy — a bare truthiness test on that field would read as
+  // complete (right answer, wrong reason) and, worse, a future 'active' string
+  // would read the same way. The explicit `=== true` is the pin.
+  assert.equal(forkAnswerChangeable({ status: 'active', onboarding_complete: 'unavailable' }), true,
+    'a non-boolean completion value is not a completion verdict')
+})
+
 test('#1998 forkStepState: fork card ASKS when unset, renders SET summary when persisted (once per org)', () => {
   assert.equal(forkStepState(null), 'ask')
   assert.equal(forkStepState(undefined), 'ask')
@@ -122,7 +176,8 @@ test('#1998 forkStepState: fork card ASKS when unset, renders SET summary when p
 test('#2407 forkStepState: an unsure answer never consumes the fork — the card keeps ASKING', () => {
   // "Not sure yet — decide later" records fork_unsure_at; fork stays None, so
   // the card must keep rendering as an ask (and 'unsure' is never a stored
-  // fork value). A later explicit pick lands as a fresh set-once write.
+  // fork value). A later explicit pick lands as a fresh fork write (200 —
+  // #14907 stage 6 makes the answer changeable while setup is open).
   assert.equal(forkStepState('unsure'), 'ask')
 })
 
