@@ -628,27 +628,41 @@ def test_the_two_doors_agree_on_which_page_sizes_they_accept():
     class _Conn:
         """Enough of a connection for the refusal path only."""
 
+    class _Graph:
+        """Enough of a graph for `read_after`'s domain check only."""
+
+        def query(self, cypher, params=None, timeout=None):
+            raise AssertionError("the domain check must refuse before any query")
+
     accepted = (10, 10.0, decimal.Decimal("10"))
     refused = (True, False, 0, -1, MAX_PAGE_BEYOND, 2.9, "10", float("inf"),
                float("nan"), None)
+    # ⛔ BOTH DOORS ARE DRIVEN (round 13, P3): a pin whose name claims a two-sided
+    # agreement and calls one side is the "claimed coverage that did not exist"
+    # class. `read_after` is given a graph double that REFUSES to be queried, so
+    # reaching a query means the domain check let the value through.
     for value in accepted:
-        try:
-            er.record_rows(_Conn(), org_id="o", graph_id="g", limit=value)
-        except ValueError as exc:  # pragma: no cover - the assertion below
-            raise AssertionError(
-                f"record_rows refused {value!r}, which read_after accepts: {exc}") from None
-        except Exception:
-            pass  # past the domain check: this leg's subject
+        for door in (lambda v: er.record_rows(_Conn(), org_id="o", graph_id="g", limit=v),
+                     lambda v: event_store.read_after(_Graph(), 0, limit=v)):
+            try:
+                door(value)
+            except ValueError as exc:  # pragma: no cover - the assertion below
+                raise AssertionError(
+                    f"a door refused {value!r}, which the other accepts: {exc}") from None
+            except Exception:
+                pass  # past the domain check: this leg's subject
     for value in refused:
-        try:
-            er.record_rows(_Conn(), org_id="o", graph_id="g", limit=value)
-        except ValueError:
-            continue
-        except Exception as exc:  # pragma: no cover
-            raise AssertionError(
-                f"record_rows accepted {value!r} and failed later with "
-                f"{type(exc).__name__}: {exc}") from exc
-        raise AssertionError(f"record_rows ACCEPTED {value!r}")
+        for door in (lambda v: er.record_rows(_Conn(), org_id="o", graph_id="g", limit=v),
+                     lambda v: event_store.read_after(_Graph(), 0, limit=v)):
+            try:
+                door(value)
+            except ValueError:
+                continue
+            except Exception as exc:  # pragma: no cover
+                raise AssertionError(
+                    f"a door accepted {value!r} and failed later with "
+                    f"{type(exc).__name__}: {exc}") from exc
+            raise AssertionError(f"a door ACCEPTED {value!r}")
 
 
 MAX_PAGE_BEYOND = er.MAX_PAGE + 1
@@ -745,6 +759,30 @@ def test_a_mapped_type_is_not_coverage_it_is_a_named_gap():
     verdict = er.compare(graph, record)
     assert verdict["verdict"] == er.SHORT
     assert verdict["missing_types"] == ["PointRetracted"]
+
+
+def test_a_re_paired_population_is_short_even_though_every_count_agrees():
+    """FALSIFIER: a PERMUTED population must not certify `covered` (round 13, P2).
+
+    Graph `a@1 b@2 c@3`, record `a@3 b@2 c@1`: the counts agree, the `event_id`
+    sets agree, the per-type counts agree and `max(seq)` agrees — so every check
+    this census had before this arm returned `covered` over exactly the silent
+    subscriber gap it exists to refuse (a subscriber parked at 2 is served
+    `{a, c}` by the record and `{b, c}` by the graph). A permutation cannot come
+    from the mirror, which copies the authority's own `seq`; it comes from a
+    BACKFILL that re-derives `seq` from journal order, which is what step 3 adds.
+    """
+    graph = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    record = [_row(3, "a"), _row(2, "b"), _row(1, "c")]
+    verdict = er.compare(graph, record)
+    assert verdict["verdict"] == er.SHORT, (
+        "a permuted population certified coverage: every event moved, and the "
+        "population maximum is the only thing the old checks could see")
+    assert verdict["reordered_event_ids"] == 2, verdict
+    assert "DIFFERENT seq" in verdict["reason"]
+    # …and the per-row pairing is not a blanket refusal: the same rows in the same
+    # coordinates stay covered.
+    assert er.compare(graph, [dict(row) for row in graph])["verdict"] == er.COVERED
 
 
 def test_an_extra_record_row_is_short_too():
