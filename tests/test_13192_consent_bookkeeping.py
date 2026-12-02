@@ -153,27 +153,19 @@ _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::en
 #:   `no ledger state is unverified`               | denial (green)
 #:   `nothing was claimed; the issue is still open`| CLAIM  (red — negator is in another clause)
 #:
-#: ⛔ WHAT IS **NOT** GRADED, stated so the residual is bounded rather than implied: this
-#: predicate adjudicates a state TERM and its governing negation. It does not parse
-#: arbitrary English, so a fold-back expressed WITHOUT a state term (`the close is
-#: disputed`, `we are still waiting on it`) passes. That is the deliberate scope: five
-#: review rounds proved that chasing every phrasing with a regex admits a new bypass for
-#: each one it closes, and a pin that is exact on a narrow claim is worth more than one
-#: that is approximate on a broad one.
-#: ⛔ WHAT IS **NOT** GRADED, stated so the residual is bounded rather than implied: this
-#: predicate adjudicates a state TERM and a negator in its own clause. It does not parse
-#: English, so two classes pass and two are refused:
-#:   · NOT GRADED (passes): a fold-back expressed with NO state term — `the close is
-#:     disputed`, `we are still waiting on it` — and a negator directly on the copula,
-#:     `the issue was never closed`, which reads as a denial of the verb.
-#:   · NOT GRADED (refused): `the issue is not open`, a TRUE denial that the same rule
-#:     reads as a claim.
-#: These two are the SAME shape (`copula + negator + state term`) and pull in OPPOSITE
-#: directions, so no syntactic rule separates them — which is why five rounds of regex
-#: refinements each closed a bypass and opened a false block. The scope is therefore
-#: DELIBERATELY narrow, and the honest claim is "the graded phrasings in the table above",
-#: not "every way of saying it". Re-opening this needs a structured state the code emits,
-#: not a better regex.
+#: ⛔ WHAT IS **NOT** GRADED — ONE statement, so the residual cannot drift from itself:
+#: this predicate adjudicates a state TERM and a negator in its own clause. It does not
+#: parse English, so a fold-back written with NO state term passes: `the matter is
+#: disputed` and `we are still waiting on it` both measure `[]`. (⛔ `the close is
+#: disputed` is NOT such an example — `close` is a state term at :236, so that one is
+#: refused; it was written here as a passing case and measured the opposite.) A negator
+#: before the term is read as a DENIAL, in both directions: `the issue was never closed`
+#: and `the issue is not open` both measure `[]`, and the second is a TRUE denial that
+#: stays green — an earlier draft of this comment claimed it was refused, which is false.
+#: The scope is DELIBERATELY narrow and the honest claim is "the graded phrasings in the
+#: table above", not "every way of saying it": five rounds of regex refinements each
+#: closed one bypass and opened a false block, so re-opening this needs a structured
+#: state the code EMITS, not a better regex.
 _STATE_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
 _NEGATOR = re.compile(
     r"\b(no|not|nothing|nobody|never|neither|nor|without|rather|cannot|can't|instead)\b")
@@ -781,10 +773,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         skip_warns = [ln for ln in text.splitlines()
                       if ln.lstrip().startswith("::warning::")]
         # ⛔ THE SHARED PREDICATE, not a third bespoke regex (see its decision table at
-        # the top of this file). `unverified` is EXCLUDED from the terms here: the skip arm
-        # genuinely verified nothing, so stating that is accurate — it is a claim about
-        # OPEN/CLOSED/CLOSED-ness that this arm must never make.
-        _SKIP_FORBIDDEN_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*"
+        # the top of this file) — with ONE term added, and the addition is the point:
+        # `unverified` is refused here because the skip arm never reached the substrate,
+        # so it cannot have verified anything either way. The ad-hoc scan this replaced
+        # refused it; a term list copied verbatim from `_STATE_TERMS` (which never carried
+        # it) would have silently dropped that strength while the comment said it was kept.
+        _SKIP_FORBIDDEN_TERMS = r"open|opened|closed|close|closure|resolved|pending|await\w*|unverified"
         assert not [ln for ln in skip_warns
                     if unnegated_state_terms(ln, _SKIP_FORBIDDEN_TERMS)], (
             "the skip warning claims a ledger STATE (OPEN/CLOSED/UNVERIFIED) for an arm "
