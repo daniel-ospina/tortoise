@@ -19673,17 +19673,20 @@ class TestGatedStepsAreReachable:
     step's first statement, each gave **259 passed, zero red** — the gap this
     class closes.
 
-    At this head (269 pins, 10 in this class) each shape below reds the pin it
-    targets, each measured here: `exit 0` right after the marker check's `fi`,
-    as the poll step's first statement, as the poll loop body's first statement,
-    and `true; exit 0` as the step's first statement — each `1 failed, 268
-    passed`; and `exit 0` as the preflight retry loop's first body statement —
-    `2 failed, 267 passed`, because it also reds the pre-existing ordering pin.
+    At this head (274 collected, 10 in this class — RE-MEASURE before quoting:
+    this branch lands other lanes' pins, so the totals move) each shape below
+    reds the pin it targets, measured here: `exit 0` as the poll step's first
+    statement, and `true; exit 0` in the same place → `2 failed, 272 passed`;
+    as the poll loop body's first statement → `3 failed, 271 passed`; right
+    after the marker check's `fi` → `4 failed, 270 passed`; and as the
+    preflight retry loop's first body statement → `5 failed, 269 passed`. Each
+    mutant reds this class's pin AND the newer driven-step pins that land
+    alongside it — depth, not a double count: the numbers are suite totals.
     Every spelling in the tokenisation rows (item 3 above) reds too: `{ exit
     0; }`, `\\exit 0`, `"exit" 0`, `ex"it" 0`, `e\\xit 0`, `echo "… #677"`
     followed by `exit 0`, and the two shapes that defeated the earlier column
     rule — one stray space, a tab, and a four-space paste. Controls that must
-    stay green, and do: a format-only backslash continuation wrap (269 passed),
+    stay green, and do: a format-only backslash continuation wrap (274 passed),
     a full re-indent of the step's `run:` block, the workflow's own `if …; then
     break; fi` reformatted onto three lines, and ordinary prose containing `}`
     or `do` — a substring rule reds the last one on a CORRECT workflow
