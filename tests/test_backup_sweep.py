@@ -1864,6 +1864,38 @@ def test_sweep_numeric_string_state_is_compared_not_called_blind(
             [r.getMessage() for r in caplog.records]
 
 
+def test_sweep_zero_baseline_is_healthy_not_corrupt(shared_proj, caplog):
+    """#12136 (review P2): `node_count: 0` is a LEGITIMATE baseline.
+
+    The re-baseline endpoint writes one for an empty graph (`count_data_nodes`
+    returns 0), so classifying it unusable logged a permanent "is not readable"
+    warning on a CLEAN graph — and one that can never clear, because
+    `empty_skipped` returns before the state write. "Usable" therefore has to mean
+    "the count it encoded was recovered", not "positive".
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 0,
+                "label_counts": {},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up", \
+            res["results"]["team_x"]
+        assert not [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
     """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
     must not be read as data loss — and the reprieve is exactly ONE sweep.

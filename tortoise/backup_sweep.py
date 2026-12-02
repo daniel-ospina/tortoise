@@ -560,11 +560,20 @@ def _coerce_state_count(value: Any) -> tuple[int, bool]:
     an unusable value (unparsable, ``Infinity``, negative, non-numeric) costs the
     sweep its comparison (#12136 review P3).
     """
+    if isinstance(value, bool) or value is None:
+        # A bool is not a count (it coerces to 1/0 silently) and `None` is not a
+        # value; both are unusable, and the caller should say so.
+        return 0, False
     try:
         count = int(value)
     except (TypeError, ValueError, OverflowError):
         return 0, False
-    return (count, True) if count > 0 else (0, False)
+    # ⛔ USABLE MEANS "the count it encoded was recovered", NOT "positive"
+    # (#12136 review P2): `node_count: 0` is a LEGITIMATE baseline — the
+    # re-baseline endpoint writes it for an empty graph — so classifying it
+    # unusable logged a permanent "is not readable" warning on a clean graph that
+    # `empty_skipped` could never clear (it returns before the state write).
+    return (count, True) if count >= 0 else (0, False)
 
 
 def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
