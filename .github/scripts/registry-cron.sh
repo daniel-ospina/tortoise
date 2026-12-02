@@ -63,17 +63,16 @@ DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
 # `finish`es on an APP_DOWN arm and belongs after this leg, and a cached body
 # would hide an app that died between the two reads) — what is shared is the
 # BOUND, which is what makes the two verdicts comparable. The
-# daemon polls every 600 s (`tortoise/backup_watcher.py`, `WatcherThread.__init__`'s
-# `interval_seconds: int = 600`), so 30
-# is 3 missed polls —
+# daemon polls every 600 s (`tortoise/backup_watcher.py`,
+# `WatcherThread.__init__`'s `interval_seconds: int = 600`), so 30 is 3 missed
+# polls — the conventional 2-3x heartbeat "suspect" threshold.
 # ⛔ CITED BY NAME, NOT BY LINE (#14981 review F8, twice in one session): this
 # anchor was `:1763`, then `:1770`, then `:1778` as comment blocks were added
 # above it — each edit reddened a cite that had just been re-measured, which is
 # the rot class `tests/test_docs_citation_refs.py` records ("cite the target by
 # NAME, never by line number"). The symbol cannot move.
-# the conventional 2-3x heartbeat "suspect" threshold. Deliberately NOT
-# DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a different question:
-# "has a sweep landed inside the driver-down window".
+# Deliberately NOT DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a
+# different question: "has a sweep landed inside the driver-down window".
 WATCHER_STALE_MIN="${BACKUP_WATCHER_STALE_MIN:-30}"
 REPO="${GH_REPO:-daniel-ospina/tortoise}"
 GH_TOKEN="${GITHUB_TOKEN:-}"
@@ -1263,9 +1262,17 @@ else
     # UNKNOWN while §2 filed no WATCHER_DOWN. Flooring here makes ONE bound give
     # ONE verdict at every value (integer minutes are the documented granule).
     # ⛔ §2 now applies the same `|floor` (`WATCHER_AGE_FLOOR`), so the two legs
-    # are one test at every value — including the fractional band on the NEGATIVE
-    # side, where truncation toward zero used to make §2 silent while this gate
-    # refused (#14981 review round 14, F2).
+    # are one test at every value the SHELL can compare — including the
+    # fractional band on the NEGATIVE side, where truncation toward zero used to
+    # make §2 silent while this gate refused (#14981 review round 14, F2).
+    # NOT a universal over every possible number (#14981 review round 15, R1):
+    # above 2^53 jq renders `floor|tostring` in EXPONENTIAL form (`1e+16`), which
+    # `[` cannot compare, so §2 errors behind its `2>/dev/null` and goes silent
+    # while this gate's jq comparison still refuses. Measured at 1e15 (agree) and
+    # 1e16 (diverge). The band is unreachable from a real clock — the age is
+    # `now - last_poll_at` — and it is the PRE-EXISTING truncation band, one
+    # magnitude further out; it fails OPEN, the direction this gate is allowed
+    # to fail.
     SCOPE_REASON="watcher not demonstrably live (running/age_minutes > ${WATCHER_STALE_MIN}m) — its classification may be a frozen snapshot"
   elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.watcher.eligible_degraded as $d | $d == null or $d == false)' >/dev/null 2>&1; then
     # #14984 (raised by PR #14985's review): a DEGRADED eligibility poll
