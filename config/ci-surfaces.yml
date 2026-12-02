@@ -95,8 +95,11 @@ version: 1
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and this PR registers ONE row of its OWN on
-# top of them: `tests/test_14911_layered_eval.py` (`core`, carrying NO `durations` row, so the
-# header default applies). ⛔ `main`'s rows include `#8694`'s
+# top of them: `tests/test_14924_nand_constraint.py` (`core`, carrying NO `durations` row, so the
+# header default applies). ⚠️ `tests/test_14911_layered_eval.py` and the `tests/test_14910_*`
+# quartet are `main`'s rows (#14910/#14911 landed), NOT this PR's delta — measured:
+# `git show origin/main:config/ci-surfaces.yml` registers all five, and only
+# `tests/test_14924_nand_constraint.py` is absent from it. ⛔ `main`'s rows include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
@@ -106,6 +109,9 @@ version: 1
 # (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py` and its own
 # `tests/test_14904_pi_loader_path.py` (`core`, `#14933`), beside this PR's
 # `tests/test_14911_layered_eval.py` (`core`), THIS PR's own
+# `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
+# (`core`, `#14790`) and its `tests/test_key_revocation_cascade_8694.py`, beside `main`'s
+# `tests/test_14911_layered_eval.py` (`core`) and its
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
 # `_pipeline_stages34.py`, and THIS PR's own `tests/test_13094_graphevent_record_home.py` and
 # `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,

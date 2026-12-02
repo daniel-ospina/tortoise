@@ -16,8 +16,12 @@ will ever say so, and a model must not be asked to do the sum it could decline.
    float"*), because ``0.1 + 0.2 != 0.3`` is how a resource check becomes a
    coin flip.
 3. **Abstain is a result.** A unit mismatch, two different periods, a missing
-   bound, an unparseable quantity — each returns ``None`` with the reason recorded.
-   Silence is the correct output of a check that cannot decide.
+   bound, an unparseable quantity — each returns ``None``, and ``None`` is never read
+   as "compatible". ⚠️ There is no per-guard reason CHANNEL: ``None`` carries no
+   payload, so an auditor asking "why did this pair not fire" sees only the triage's
+   generic inconclusive label. The guards name themselves in their comments and each
+   has a pin; a structured reason is recorded as remaining work on #14924 rather than
+   claimed here. Silence is the correct output of a check that cannot decide.
 
 Percentages are deliberately NOT a graph value: ``value_normalizer`` classifies
 ``12%`` as ``not_money_percent`` and drops it, because §4 of the value design has
@@ -869,8 +873,8 @@ def check_pair(a: str, b: str, *,
                constraints: Sequence[Any] | None = None,
                kinds: Iterable[str] | None = None,
                subjects: Iterable[str] | None = None,
-               kinds_shared: Iterable[str] | None = None,
-               kinds_any: Iterable[str] | None = None,
+               kinds_a: Iterable[str] | None = None,
+               kinds_b: Iterable[str] | None = None,
                ) -> ConstraintVerdict | None:
     """``ConstraintVerdict`` when the numbers make ``a`` and ``b`` impossible together.
 
@@ -899,14 +903,21 @@ def check_pair(a: str, b: str, *,
     declaring rather than inferring (#14978 review NEW-2). ``None`` means "the caller
     named these constraints deliberately" and applies them as given.
 
-    ``kinds_shared`` is the set of KINDS BOTH sides declare and ``kinds_any`` the
-    kinds EITHER side declares. ``on`` names "the kind whose instances are the
-    TERMS" (``declared_constraints``'s own worked example), so ``sumBound`` is
-    gated on the SHARED set — both sides must be instances — while ``capacity``
-    is gated on the ANY set: only the side STATING the capacity must be an
-    instance, and the other states demand in a mapped unit. Passing the pair's
-    UNION as ``subjects`` was measured letting one instance plus one unrelated
-    claim fire a rule (a fabricated NAND), so the evidence is passed separately
+    ``kinds_a`` / ``kinds_b`` are the KINDS each SIDE declares. ``on`` names "the kind
+    whose instances are the TERMS" (``declared_constraints``'s own worked example),
+    so which side's kinds gate the rule depends on the kind:
+
+    * ``sumBound`` sums the terms of ``on``, so BOTH sides must be instances and the
+      gate is the SHARED set (``kinds_a & kinds_b``);
+    * ``capacity`` is gated on the kinds of the side that STATES THE CAPACITY — the
+      pack's ``on`` describes the licence, not the demand. Gating it on the pair's
+      union made the rule fire when the ceiling was stated about something else
+      entirely (measured: an auditorium's 200 seats against a licence permitting 250
+      people, a fabricated NAND), and gating it on "either side" cannot tell which
+      side stated it.
+
+    Passing the pair's UNION as ``subjects`` was measured letting one instance plus
+    one unrelated claim fire a rule, so the per-side evidence is passed separately
     rather than folded into one set.
     """
     if not isinstance(a, str) or not isinstance(b, str):
@@ -933,7 +944,14 @@ def check_pair(a: str, b: str, *,
     # the SAME 70 % with itself — `70% + 70% = 140% of one budget`, a node NAND-ed against
     # its own content. The capacity leg has had this guard since round 16; the share leg,
     # the restatement arithmetic and the declared `sumBound` leg had none.
-    if _DISJUNCTIVE.search(a) or _DISJUNCTIVE.search(b):
+    # ⛔ A DISJUNCTION **OF SHARES** IS NOT TWO DRAWS — and only that disjunction counts.
+    # The word appearing anywhere used to refuse the pair, which turned the leg off for
+    # *"… for tools or training"* and *"… by cheque or transfer"* (see
+    # `_alternatives_joined`). A `merge=union`-style split ACROSS the two rows
+    # (*"Either marketing takes 60 %"* / *"or sales takes 70 %"*) is one sentence, so a
+    # side that LEADS with the connective is read as joining them too.
+    if (_alternatives_joined(a) or _alternatives_joined(b)
+            or _leads_with_alternative(a) or _leads_with_alternative(b)):
         return None
     allowed = None if kinds is None else frozenset(str(k) for k in kinds)
     qa, qb = extract_quantities(a), extract_quantities(b)
@@ -1000,7 +1018,7 @@ def check_pair(a: str, b: str, *,
     # ── 2. declared constraints ────────────────────────────────────────────
     for spec in constraints or ():
         decider = _declared_verdict(spec, a, b, qa, qb, subjects=subjects,
-                                    kinds_shared=kinds_shared, kinds_any=kinds_any)
+                                    kinds_a=kinds_a, kinds_b=kinds_b)
         if decider is None:
             continue
         if allowed is not None and decider.kind not in allowed:
@@ -1139,6 +1157,45 @@ def _pool_of(unit: str) -> str:
 _DISJUNCTIVE = re.compile(r"\b(?:or|either)\b", re.IGNORECASE)
 
 
+def _alternatives_joined(text: str) -> bool:
+    """Whether `or` / `either` JOINS TWO QUANTITIES, rather than anything else.
+
+    ⛔ THE GUARD IS SCOPED TO THE DISJUNCTION IT IS ABOUT (#14978 review, P1). The
+    round-20 guard read `\\b(?:or|either)\\b` over the RAW sentence and refused the
+    pair wherever the word appeared — so an `or` joining anything at all turned the
+    whole arithmetic leg off for that pair. Measured on the tree before this fix:
+
+      *"Engineering takes 60 % of the budget for tools or training."* + *"Sales takes
+      70 % of the budget."*  ->  `None` (a certain 130 % recorded nowhere)
+      *"We take 60 % of the budget, by cheque or transfer."* + *"Sales takes 70 %"*
+      ->  `None`
+      *"… and either figure is provisional."* + a 70 % share  ->  `None`
+
+    All three are a real sum of one pool that the leg computes correctly with the
+    disjunction removed — the silent recall loss this module exists to remove. A
+    disjunction speaks about the SHARES only when it sits BETWEEN them, so the test
+    is whether quantities fall on BOTH sides of it (as the capacity branch already
+    does, by scoping to `len(dem) > 1`).
+    """
+    if not isinstance(text, str) or not text:
+        return False
+    for match in _DISJUNCTIVE.finditer(text):
+        left, right = text[:match.start()], text[match.end():]
+        if extract_quantities(left) and extract_quantities(right):
+            return True
+    return False
+
+
+def _leads_with_alternative(text: str) -> bool:
+    """Whether a SIDE begins with `or` / `either` — one sentence split across two rows.
+
+    *"Either marketing takes 60 % of the budget"* / *"or sales takes 70 % of the
+    budget."* states a choice, not two draws, and neither side on its own holds a
+    disjunction BETWEEN quantities, so the per-sentence test alone would sum it.
+    """
+    return bool(re.match(r"\s*(?:or|either)\b", text or "", re.IGNORECASE))
+
+
 def _is_restatement(a: str, b: str, pool: str = "",
                     ceiling: Fraction = Fraction(100)) -> bool:
     """Whether two texts are ONE claim, one of them wrapped in attribution.
@@ -1182,7 +1239,7 @@ def _is_restatement(a: str, b: str, pool: str = "",
     # 60% of the budget, OR sales takes 70%"* beside *"sales takes 70%"* — satisfied by its
     # second branch — was written as a NAND, and the `either … or` spelling summed the SAME
     # 70 % with itself (`140% of one budget`).
-    if _DISJUNCTIVE.search(a) or _DISJUNCTIVE.search(b):
+    if _alternatives_joined(a) or _alternatives_joined(b):
         return False
     left_text = _comparable(a)
     right_text = _comparable(b)
@@ -1316,8 +1373,8 @@ def _on_matches(on: str, subjects: Iterable[str] | None) -> bool:
 def _declared_verdict(spec: Any, a: str, b: str,
                       qa: Sequence[Quantity], qb: Sequence[Quantity],
                       subjects: Iterable[str] | None = None,
-                      kinds_shared: Iterable[str] | None = None,
-                      kinds_any: Iterable[str] | None = None,
+                      kinds_a: Iterable[str] | None = None,
+                      kinds_b: Iterable[str] | None = None,
                       ) -> ConstraintVerdict | None:
     """One declared constraint, applied to one pair. ``None`` = it does not decide.
 
@@ -1359,14 +1416,39 @@ def _declared_verdict(spec: Any, a: str, b: str,
     # unrelated claim fire — measured: "Marketing allocation takes 25 % of the budget"
     # (kind allocationTarget) beside "Ops allocation takes 30 %" (kind metric) minted
     # `25 + 30 = 55 pct, and the bound is <= 50 pct`, a NAND about a pair the pack never
-    # declared. `capacity` keeps the ANY set on purpose: only the side STATING the
-    # capacity must be an instance, the other states demand in a mapped unit
-    # (`capacityByUnit`), which is the documented shape.
+    # declared.
+    # ⛔ `capacity` IS GATED ON THE SIDE THAT STATES THE CAPACITY, NOT ON THE UNION
+    # (#14978 review, P0). The union cannot tell WHICH side stated it, so a ceiling
+    # stated about something else fired the rule: measured through `nand_candidates` →
+    # `triage_pairs` → `writes_nand`, *"The auditorium at Acme HQ has 200 seats."*
+    # (kind `venue`) beside *"The Acme HQ licence permits 250 people on site."*
+    # (kind `licence`) minted `250 person of demand against a capacity of 200 seat` —
+    # a NAND between two statements that do not conflict, and the 200-seat side is not
+    # an instance of `on` at all. The demand side is deliberately NOT gated: it states
+    # demand in a mapped unit (`capacityByUnit`), which is the documented shape.
     # ⛔ AND A SET THE CALLER DID NOT SUPPLY IS NO VOTE, not a yes: `_on_matches(x,
     # None)` means "the caller named these constraints deliberately", which is right for
     # a direct call, but OR-ing it beside a real set made every gate pass — so only the
     # sets actually provided are consulted.
-    kind_gate = kinds_any if kind == "capacity" else kinds_shared
+    if kinds_a is None and kinds_b is None:
+        kind_gate = None
+    elif kind == "capacity":
+        cap_unit = str(getattr(spec, "unit", "") or "")
+        a_states_cap = any(q.unit == cap_unit for q in qa)
+        b_states_cap = any(q.unit == cap_unit for q in qb)
+        if a_states_cap and not b_states_cap:
+            kind_gate = kinds_a
+        elif b_states_cap and not a_states_cap:
+            kind_gate = kinds_b
+        else:
+            # Neither side states the capacity (the DECLARATION supplies the ceiling) or
+            # both do (the branch below abstains: two capacities are a value conflict,
+            # not a capacity question). With no stating side to read, the pair's kinds
+            # are the only evidence there is.
+            kind_gate = frozenset(kinds_a or ()) | frozenset(kinds_b or ())
+    else:
+        # `sumBound`: the terms of `on`, so BOTH sides must be instances of it.
+        kind_gate = frozenset(kinds_a or ()) & frozenset(kinds_b or ())
     provided = [s for s in (subjects, kind_gate) if s is not None]
     if provided and not any(_on_matches(str(getattr(spec, "on", "")), s)
                             for s in provided):
