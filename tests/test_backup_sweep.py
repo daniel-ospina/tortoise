@@ -404,6 +404,13 @@ def test_sweep_data_loss_candidate_on_transition(shared_proj):
         org_res = res2["results"]["team_x"]
         assert org_res["status"] == "data_loss_candidate"
         assert any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in res2["incidents"])
+        # ⛔ The HEALTHY side of the `previous is None ⟺ previous_unreadable`
+        # invariant (#12136 review round 8): a readable >0 prior reports the real
+        # total and must NOT carry the "unknown prior" flag, or the operator is
+        # sent to re-baseline an incident whose prior total was measured.
+        inc = next(i for i in res2["incidents"] if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"] == {"previous": 1, "now": 0, "drop_pct": 100}, \
+            inc["detail"]
         # state.json NOT updated on fire (guard ordering).
         assert read_org_state(store, "team_x")["node_count"] == 1
 
@@ -1849,6 +1856,41 @@ def test_sweep_census_only_baseline_counts_as_present(shared_proj):
                    if i["kind"] == "DATA_LOSS_CANDIDATE")
         assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
         assert inc["detail"]["previous"] is None, inc["detail"]
+
+
+@pytest.mark.parametrize("census", [None, [], 0, "", False, {}])
+def test_sweep_falsy_census_is_still_a_recorded_baseline(shared_proj, census):
+    """#12136 (review round 8): a FALSY but PRESENT census is still a baseline.
+
+    The arm tested `bool(raw_census)`, so `{"label_counts": null | [] | 0 | ""
+    | false}` — and `{}` — read as "no prior total": an empty graph returned
+    `empty_skipped` with no incident, forever (that branch returns before the
+    state write). Four of those shapes ALSO fired the `elif unusable_fields`
+    warning, whose closing line promises "An unreadable prior COUNT on a 0-node
+    sweep is reported as DATA_LOSS_CANDIDATE, never skipped as steady-0" — the
+    operator's signal contradicted the outcome, which is what makes this a
+    defect rather than a gap. Key presence is the rule the sibling test pins for
+    the truthy half.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({"label_counts": census}).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert inc["detail"]["previous"] is None, inc["detail"]
+        assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+        assert inc["detail"]["drop_pct"] is None, inc["detail"]
 
 
 def test_sweep_unusable_census_only_baseline_counts_as_present(shared_proj):

@@ -1435,8 +1435,17 @@ def _backup_graph(
     # DATA_LOSS_CANDIDATE, never skipped as steady-0", i.e. the code did the one
     # thing its own signal said it would not. ANY recorded census counts as
     # content, usable or not.
+    # ⛔ KEY PRESENCE, not truthiness (#12136 review round 8): the census arm
+    # first tested `bool(raw_census)`, which is False for the FALSY-but-present
+    # shapes `{"label_counts": null | [] | 0 | "" | false}` — so those skipped a
+    # total wipe as `empty_skipped` while the `elif unusable_fields` warning
+    # fired and closed by promising the incident the code then did not file (the
+    # same contradiction round 5 fixed for the truthy half). `{}` was silent on
+    # both. The rule the comment above states — ANY recorded census counts as
+    # content, usable or not — is presence, and no writer in the tree omits the
+    # key, so every such state is out-of-band anyway.
     node_count_unreadable = not node_count_usable and (
-        "node_count" in prior or bool(raw_census))
+        "node_count" in prior or "label_counts" in prior)
     unusable_fields = (
         node_count_unreadable
         or ("label_counts" in prior and not census_usable))
