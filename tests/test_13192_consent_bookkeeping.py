@@ -378,7 +378,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
     def test_the_AFTER_close_arms_name_what_is_actually_wrong(self, tmp_path):
         """⛔ `af_actor_ok` IS REACHED ONLY AFTER THE POST SUCCEEDED.
 
-        `auto-file-issue.sh:393-399`: the resolution comment is POSTed at `:393-395` and
+        `auto-file-issue.sh:393-399`: the resolution comment is POSTed at `:394-395` and
         `af_actor_ok "$resp"` runs at `:399`, so on the write-author exit the note EXISTS
         — the substrate's own "the record is missing" line (`:396`) belongs to the POST
         failure, not to this arm. The warning used to fold both into one clause,
