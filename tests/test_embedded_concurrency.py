@@ -226,11 +226,14 @@ class _WriterProgress:
     that used to sit there is stubbed out, #10914) lands before any line can
     exist, and that cost belongs to the HOST. Charging it to `bound_s` is the
     defect this seam removes: measured on one contended core, the first line
-    arrived after 1.51 s at 60-way and 4.92 s at 150-way contention, while
-    EVERY subsequent gap stayed 0.30-0.31 s at every level (a sleeping child
-    wakes on time) — i.e. `bound_s` bounds cadence, start-up is the only term
-    that tracks load. Passing `startup_s` gives that first read its own budget;
-    the per-line bound is unchanged for every read after it.
+    arrived after 1.51 s at 60-way and 4.92 s at 150-way contention, while the
+    gaps AFTER it held at a 0.30-0.31 s median (a sleeping child wakes on time)
+    — so `bound_s` bounds cadence and start-up is the term that tracks load by
+    orders of magnitude. Not a guarantee at any load: a larger sample at 150-way
+    showed gaps tailing to ~0.7 s, which can trip a 0.6 s bound — and a gap that
+    long IS a real progress stall, which is what that bound is for. Passing
+    `startup_s` gives the first read its own budget; the per-line bound is
+    unchanged for every read after it.
     """
 
     def __init__(self, proc, label, bound_s=None, startup_s=None):
@@ -547,8 +550,9 @@ _REAP_MARGIN_S = 15
 #: it can print its first line, and that cost belongs to the HOST, not to the
 #: writer's cadence. Measured on one core, first line: 0.01 s idle, 1.51 s at
 #: 60-way contention, 4.92 s at 150-way — against per-line bounds of 0.5-0.6 s
-#: below, while every SUBSEQUENT gap stayed 0.30-0.31 s at every level. That is
-#: how `test-carve-out (b)` reddened on 94e250da5a92 with `lines seen: '<none>'`.
+#: below, while the gaps AFTER it held at a 0.30-0.31 s median at every level
+#: (with ~0.7 s tails at 150-way, which a cadence bound is MEANT to trip). That
+#: is how `test-carve-out (b)` reddened on 94e250da5a92 with `lines seen: '<none>'`.
 #:
 #: 30 s is ~6x the worst start-up measured here (4.92 s). ⛔ Do not re-derive it
 #: by multiplying that measurement by the ARM64 pool's ~7.9x whole-suite ratio:
