@@ -763,8 +763,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 if cm is None:
                     return whole
                 rest = inner[cm.start():]
-                end = _ASSERT_START.search(rest)
-                guard, tail = (rest[:end.start()], rest[end.start():]) if end else (rest, "")
+                end = _guard_end(rest)      # the SAME terminator as the clause form
+                guard, tail = (rest[:end], rest[end:]) if end is not None else (rest, "")
                 if not _is_true_sub_case(guard):
                     return whole                    # a real claim: graded, never deleted
                 kept = inner[:cm.start()] + tail
@@ -809,7 +809,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: (measured, both directions). An em dash, `;`, `:` or any connective CLOSES it;
         #: a connective ABSENT from `_CLAUSE_CONNECTIVES` (`plus`, `thereby`, `whereby`,
         #: `also`, `whilst`) does NOT — that is the same miss, one word over, and the list
-        #: is the whole of what closes it.
+        #: is the whole of what closes it. THE SAME MISS APPLIES INSIDE A BRACKET, since
+        #: the paren pass reads `_guard_end` too: `(if the PATCH did not land it is
+        #: retried, the issue stays OPEN and no later tick writes the record)` measures
+        #: GREEN (measured at this head) — one residual, both spellings.
         #: ⛔ THE BRACKET HAS THE SAME TRADE, AND ITS COST IS THE MIRROR (#14969 review
         #: round 11). Without `\(` a claim inside a following parenthetical was deleted
         #: (`… retried (the issue stays OPEN) and …`, measured GREEN), so the bracket IS
@@ -821,8 +824,26 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         _ASSERT_START = re.compile(
             rf"[.;:]|\s*—\s*|\(|\b(?:{_CLAUSE_CONNECTIVES})\b")
 
+        #: The ones that can CONTINUE an antecedent rather than start an assertion; see
+        #: `_guard_end`. They end the guard only after it has stated a state term.
+        _GUARD_ANTECEDENT_WORDS = frozenset(
+            {"and", "because", "since", "though", "although", "while"})
+
         def _guard_end(rest: str) -> int | None:
             """Where the conditional's own text stops, or `None` if it runs to the end.
+
+            ⛔ A COORDINATOR OR SUBORDINATOR CAN CONTINUE THE ANTECEDENT, and terminating
+            the guard on one of them BEFORE the conditional has stated a state term cuts
+            the guard off its own consequent and grades that consequent — a FALSE BLOCK
+            the paren pass exposed when it stopped deleting the whole bracket:
+              `(if the PATCH cannot land because the token lacks scope, the issue stays
+               OPEN and no later tick writes the record)`
+              — GREEN at `6bdd0b4fc9`, RED at `4215b4f8fb` (measured)
+            `and`/`because`/`since`/`though`/`although`/`while` join two parts of a
+            CONDITION (`if the PATCH landed and the token has scope, …`), so one of them
+            ends the guard only once the guard has ALREADY stated a state term — which is
+            what "the conditional's consequent has been said" means. Every other
+            connective starts a new assertion and always ends the guard.
 
             A `\(` that CLOSES inside `rest` and states no STATE TERM opens a parenthetical
             belonging to the conditional (`if the PATCH landed (as the response would say)
@@ -837,6 +858,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 m = _ASSERT_START.search(rest, i)
                 if m is None:
                     return None
+                word = m.group(0).strip().lower()
+                if (word in _GUARD_ANTECEDENT_WORDS
+                        and not re.search(rf"\b(?:{_STATE_TERMS})\b",
+                                          rest[:m.start()], re.I)):
+                    i = m.end()              # still inside the antecedent
+                    continue
                 if m.group(0) == "(":
                     depth = 0
                     for j in range(m.start(), len(rest)):
