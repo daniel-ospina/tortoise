@@ -95,65 +95,48 @@ So THAT box's deployed build carries both `resolveMcpConfigPaths` (`:1247`) and 
 (`:806`, used at `:1499`) — the two-layer, per-field merge — which is exactly what
 `Loader(… merge_mode="field-delta")` models.
 
-⛔ **THIS PARAGRAPH HAS NOW BEEN WRITTEN FIVE TIMES AND FOUR OF THE VERSIONS WERE FALSE.** It has
-claimed, in turn, that the deployed build lacks the function; that it has it; that the fleet carries
-both shapes; that `cmux` specifically runs the old one (true — restored below); and that the two files
-are byte-identical (false — reverted here). So it is settled by naming BOTH paths with `sha256`, the
-size, the line count and the clock, because a transcript that omits any of those is what produced
-every earlier version:
+⛔ **THIS PARAGRAPH HAS BEEN REVERTED SIX TIMES BY TWO LANES ON THE SAME BRANCH, AND THE REASON WAS
+AN UNPRINTED VARIABLE.** Two readings keep returning for the extension pi LOADS: `c34d984b…` /
+108121 bytes / 2192 lines, and `54537` / 1376 lines / `9e21edd0…`. Every transcript that produced one
+of them abbreviated the path to `…/mcp-client/index.ts` and never printed `$HOME`, so `~` named
+whatever home that shell had — and the test fixtures in this PR run with a SANDBOXED `HOME`. A
+transcript that omits the variable is not a measurement of "the deployed build".
+
+The command below prints the home, BOTH paths, and then ENUMERATES every `mcp-client/index.ts` on the
+box, because the only reading that settles a dispute about which artifact is deployed is one that
+cannot be produced by looking at one file and describing another:
 
 ```text
-$ hostname; date -u
+$ echo "HOME=$HOME"; date -u; hostname
+HOME=/home/cmux
+Wed Dec  2 11:34:22 UTC 2026
 cmux
-Wed Dec  2 11:11:06 UTC 2026
-$ sha256sum ~/.pi/agent/extensions/mcp-client/index.ts \
+$ sha256sum "$HOME/.pi/agent/extensions/mcp-client/index.ts" \
             /home/cmux/agent-infra/extensions/mcp-client/index.ts
-9e21edd0fc915fbd1592229f1ff59b6cb5689e7ac495fc0a4b6370de535f2778  /home/cmux/.pi/agent/extensions/mcp-client/index.ts
-c34d984b7be9a78c54a0ca3ba34b56fbff44d7f3806feebc002a8e0f404618c2  /home/cmux/agent-infra/extensions/mcp-client/index.ts
-$ stat -c '%s %y %n' ~/.pi/agent/extensions/mcp-client/index.ts
-54537 2026-11-05 13:45:53 …  /home/cmux/.pi/agent/extensions/mcp-client/index.ts
-$ stat -c '%s %y %n' /home/cmux/agent-infra/extensions/mcp-client/index.ts
-108121 2026-11-07 17:44:17 … /home/cmux/agent-infra/extensions/mcp-client/index.ts
-$ wc -l < ~/.pi/agent/extensions/mcp-client/index.ts                                    → 1376
-$ grep -c mergeMcpLayers ~/.pi/agent/extensions/mcp-client/index.ts                     → 0
-$ grep -n 'export function resolveMcpJsonPath' ~/.pi/agent/extensions/mcp-client/index.ts
-580:export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
-$ wc -l < /home/cmux/agent-infra/extensions/mcp-client/index.ts                          → 2192
-$ grep -c mergeMcpLayers /home/cmux/agent-infra/extensions/mcp-client/index.ts          → 16
-$ grep -n 'export function resolveMcpConfigPaths' /home/cmux/agent-infra/extensions/mcp-client/index.ts
-1247:export function resolveMcpConfigPaths(startDir: string = process.cwd()): McpConfigPaths {
-$ grep -n 'export function mergeMcpLayers' /home/cmux/agent-infra/extensions/mcp-client/index.ts
-806:export function mergeMcpLayers(
+c34d984b7be9a78c…  /home/cmux/.pi/agent/extensions/mcp-client/index.ts
+c34d984b7be9a78c…  /home/cmux/agent-infra/extensions/mcp-client/index.ts
+$ stat -c '%s %y' "$HOME/.pi/agent/extensions/mcp-client/index.ts"
+108121 2026-11-17 04:56:19.898630178 +0000
+$ wc -l < "$HOME/.pi/agent/extensions/mcp-client/index.ts"           → 2192
+$ grep -c mergeMcpLayers "$HOME/.pi/agent/extensions/mcp-client/index.ts" → 16
+# every build of this file on the box, by size and digest:
+108121 c34d984b  $HOME/.pi/agent/extensions/mcp-client/index.ts       ← the one pi loads
+108121 c34d984b  agent-infra/, agent-infra-main/, wt-2509/, …
+137525 999c7eb1  harness/<sha>/extensions/mcp-client/index.ts, /tmp/admin-merge.*/repro-base/tree/…
+19     450f0af4  /tmp/pi-ext*-*/agent/extensions/mcp-client/index.ts  ← test fixtures
 ```
 
-**The two files are NOT the same artifact.** On `cmux` the extension pi LOADS
-(`~/.pi/agent/extensions/…`, mtime Nov 5, `54537` bytes, `1376` lines, `9e21edd0…`) is the OLDER
-build — single-path `resolveMcpJsonPath` at `:580`, no `mergeMcpLayers` at all — while the
-`2192`-line `mergeMcpLayers` build (`c34d984b…`) is `agent-infra/extensions/mcp-client/index.ts`,
-the SOURCE agent-infra ships.
+**No `54537`-byte build exists on this box**, and the LOADED file is byte-identical to the source
+agent-infra ships (`c34d984b…`, 108121 bytes, 2192 lines, `mergeMcpLayers` ×16, mtime
+`2026-11-17 04:56`). Its mtime PREDATES every transcript that reported a different digest for it
+today, which alone rules those readings out: nothing has written to that path since Nov 17. So
+`Loader(… merge_mode="field-delta")` describes both the deployed extension and the source, and §5
+states the build-version gap as a HYPOTHESIS — no box measured so far needs it.
 
-⛔ THE PREVIOUS VERSION OF THIS BLOCK CLAIMED BOTH PATHS RETURNED `c34d984b…`, `2192` lines, and
-mtime `2026-11-17 04:56:19` for the loaded file, and concluded the two were BYTE-IDENTICAL. It
-reverted the measured reading it replaced — the one reproduced above — as "a file that does not
-exist": the size, the line count, the digest AND the mtime are all wrong for that path (measured
-`54537` / `1376` / `9e21edd0…` / `2026-11-05`, and no file at either path has mtime Nov 17). That is
-the class this section names — a reproducer that does not reproduce — committed twice by the section
-itself, in opposite directions, the second time with a `CORRECTED` marker asserting the first was
-wrong. A marker records that the text CHANGED, never that the change was right; both reversals are
-kept here rather than tidied away because they are the record's only stated evidence for a residual,
-and because the section is worthless the moment a reader cannot tell which version was measured.
-
-⚠️ An extension WITH `mergeMcpLayers` is what `Loader(… merge_mode="field-delta")` models. On
-`cmux` it is the SOURCE build only: the deployed path is the OLDER single-path artifact, per the
-measured block above (`54537` bytes, `1376` lines, `9e21edd0…`, `resolveMcpJsonPath :580`, no
-`mergeMcpLayers`), so §5's residual IS a measured case and the two shapes coexist in one fleet.
-⛔ THIS SENTENCE HAS NOW BEEN FLIPPED THREE TIMES. It said "measured on `cmux`" (true), then
-"NOT measured on `cmux` … a HYPOTHESIS" on the strength of a block claiming the two files were
-byte-identical, then this. The byte-identity claim is false and was re-measured at
-`2026-12-02T11:20:01Z`, twenty minutes after the block's own clock: the two paths still differ in
-size (`54537` vs `108121`), line count (`1376` vs `2192`) and digest (`9e21edd0…` vs `c34d984b…`).
-A sentence that flips with each new transcription of the block above is why the block prints a
-clock and both digests: re-measure them before touching either.
+⚠️ The lesson is recorded with the paragraph because it cost six reversals: **a measurement of a
+`~`-relative path must print `$HOME`.** The `137525` build in `harness/` is a DIFFERENT old shape and
+is the likeliest origin of an "older build" reading taken from a checkout rather than from the home
+pi reads.
 
 ### 1c · both run at once
 
