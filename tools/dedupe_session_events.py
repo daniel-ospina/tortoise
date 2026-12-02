@@ -91,9 +91,8 @@ contract), so it is neither green nor actionable — hence its own code.  ⛔ A
 DEFERRED repeat lands on the same code for a different reason: it becomes
 reclaimable once its file settles, so a caller treating ``{0, 4}`` as "converged"
 stops ONE RUN EARLY and leaves that duplicate unreclaimed.  Re-run ``--check``
-an hour after the file's last write to tell the two apart.  A caller
-treating "nothing left to do" as ``{0, 4}`` converges; one that also wants to
-know whether the defect was ever present accepts ``{1, 4}``.
+an hour after the file's last write to tell the two apart.  A caller that only
+wants to know whether the defect was ever present accepts ``{1, 4}``.
 """
 from __future__ import annotations
 
@@ -158,6 +157,11 @@ ARCHIVE_DIRNAME = "archive"
 #: seal tool, ``build_window_transcript``) cannot mistake it for a day file.
 QUARANTINE_DIRNAME = ".dedupe"
 MANIFEST_NAME = "manifest.json"
+#: What every artifact this tool CREATES is chmod-ed to: the quarantine (which
+#: holds the same transcripts as the day files) and its index.  Never wider than
+#: the day file it came from, so a 0755-umask box cannot widen private data.
+PRIVATE_FILE_MODE = 0o600
+PRIVATE_DIR_MODE = 0o700
 #: The suffix of one quarantined day file.  ⛔ ONE derivation, used by the writer
 #: (`_write_quarantine` site) and by `quarantine_problems`' no-stamp sweep — the
 #: sweep decides whether a manifest-less stamp dir holds BYTES, so a second
@@ -172,15 +176,18 @@ EXIT_REDUNDANT = 1
 EXIT_ERROR = 2
 #: `--verify` could not prove the capture set survived.
 EXIT_VERIFY_FAILED = 3
-#: ⛔ Repeats EXIST but none is reclaimable: every later copy sits inside a sealed
+#: ⛔ Repeats EXIST but none is reclaimable YET.  TWO arms land here, and the
+#: difference matters: (a) every later copy sits inside a sealed
 #: archive, which this tool never rewrites (the seal tool owns that file's
-#: round-trip contract).  It is neither the green "nothing to see" nor the
+#: round-trip contract); (b) a later copy sits in a DEFERRED file — today's, a
+#: symlinked day file, or one modified inside the settle grace — which becomes
+#: reclaimable once it settles, so a caller treating `{0, 4}` as "converged"
+#: stops ONE RUN EARLY.  It is neither the green "nothing to see" nor the
 #: actionable "redundancy found" — and collapsing it into either is how a detector
 #: stops detecting: exit 0 hides the very signature of the two-producer defect
 #: this tool exists to catch, and exit 1 makes `--check` → `--apply` →
-#: `--check` a loop that can never clear.  A caller asking "is there work left?"
-#: accepts {0, 4}; a caller asking "was one session written twice?" accepts
-#: {1, 4}.
+#: `--check` a loop that can never clear.  A caller asking "was one session
+#: written twice?" accepts {1, 4}.
 EXIT_UNRECLAIMABLE = 4
 
 
@@ -386,19 +393,36 @@ def classified_day_files(root: Path, *, today: date | None = None,
     session that WAS written twice. That is the detector going green on the exact
     defect it exists to find, and it was measured (today's file held the only
     copy of the repeat; exit 0).
+
+    ⛔ A SYMLINKED DAY FILE IS DEFERRED, NOT INVISIBLE.  `is_file()` defaults to
+    following links, and this walk used `follow_symlinks=False`, so a
+    `YYYY-MM-DD.jsonl` symlink dropped out with no counter and no message — while
+    the drain (``session_events_drain``) READS symlinked day files and the seal
+    tool handles them explicitly.  Measured: a substrate whose only duplicate
+    lived in a symlinked day file answered "VERDICT: the substrate holds no
+    redundant copy" and exited 0, i.e. the flagship detector of the #3713 defect
+    read green over bytes it never opened; `--verify` then reported a kept copy
+    living there as MISSING.  It is classified DEFERRED because this tool must
+    never publish over a path that is not the file it measured — the repeat is
+    counted and reported (exit 4), never "reclaimed" through a link.
     """
     clock = time.time() if now is None else now
     cutoff = datetime.now(UTC).date() if today is None else today
     settled: list[tuple[Path, str]] = []
     deferred: list[tuple[Path, str]] = []
     for entry in os.scandir(root):
-        if not entry.name.endswith(".jsonl") or not entry.is_file(follow_symlinks=False):
+        if not entry.name.endswith(".jsonl"):
+            continue
+        # FOLLOW links for MEASUREMENT; a dangling link has no bytes to measure.
+        if not entry.is_file(follow_symlinks=True):
             continue
         path = Path(entry.path)
         day = day_of(path)
         if day is None:
             continue
-        if day >= cutoff or clock - path.stat().st_mtime < SETTLE_GRACE_SECONDS:
+        if (entry.is_symlink()
+                or day >= cutoff
+                or clock - path.stat().st_mtime < SETTLE_GRACE_SECONDS):
             deferred.append((path, KIND_DEFERRED))
         else:
             settled.append((path, KIND_PLAIN))
@@ -739,7 +763,12 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
     # names them — and `--restore` would report success while that run's records
     # stayed missing. Refusing is the only reversible answer.
     try:
-        target.mkdir(parents=True, exist_ok=False)
+        # ⛔ PRIVATE, at CREATION.  `mkdir(parents=True)` would create `.dedupe`
+        # and the stamp directory 0755, exposing the file NAMES (day + stamp) of
+        # a private corpus; and a directory created 0755 cannot be narrowed by a
+        # later fchmod on the files alone.
+        (root / QUARANTINE_DIRNAME).mkdir(mode=PRIVATE_DIR_MODE, exist_ok=True)
+        target.mkdir(mode=PRIVATE_DIR_MODE, exist_ok=False)
     except FileExistsError:
         raise RuntimeError(
             f"the quarantine stamp {stamp!r} is already in use at {target} — "
@@ -913,6 +942,15 @@ def _write_quarantine(path: Path, data: bytes) -> None:
     all, and the stamp directory was never synced.
     """
     with open(path, "wb") as raw_fh:
+        # ⛔ THE QUARANTINE HOLDS THE SAME CONVERSATIONS AS THE DAY FILE IT CAME
+        # FROM.  `open` created it `\0666 & ~umask` (0644 in practice), so
+        # purging a 0600 day file copied its transcripts into a world-readable
+        # `.dropped.gz` one directory over — the tool preserved the day file's
+        # mode and published the very same bytes to every local user (measured:
+        # 0o644 for the gz, and its content verified as the transcripts).  The
+        # substrate is type-2 user data (#3870); the copies are never WIDER than
+        # the original, so 0600 is applied at creation, before a byte is written.
+        os.fchmod(raw_fh.fileno(), PRIVATE_FILE_MODE)
         with gzip.GzipFile(fileobj=raw_fh, mode="wb") as fh:
             fh.write(data)
         # ⛔ THE FSYNC MUST FOLLOW THE `with`, NOT SIT INSIDE IT.  `GzipFile`
@@ -971,6 +1009,8 @@ def _write_manifest(target: Path, manifest: dict) -> None:
     body = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     tmp = target / f".{MANIFEST_NAME}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
+        # The index names session ids and content digests — private too.
+        os.fchmod(fh.fileno(), PRIVATE_FILE_MODE)
         fh.write(body)
         fh.flush()
         os.fsync(fh.fileno())
@@ -1201,7 +1241,12 @@ def restore(root: Path, stamp: str) -> str | None:
         body = b"".join(
             chunk if chunk.endswith(b"\n") else chunk + b"\n"
             for chunk in pending)
-        with open(destination, "ab") as fh:
+        # ⛔ A day file this run has to CREATE must be as private as the copies it
+        # is restoring: `open(..., "ab")` created it 0644 beside its 0600
+        # siblings (measured: a restored 118-byte day file at 0o644).
+        fd = os.open(destination, os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+                     PRIVATE_FILE_MODE)
+        with os.fdopen(fd, "ab") as fh:
             if needs_separator:
                 fh.write(b"\n")
             fh.write(body)
@@ -1318,6 +1363,29 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
     except OSError as exc:
         return [f"cannot list {base}: {exc}"]
     problems: list[str] = []
+    if stamp is None:
+        # ⛔ A QUARANTINE ONE LEVEL DEEPER IS INVISIBLE TO THE WALK ABOVE, and
+        # "invisible" read as "clean": a `--stamp run/2026-12-02` written before
+        # the stamp guard existed still makes `--verify` exit 0 over bytes it
+        # never opened.  The guard stops new ones; only this sweep can report the
+        # existing ones — and reporting it is what makes the state recoverable
+        # (the operator moves the directory to a valid stamp name, preserving
+        # every byte, and `--restore` accepts it again).
+        for nested in base.rglob(f"*{QUARANTINE_SUFFIX}"):
+            if nested.parent == base or nested.parent.parent == base:
+                continue
+            problems.append(
+                f"{nested} sits in a nested quarantine ({nested.parent}) that "
+                f"this walk does not enumerate — its bytes were NOT read. "
+                f"Move that directory to a plain name under {base}/ (e.g. "
+                f"`mv '{nested.parent}' '{base}/recovered-{nested.parent.name}'`) "
+                f"and re-run `--verify`")
+        for nested_manifest in base.rglob(MANIFEST_NAME):
+            if nested_manifest.parent == base or nested_manifest.parent.parent == base:
+                continue
+            problems.append(
+                f"{nested_manifest} belongs to a nested quarantine "
+                f"({nested_manifest.parent}) that this walk does not enumerate")
     for name in stamps:
         manifest_path = base / name / MANIFEST_NAME
         try:
@@ -1496,7 +1564,9 @@ def main(argv: list[str] | None = None) -> int:
                              "quarantines would free")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true",
-                      help="measure only; exit 1 when a redundant copy exists")
+                      help="measure only; exit 1 when redundancy is RECLAIMABLE "
+                           "(4 when repeats exist but are sealed in "
+                           f"{ARCHIVE_DIRNAME}/ or sit in a DEFERRED file)")
     mode.add_argument("--apply", action="store_true",
                       help="move redundant copies into a quarantine")
     mode.add_argument("--verify", action="store_true",
@@ -1514,6 +1584,18 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_ERROR
 
     root: Path = args.root or default_session_events_dir()
+    # ⛔ VALIDATE THE STAMP HERE, BEFORE DISPATCH.  Each subcommand reaches
+    # `_quarantine_dir` at a different point — and `apply` returns EARLY (exit 0)
+    # when there is nothing to purge, so a mistyped `--stamp /etc/x` earned a
+    # SUCCESS exit on a clean substrate, while `--verify` reported
+    # EXIT_VERIFY_FAILED ("could not prove the capture set survived") over a
+    # usage error. Both name a different problem than the one that occurred.
+    for label, value in (("--stamp", args.stamp), ("--restore", args.restore)):
+        if value is not None and not _STAMP_RE.fullmatch(value):
+            print(f"{label} {value!r} is not a quarantine name — use letters, "
+                  f"digits, '.', '_' or '-' with no path separator",
+                  file=sys.stderr)
+            return EXIT_ERROR
     if not root.is_dir():
         # "could not look" is NOT "nothing to purge": an alarm that answers ok
         # on a missing or mistyped substrate is the inert gate this repo forbids.

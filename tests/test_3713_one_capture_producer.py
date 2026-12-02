@@ -1693,15 +1693,23 @@ def test_an_append_inside_the_publish_window_is_recovered(tmp_path, monkeypatch)
 
     The fix holds a descriptor on the inode the replace supersedes (`rename(2)`
     leaves open descriptors on the OLD inode) and appends back every byte written
-    after this run's read.  So the property pinned here is RECOVERY, not refusal:
-    after a mid-publish append the record is ON DISK and the run still succeeds.
+    after this run's read.
 
-    Mutation: return 0 from `_reconcile_appended_tail` (or open `src_fd` after
-    `_publish`) and the appended record disappears.
+    ⛔ THE ASSERTION IS EXACT BYTES, NOT "the late record is present".  The
+    earlier fixture dropped EVERY record of the day, so "the appended tail" and
+    "the whole superseded file" were byte-identical on it and a mutant that
+    recovered the WHOLE file (offset 0) stayed green — a mutant that re-creates
+    the very duplicates the purge just moved.  Keeping one record in the day
+    separates the two, and the equality pins tail-only.
+
+    Mutations: return 0 from `_reconcile_appended_tail` (the append is lost), or
+    pread from offset 0 (the dropped copies come back).
     """
     root = tmp_path / "session-events"
     _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
-    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    dup = _record("a", _turns(2))                 # redundant — will be moved out
+    unique = _record("u", _turns(2, "unique"))    # kept
+    day = _write_day(root, date(2026, 11, 30), [dup, unique])
     late = json.dumps(_record("late", _turns(2, "mid"))).encode() + b"\n"
 
     real_replace = os.replace
@@ -1716,13 +1724,124 @@ def test_an_append_inside_the_publish_window_is_recovered(tmp_path, monkeypatch)
     monkeypatch.setattr(os, "replace", replace_after_a_peer_appends)
     _b, _a, target, notes = dedupe.apply(root, today=TODAY, stamp="window")
     assert target is not None
-    assert late in day.read_bytes(), (
-        "a record appended inside the publish window was destroyed by the "
-        "replace — the one loss #3870 forbids")
+    kept = json.dumps(unique).encode() + b"\n"
+    assert day.read_bytes() == kept + late, (
+        f"expected exactly the kept line plus the recovered tail, got "
+        f"{day.read_bytes()!r}")
     assert any("recovered" in note for note in notes), notes
-    assert dedupe.measure(root, today=TODAY).distinct_keys == 2, (
-        "the recovered record is on disk but not measurable — it was appended as "
-        "bytes nobody will read")
+    after = dedupe.measure(root, today=TODAY)
+    assert after.distinct_keys == 3, after.render("measure")   # a, u, late
+    assert after.redundant_in_plain == 0, (
+        "the recovery re-created the duplicate the purge had just moved out")
+
+
+def test_the_quarantine_and_its_index_are_as_private_as_the_day_file(tmp_path):
+    """Review cycle 8, P1 — the quarantine holds the SAME transcripts as the day
+    file it came from, and was created `0666 & ~umask`.
+
+    Measured on a 0600 substrate: `.dedupe/` 0755, the stamp directory 0755, the
+    `.dropped.gz` 0644 (its content verified as the transcripts), the manifest
+    0644 — while the day files were correctly preserved at 0600.  A "nothing is
+    destroyed" purge therefore copied private conversations into a world-readable
+    file one directory over, and a `--restore` that had to CREATE a day file
+    created it 0644 beside its 0600 siblings.
+
+    Mutation: drop the `os.fchmod` calls and the `mode=` on the two `mkdir`
+    calls and every assertion below fails.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    dup = _record("a", _turns(2))
+    day = _write_day(root, date(2026, 11, 30), [dup, _record("u", _turns(2))])
+    os.chmod(day, 0o600)
+
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="priv")
+    assert target is not None
+    gz = next(target.glob("*.dropped.gz"))
+    assert stat.S_IMODE(gz.stat().st_mode) == 0o600, (
+        f"the quarantine copy of the transcripts is "
+        f"{oct(stat.S_IMODE(gz.stat().st_mode))}")
+    assert stat.S_IMODE((target / "manifest.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700, (
+        f"the stamp directory is {oct(stat.S_IMODE(target.stat().st_mode))}")
+    assert stat.S_IMODE((root / ".dedupe").stat().st_mode) == 0o700, (
+        f".dedupe is {oct(stat.S_IMODE((root / '.dedupe').stat().st_mode))}")
+
+    # a restore that has to CREATE the day file must not widen it either
+    day.unlink()
+    assert dedupe.main(["--root", str(root), "--restore", "priv"]) == dedupe.EXIT_OK
+    assert stat.S_IMODE(day.stat().st_mode) == 0o600, (
+        f"a restored day file was created "
+        f"{oct(stat.S_IMODE(day.stat().st_mode))} beside 0600 siblings")
+
+
+def test_a_symlinked_day_file_is_measured_not_invisible(tmp_path):
+    """Review cycle 8, P1 — the flagship detector read green over bytes it never
+    opened.
+
+    `classified_day_files` used `is_file(follow_symlinks=False)`, so a
+    `YYYY-MM-DD.jsonl` symlink dropped out with no counter and no message — while
+    the drain READS symlinked day files and the seal tool handles them explicitly.
+    Measured: a substrate whose only duplicate lived in a symlinked day file
+    answered "VERDICT: the substrate holds no redundant copy" and exited 0.
+
+    It is DEFERRED, not settled: this tool must never publish over a path that is
+    not the file it measured, so the repeat is counted and reported (exit 4) and
+    never "reclaimed" through the link.
+
+    Mutation: restore `follow_symlinks=False` and the verdict goes back to exit 0
+    ("no redundant copy") over a session that was written twice.
+    """
+    root = tmp_path / "session-events"
+    rec = _record("a", _turns(2))
+    _write_day(root, date(2026, 11, 29), [rec])
+    hidden = root / "elsewhere.jsonl"
+    hidden.write_bytes(json.dumps(rec).encode() + b"\n")
+    os.utime(hidden, (AGED, AGED))
+    link = root / "2026-11-30.jsonl"
+    link.symlink_to(hidden)
+
+    code = dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()])
+    assert code != dedupe.EXIT_OK, (
+        "the detector reported NO redundant copy while a written-twice session "
+        "sat in a day file it never opened")
+    report = dedupe.measure(root, today=TODAY)
+    assert report.redundant_deferred == 1, report.render("measure")
+    # and it must never be rewritten through the link
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="sym")
+    assert target is None, "the purge rewrote a file reached through a symlink"
+    assert link.is_symlink() and hidden.read_bytes() == (
+        json.dumps(rec).encode() + b"\n")
+
+
+def test_a_nested_quarantine_is_reported_not_read_as_clean(tmp_path):
+    """Review cycle 8, P2 — the stamp guard stops NEW nested quarantines; a
+    directory an older run created is still invisible to the no-stamp sweep,
+    which reads it as clean.
+
+    Measured before the fix: `.dedupe/run/2026-12-02/{manifest.json,
+    *.dropped.gz}` with a fingerprint that resolves nowhere → `--verify` exit 0,
+    i.e. a false PASS over bytes never opened.
+
+    Mutation: drop the `rglob` arms and `--verify` returns ok over that shape.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    nested = root / ".dedupe" / "run" / "2026-12-02"
+    nested.mkdir(parents=True)
+    (nested / "manifest.json").write_text(json.dumps(
+        {"files": [{"day": "2026-11-30.jsonl",
+                    "quarantine": ".dedupe/run/2026-12-02/2026-11-30.jsonl.dropped.gz",
+                    "dropped_fingerprints": ["gone:0000"]}]}), encoding="utf-8")
+    with gzip.open(nested / "2026-11-30.jsonl.dropped.gz", "wb") as fh:
+        fh.write(b'{"session_id": "gone"}\n')
+
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok, "verify passed over a nested quarantine it never opened"
+    assert "nested" in message, message
+    assert dedupe.main(["--root", str(root), "--verify", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_VERIFY_FAILED
 
 
 def test_a_nested_or_absolute_stamp_cannot_escape_the_substrate(tmp_path):
