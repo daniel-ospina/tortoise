@@ -100,38 +100,34 @@ version: 1
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
 # member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
-# With `main`'s rows AND this PR's registration on the tree — `main`'s `#14858` triple
+# With `main`'s rows AND this PR's registrations on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
 # (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py` and its own
 # `tests/test_14904_pi_loader_path.py` (`core`, `#14933`), beside this PR's
-# `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
+# `tests/test_14911_layered_eval.py` (`core`), THIS PR's own
 # `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
-# `_pipeline_stages34.py`, and this PR's own `tests/test_13094_graphevent_record_home.py`
-# (`core`, at the flat 2.0 s default), beside `tests/test_record_verb.py`'s registration
-# (dual `core`+`api`, from `#14938` — NOT this PR's, which adds no row for it) — the verb
-# packs ten shards at 791.3 s (b, c, d, e, f, g, h, j, k, l) and two at 791.2 s (a, i), so
-# `ceil(791.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# `_pipeline_stages34.py`, and THIS PR's own `tests/test_13094_graphevent_record_home.py` and
+# `tests/test_3713_one_capture_producer.py` (`core`; the first carries a flat-2.0 `durations` row,
+# the second no row at all, so each takes the header default), beside
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
+# packs six shards at 791.5 s (b, c, e, g, h, j) and six at 791.4 s (a, d, f, i, k, l), so
+# `ceil(791.5/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 791.3 = 2.0473) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree, after
-# `main`'s `tests/test_14904_pi_loader_path.py` row and THIS PR's own
-# `tests/test_13094_graphevent_record_home.py` row joined the pool — MEASURED: either row ALONE leaves
-# the partition at `main`'s `ten at 791.1 / two at 791.2`, and only BOTH together pack 791.3, so this
-# is the union effect the paragraph above describes and not one row's doing. ⛔ THIS CLAUSE CREDITED
-# `tests/test_record_verb.py` when the fold first wrote it, which was FALSE here: that registration is
-# in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the pre-fold head both
-# contain it) and joined neither, so it moved no bin at this delta — the TWO rows that moved are
-# `main`'s `tests/test_14904_pi_loader_path.py` row and THIS PR's own
-# `tests/test_13094_graphevent_record_home.py` row, and NEITHER alone moves the partition; this PR's
-# own is the one the clause it replaced had named and the fold dropped (#14937 conflict-resolution
-# review, P3, verified by measurement). The previous spellings of this sentence were `six at 790.9 / six at 791.0` (the
-# pre-`#14938` fold), the pre-registration `two at 790.7 / ten at 790.8`, this branch's
-# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
-# branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
-# `six at 789.8 / two at 789.7`, `main`'s pre-`#14911` `six at 789.9 / six at 790.0`, and the
-# `two at 791.2 / ten at 791.1` this block stated BEFORE this PR folded `main` in — NONE of
-# which describes this tree, and a carried figure is the class
+# (1620 / 791.5 = 2.04675) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree, rebased onto
+# `bcb3af52dfe`: the pool is every row named above, so no parent's last emission describes it —
+# `main`'s clause measured a tree without this PR's rows and this branch's measured one without
+# `main`'s. ⛔ THIS CLAUSE ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
+# registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
+# pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
+# previous spellings of this sentence were `six at 790.9 / six at 791.0` (the pre-`#14938` fold),
+# the pre-registration `two at 790.7 / ten at 790.8`, this branch's
+# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's pre-fold
+# `six at 789.5 / six at 789.4`, the pre-`#14858` fold's `six at 789.8 / two at 789.7`, `main`'s
+# pre-`#14911` `six at 789.9 / six at 790.0`, and the `ten at 791.3 / two at 791.2` and
+# `ten at 791.1 / two at 791.2` this block stated before these registrations re-packed the bins —
+# NONE of which describes this tree, and a carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS MERGED TREE with
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
@@ -7776,6 +7772,14 @@ surfaces:
   # that edits it. Registered on `core` (the fallback surface), not a named
   # one, because nothing under `tools/` maps to a named surface.
   - test_session_events_seal.py
+  # #3713: the session-events DEDUPE / one-producer policy
+  # (`tools/dedupe_session_events.py`). Same flat-NON_PYTHON_PREFIXES gap as the
+  # seal tool one block up — a change to that tool selects NO surface on its own,
+  # so its guard would never run on the diff that edits it. It is also the only
+  # executable detector of the two-producer defect, so an unguarded edit to it is
+  # how a duplicate goes back to being silent. On `core` because nothing under
+  # `tools/` maps to a named surface.
+  - test_3713_one_capture_producer.py
   # #6388: the session-events DRAIN — the consumer half of the substrate the seal
   # tool above manages. `tortoise/session_events_drain.py` matches no named
   # SOURCE_PATTERNS entry, so it falls through to `core`; that is the arm that
