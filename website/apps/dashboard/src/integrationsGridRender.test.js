@@ -39,21 +39,26 @@ const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // ⛔ EVERY MOUNT LITERAL below is matched against `mainCode`, never `src` — a
 // JSX comment quoting a mount satisfies a raw match, so a raw pin certifies a
-// tree with no card mounted at all (#14960). `src` is still what the
-// comment-POSITIONED slices read (`doneBranch` bounds itself on the `⛔ ARCHIVED`
-// marker, which is comment text) — the two spellings are deliberate, not a
-// half-conversion.
+// tree with no card mounted at all (#14960; the wizard branch and the archived
+// mount were the last two raw readers, fixed in cycle 2). `src` is still what the
+// ONE comment-POSITIONED slice reads: `doneBranch` bounds itself on the
+// `⛔ ARCHIVED` marker, which IS comment text, so stripping first would delete the
+// bound — the two spellings are deliberate, not a half-conversion.
 const mainCode = stripComments(src)
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
 // top-level branch. Anchored on the exact guard so a renumber fails loud.
 function dataSourcesBranch() {
-  const start = src.indexOf('{wizardStep === 3 && (')
+  // ⛔ STRIPPED (see `mainCode`): every assertion made over this slice is a claim
+  // about the MOUNT, so it must not be satisfiable by a comment quoting the mount.
+  // Both anchors are code (`wizardStep === 3` guards), so they index `mainCode`
+  // unchanged — this is a conversion, not an offset.
+  const start = mainCode.indexOf('{wizardStep === 3 && (')
   assert.ok(start > -1, 'the Data-sources step (wizardStep === 3) must render')
-  const end = src.indexOf('{wizardStep === 4 && (', start)
+  const end = mainCode.indexOf('{wizardStep === 4 && (', start)
   assert.ok(end > start, 'the done step (wizardStep === 4) must follow the Data-sources step')
-  return src.slice(start, end)
+  return mainCode.slice(start, end)
 }
 
 // The live `done` branch, BOUNDED at the ARCHIVED rollback marker. An
@@ -378,11 +383,14 @@ test('#14918: the ARCHIVED rollback mount keeps its recording controls — it mu
   // the harness step" is not true for it: it is a full page, not the guided
   // data-sources step, and must declare the full (Settings) presentation.
   const ARCHIVED_MOUNT = '<MemorySources\n                        state={onboarding}'
-  const start = src.indexOf(ARCHIVED_MOUNT)
+  // ⛔ `mainCode`, not `src`: a commented-out copy of this mount satisfies a raw
+  // index (`{/* <MemorySources state={onboarding} … /> */}` left this row GREEN —
+  // #14960 cycle 2), which is the same corpse one pin down.
+  const start = mainCode.indexOf(ARCHIVED_MOUNT)
   assert.ok(start > -1,
     'the archived rollback MemorySources mount moved — re-derive this slice (it is the ONE '
     + 'mount that passes `state={onboarding}` rather than `{...memorySourcesProps}`)')
-  const mount = src.slice(start, src.indexOf('/>', start) + 2)
+  const mount = mainCode.slice(start, mainCode.indexOf('/>', start) + 2)
   assert.match(mount, /onToggleSessions=\{toggleSessionRecording\}/,
     'precondition: this is the mount that exposes a sessions toggle')
   assert.match(mount, /surface=\{DEMAND_SURFACE_SETTINGS\}/,
