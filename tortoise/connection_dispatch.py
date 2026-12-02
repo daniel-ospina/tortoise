@@ -1432,6 +1432,25 @@ def nand_candidates(embed_list: Mapping,
     never silent.
     """
     rows = _assertion_rows(embed_list)
+    # ⛔ EVERY ROW CARRIES THE KINDS ITS ENTITIES DECLARE (#14978 review round 4,
+    # finding 1). A pack's `on` names a KIND (`on: portfolio:allocationTarget`, per
+    # `declared_constraints`' own worked example and the template), and the kind lives
+    # on `entities[*]["kind"]` — not on the `about_entities` NAMES. Gating the
+    # declaration on names alone made the DOCUMENTED case impossible: two different
+    # instances of the declared kind share no entity, so the pair was `held` with 0
+    # NAND rows. The rows are where the datum is in hand, so it is attached here once.
+    kind_by_name: dict[str, str] = {}
+    for entity in entities or ():
+        if not isinstance(entity, Mapping):
+            continue
+        name = _fold(entity.get("name"))
+        kind = str(entity.get("kind") or "").strip()
+        if name and kind:
+            kind_by_name[name] = kind
+    if kind_by_name:
+        for row in rows:
+            row["kinds"] = frozenset(
+                kind_by_name[n] for n in row["names"] if n in kind_by_name)
     if len(rows) < 2:
         return []
     scopes: list[dict] = []
@@ -1526,9 +1545,17 @@ def question_scope(embed_list: Mapping,
     (its subject tokens and the connectives in :data:`ANSWER_FILLER`) — i.e. what
     each side says ABOUT the subject, which is what two sides can disagree about.
 
-    Returns ``[{subject, assertions: [{index, content, answer, tokens}]}]`` with
-    only scopes holding at least TWO assertions (a one-assertion scope cannot
-    contradict anything). Sorted, so the plan is reproducible.
+    Returns ``[{subject, assertions: [{index, section, content, tokens, token_seq,
+    names, answer}]}]`` with only scopes holding at least TWO assertions (a one-
+    assertion scope cannot contradict anything). Sorted, so the plan is reproducible.
+
+    ⛔ ``names`` AND ``token_seq`` ARE PART OF THE SHAPE, not extras (#14978 review
+    round 4, finding 2). An earlier spelling of this line listed four keys and omitted
+    both; a caller that built scopes to that description handed
+    :func:`_triage_one` no ``names``, so the declared-constraint gate fell back to
+    ``scope["subject"]`` — the label suppression review round 3 removed. ``token_seq``
+    is what :func:`_refutation_cues_in` reads, because whether a cue is a refutation
+    depends on the token AFTER it and a set cannot see adjacency.
     """
     by_subject: dict[frozenset[str], list[dict]] = {}
     # ⛔ THE SHARED ROW BUILDER, not a second copy of it (#14924 review F12). This
@@ -1766,19 +1793,19 @@ def _triage_one(
         check_pair = None  # type: ignore[assignment]
     if check_pair is not None:
         # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review NEW-2),
-        # and it is THE PAIR'S OWN SHARED ENTITY SET — not the enclosing scope's
-        # `subject` label. Review round 3, finding 1: two of the three generators mint
-        # a subject that is not an entity at all (generator 1 uses the synthetic
-        # `constraint:<unit>`; generator 3 picks one entity alphabetically), and
-        # NEW-1's cross-scope dedupe means a pair is asked exactly ONCE, under
-        # whichever scope yielded it first — so gating on that label silently
-        # suppressed TRUE declared rules (measured: `held` with 0 NAND rows for a
-        # pair both points state as an `allocationTarget`, while the same pair with
-        # the licence entity alphabetically first fired). The assertions carry their
-        # own `names`, so the intersection is the pair's evidence rather than a
-        # label chosen for grouping.
-        pair_subjects = ((a.get("names") or frozenset())
-                         & (b.get("names") or frozenset()))
+        # and it is THE PAIR'S OWN EVIDENCE — its shared entity NAMES plus the KINDS
+        # either side declares — never the enclosing scope's `subject` label. Review
+        # round 3: two of three generators mint a label that is not an entity
+        # (generator 1 uses the synthetic `constraint:<unit>`), and NEW-1's cross-scope
+        # dedupe means a pair is asked exactly ONCE, so gating on that label silently
+        # suppressed TRUE declared rules. Review round 4: `on` names a KIND, so names
+        # alone still missed the documented case (two distinct instances of the
+        # declared kind share no entity) — the kinds are attached to each row in
+        # `nand_candidates`, where `entities` is in hand.
+        names_a = a.get("names") or frozenset()
+        names_b = b.get("names") or frozenset()
+        kinds = (a.get("kinds") or frozenset()) | (b.get("kinds") or frozenset())
+        pair_subjects = set(names_a & names_b) | set(kinds)
         constraint_verdict = check_pair(
             str(a.get("content") or ""), str(b.get("content") or ""),
             constraints=constraints or (),
