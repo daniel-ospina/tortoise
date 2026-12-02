@@ -50,12 +50,17 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // still read from RAW source — in cycle 6). Cycle 7 took the LIVE mounts' PROPS
 // off text: an attribute of the ELEMENT, read from the AST, because every text
 // window form was satisfiable from OUTSIDE the element (see `wizardMount()` and
-// the mount pins in the `§2` test), so no prop read OFF AN ELEMENT is graded
-// through a text window any more. What remains is named, so that no sentence
+// the mount pins in the `§2` test), so no prop VALUE the LIVE mounts declare is
+// read through a text window any more. What remains is named, so that no sentence
 // above can claim more than the file does:
 //   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
 //     sibling's props — the `<MemorySources` CENSUS and the Settings mount's
 //     `<MemorySources {...memorySourcesProps} />` literal;
+//   * the dialog's `onKeyDown` HANDLER BODY (its Tab-containment and Escape
+//     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
+//     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
+//     there is no scalar to read off the AST. Every ATTRIBUTE around them is read
+//     off the element (cycle 8), and so is the Close button's `autoFocus`;
 //   * the prop BUNDLE's own keys (`order:`, `surface:`) — object literals, not
 //     JSX elements, so there is no element to read them from;
 //   * the dead ARCHIVED block is read by AST too now, and grading it that way
@@ -150,12 +155,10 @@ function staticAttributeValue(openingElement, name) {
   return null
 }
 
-// Does the element's OWN attribute list carry `name` at all? `attributeIdentifier()`
+// Does the element's OWN attribute list carry `name` at all? `attributeIdentifier()
 // deliberately answers only the `{identifier}` shape, so it cannot see
 // `wizardHarness={a ? b : null}`; a pin that asks "is this prop ON the element"
 // needs presence, and the ELEMENT, not a text window (#14960 cycle 7 P2).
-// (`hasAttribute()` and this one were one line apart with no caller; the duplicate
-// is gone — a helper nothing calls is a claim nothing checks.)
 
 // The element's attribute VALUE node, with the `{…}` container unwrapped, or
 // `null` when the attribute is absent — so a pin can assert the SHAPE of the
@@ -269,16 +272,37 @@ function doneBranch() {
   return mainCode.slice(start, end)
 }
 
+// Every JSX element under `root`, whatever its TAG name. A selector that names a
+// tag grades SPELLING, not the contract: renaming
+// `<div className="integration-modal" …>` to `<section …>` — every attribute and
+// handler untouched — reddened the row whose own message is about
+// `.integration-modal` (#14960 cycle 8 P2). `staticClassName()` is the selector;
+// the tag never was part of the contract.
+function jsxElementsWhere(predicate, root = mainAst()) {
+  const found = []
+  const visit = (current) => {
+    if (Array.isArray(current)) { for (const child of current) visit(child); return }
+    if (!current || typeof current !== 'object') return
+    if (current.type === 'JSXElement' && predicate(current)) found.push(current)
+    for (const key of Object.keys(current)) {
+      if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments' || key === 'innerComments') continue
+      const value = current[key]
+      if (value && typeof value === 'object') visit(value)
+    }
+  }
+  visit(root)
+  return found
+}
+
 // The coming-soon dialog ELEMENT, selected ONCE from the AST. `role="dialog"`
 // occurs SEVEN times in main.jsx, so a whole-file presence check stayed green
 // when THIS dialog alone lost `role`/`aria-modal` or had its Tab containment
 // emptied — only deleting all seven reddened.
 function dialogNode() {
-  const dialogs = jsxElementsNamed(mainAst(), 'div')
-    .filter(({ node }) => staticClassName(node.openingElement) === 'integration-modal')
+  const dialogs = jsxElementsWhere((node) => staticClassName(node.openingElement) === 'integration-modal')
   assert.equal(dialogs.length, 1,
     'exactly one `.integration-modal` element must carry the coming-soon dialog contract')
-  return dialogs[0].node
+  return dialogs[0]
 }
 
 // Its ATTRIBUTES are pinned over the OPENING element, NOT the whole subtree:
@@ -292,13 +316,11 @@ function dialogOpening() {
   return mainCode.slice(openingElement.start, openingElement.end)
 }
 
-// …but the Close button's `autoFocus` lives INSIDE the subtree, so that one pin
-// reads the whole element. Both spans come from the SAME node, so they can
-// never resolve to different dialogs.
-function dialogElement() {
-  const node = dialogNode()
-  return mainCode.slice(node.start, node.end)
-}
+// …but the Close button's `autoFocus` lives INSIDE the subtree, so THAT pin walks
+// the subtree instead — from the SAME `dialogNode()`, so the two can never
+// resolve to different dialogs. It walks it as NODES (`jsxElementsWhere()`), not
+// as a text slice: a slice of the subtree is what made the `autoFocus`/`ref`
+// adjacency a spelling requirement (#14960 cycle 8).
 
 test('#3513: the Data-sources step is index 3 and done is index 4', () => {
   assert.equal(WIZARD_STEPS.length, 5)
@@ -419,10 +441,14 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
     "exactly one `.sr-only` region renders `{wizardStepAnnounce}`")
   const [announce] = announcements
   const { openingElement } = announce.node
-  const spanTag = mainCode.slice(openingElement.start, openingElement.end)
   const spanEl = mainCode.slice(announce.node.start, announce.node.end)
-  assert.match(spanTag, /\brole="status"/, 'role=status')
-  assert.match(spanTag, /\baria-live="polite"/, 'aria-live=polite')
+  // ⛔ The two attributes are read OFF THE ELEMENT, not matched in a slice of its
+  // tag: `/\brole="status"/` is satisfied by `data-role="status"`, so the live
+  // region could lose its real ARIA role with the row GREEN (#14960 cycle 8 P2,
+  // measured). `staticAttributeValue()` answers the question the pin asks.
+  assert.equal(staticAttributeValue(openingElement, 'role'), 'status',
+    'role=status — an ATTRIBUTE of the element, so `data-role="status"` cannot satisfy it')
+  assert.equal(staticAttributeValue(openingElement, 'aria-live'), 'polite', 'aria-live=polite')
   assert.match(spanEl, /\{wizardStepAnnounce\}/,
     'the sr-only region still renders the announced string')
 })
@@ -440,8 +466,10 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
   // (#3513 §2 — the surface decides whether the manual-install recipe renders —
   // and, since #3514, which surface the demand record names). The dead block
   // renders its own inline subset and is not a spread site, so it carries none.
-  assert.equal((mainCode.match(/<MemorySources/g) || []).length, 3,
-    'Settings + wizard + the dead archived block')
+  assert.equal((mainCode.match(/<MemorySources\b/g) || []).length, 3,
+    'Settings + wizard + the dead archived block'
+    + ' — \\b because a camel-case SIBLING (`<MemorySourcesCard />`, the corpse shape named below)'
+    + ' is a different component and must not be counted as a mount')
 })
 
 // #14907: the grid's END anchor is resolved FROM the grid's start — the moved
@@ -497,9 +525,18 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // includes the children, so moving `role`/`aria-modal` onto
   // `.integration-demand-status` was 16/16 GREEN (cycle 6 P2).
   const dialog = dialogOpening()
-  assert.match(dialog, /role="dialog"/, 'role=dialog')
-  assert.match(dialog, /aria-modal="true"/, 'aria-modal')
-  assert.match(dialog, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
+  // ⛔ Read OFF THE OPENING ELEMENT, not matched in its text: `/role="dialog"/` is
+  // satisfied by `data-role="dialog"` and `/aria-modal="true"/` by
+  // `data-aria-modal="true"`, so the dialog could lose its ARIA role and modal
+  // state with the row titled "the coming-soon dialog carries the pinned modal
+  // contract" GREEN (#14960 cycle 8 P2, measured both ways).
+  const dialogAttrs = dialogNode().openingElement
+  assert.equal(staticAttributeValue(dialogAttrs, 'role'), 'dialog',
+    'role=dialog — an ATTRIBUTE of the element, so `data-role="dialog"` cannot satisfy it')
+  assert.equal(staticAttributeValue(dialogAttrs, 'aria-modal'), 'true',
+    'aria-modal — an ATTRIBUTE of the element, so `data-aria-modal` cannot satisfy it')
+  assert.equal(staticAttributeValue(dialogAttrs, 'aria-labelledby'), 'integration-modal-title',
+    'labelled by the heading')
   // #8670: the handler now dispatches Tab (containment) AND Escape. The
   // Escape branch is unchanged in behaviour — closeComingSoon still runs on it —
   // and the `else if` keeps Tab from falling through to it.
@@ -511,11 +548,20 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   assert.match(dialog,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
-  // The Close button is a CHILD of the dialog, so this pin needs the whole
-  // subtree — the one pin here that does (the attributes above are all in the
-  // opening tag).
-  assert.match(dialogElement(), /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
-    'initial focus moves into the dialog (Close autoFocuses, #3513)')
+  // The Close button is a CHILD of the dialog, so this pin needs the SUBTREE —
+  // and it reads `autoFocus` as an ATTRIBUTE of the element that owns the ref,
+  // not as text ADJACENT to `ref={…}`: the old
+  // `autoFocus\s*\n\s*ref={comingSoonCloseRef}` regex reddened the row when the
+  // two were reflowed onto ONE line with the behaviour identical (#14960 cycle 8
+  // P2, measured). Reflow cannot move an attribute off its element.
+  const closeButtons = jsxElementsWhere(
+    (node) => attributeIdentifier(node, 'ref') === 'comingSoonCloseRef', dialogNode())
+  assert.equal(closeButtons.length, 1,
+    `exactly one element in the dialog owns \`comingSoonCloseRef\` — found ${closeButtons.length}`)
+  assert.ok(
+    closeButtons[0].openingElement.attributes.some(
+      (a) => a.type === 'JSXAttribute' && a.name && a.name.name === 'autoFocus'),
+    'initial focus moves into the dialog (Close autoFocuses, #3513) — `autoFocus` must be an ATTRIBUTE of the element that owns the ref')
   // The two transitions below (and the restore) live in `MemorySources`'
   // EFFECTS, outside the dialog ELEMENT, so they are pinned over `mainCode`.
   // #3514 review P2: the recorded/failed controls do NOT get focus from
