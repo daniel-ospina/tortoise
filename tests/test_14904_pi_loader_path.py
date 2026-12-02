@@ -1506,3 +1506,26 @@ def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
     # `home / "/x"` discards the home and writes to `/x`, which pi never reads.
     monkeypatch.setenv("PI_CODING_AGENT_DIR", "~//sub")
     assert mcp_selfcheck._pi_agent_dir() == Path.home() / "sub"
+
+
+def test_a_TILDE_value_with_DOTDOT_is_collapsed_LEXICALLY_like_pi(
+        project, tmp_path, monkeypatch):
+    """pi's `join` collapses `..` textually; the kernel would follow a symlink first.
+
+    ⛔ THE FALSE GREEN THIS CLOSES: `PI_CODING_AGENT_DIR='~/link/../agent2'` with
+    `link -> real/sub/data` wrote `<home>/real/sub/agent2/mcp.json` (the kernel resolved
+    the symlink BEFORE the `..`), while pi's lexical `join` reads
+    `<home>/agent2/mcp.json` — and `onboard` reported `OK … 26 tools registered`, exit 0.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / "real" / "sub" / "data").mkdir(parents=True)
+    (home / "link").symlink_to(home / "real" / "sub" / "data", target_is_directory=True)
+
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/link/../agent2")
+    assert mcp_selfcheck._pi_agent_dir() == home / "agent2", (
+        "the `..` must be collapsed before the filesystem sees it")
+
+    # `~/./x` and `~/x/../y` likewise.
+    for value, expected in (("~/./x", home / "x"), ("~/x/../y", home / "y")):
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
+        assert mcp_selfcheck._pi_agent_dir() == expected, value

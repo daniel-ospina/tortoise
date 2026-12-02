@@ -349,7 +349,16 @@ def _pi_agent_dir() -> Path:
         # `~/` value whose remainder is itself absolute (`~//tmp/x`) made
         # `Path.home() / "/tmp/x"` discard the home and return `/tmp/x` — a directory pi
         # never reads — while the gate accepted it and `onboard` reported OK, exit 0.
-        return Path.home() / env[2:].lstrip("/")
+        #
+        # ⛔ AND THE `..` MUST BE COLLAPSED LEXICALLY HERE, not by the kernel. pi's
+        # `join(home, remainder)` normalises `..` TEXTUALLY and never touches the
+        # filesystem; Python's `Path` arithmetic does not collapse it at all, so `open()`
+        # resolved it AFTER following a symlink under the traversal point. Measured:
+        # `~/link/../agent2` with `link -> real/sub/data` wrote
+        # `<home>/real/sub/agent2/mcp.json` while pi reads `<home>/agent2/mcp.json` — the
+        # installer reported `OK … 26 tools registered`, exit 0 (review round 26).
+        return Path(os.path.normpath(os.path.join(
+            str(Path.home()), env[2:].lstrip("/"))))
     if _pi_agent_dir_is_known():
         # ⛔ pi normalises lexically (`join`/`resolvePath`) and never consults the
         # filesystem, so `/tmp/a/../b` is `b`'s sibling there; `normpath` answers the same
