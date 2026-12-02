@@ -20,7 +20,8 @@ aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence c
 > they weigh timing, relationships, appetite and things this graph does not hold. So *"your decision disagrees
 > with your evidence"* is the **normal** state, not an anomaly, and a product built on that sentence would be
 > wrong most of the time and would read as the tool scolding you. The only honest claim is the narrow one:
-> **the support for this has moved since you committed.**
+> **the support for this has moved since you committed** — and, while every reading today
+> carries `since_basis: "first-observation"`, the honest form is *"since we first observed it"* (§4.5.1).
 >
 > The file was renamed to match its real subject. The old path is recorded here, and the rename is relayed on
 > `#14404` — so a lane or a reader holding the old path finds the right document. ⚠️ No stub file exists at the old
@@ -338,6 +339,121 @@ What is missing is exactly two things, and neither is a new mechanism:
 2. **Nobody compares "what it rests on now" against "what it rested on when we committed".** That comparison is
    the whole product.
 
+#### 2.5.1 ⛔ The three preconditions for the chain to propagate at all — **measured, not assumed**
+
+*"The confidence falls automatically"* is true **only** when all three of these hold. They are stated because each
+one can silently defeat the chain, and a silently-defeated chain is this feature's worst failure mode: the reading
+says *"nothing moved"* while the business changed.
+
+1. **Neither end may be ENDED — or DRAFT.** A node whose status is in the terminal vocabulary (`superseded`,
+   `retracted`, …), or whose `outdated` is set, or `isClosed`, or whose `pipelineSlot` is terminal, is **dead for
+   EP** — and the mechanism is worse than exclusion: `ep.py`'s own comment says *"a flag-dead input shows status
+   'live' but is **EP-dead**"*, and the consequence is not one uniform "dropped": the strip can skip the factor
+   (`degenerate` when it leaves fewer than two inputs of a factor that had at least two, or `source_stripped`
+   when the dead node held a non-mutual operator's source slot — recorded in `_last_skipped_factors` **and**
+   logged as a warning that names the ending), or leave it to **run** on its survivors (a strip leaving two or
+   more, **except** when the stripped node held the `idx:0` slot of a non-mutual operator — the `source_stripped`
+   arm above is tested FIRST and wins, `ep.py:2349-2352` against the `elif` at `ep.py:2370`, which is why the source
+   says *"a **bidirectional** operator that merely DEGRADES (3+ inputs → 2) … still runs"*, `ep.py:1407-1409`), with
+   **no record and no log line at all**. (Below two inputs,
+   nothing is priced either way — `_update_factor` returns.) ⛔ **Draft is the same silence arriving through a
+   second condition rather than an ending**: the participation test is `not is_terminal and (status != "draft" or
+   include_draft) and not is_operator_shaped` (`ep.py:2308-2310`) with `include_draft` defaulting to `False`
+   (`ep.py:1977`), so a **draft** input degenerates a 2-input operator exactly as a terminal one does — and draft
+   is precisely the state an extraction write produces (`#14934`). ⛔ **And on a direct edge the loss is total:**
+   the endpoint is filtered out in Cypher (`_live_only`, `ep.py:2005-2008`, applied as a WHERE predicate at
+   `ep.py:2102`), so nothing is logged, nothing is recorded, and the edge is never returned — a stronger silence
+   than the operator path, which is why the reading must report the finding rather than infer health from the
+   absence of a record. ⛔ **And for an ENDED OPERATOR there is no strip to record at all, one stage earlier than the
+   case above:** Batch 1's discovery `WHERE` drops it (`live_o`, `ep.py:2005`, `ep.py:2024-2028`) before any
+   factor is assembled, so it never enters `op_info`, Batch 2 never reads its inputs (`WHERE o.id IN $ids`,
+   `ep.py:2246-2248`), no `degenerate` or `source_stripped` branch is reached, and there is **no
+   `_last_skipped_factors` record and no warning**. ⚠️ **An ended TARGET is NOT that case, and this item must not
+   claim it is:** Batch 1's `live_c` filters an *(operator, affected-claim) pair* — an ended claim never reaches
+   `$ids` at all (`ep.py:1480-1484`) — while Batch 2 re-reads **every** input of a discovered operator with **no
+   status predicate** (`epistemic_disjunction` is label-only, `ep.py:2246-2253`), deliberately, so the strip can
+   name the ending; it is then stripped in Python (`ep.py:2308-2310`). What differs is *where* the ending is
+   named — and it is named **only when its operator is discovered at all**: an ended target of a discovered
+   operator reaches the strip and is named — `degenerate` when the strip leaves fewer than two participants
+   (`ep.py:2370`), `source_stripped` when it held a directional operator's `idx:0` slot (`ep.py:2349-2352`) —
+   **with** a warning. ⛔ **But an operator whose only affected claim is the ended one is never discovered**
+   (Batch 1 gates the pair on `live_c`, `ep.py:2024-2028`; Batch 2 reads only *discovered* operators,
+   `ep.py:2265`), so that target's ending reaches no strip and is named **nowhere** — the same silence as the
+   ended-operator case, and the affected-set BFS cannot traverse the dead node either. And an
+   ended target whose strip leaves two or more participants is exactly as silent as the operator case (the
+   paragraph above). **Among operator-mediated factors, an ending reaches the strip only when its operator is
+   discovered; otherwise it is named nowhere** — and a direct edge's ended endpoint reaches no strip either,
+   which is the *stronger* silence
+   described above, not a weaker one. So the propagation does not
+   merely stop — **it stops silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case
+   that matters most:** the commitment-state family this
+   model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is the family whose nodes **go EP-dead once
+   ended** — so a dead **operator** in the middle of a chain freezes the fall with no record at all, and a
+   superseded **goal** freezes it too, recorded as `degenerate` only when its strip leaves fewer than two
+   participants (the paragraph above). ⚠️ **Narrowing it to these kinds would
+   be wrong in the other direction too:** the vocabulary this arm applies is the **Point** family's
+   (`ep.py:2292-2295`, `live.py:97-98`), so a `retracted`/`superseded` `:Point` input is equally EP-dead — the
+   check must read the ending axes on **every** node in the chain, not on the Objects alone. A reader must therefore
+   treat *"an ended node sits in this chain"* as a **finding** (`basis: "unknown-chain"`), never as *"nothing
+   moved"*.
+2. **The arrow must be wired as the SOURCE, and must flow the right way.** An `IMPL` is operator-mediated and
+   **directional**: `(source)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(target)`. Inputs are
+   ordered by `idx`, so `input_ids[0]` **is** the source — a segment wired at any other index is not refused, it is
+   simply a **target**, and the forward message then originates from whatever sits at `idx 0`. What *is* refused is
+   the repair: when the `idx:0` end is stripped (draft, terminal, or operator-shaped), the direction is **not**
+   bidirectional, and **every** input edge carries an `idx`, the `source_stripped` guard drops the whole factor
+   rather than renumber a live target into the source slot and invert the arrow (`ep.py:2348-2369`). ⛔ **All
+   three qualifiers are load-bearing.** A mutual `<->` operator — `IMPL`'s absent-direction default, the shape a
+   bare `sdk._create_operator("IMPL", src, targets)` writes (`create_operator` is **retired** on the SDK surface —
+   `sdk_retired.py:249` → `link_entities` — and the private writer, `sdk.py:29295-29299`, is what actually lands
+   it) — has no direction to invert and simply renumbers 2-of-3 live
+   inputs: it runs, with **no record at all**. And **one** legacy `idx`-less input edge stands the guard down
+   entirely, so the factor RUNS with a survivor renumbered into the source slot (`audit.py`'s measured note: 3
+   confidences, no skip record) — the silent inversion the guard exists to prevent, on exactly the pre-existing
+   graphs this section addresses. ⛔ **And the `direction` token must itself carry the chain**, because its two
+   remaining values are the strongest silences here: `-` contributes **nothing** — not even a skipped-factor record
+   — (`ep.py:1186-1196`, `live.py:1571`), and `<-` swaps the slots so flow runs `idx 1 → idx 0`. Both are reachable
+   from an ordinary extraction write: `_direction_from_semantics` maps the neutral `related` / `transacts` to `-`
+   and `produces` to `<-` (`sdk.py:32494-32512`). Finally a **direct** `:Object`→`:Object` `IMPL` edge needs no
+   operator at all — it is a binary factor of its own (`ep.py:2050-2063`), provided both endpoints are
+   non-operators with `op_type IS NULL` (the strict `_non_op` predicate, `ep.py:2087-2088`) and both are live. So
+   *"I linked them"* is not sufficient — and it is not uniformly insufficient either: **an operator-mediated link
+   must be the operator's `source_id` with a `direction` that carries the chain, while a direct link has no source
+   slot to pin at all — its direction comes from the edge and defaults to bidirectional.**
+3. **Level-matching is symmetric in the potential but direction-gated in the message.** `phi_impl =
+   exp(-w·(c_a − c_b)²)` pulls the target toward the source's **level** — which §3.5 already uses to explain why a
+   `Beta(1,1)` source drags a 0.9 target *down*. The factor charges **both** corners, so a strong downstream node
+   also pushes a weakened upstream one back **up** — **but only where a back-message may flow**: `->` is forward
+   only, `<-` backward only, `<->` and an **absent** direction both ways, `-` neither (`direction_flows`,
+   `live.py:1561-1578`). So a one-way chain does **not** damp the fall from its strong end and a bidirectional one
+   does; *"the feature's confidence fell"* is therefore a **measurement**, not a deduction, and **which** of the
+   two you get is a property of the wiring. This is why it must be measured rather than inferred — and the
+   measurement belongs to the **D4 corpus** (§2.6 item 2), **not** to §7, whose nine steps measure the
+   option-ranking case only and state explicitly that the chain case is not demonstrated there.
+
+**Each precondition carries a verdict, and two of them are different kinds of non-health.** Items 1 and 2 are
+checked **first and dominate**: if either is **violated**, `basis` is `unknown-chain` and `state` is `unknown`,
+whatever item
+3 would say; item 3's report is emitted only when both are clean. ⛔ **The overlap is the ordinary case, not an
+edge one** — item 1's own example (a superseded `goal`) sits on a chain whose arrows are one-way extraction
+defaults (item 3's case), so a rule without a precedence order loses whichever requirement the implementer checked
+second.
+
+The verdicts, and why each is not the healthy one: **items 1 or 2 → `basis: "unknown-chain"`**, because the
+reading cannot name the link that should have moved — either no factor ran at all, or propagation ran **without**
+the dead input (the runs-on-survivors arm), or into the **wrong slot** — a link wired below the source slot, or a
+`<-` link, whose flow runs `idx 1 → idx 0`. **Item 3 → `basis:
+"partial"` with a populated `masked[]`**: the numbers *were* taken, so reporting them as healthy (`measured`) is
+precisely the false sentence, and the masked links must be named rather than implied.
+
+⛔ **A fully defeated chain emits no `CommitmentSupportMoved` line at all**, and that is a property of §4.2's
+recording rule rather than of this section: a line is written only when the sweep produced a **change**, and a chain
+in which **no factor ran at all** produces none. Giving such a chain a log line is a change to §4.2's recording
+rule, not a wording fix. ⚠️ **But "no factor ran" is NOT the same as "item 1 or 2 is violated":** the
+runs-on-survivors arm and the wrong-slot arm both move a number, so they *do* emit a line — and because items 1–2
+dominate item 3, that line's `basis` is `unknown-chain`, not `partial`. `partial` is the narrower case: every link
+was read and items 1–2 are both clean, and only item 3's back-message was masked.
+
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
 leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
 requirements, not only to choices between named alternatives.
@@ -348,11 +464,13 @@ Stated here rather than discovered in the middle of a build:
 
 | # | question | why it decides the design | state |
 |---|---|---|---|
-| **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** |
+| **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** — **NOT blocking**: without it the reading is taken as `since_basis: "first-observation"` (§4.5.1), and only the stronger "since you committed" sentence is lost |
 | **2** | Is the **chain** actually written — segment → painpoint → feature? | If extraction does not emit those `IMPL` links, the fall cannot propagate and the feature case is unbuildable **regardless of this design**. §7 **cannot** measure it on the corpus we have — see the right-hand column; a chain corpus is the follow-up | **unmeasured** — and the `#14592` corpus has no segment or painpoint at all, so a **new corpus** is required |
 
-⚠️ **Both are measurements, not design choices, and neither is expensive to take.** If either comes back *no*,
-this document is still correct and still blocked: the next issue is an **extraction** issue, not this one. Writing
+⚠️ **Both are measurements, not design choices, and neither is expensive to take.** A *no* on **item 2** leaves
+this document correct and **blocked**: the next issue is an **extraction** issue, not this one. A *no* on **item 1**
+does **not** block — §4.5.1 takes the reading as `since_basis: "first-observation"` — it removes only the
+commitment-time sentence. Writing
 the design as though both were true is how a lane spends a month building a reader over a chain nobody wrote.
 
 ---
@@ -527,8 +645,19 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   `∫₀¹ f_B(x; a_B, b_B) · F_A(x; a_A, b_A) dx` on a Gauss–Jacobi grid from
   `quadrature.gauss_jacobi_01(n, alpha, beta)` — **its** parameter is `n`; `n_quad` is
   `tilted_moments`' parameter and is where EP's own edge projection calls it, so `n_quad=8` names the
-  *convention*, not an evaluator. ⛔ **Two traps, both measured, and the "a few lines" summary below is
-  wrong without them:**
+  *convention*, not an evaluator. ⛔ **The traps below, all measured, and the "a few lines" summary is
+  wrong without them** (the arithmetic is `tortoise/confidence_comparison.py`; every probability that
+  appears as a **scenario expectation** in `eval/confidence-comparison/run.py` is re-proven there, with
+  each expected value derived independently of that module — `0.917302148` and `0.867` by their rows,
+  and `0.9544` by `non-finite-grid-large-beta`, whose reference the eval derives and then allows the
+  module to refuse. ⛔ The **other** figures in this block are hand-measured illustrations and are NOT
+  scenario expectations: the weight sums (`Σw = 4.186035`), the two wrong-pairing readings
+  (`0.0826978`, `0.5000000`), the fixed-`n` readings (`0.500033`, `1.0000667`, `1.0003892`, `0.899949`,
+  `4.7e-3` off an exact `0.0796282`, `2.1e-2`), the label-flip reading's `5.1e-5` shortfall from the bar,
+  the cap-exit value (`0.9007`), the refusal set's `0.896765`, and the
+  resolution-limit refusal's `1e-5` (the refused truth) and `9.99000999e-4` (its admitted neighbour). They
+  are stated so the traps are legible;
+  a reader who wants any of them re-derivable derives it from the recipe, not from the eval):
   **(i) the weights are UN-NORMALISED.** `gauss_jacobi_01` returns weights for the raw Beta kernel, so
   `Σw = 2^(α+β−2)·B(α,β)` — for `Beta(8.1, 1.9)` that is `Σw = 4.186035`. A plain weighted sum is **not**
   a probability: on the fixture's own pair it returns `3.84…` instead of `0.917`, and the error is
@@ -541,12 +670,123 @@ a `CommitmentSupportObserved` re-baseline instead of a delta (§4.4, §6).
   grid `B` + CDF `A` = **`0.9173021`** (correct); grid `A` + CDF `B` = **`0.0826978`** = `1 − P(B > A)` — an
   inverted verdict that still looks like a probability; grid `A` + CDF `A` = **`0.5000000`**, which is the
   giveaway rather than a plausible number, because the same distribution on both sides is `½` by symmetry.
-  ⇒ the verified recipe is: `x, w = gauss_jacobi_01(8, a_B, b_B)`; `P = Σ wᵢ·F_A(xᵢ) / Σ w`. ⛔ **`tilted_moments` does NOT evaluate this integral** — it returns
+  ⇒ the verified recipe is: `x, w = gauss_jacobi_01(n, a_B, b_B)`; `P = Σ wᵢ·F_A(xᵢ) / Σ w`, with `n`
+  **refined until the value stops moving** (trap (iii) below) rather than fixed at 8.
+  **(iii) a FIXED node count breaks the identities the answer must satisfy.** `n=8` is a starting point,
+  not the answer: with it, two **identical** options read `0.500033` instead of `0.5` (`Beta(9,1.5)`, where
+  `P(B>A) + P(A>B)` reads `1.0000667`; that deviation is not a bound either — `Beta(80,1.5)` reads
+  `1.0003892`), and the error on a steep pair is not uniformly small: `candidate=Beta(3,1)` against
+  `baseline=Beta(66.7574,1.9)` is off by `4.7e-3` (exact `0.0796282`), and `Beta(12,1)` against
+  `Beta(300,1.2)` by `2.1e-2`. Measured label flip: `A = Beta(0.5,0.5)`
+  against `B = Beta(66.7574,1.9)` reads `0.899949` at `n=8` (not credible) where the EXACT value is
+  `0.9000000341…`, on the credible side of the bar by `3.4e-8` — the `n=8` error is `5.1e-5`, which the
+  `4.7e-3` error above exceeds by nearly two orders of magnitude (`4.7e-3 / 5.1e-5 = 92`). ⛔ **That
+  "credible" is the MATHEMATICAL truth, not the label this document's arithmetic returns**: the margin
+  is `3.4e-8`, so no fixed grid earns the label by resolution and the shipped module — which refines —
+  REFUSES this pair in BOTH orientations rather than asserting it (see the `1e-11` floor below, and
+  §7's `P(B>A)` row). Reading the parenthetical as "the answer should have been `credible`" inverts
+  the point: (iii) says a fixed `n` cannot be trusted, which is why the pair is shown to flip and then
+  shown to be refused. ⇒ **double `n` until `|P(n) − P(n/2)| ≤ 1e-11`, capped at 512**, which costs a few
+  hundred `betainc` calls and makes the two identities hold. ⛔ **`max_nodes` is a budget the caller may
+  TIGHTEN only, floored at 33** (the coupled form: `65` for `max_nodes` and `129` for `max_inner`): the
+  doubling CLAMPS at the cap, so a smaller cap makes the loop compare a grid with ITSELF and report a
+  vacuous convergence — a cap below the floor raises `ValueError` rather than silently answering `None`
+  for every pair it can still be asked about. ⛔ **The one pair it cannot be asked about is the symmetric
+  one**: an identical-belief pair is answered `0.5` by the symmetry identity BEFORE any cap or grid is
+  consulted, in BOTH forms, so no node budget can make a certainty unanswerable and the guard never
+  turns a certainty into a `ValueError`. That exemption PINS the order of each form's checks — identity
+  first, cap guard second — and the two forms must agree on it: the coupled form once guarded its caps
+  first and raised on `((1,1),(1,1))` at `max_nodes=1`, while the independent form answered `0.5` for
+  the same pair at `max_nodes=0`. Both answer `0.5` now. ⛔ **And never believe that test on the
+  first few doublings.** Two consecutive estimates can both be ≈0 whose *difference* satisfies the
+  test while the answer is `1e-3`: on `(3,1)` vs `(6000,3)` the `n=8` estimate is `3e-40` and `n=16`
+  is `7e-12`, so the pair "converged" at `n=16` and returned a value `2e8` times too small — a step
+  from nothing to nothing is not convergence. `MIN_REFINEMENTS = 3` doublings must pass first, which
+  costs three extra grids and takes that pair to the true `1.4983e-3` at `n=512`.
+  ⛔ **And the floor alone does not close it: a value at or below the `1e-11` scale is REFUSED, not
+  reported.** The absolute test cannot see a sequence still climbing from a plateau near zero,
+  because every step of that climb is itself smaller than `1e-11` — and no finite confirmation fixes
+  that, since a TEMPORARY plateau satisfies even a relative confirmation. On `candidate=Beta(3,2)`
+  against `baseline=Beta(N,1)`, whose truth is `12/((N+3)(N+4))` exactly, the sequence climbs
+  `1.2e-151 → 7.6e-46 → 1.5e-16 → 1.4e-9 → 1.3e-8` and the floor was satisfied at `n=64` on
+  `1.486618e-16` — 9e7 times too small. `tol` is the instrument's RESOLUTION: a probability that
+  cannot be shown to exceed it is not reported at all, which also refuses the deeper climbs (`N=60000`
+  stops at `n=64` on `1.5476e-27` for a truth of `3.33e-9`, `N=300000` at `n=64` on `2.1347e-115` for
+  `1.33e-10`). ⛔ Those are the values THIS loop stops on, at `MIN_NODES * 2**MIN_REFINEMENTS` —
+  `n=64`, the first order at which the `MIN_REFINEMENTS` doublings have passed. The
+  `2.08e-12` and `4.8e-35` that an earlier revision of this recipe quoted are what a version spending
+  one extra, FINER confirmation grid stopped on at `n=128` — history, and the `1600x` ratio is that
+  pair's; do not graft either onto the current accept point. An exactly symmetric pair is still
+  answered `0.5` by the identity, before any grid or cap is consulted, so the refusal never swallows a
+  certainty.
+  ⛔ The steep `Beta(0.5,0.5)` pair does **not**
+  converge and is not assigned a residual: it refuses in BOTH orientations (no `n ≤ 512` certifies it),
+  which is why the cap is paired with a refusal rather than with a number.
+  **(iv) the weight sum can OVERFLOW a double, and the overflow is silent.** `Σw = 2^(α+β−2)·B(α,β)`
+  leaves the double range once `α+β` passes ~1035 on a skewed belief: a `Beta(1500, 1)` posterior — an
+  ordinary, well-evidenced certainty — gives `Σw = inf`, so `inf/inf` is `nan`, and a
+  `min(1.0, max(0.0, x))` clamp turns that into **`0.0`**: a certainly-superior option reported as
+  certainly *not* credible. ⇒ **check the weights for finiteness BEFORE any normalisation, and treat a
+  non-finite grid as "this orientation is unusable", never as a value.** ⛔ Scaling on the maximum of
+  `w` cannot rescue this and is NOT the remedy, however natural it reads: the RAW weights are already
+  `inf` before any scaling exists (`max(w) = inf` for `Beta(1500,1)`, `Beta(1100,1)` and
+  `Beta(100000,1)`), so `w / max(w)` is `inf/inf = nan`, `Σw` is `nan`, and the clamp turns it into the
+  same **`0.0`** the trap describes. `Beta(1500,1)` vs `Beta(2,3)` reads `≈1` because the BASELINE
+  grid survives, not because the candidate's was scaled. ⇒ **Identical beliefs are answered `0.5` from
+  the symmetry identity BEFORE any weights are built**, so an overflowing grid cannot take a certainty
+  hostage: `Beta(1500,1)` against itself reads `None` otherwise — "cannot tell" for an exact half.
+  **(v) the high-order grids go NON-FINITE, silently.** `roots_jacobi` stops returning finite nodes
+  before the cap for a large `β` (measured: first failing `n` is 310 for `(9, 991)` and 204 for
+  `(2600, 2400)`), and averaging NaNs needs no error to produce a number. ⇒ **check that every grid is
+  finite and treat a bad grid as "this orientation is unusable", never as a value.**
+  ⛔ **And the honest corollary — the arithmetic REFUSES rather than guessing.** A fixed-order rule
+  cannot resolve an integrand with an endpoint singularity (`α < 1` or `β < 1`), and refinement does not
+  hide it: the sequence stops moving somewhere wrong. ⛔ **That sentence is about THIS class and must not be
+  generalised to every refusal**: for cause (d) below the sequence stops moving at the RIGHT value and the
+  pair is refused anyway, because the tolerance, not the integrand, was the problem. So the module evaluates the probability in **both
+  orientations** — `∫ f_B·F_A` and `∫ f_A·F_B` — refines each, and requires them to be complementary
+  within `1e-7`. If neither converges, or they disagree, it returns **`None`**, and `leader_credible`
+  returns **`None`** with it. **A `None` label is not `false`:** `false` asserts *"the leader changed but
+  the evidence is too thin"*, a different claim from *"the arithmetic cannot tell"*, and only the former
+  belongs on a line. (For the `leader_flipped ∧ ¬leader_credible` case in §4.2's four cases, only a
+  returned `false` may be printed.) Measured reachable pairs it refuses: `Beta(0.2,0.3)` against
+  `Beta(0.1003, 30.116)` (true value `0.896765`; the earlier cap-exit returned a confident `0.9007`), and
+  `Beta(1.998, 997.002)` against `Beta(0.01, 3.992)` (`0.9544`). ⛔ **A `None` has FOUR causes**, and
+  three of them are not endpoint singularities — so a caller must not read a `None` as "the belief is badly
+  shaped". (a) No orientation converges (`Beta(0.2,0.3)` above). (b) A sibling orientation is UNUSABLE at
+  every order: `Beta(1, 1e5)` against `Beta(1, 1)` has `a+b = 1e5`, so its raw weights are `inf` (the
+  `Σw` overflow below) and that orientation is refused outright, while the surviving orientation plateaus
+  at exactly `1.0` (zero movement satisfies the absolute test trivially) — without the refusal the answer
+  would be `0.0` against a truth of `1e-5`. (c) The probability is genuinely below the rule's resolution,
+  with every parameter `≥ 1` and BOTH grids finite: `Beta(1, 1000)` against `Beta(300, 1)` has truth
+  `1000·B(301,1000) = 3.9e-304` and returns `None`, where `Beta(1, 1e3)` against `Beta(1, 1)` is answered
+  `9.99000999e-4` — small is not the same as unresolvable. **(d) `tol` is tighter than the rule's own
+  floating-point noise floor**, with every grid finite and the estimates agreeing with each other: `Beta(0.05,
+  0.5)` against a uniform baseline is exactly `E[candidate] = 0.0909090909090909`, its `n = 8` estimate is
+  already exact to `2e-15`, and `DEFAULT_TOL = 1e-11` refuses it while `tol=1e-10` answers
+  `0.09090909092`. ⛔ **This is the one cause whose remedy is a LOOSER `tol`**, and the opposite of
+  cause (c)'s — so it must not be reported as a convergence failure: measured over a 968-pair grid — candidate `alpha`, `beta` ∈ {0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1, 2, 3, 5} x baseline `Beta(A,1)`, `A` ∈ {1, 2, 3, 4, 6, 8, 10, 20}, truth by the closed-form Beta moment, **18** pairs are refused at `DEFAULT_TOL` (17 of them with the noise-floor cause); all 18 answer at `tol=1e-10`, and **none** of the 968 is answered wrongly at either tolerance; and
+  the refusal names the noise floor rather than blaming the integrand. That refusal is
+  the **point**: the defect
+  this section was opened for is a number that looked like a probability and was not, and a refusal is
+  visible where an attenuation is not.
+  ⛔ **A value sitting exactly ON the bar has no stable label.** `Beta(9,1)` against a uniform baseline is
+  exactly `0.9`, and the estimator returns `0.8999999999999988`, so `≥ 0.90` reads `false`. That is
+  representation error, not a defect in the integral: a decision that needs a definite answer at
+  equality needs a **policy for equality** (`>` vs `≥`, or a declared deadband), not a different
+  arithmetic. The eval asserts the value at that pair and deliberately does **not** assert the label.
+  ⛔ **`tilted_moments` does NOT evaluate this integral** — it returns
   φ-**coupled** moments of both nodes, which is §7 step 6's *other* form; the independence integral is
   **new code** (a few lines: grid nodes, `betainc`, a weighted sum). `scipy.special.betainc` is reachable
   through `tortoise/heavy_imports.py::import_scipy_special()` — the same helper that supplies
-  `roots_jacobi` — and `grep -rn betainc tortoise/` returns **nothing** today, so the integrator does not
-  exist yet. ⇒ **No new dependency and no new model call; the integration is new code, not existing code.**
+  `roots_jacobi`. ⇒ **No new dependency and no new model call; the integration is new code, not existing
+  code.** ⚠️ **A guard on the inputs comes with it:** `roots_jacobi` raises for `α ≤ 0` or `β ≤ 0`, and
+  `_beta_mean` answers a neutral `0.5` for a degenerate pair — so a comparison called on a non-Beta pair
+  either crashes or silently reports a tie. The module rejects it with a `ValueError` rather than letting
+  an unrankable option read as a coin flip. (`tortoise/confidence_comparison.py`;
+  `eval/confidence-comparison/run.py` derives each expected value independently of it — analytic exact
+  sum, closed-form Beta moment, symmetry, tanh-sinh, 2-D brute force, metamorphic identity — and runs as
+  an **on-demand eval only**, never on the merge gate.)
 * **`delta_material: true|false`** — `|Δmean| ≥ 0.05` for the leading pair. **0.05 is provisional**, and
   provisional in a specific way: it must exceed the sweep-to-sweep noise floor. ⚠️ **`#14404` P2 does not
   produce that number** — P2 is cadence and cost (dirty-set size, per-point recompute time, per-sweep wall
@@ -635,18 +875,64 @@ here; whether it arrives automatically on every read or only on request is §4.5
 
 ```jsonc
 "support": {
-  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the derivation rule is NOT yet
-                                                                        //   specified; recorded as an open finding on `#14404`
-                                                                        //   (a band or a branch chosen here would be a design
-                                                                        //   decision, not a wording fix).
+  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the BAND that separates
+                                                                        //   moved-for / within-noise / moved-against is
+                                                                        //   NOT yet specified (an open finding on #14404;
+                                                                        //   choosing one here would be a design decision,
+                                                                        //   not a wording fix). The TWO non-band branches are decided:
+                                                                        //   `basis: "unknown-chain"` => `state: "unknown"` (§2.5.1 forces
+                                                                        //   it), and `basis: "baseline-only"` => `state: "unknown"` too
+                                                                        //   (nothing was measured, so no band exists). Neither is a band.
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
+  "since_basis": "commitment" | "first-observation",   // what "since" dates — see below, and it is never
+                                                       //   upgraded to "commitment" after the fact
   "moved":  -0.42,                             // the change in this node's confidence since "since"
   "chain": [                                    // the link that moved, and what it moved through
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:feature", "mean_then": 0.82, "mean_now": 0.31},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerProblem", "mean_then": 0.79, "mean_now": 0.28},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
   ],
-  "basis":  "measured" | "partial" | "baseline-only"   // what the numbers actually rest on (§4.2's ep_state rules)
+  "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on:
+                                                                         //   measured      — every link in `chain[]` was read, §2.5.1 items 1
+                                                                         //                   and 2 are both CLEAN, and item 3 is clean too
+                                                                         //                   (no masked leg);
+                                                                         //   partial       — every link was read and items 1–2 are both
+                                                                         //                   clean, but at least one link's message leg was
+                                                                         //                   masked (see `masked[]`, §2.5.1 item 3);
+                                                                         //   baseline-only — nothing to compare: no stored baseline to diff
+                                                                         //                   against (§4.4), or §2.6 **item 2** came back no
+                                                                         //                   (the chain is not written — nothing to read).
+                                                                         //                   ⛔ NOT "no commitment date": a missing date is
+                                                                         //                   `since_basis: "first-observation"` — a reading we
+                                                                         //                   DO take, and §6's own fixture is that line;
+                                                                         //   unknown-chain — §2.5.1 item 1 or item 2 is VIOLATED: a dead or
+                                                                         //                   draft node sits in this chain; or the link is
+                                                                         //                   not wired from the source slot (`input_ids[0]`);
+                                                                         //                   or it is inert (`-`) or reversed (`<-`). The moved
+                                                                         //                   number is then untrustworthy EVEN WHEN a factor ran
+                                                                         //                   on its survivors. Only a chain in which NO factor ran
+                                                                         //                   emits no `CommitmentSupportMoved` line at all.
+                                                                         //                   FORCES `state: "unknown"`, never
+                                                                         //                   `within-noise` (the "nothing moved" reading
+                                                                         //                   §2.5.1 forbids). A constraint on the
+                                                                         //                   derivation, not the band, which stays
+                                                                         //                   `#14404`'s open decision.
+                                                                         //   ⛔ The four are evaluated IN THIS ORDER, first match wins, because
+                                                                         //   they can overlap — a fresh graph has no stored baseline AND may
+                                                                         //   hold a dead node, and `unknown-chain` must win there (a finding,
+                                                                         //   never "not measured"):
+                                                                         //     1. §2.5.1 item 1 or item 2 violated   => "unknown-chain"
+                                                                         //     2. nothing to compare (no stored baseline, or the chain is not
+                                                                         //        written — §2.6 item 2)            => "baseline-only"
+                                                                         //     3. at least one back-message masked   => "partial"
+                                                                         //     4. otherwise                          => "measured"
+                                                                         //   `measured` and `partial` both REQUIRE a stored baseline: `chain[]`
+                                                                         //   rows carry `mean_then`, so with no baseline nothing was read.
+  "masked": [{"id": "pt_…", "link": "back-message"}]   // present iff `basis` is "partial": the links whose message
+                                                      //   leg was masked. `link` is `back-message` (§2.5.1 item 3) and
+                                                      //   nothing else: an item 1 `dead-input` or an item 2
+                                                      //   `direction` mask forces `unknown-chain` (items 1–2
+                                                      //   dominate), so neither can appear here.
 }
 ```
 
@@ -658,9 +944,27 @@ not anybody subscribed to anything** — it is a property of the answer, not a m
 
 **Cost, stated honestly.** It is a read-time computation over the commit's chain. That is **not** free, and it is
 why the numbers are carried in the read rather than recomputed per node: the chain is walked once per
-sweep, and the field is a lookup. ⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
+sweep, and the field is a lookup.
+
+**Baseline honesty — `since_basis` is decided here, not escalated.** `since_basis` is not a compromise; it is the
+only honest form of the field, and the requirement decides it. The value asked for is *"agents don't build on the
+consequences of assumptions no longer true"*. That is impossible without a reading at the moment the commitment
+was made, so the baseline must be a reading taken **when the commitment was made**. `since_basis` is therefore tied
+to the **emission site**, never guessed from timing: `"commitment"` **iff** the `CommitmentSupportObserved` line
+was emitted by the commitment's own creation path — a trigger §6 must list — and `"first-observation"` otherwise.
+⛔ **As specified today, §6's `CommitmentSupportObserved` triggers are *first sighting*, *membership change*,
+*unreadable baseline* and *previous leader no longer rankable* — none of which is "when the commitment is
+created"** — so until that trigger exists **every reading is `"first-observation"`**, and the schema's first value
+is declared **unreachable-for-now** rather than assumed. Never infer `"commitment"` from proximity in time, and
+never label the observation window "commitment": reporting movement that happened *before we ever looked* as
+movement *since the commitment* is the false sentence this whole reframe exists to remove, and it is invisible to a
+reader. This is a technical consequence of the requirement, it is additive, it contradicts no recorded ruling, and
+the fallback is honest rather than silent.
+
+⚠️ If the measurement in §2.6 **item 2** comes back *no* (the chain is not written), `support`
 degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
-reads as *"support is fine"*, which is the one inference this must never license.
+reads as *"support is fine"*, which is the one inference this must never license. (§2.6 **item 1** — a missing
+commitment date — is NOT this case: that is `since_basis: "first-observation"`, a reading we do take.)
 
 #### 4.5.2 Secondary: the log
 
@@ -678,10 +982,11 @@ alert**, never alert-first.
 
 | ✗ not this | ✓ this |
 |---|---|
-| *"your decision was wrong"* | *"the support for this has moved since you committed"* |
+| *"your decision was wrong"* | *"the support for this has moved since you committed"* — **only** when `since_basis: "commitment"`; under `"first-observation"` (every reading today, §4.5.1) the honest form is *"the support for this has moved since we first observed it on <since>"* |
 | *"this decision reverses"* | *"the evidence behind it has weakened"* |
 | *"you should have done B"* | *"the link that moved is the customer segment; the feature rests on it"* |
-| silence, when support is unknown | *"support: baseline-only — we have not measured this"* |
+| silence, when there is nothing to compare (`basis: baseline-only`) | *"support: baseline-only — we have not measured this"* |
+| silence, when the chain cannot carry a reading (`basis: unknown-chain`) | *"support: unknown — this chain has a link that does not carry the reading (an ended or draft node, a link not wired from the source slot, or a `-`/`<-` link), so it cannot tell you what moved"* |
 
 **Why the left column is forbidden.** People and agents decide against their evidence routinely, on grounds this
 graph does not hold — timing, relationships, appetite, a customer favour. A system that called that "wrong" would
@@ -800,7 +1105,10 @@ and §4.2 records that too, because the log is inclusive).
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
-    "basis":           "measured",   // one of: measured | partial | baseline-only (§4.5.1)
+    "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§4.5.1; verdicts §2.5.1)
+    // `masked` is OMITTED on this line — it is present iff `basis` is "partial"
+    //   (§4.5.1's `masked[]`, same rule: the links whose message leg was masked,
+    //   `link: "back-message"`, §2.5.1 item 3).
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
@@ -942,7 +1250,7 @@ the owner's D4 on `#14404`, not a step of this plan.
 | 3 | Baseline | emit `CommitmentSupportObserved` for the decision | every option's `(α, β, effective_n, ep_state)` **verbatim** |
 | 4 | Refute | ingest doc-05, force a sweep `sdk._dream(mode="local", …)` — ⚠️ **the public name is `_dream`**: `dream` is a retired SDK name (`config/surface-manifest.yml` maps the `tortoise_dream` MCP tool to `sdk_method: _dream`), so a literal `sdk.dream(…)` is an `AttributeError` | the sweep's id + dirty-set size |
 | 5 | Show the belief moved | per option: `mean_prev → mean_now` with `ep_state` **beside every number** (`#11702`: a measured 0.5 and an absent 0.5 are never the same answer) | a table, not a sentence |
-| 6 | Show the ranking **in both forms** | `P(B>A)` independent (§4.2) **and** `NAND`-coupled (`quadrature.tilted_moments` + `phi_nand`) | both numbers. ⚠️ **The two forms run on different pairs, and the step must say which.** The ranked decision Points (`pt_f0a2b965…` / `pt_9a75c361…`) are **not** `NAND`-linked (`REPORT.md:317`, §6's element-by-element table at row 17, tagged `**G1**`: *"No `NAND`/supersede edge between doc-01's choose-ColdPath and doc-05's revert"* — ⚠️ it is **not** in §7's `G1` prose, which makes the adjacent claim in different words), so the independence form is what the ranking gate actually uses. The coupled form is a **calibration**, and it must run over **all** of the leading node's attack mass, not one edge: `pt_dffe3b5e729…` carries `nand_count 2` — `1a2103889d1…` → `pt_9af28546e85…` **and** `1a210388976…` → `pt_b44d17132b…`, both intra-doc-05 — so compute it over both, or state which is excluded and why. A one-edge number read as the coupled answer would be the modelling gap §9's independence falsifier is judged on |
+| 6 | Show the ranking **in both forms** | `P(B>A)` independent (§4.2) **and** `NAND`-coupled — the **joint** probability `P(c_B > c_A) = ∫∫_{c_B>c_A} f_A f_B · φ_nand / Z`, evaluated on the tensor grid with `c_B` integrated out over `[c_A, 1]` per outer node (`tortoise/confidence_comparison.py::coupled_probability_of_superiority`) | both numbers. ⛔ **`quadrature.tilted_moments` does NOT produce this number** — it returns the φ-coupled MARGINAL moments of both nodes, from which no pairwise probability can be read; the recipe's "`tilted_moments` + `phi_nand`" cannot yield a figure to compare against the independence form. ⛔ **Nor does an upper-triangle sum on the product grid**: the indicator `[c_B > c_A]` is a step, a Gauss rule cannot resolve it, and it is measurably wrong (`0.910370` against the true `0.932996` on `A = Beta(5.4,4.6)`, `B = Beta(8.1,1.9)`, `w = 8`, at the recipe's own `n = 64`) — and it fails its own `w → 0` limit, where the coupled form must collapse to the independent one (`0.9173021`). Two checks that need no reference value: identical marginals with a symmetric potential must read exactly `0.5` (an upper-triangle sum returns `0.483`, because it gives the diagonal no weight and continuous ties have none), and `w = 0` must reproduce §4.2's number. ⚠️ **The two forms run on different pairs, and the step must say which.** The ranked decision Points (`pt_f0a2b965…` / `pt_9a75c361…`) are **not** `NAND`-linked (`REPORT.md:317`, §6's element-by-element table at row 17, tagged `**G1**`: *"No `NAND`/supersede edge between doc-01's choose-ColdPath and doc-05's revert"* — ⚠️ it is **not** in §7's `G1` prose, which makes the adjacent claim in different words), so the independence form is what the ranking gate actually uses. The coupled form is a **calibration**, and it must run over **all** of the leading node's attack mass, not one edge: `pt_dffe3b5e729…` carries `nand_count 2` — `1a2103889d1…` → `pt_9af28546e85…` **and** `1a210388976…` → `pt_b44d17132b…`, both intra-doc-05 — so compute it over both, or state which is excluded and why. ⛔ **And the coupled form has a MEASURED CEILING on the candidate's `beta` that this step must respect: about `303`.** Its inner rule is a Gauss-Jacobi rule for the candidate's endpoint factor, and `gauss_jacobi_01(m, 1, beta)` stops returning finite weights as `beta` grows — ⚠️ **at a ceiling that FALLS as the order rises** (measured largest finite beta: ~`1034` for `m ≤ 256`, ~`518` at `m = 512`, ~`303` at `m = 1024`), so the operative limit is the LOWEST, ~`303`, because the refinement doubles `m` up to 1024. Raising the order cannot help and in fact lowers the ceiling. The refusal NAMES the order and the beta and is never reported as a convergence failure. So a `large-effective-n` pairing — exactly the regime the eval's own note places a well-evidenced posterior in (`alpha+beta = 5000`, hence `beta` in the thousands) — gets **no** coupled number, and the honest step output is the independent figure plus the stated refusal, not a coupled figure to compare it against. Measured: `candidate = Beta(1200,1140)` against `baseline = Beta(1176,1200)` answers `0.890189` independently and refuses coupled at every order; `candidate = Beta(300,900)` refuses from `m = 512` although every grid below that was finite. A one-edge number read as the coupled answer would be the modelling gap §9's independence falsifier is judged on |
 | 7 | Show one log line | read it back through a **door** — `poll_events` or a `webhook_delivery` receipt — **not** a logger | the payload, carrying decision id, old→new leader, delta, superiority, and the evidence |
 | 8 | **Negative control — the gate, not an extra**, and it is **two** controls, because they measure different silence | **(a)** re-ingest the **same** graph with its Points and operators written in a different order / spelling — the *"deliberately shuffled-but-equivalent graph"* `#14404` P3's Gate names verbatim — and re-sweep; **(b)** re-write doc-05's claims as **restatements** of doc-01's and re-ingest | **(a) zero `CommitmentSupportMoved` lines after the initial `CommitmentSupportObserved`** — ⚠️ **and this control is passable only if the sweep is deterministic on a static graph, which step 9 measures rather than assumes.** If a re-sweep of unchanged evidence reproduces the same stored values, §4.2 sees no change and records nothing. If step 9 comes back with a **nonzero** spread, then 8(a) as written is unpassable — and ⛔ **that is a real finding about §4.2, not a reason to widen the gate**: a spread above zero means the recording rule has no tolerance, so the honest response is a change to §4.2 (a deadband at the RECORD level, which the owner's scope ruling would have to accept) or a determinism fix in the sweep — **never** a reinterpretation of this control. The two must be read together, and §7 exists precisely to produce both numbers before either is decided. ⛔ **Not "zero decision-level lines", and the difference is the whole point**: §6 emits a `CommitmentSupportObserved` on the *first* sighting of a decision, so any rebuild — into a fresh graph, or into the same graph (a new decision id) — legitimately produces exactly one baseline line. Demanding zero of both types would fail a correct detector for a benign reason, and the only fixes are the two this document forbids: suppressing the baseline (§6) or adding a change-magnitude filter (§4.1). ⚠️ **(b) is NOT a zero-line test, and saying it was would be wrong**: it *adds* Points and `IMPL`/`NAND` operators to the decision's family (doc-05's `pt_9af28546e85…`/`pt_b44d17132b…`/`pt_9a75c36123b…` and their operators post-date doc-01's), so §4.2 legitimately emits a line wherever a stored posterior differs. **(b)'s assertion is `leader_flipped: false`** — restated content must not change the ranking. Demanding zero lines from (b) would force a change-**magnitude** filter, which is the notification product by the back door that §4.1 forbids |
 | 9 | **Noise floor** (§4.2) | re-sweep the *static* doc-01 graph N ≥ 5 times, no new evidence | the spread of each option's mean — **the number that retires or confirms the 0.05 deadband**. Without it, `delta_material` is a declared guess |

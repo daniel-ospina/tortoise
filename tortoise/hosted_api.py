@@ -23656,7 +23656,7 @@ def _clear_capture_phase(proj, session_id: str) -> None:
 # The relation link already computes what it did with the relations the
 # extractor stated (``relation_write``: ``written`` / ``dropped`` / ``folded``,
 # ``tortoise/relation_write.py``), and the SDK capture receipt already returns
-# it (``sdk.py:16093-16094``). This lane builds its OWN receipt and dropped the
+# it (``sdk.py:20592-20593``). This lane builds its OWN receipt and dropped the
 # key, so a caller could not tell "nothing was stated" from "stated and none
 # landed" — and the session that wrote 40 claims and connected none read
 # exactly like the session that wrote 40 and connected 12.
@@ -23717,7 +23717,7 @@ def _capture_relations_stated(meta: dict) -> int:
     relations the link was actually handed. It is the only observable that
     separates "the link raised before it could report" from "nothing was
     stated": on the defensive ``except`` arm the key is absent with zero drops
-    (``sdk.py:17388-17395``).
+    (``sdk.py:22329-22335``).
     """
     stats = meta.get("stats")
     return _capture_int(stats.get("relations")
@@ -23749,7 +23749,7 @@ def _capture_connection_warning(relation_write: dict | None,
     2. the extractor stated relations and its own validation dropped them
        before the link (``stats["relations_dropped"]``, #10999) ->
        ``out["relations"]`` is the surviving list, so the key is absent;
-    3. the link RAISED (``sdk.py:17388-17395``, the defensive bound) -> the key
+    3. the link RAISED (``sdk.py:22329-22335``, the defensive bound) -> the key
        is absent while ``stats["relations"]`` still counts what was stated,
        and the leg's own warning rides the same receipt;
     4. genuine silence -> ``stats["relations"] == 0``.
@@ -26283,7 +26283,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # session owes when it named entities and connected none. The key stays
         # ADDITIVE (absent, never zeroed) exactly as the SDK receipt documents it
         # — a reader must not be able to confuse "nothing was stated" with "stated
-        # and nothing landed" (sdk.py:17435-17442).
+        # and nothing landed" (sdk.py:22381-22388).
         _relation_write = meta.get("relation_write")
         if not isinstance(_relation_write, dict):
             _relation_write = None
@@ -29998,7 +29998,7 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     #   * a same-length pre-arming copy is served and is indistinguishable from a
     #     post-arming re-capture on this route — count agreement is necessary,
     #     not sufficient;
-    #   * `turn_count` is a WINDOW LENGTH (`sdk.py:2888-2895`), so the count check
+    #   * `turn_count` is a WINDOW LENGTH (`sdk.py:4295-4302`), so the count check
     #     assumes the offset-0 single-capture shape that is the only one wired
     #     today. An append leaves `offset + turn_count` rows against a window
     #     length of `count`, i.e. `served > expected` on a WHOLE transcript, and
@@ -55813,7 +55813,7 @@ app.mount("/mcp", mcp_http_app)
 # ── the `list_sessions` MATCH-level WHERE, in ONE place ────────────────────
 #
 # ⛔ DEFINED AT THE END OF THE MODULE ON PURPOSE. `hosted_api.py` is cited by
-# ABSOLUTE line number from 210 tracked files (491 distinct
+# ABSOLUTE line number from 210 tracked files (490 distinct
 # ``hosted_api.py:<line>`` targets), so a definition inserted next to its only
 # caller would shift every cite below it. Python resolves the name at CALL time,
 # so `list_sessions` can call a function defined after it — the same reason

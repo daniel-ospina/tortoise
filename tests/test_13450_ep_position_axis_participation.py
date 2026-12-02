@@ -1072,63 +1072,59 @@ def test_a_position_ended_dirty_row_is_not_hydrated():
 
 @_needs_db
 class TestAGapCandidateReadsBothAxes:
-    """`_recall_gaps`' population scan filtered on the lifecycle WORD alone.
+    """`_recall_gaps`' population scan asks the shared predicate, not the word.
 
-    #13450's census widening (`ast.BoolOp` — `(n.get('status') or '') in
-    excluded_set`) found this row AFTER the S0/S1/S2 conversions, because the
-    comparator is a boolean expression rather than a bare name. `_query` returns
-    `properties(n)`, so the position markers were already in hand: a claim the
-    POSITION axis ended was served as a live GAP candidate, which is the same
-    defect this issue fixed in the other consumers.
+    #13450's census widening (`ast.BoolOp` — `(n.get("status") or "") in
+    excluded_set`) surfaced this row AFTER the S0/S1/S2 conversions, because the
+    comparator is a boolean expression rather than a bare name.
+
+    ⛔ WHAT THIS TEST CAN AND CANNOT CLAIM, stated because the first cut of it
+    claimed the wrong thing (review round 2, P1): `_query`'s own WHERE already
+    carries both axes — `search_engine._exclude_status_clause` delegates to
+    `live._terminal_excluded`, whose clause is
+    `coalesce(n.isClosed,false) = false AND coalesce(n.pipelineSlot,'') <> 'terminal'`
+    plus `coalesce(n.outdated,false) = false`. So on the real path this filter is
+    BELT-AND-BRACES: it cannot change behaviour while that clause stands, and it
+    is what keeps the loop honest if the clause is ever narrowed. A test that
+    read the real `_query` path would therefore pass before the fix as well, and
+    would pin nothing — so `_query` is STUBBED here and the filter is what
+    decides. The stub also carries the live CONTROL, because a filter that keeps
+    nothing must not read as soundness.
     """
 
-    def test_a_position_ended_claim_is_not_a_gap_candidate(self):
+    def test_a_position_ended_claim_is_not_a_gap_candidate(self, monkeypatch):
         sdk = _fresh_sdk()
         try:
-            live = sdk._create_point(
-                "statement", f"gap-live-{uuid.uuid4().hex[:6]}",
-                status="live")["id"]
-            via_marker = sdk._create_point(
-                "statement", f"gap-closed-{uuid.uuid4().hex[:6]}",
-                status="live")["id"]
-            via_slot = sdk._create_point(
-                "statement", f"gap-slot-{uuid.uuid4().hex[:6]}",
-                status="live")["id"]
-            _q(sdk, "MATCH (n:Point {id:$id}) SET n.isClosed = true",
-               {"id": via_marker})
-            _q(sdk, "MATCH (n:Point {id:$id}) SET n.pipelineSlot = $slot",
-               {"id": via_slot, "slot": TERMINAL_STAGE_SLOT})
-            legacy = sdk._create_point(
-                "statement", f"gap-outdated-{uuid.uuid4().hex[:6]}",
-                status="live")["id"]
-            _q(sdk, "MATCH (n:Point {id:$id}) SET n.outdated = true",
-               {"id": legacy})
+            rows = [
+                {"id": "live", "status": "live", "pointKind": "statement",
+                 "content": "a live claim"},
+                {"id": "closed", "status": "live", "pointKind": "statement",
+                 "content": "ended by isClosed", "isClosed": True},
+                {"id": "slot", "status": "live", "pointKind": "statement",
+                 "content": "ended by the slot",
+                 "pipelineSlot": TERMINAL_STAGE_SLOT},
+                {"id": "legacy", "status": "live", "pointKind": "statement",
+                 "content": "ended by the flag", "outdated": True},
+            ]
+            # `_recall_gaps`' population branch reads `self._query(...)`; stubbing
+            # it is the only way this loop sees a row `_query` would already have
+            # filtered, which is exactly the filter under test.
+            monkeypatch.setattr(sdk, "_query", lambda *a, **k: rows)
 
-            # ⛔ A PASS-THROUGH RANKER isolates the POOL FILTER under test from
-            # the ranking CRITERIA: `_recall_gaps` drops rows whose computed
-            # load/support miss `min_load`/`max_support`, and a fresh claim with
-            # no edges misses them — so the live CONTROL would be absent for a
-            # reason that has nothing to do with the axis, and the test would
-            # pass without the filter being read at all.
             class _PassThrough:
+                # Isolates the POOL FILTER from the ranking CRITERIA: a fresh
+                # claim has no load/support and would otherwise be dropped for a
+                # reason unrelated to the axes.
                 def rerank(self, claims):
                     return [dict(claim, gaps_ranking={"load": 1, "support": 0})
                             for claim in claims]
 
             found = {row["id"] for row in sdk._recall_gaps(
                 kind="statement", limit=500, gaps_ranker=_PassThrough())}
-            assert via_marker not in found, (
-                "a claim ended by `isClosed` was served as a GAP candidate — "
-                "the population scan answered from the status WORD alone")
-            assert via_slot not in found, (
-                "a claim ended by a stage in the terminal slot was served as a "
-                "GAP candidate — the position axis is not read here")
-            assert legacy not in found, (
-                "a claim carrying the legacy `outdated` flag was served as a "
-                "GAP candidate — `is_terminal_status` reads that arm too, and "
-                "this row used to answer from the status word alone")
-            assert live in found, (
-                "the live CONTROL was not a gap candidate — a filter that keeps "
-                "nothing proves nothing about the axis")
+            assert found == {"live"}, (
+                "the gap population scan served an ENDED claim as a live "
+                "candidate — `is_terminal_status` must answer from BOTH axes "
+                "(`isClosed`, `terminal` slot) and the legacy `outdated` flag; "
+                f"kept: {sorted(found)}")
         finally:
             sdk.close()
