@@ -90,19 +90,31 @@
 // ⚠️ DECLARED RESIDUAL: STRING LITERALS ARE COPIED VERBATIM, so a mount CENSUS can
 // be satisfied by a decoy literal, not a mount. Measured: a source holding
 // `const s = '<MemorySources {...memorySourcesProps} />'` yields a census of 1.
-// Masking literals is REFUSED here, and not out of convenience: THE MOUNT CENSUS
+// Masking literals is REFUSED here, and the reason is narrow: THE MOUNT CENSUS
 // caller also asserts on attribute VALUES (`tabText.includes('id="settings-memory-heading"')`,
-// `'id="settings-setup-guide-heading"'`), and those values ARE string literals —
-// masking them would red correct code. ⛔ "EVERY caller" WOULD BE AN OVER-CLAIM: the
+// `'id="settings-setup-guide-heading"'`), and those values ARE string literals, so
+// blanking them reds correct code. ⛔ AND "EVERY CALLER" WOULD BE AN OVER-CLAIM: the
 // sibling pins assert on JSX EXPRESSION CONTAINERS (`'SetupGuideCard state={state}
-// loading={loading}'`, `cardsBlock`'s `OverviewConnectionCard state={onboarding}`),
-// which a literal masker leaves intact — so those guards would stay green under the
-// decoy-literal mutation. Named because an earlier revision of this note cited the
-// `SetupGuideCard` exemplar as proof, and it does not demonstrate the claim.
-// So this module closes the COMMENT hole only. The literal hole is closed behaviourally by
-// `captureRowsDom.test.jsx` (renders the component and counts rows) and is the
-// remaining half of #8410, which ports the rest to the DOM lane. ⛔ Do not read
-// this module as "the mount pins now read code": they read comment-free TEXT.
+// loading={loading}'`, `cardsBlock`'s `OverviewConnectionCard state={onboarding}`).
+// ⚠️ THOSE ARE NOT PART OF THE REASON, and an earlier revision of this note got
+// the direction BACKWARDS: it said they "would stay green under the decoy-literal
+// mutation". Measured, they carry no string literals, so a literal mask leaves the
+// REAL code matching AND blanks a decoy written in a literal — masking would RED a
+// decoy there, i.e. it would help them, not hurt them. Only the `id=…` pins are
+// actually broken by masking.
+//
+// ⛔ AND THE LITERAL HOLE HAS NO BEHAVIOURAL COVER TODAY — say it plainly rather than
+// pointing at a suite that cannot see it. An earlier revision claimed
+// `captureRowsDom.test.jsx` closes it; that file renders `HarnessStatusCard` with
+// fabricated props, mentions `MemorySources` NOWHERE, and its own header states it
+// "cannot see that `main.jsx` still mounts it" — so it covers a ROW, never this
+// CENSUS. Porting the census to the DOM lane is the REMAINDER of #8410. The in-place
+// mechanism that could close it is `jsxSourceProbe.js::extractAll`, which masks
+// literal BODIES and drops a match that STARTS inside one; this module cannot adopt
+// it as-is, because it must hand callers the literal text their `id=…` pins assert
+// on. So: the COMMENT hole is closed here, the LITERAL hole is open and unfiled
+// beyond #8410. ⛔ Do not read this module as "the mount pins now read code": they
+// read comment-free TEXT.
 import { parseModule } from './wizardRenderedCopy.js'
 
 /**

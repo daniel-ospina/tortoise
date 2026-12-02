@@ -274,9 +274,18 @@ test('#14907: a refused clipboard write says so — a failure never reads as a s
   const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
   const button = rowOf(container, SUPPORTED).querySelector('button')
   button.click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // ⛔ A BARE TICK IS NOT A SETTLE — the same class this file's `waitUntil` helper
+  // exists to remove, left in the one test that predates it (#14959 review P2).
+  // Measured: with the tick, `npm test` reds this test roughly 1 run in 7
+  // (`actual ['…a refused clipboard write says so…'] vs expected []`, a 25 ms
+  // clipboard write beating the tick) — which is also why this PR's own
+  // "1213 / 0 failed" was not reliably reproducible. The outcome is a React
+  // commit, so it is polled, like its siblings.
+  await waitUntil(
+    () => assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL),
+    'the refusal must be reported',
+  )
   assert.equal(lastCopied, null)
-  assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL)
 })
 
 test('#14907: the outcome is SPOKEN, not only painted (the accessible name never changes)', async () => {
