@@ -142,6 +142,22 @@ def _plain(s: str) -> str:
 _benign_headings = ("::warning::", "::notice::", "::debug::", "::group::", "::endgroup::",
                     "::add-mask::", "::stop-commands::", "::resume-commands::")
 
+#: ⛔ THE LEGACY PARSER'S ACCEPTANCE RULE, NOT AN APPROXIMATION OF IT
+#: (#14969 review round 24, P2). `ActionCommand.TryParse` accepts `##[` at any offset
+#: (`ActionCommand.cs:132`), takes the command name as the text up to the FIRST SPACE
+#: (`:146-156`), and requires a closing `]` (`:139`, `rbIndex < 0` → false). So the name
+#: must be followed by `]` OR by ` <properties>]` — and ONLY by a space. Each of these
+#: is REJECTED by the runner and must therefore NOT red a correct fix:
+#:   `##[ error]`       -> name is `" error"`, `spaceIndex == 0` -> name `""` -> unregistered
+#:   `##[\terror]`      -> a tab is not the name/property separator either
+#:   `##[error boom`    -> no `]` -> `rbIndex < 0` -> false
+#:   `##[error,file=x]` -> no space, so the NAME is `error,file=x`; legacy splits
+#:                         properties on `;`, not `,`
+#: `erroring`/`errors` are excluded because that name would not match.
+#: (A V2-parseable line never reaches this parser at all — that exclusion lives in
+#: `_reddening_annotations`, not here, because it needs the `::` heading test.)
+_LEGACY_ERROR_RE = re.compile(r"##\[error(?: [^\]]*)?\]", re.I)
+
 
 #: ⛔ ONE IMPLEMENTATION OF "DOES THIS TEXT CLAIM THE ISSUE IS IN A STATE". Three
 #: different ad-hoc graders of this same claim produced three different defects across
@@ -334,27 +350,37 @@ def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
     `int prefixIndex = message.IndexOf(Prefix);` with `Prefix = "##["`. So a mid-line
     `##[error]` annotates the run exactly as a leading `::error::` does, and the
     `[ledger]` marker (which only defeats V2) does not stop it. Verified against
-    `src/Runner.Common/ActionCommand.cs`.
+    `src/Runner.Common/ActionCommand.cs` and `src/Runner.Worker/ActionCommandManager.cs`.
     """
     offenders: list[str] = []
     for ln in _streams(done).splitlines():
         stripped = ln.lstrip()
         if stripped.startswith("::") and not stripped.startswith(_benign_headings):
             offenders.append(ln)
-        elif re.search(r"##\[\s*error\b", ln, re.I):
+        elif not stripped.startswith("::") and _LEGACY_ERROR_RE.search(ln):
             # ⛔ GRADE THE GRAMMAR, NOT A SPELLING (#14969 review round 23, P2).
             # `"##[error]" in ln` matched ONE literal spelling, so narrowing the
             # workflow's substitution to `##[error]` alone left every pin green while a
             # captured `##[ERROR]` — or `##[error file=x;line=3]` — still annotated the
             # green run. The legacy parser matches `##[` + a REGISTERED COMMAND NAME at
             # any offset, and registration is case-insensitive:
-            # `ActionCommandManager.cs:24` `_registeredCommands =
+            # `src/Runner.Worker/ActionCommandManager.cs:25` `_registeredCommands =
             # new(StringComparer.OrdinalIgnoreCase)`, and `ActionCommand.TryParse` takes
-            # the name as the raw text up to a space (so properties are allowed and the
-            # name is matched case-insensitively). The detector must move with that rule
-            # or it protects only the mutants its author happened to imagine.
-            # `\s*` covers the property form's leading space; `\b` stops `errors`/
-            # `erroring` from reddening, which the parser would not accept either.
+            # the name as the raw text up to the first space (so properties are allowed
+            # and the name is matched case-insensitively). The detector must move with
+            # that rule or it protects only the mutants its author happened to imagine.
+            #
+            # ⛔ AND IT MUST NOT OVER-RED — THE FALSE-RED DIRECTION IS THE
+            # UNACCEPTABLE ONE (#14969 review round 24, P2). Every caller is
+            # `assert not _reddening_annotations(…)`, so a shape the runner REJECTS that
+            # this helper flags is a pin failing on a CORRECT fix. `_LEGACY_ERROR_RE`
+            # therefore models `TryParse`'s acceptance rule rather than an approximation
+            # of it, and the `not stripped.startswith("::")` guard is load-bearing: a
+            # V2-PARSEABLE line never reaches the legacy parser at all, so
+            # `::notice::see ##[error] usage` is one `notice`
+            # (`ActionCommandManager.cs:44` registers it) and NOT an error — the old
+            # `elif` flagged it, because the benign-heading `if` arm and this one were
+            # not exclusive of the V2 set.
             offenders.append(ln)
     return offenders
 
@@ -1802,6 +1828,71 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "second parser matches `##[` + a REGISTERED COMMAND NAME at ANY offset, "
             "case-insensitively and with properties allowed: "
             f"{_reddening_annotations(done)!r}")
+
+
+class TestTheAnnotationDetectorModelsTheRunnersGrammar:
+    """⛔ THE DETECTOR IS THE PROTECTION, SO THE DETECTOR IS WHAT IS PINNED.
+
+    (#14969 review round 24, P2.) Measured: reverting `_reddening_annotations` to the
+    old `"##[error]" in ln` substring left ALL 15 pins green, and dropping `re.I` from
+    it reds nothing either — because the workflow's own `##[` neutralisation makes the
+    emitted stream inert whatever the detector says. So the detector was carrying the
+    protection while nothing graded it: one "this regex is overkill" refactor and it
+    vanishes silently. These pins call it DIRECTLY, on synthetic streams, so the
+    grammar it models is graded on its own.
+
+    Both directions are pinned, because both are real: a MISS is a green run annotated
+    red (the #13192 defect), and an OVER-RED is a pin failing on a CORRECT fix, which
+    this file calls out three times as the unacceptable direction. Every shape below was
+    checked against `ActionCommand.TryParse` (`src/Runner.Common/ActionCommand.cs:132-156`)
+    and `ActionCommandManager` (`src/Runner.Worker/ActionCommandManager.cs:25`, `:44`).
+    """
+
+    @staticmethod
+    def _flagged(line: str) -> bool:
+        return bool(_reddening_annotations(
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=line)))
+
+    @pytest.mark.parametrize("line", [
+        "##[error]boom",                  # the plain form
+        "##[ERROR]boom",                  # OrdinalIgnoreCase registration
+        "##[error file=x;line=3]boom",    # name up to the first space -> properties
+        "text before ##[error]boom",      # TryParse: IndexOf(Prefix), ANY offset
+        "::error::boom",                  # the V2 form
+        "::error file=x::boom",           # V2 with properties
+    ])
+    def test_the_runner_accepts_this_and_a_green_run_would_be_annotated(self, line):
+        assert self._flagged(line), (
+            f"{line!r} is accepted by the runner as an ERROR command, so it would "
+            f"annotate a GREEN run — the detector MISSED it, which is the #13192 "
+            f"defect itself")
+
+    @pytest.mark.parametrize("line", [
+        "##[ error]boom",          # name is `" error"`, spaceIndex==0 -> name `""`
+        "##[\terror]boom",         # a tab is not the name/property separator
+        "##[error boom",           # no `]` -> rbIndex < 0 -> TryParse false
+        "##[error,file=x]boom",    # no space -> name is `error,file=x`; legacy uses `;`
+        "##[erroring]boom",        # name would be `erroring` -> unregistered
+        "##[errors]boom",          # likewise
+        "::notice::see ##[error] usage",   # V2 parses as ONE notice; legacy never runs
+        "::warning::##[error] usage",      # same, as a warning
+        "plain text, no command at all",
+    ])
+    def test_the_runner_rejects_this_so_flagging_it_would_red_a_correct_fix(self, line):
+        assert not self._flagged(line), (
+            f"{line!r} is NOT an error command the runner would act on, so flagging "
+            f"it fails a pin on a CORRECT fix — the false-red direction this file "
+            f"names as the unacceptable one: {_reddening_annotations(subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr=line))!r}")
+
+    def test_the_detector_is_case_insensitive_and_not_a_substring_match(self):
+        """The two properties that are deliberately load-bearing, stated as one pin.
+
+        MUTANT: drop `re.I` -> the `##[ERROR]` and `::ERROR::` rows above red.
+        MUTANT: revert to `"##[error]" in ln` -> `##[ERROR]boom` and
+        `##[error file=x;line=3]boom` red.
+        """
+        assert self._flagged("##[ERROR]boom") is True
+        assert self._flagged("##[erroring]boom") is False
 
 
 class TestARedReadingStillFailsLoudly:
