@@ -1534,9 +1534,22 @@ jobs:
       #     (whose preflight there is a `dig` CNAME check plus a root-marker
       #     curl);
       #   - ANY OTHER ANSWER — the host answers `301` onto the wrong target, or
-      #     answers a non-301 3xx / a 4xx — is the DEPLOYED MAP, not a
-      #     propagation symptom (a redirect carrying a Location cannot be
-      #     produced by a stale CNAME): `::error::` + exit 1.
+      #     answers a non-301 3xx / a 4xx — is the DEPLOYED MAP as far as this
+      #     gate is concerned: `::error::` + exit 1. ⛔ The two halves do NOT
+      #     share a proof, and an earlier version of this comment said they did:
+      #     a 3xx carries a `Location` that a stale CNAME cannot produce, so
+      #     refusing it is deduction; a 4xx is a JUDGEMENT with an ACCEPTED
+      #     FALSE-RED RISK, because a stale CNAME onto a Pages project with no
+      #     root document CAN answer 4xx (this file's own `Sync DNS —
+      #     tortoise.premiselabs.co → premise-labs Pages project` step names that
+      #     exact stale target: the legacy `tortoise-landing-v2` project). It is
+      #     refused anyway because a deployed 403/404 at this fixture URL is a
+      #     real defect, and warn+skip there is the #8605 false-PASS shape this
+      #     step exists to retire. No sampled run has ever logged a 4xx (16
+      #     sampled: 12 `301` after the inversion, 4 `200` before it), so this
+      #     case is a fail-closed default, not a measurement — move it to the
+      #     warn arm only with a run that shows a 4xx arising from propagation,
+      #     and name the run.
       #   - the 301's target not answering `200` (after 3 attempts, 5 s apart —
       #     two retries, not three), or the product root-marker missing from it,
       #     is likewise `::error::`.
@@ -1656,7 +1669,7 @@ jobs:
               exit 0 ;;
             301) ;;  # the fixture this step certifies — checked below
             *)
-              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — a redirect or error answer is not a DNS-propagation symptom, so this is the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, a 200 from an older deploy, or a 5xx edge failure — is this gate's own measured judgement, not the decision's text)"
+              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — this is treated as the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, a 200 from an older deploy, or a 5xx edge failure — is this gate's own measured judgement, not the decision's text). ⛔ A non-301 3xx cannot be propagation (a redirect carries a Location a stale CNAME cannot produce); a 4xx CAN be, so refusing it is a fail-closed default with an accepted false-red risk — a deployed 403/404 at this fixture URL is a real defect and warn+skip would be the #8605 false PASS"
               exit 1 ;;
           esac
           if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then
