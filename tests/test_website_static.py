@@ -4643,13 +4643,35 @@ class TestProductRootMarkerContract:
             prev = fetch[0][start - 1] if start else " "
             nxt = fetch[0][end] if end < len(fetch[0]) else " "
             if prev.isspace() and nxt.isspace():
-                return " "
+                inner = match.group(0)[1:-1]
+                # A QUOTED NUMBER is a cosmetic spelling of the same argument:
+                # `set -- --max-time "20" url` expands exactly like
+                # `--max-time 20 url`. Blanking it red-flagged a correct line
+                # (the class this pin was already fixed once for, on the
+                # separator side: a one-space class false-REDDED `-m  20`).
+                # Anything that is not a bare number stays blanked, which is
+                # what keeps the quoted `grep -oP '…'` pattern out of the count.
+                return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
             return match.group(0)[1:-1]
 
         argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, fetch[0])
         argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
-        bounds = re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)(\d+)", argv)
-        assert len(bounds) == 1 and 0 < int(bounds[0]) <= 60, (
+        # Capture the whole VALUE token, not just a leading run of digits, then
+        # require it to be a plain number. `(\d+)` on its own reads a value that
+        # the shell has not finished resolving as absent: `-m$'0'` arrives at
+        # curl as the single word `-m0` (measured `rc=124` at 6005 ms against a
+        # blackholed socket, where `--max-time 1` returned in 1027 ms) but the
+        # capture saw `20` from the earlier `--max-time 20` and stopped, leaving
+        # the pin GREEN. A `$`-led or otherwise non-numeric token now reds instead
+        # of disappearing, and `|`/`)` are excluded so a cosmetic `20 | grep`
+        # stays a bound rather than becoming part of it. Decimals are allowed —
+        # `--max-time 20.5` is a real bound.
+        bounds = re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)([^\s|)]*)", argv)
+        at_most = (
+            float(bounds[0])
+            if len(bounds) == 1 and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0])
+            else None)
+        assert at_most is not None and 0 < at_most <= 60, (
             "the served-date `curl` has no usable time bound: "
             f"{fetch[0]!r} (found {len(bounds)}: {bounds}). It needs exactly one "
             "`--max-time`/`-m` bound in (0, 60] seconds, and the pin grades what "
