@@ -1489,7 +1489,7 @@ jobs:
       # The tortoise half is asserted exactly (one hop, the exact Location) but
       # WARN-only — a stale subdomain must never red this job (the suite's own
       # TORTISE_HOST_CHECK contract treats stale DNS as green-with-annotation,
-      # #657/#540). --max-time prevents a transient connect failure from aborting
+      # #677). --max-time prevents a transient connect failure from aborting
       # the step under bash -e before the retry loop.
       - name: Poll deploy completion (company /docs 301 + /privacy 200 → tortoise 301)
         run: |
@@ -1521,7 +1521,7 @@ jobs:
       # share a branch (a review finding of this change):
       #   - NO ANSWER, or an answer that is not the 301 fixture (a 200 = a stale
       #     CNAME onto the legacy project) is a PROPAGATION problem — `::warning::`
-      #     and skip, because #657/#540 rule that a stale subdomain must never red
+      #     and skip, because #677 rules that a stale subdomain must never red
       #     this job;
       #   - the host ANSWERS 301 but onto the wrong target — the host is reachable
       #     and Function-backed, so this is THIS deploy's own artifact:
@@ -1537,7 +1537,7 @@ jobs:
       # whenever the subdomain was stale — the same false-PASS shape as #8605,
       # narrowed to one arm. Hoisting it above both `exit 0`s fixes that: a
       # propagation miss now skips only the tortoise-host 301 COMPARISON, never the
-      # deploy's own product page. #657/#540 protects the SUBDOMAIN, and the
+      # deploy's own product page. #677 protects the SUBDOMAIN, and the
       # product URL is the company apex.
       #
       # ⛔ #8605: the retired predicate compared `dig +short … CNAME` against
@@ -1592,7 +1592,7 @@ jobs:
           fi
           # ----------------------------------------------------------------
           # The tortoise-host 301. Everything below is the WARN-ONLY propagation
-          # half (#657/#540): the product page above has already been asserted, so
+          # half (#677): the product page above has already been asserted, so
           # a skip here disables only the host-map comparison, never the deploy.
           HOP=$(curl -s --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' https://tortoise.premiselabs.co/ || true)
           echo "tortoise.premiselabs.co/ → ${HOP:-<unreachable>}"
@@ -1607,28 +1607,36 @@ jobs:
           # `tests/e2e/test_legal_pages.py::test_middleware_root_rewrites` pins the
           # landing string exactly (`== "https://premiselabs.co/tortoise"`).
           if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then
-            echo "::warning::tortoise.premiselabs.co/ did not answer ('${HOP:-no response}') — stale DNS or propagation; tortoise.* tests skipped (#657/#540: a stale subdomain never reds this job)"
+            echo "::warning::tortoise.premiselabs.co/ did not answer ('${HOP:-no response}') — stale DNS or propagation; tortoise.* tests skipped (#677: a stale subdomain never reds this job)"
             exit 0
           fi
           # ⛔ ONLY TWO ANSWERS ARE PROPAGATION SIGNATURES, and the case below names
           # them. (1) NO ANSWER. (2) A 200 from an older deployment — pre-inversion
-          # this root served product.html directly (`644a1558f0^`), and every run
-          # before the inversion logged `tortoise:200`, every run since logs
-          # `tortoise:301`; the host has never answered another shape. A REDIRECT
+          # this root served product.html directly (`644a1558f0^`), and the runs
+          # sampled either side of that inversion log `tortoise:200` before it and
+          # `tortoise:301` after it. A REDIRECT
           # status is therefore NOT propagation: a 3xx carrying a Location cannot be
           # produced by a stale CNAME, it is the DEPLOYED MAP, so it fails closed on
           # the same rule as a wrong target. (A 5xx is an edge/gateway failure rather
-          # than the map's answer, so it keeps #657/#540's warn+skip.)
+          # than the map's answer, so it keeps #677's warn+skip.) ⛔ The shape
+          # set (no answer, or a 200 from an older deploy) is THIS GATE'S
+          # judgement, not the decision's text: #677 names no HTTP status at
+          # all. It is measured, not assumed: sampled `Deploy Landing Pages`
+          # runs on BOTH sides of the #12031 inversion log `tortoise:301`
+          # after it (12 sampled) and `tortoise:200` before it (4 sampled),
+          # and no sampled run logs any other shape — never a 3xx-non-301,
+          # never a 4xx. Widen the case only with a measurement that shows
+          # a new stale shape, and name the run.
           #
           # ⚠️ These arms now skip only the host-map COMPARISON: the product page was
           # asserted unconditionally above, so no answer here can switch that off.
           case "$HOP_CODE" in
             200|5??)
-              echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, a stale CNAME onto the legacy project, or an edge/gateway failure) — tortoise.* tests skipped (#657/#540)"
+              echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, a stale CNAME onto the legacy project, or an edge/gateway failure) — tortoise.* tests skipped (#677)"
               exit 0 ;;
             301) ;;  # the fixture this step certifies — checked below
             *)
-              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — a redirect or error answer is not a DNS-propagation symptom, so this is the deployed map, not a stale subdomain (#657/#540 covers no-answer and a 200 from an older deploy only)"
+              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — a redirect or error answer is not a DNS-propagation symptom, so this is the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, or a 200 from an older deploy — is this gate's own measured judgement, not the decision's text)"
               exit 1 ;;
           esac
           if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then
