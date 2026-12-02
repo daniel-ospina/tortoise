@@ -319,6 +319,42 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   assert.equal(norm(failRegion.textContent), CAPTURE_COPY_FAILED_LABEL)
 })
 
+test('#14907: an UNMOUNT cancels the flash timer — a late write arms nothing', async () => {
+  // ⛔ THE ROUND-5 GUARD HAD NO FALSIFIER (#14907 review round 13, P3). Its
+  // comment at `harnessStatusCard.jsx:107-111` states the measurement
+  // (`vi.getTimerCount() === 1 after unmount`) and that the contract "is made
+  // true" — but nothing in the repo failed if `mountedRef` were deleted, so the
+  // one fix in the head had no gate behind it. That is this PR's own thesis.
+  //
+  // Why the case exists: `mode` goes null when the Organization switch flips
+  // off, which UNMOUNTS this action block and already ran the cleanup — so a
+  // clipboard write that settles afterwards used to arm a fresh flash timer on a
+  // dead component. The guard makes that a no-op; this test is what fails when
+  // it is removed.
+  //
+  // Mutation, measured: change `if (!mountedRef.current || press !== pressRef.current)`
+  // to `if (press !== pressRef.current)` → the late continuation arms a timer and
+  // the final assertion reads 1 instead of 0.
+  const original = navigator.clipboard.writeText
+  let settle
+  navigator.clipboard.writeText = () => new Promise((resolve) => { settle = resolve })
+  vi.useFakeTimers()
+  try {
+    const { container, unmount } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    rowOf(container, SUPPORTED).querySelector('button').click()
+    // The handler is parked on the clipboard write, so nothing is armed yet —
+    // without this precondition a 1 below could be the flash of a completed copy.
+    assert.equal(vi.getTimerCount(), 0, 'precondition: no timer while the write is in flight')
+    unmount()
+    await act(async () => { settle() })
+    assert.equal(vi.getTimerCount(), 0,
+      'a write that settles AFTER unmount must arm no timer on the dead component')
+  } finally {
+    navigator.clipboard.writeText = original
+    vi.useRealTimers()
+  }
+})
+
 test('#14907: the announcement is RE-ANNOUNCEABLE — it clears with the label', async () => {
   // ⛔ THE SAME-STRING BAIL (#14907 review round 2, measured): an outcome left in
   // the region makes the NEXT press set the same string, and React bails out — so a
