@@ -778,13 +778,27 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             f"{len(graph_rows)} row(s) — that is a tenant/arming question, not a "
             "shortfall; check the org_id/graph_id and whether the mirror is armed")
         return verdict
-    if graph_total is not None and int(graph_total) != len(graph_rows):
-        verdict["reason"] = (
-            f"the graph walk returned {len(graph_rows)} row(s) but the graph's "
-            f"own count says {int(graph_total)} — the walk could not prove it "
-            "reached the end of the feed, so no verdict about coverage is "
-            "available")
-        return verdict
+    # ⛔ THE CALLER'S OWN TOTAL IS HELD TO THIS MODULE'S ONE NUMBER RULE (round-34
+    # review, P3). `int(graph_total)` FLOORED it: `graph_total=2.5` became 2 and
+    # `"2"` parsed to 2, so a total the walk never actually stated certified
+    # `covered` — while `record_rows(limit=2.9)` and a fractional `seq` are refused
+    # by name through `_seq`/`#8447`. A converted total describes a walk nobody
+    # measured, so it is a named `no_verdict` here too rather than a silent floor.
+    if graph_total is not None:
+        total = _seq({"seq": graph_total})
+        if total is None:
+            verdict["reason"] = (
+                f"graph_total {graph_total!r} is not a whole number — a converted "
+                f"total describes a walk nobody measured, so it cannot stand as the "
+                f"proof that this {len(graph_rows)}-row walk reached the end of the feed")
+            return verdict
+        if total != len(graph_rows):
+            verdict["reason"] = (
+                f"the graph walk returned {len(graph_rows)} row(s) but the graph's "
+                f"own count says {total} — the walk could not prove it "
+                "reached the end of the feed, so no verdict about coverage is "
+                "available")
+            return verdict
 
     graph_by_id = {row.get("event_id"): row for row in graph_rows}
     record_by_id = {row.get("event_id"): row for row in record_rows_}

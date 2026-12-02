@@ -1293,6 +1293,25 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
         f"{[(kind, getattr(n, 'lineno', '?')) for kind, n in writers]} — one template, one "
         "writer; an `+=` or an `update()` is the second renderer a `format`-call pin cannot "
         "see, and it is how round-30's false `record_span` instruction came back")
+    # ⛔ …AND EVEN THAT ENUMERATION IS ONE SPELLING SHORT (round-34 review, P2). The scan
+    # above reads a mutation whose TARGET is the subscript, or a `verdict.<x>(...)` call
+    # carrying the key as a KEYWORD — so `verdict |= {"record_only_reading": …}` (target
+    # is `Name("verdict")`, key is a dict-literal key) and
+    # `verdict.__setitem__("record_only_reading", …)` (positional, and `__setitem__` takes
+    # no keywords at all, which made that arm DEAD CODE by construction) both walked
+    # through, each re-publishing the round-30 `record_span` instruction from a branch
+    # gated on a population no leg here holds (measured: `len(extra) > 3`, 46 passed).
+    # A carrier list is always one step behind, so the question is no longer "which
+    # shape writes it" but "how many places spell the KEY AT ALL": the literal appears
+    # exactly once in the module — at the one assignment — and anything that reaches the
+    # key must spell it, whatever the carrier.
+    key_sites = [node.lineno for node in ast.walk(record_tree)
+                 if isinstance(node, ast.Constant) and node.value == "record_only_reading"]
+    assert key_sites == [writers[0][1].lineno], (
+        f"the key is spelled in {len(key_sites)} places {key_sites} (the writer is at "
+        f"line {writers[0][1].lineno}) — a second spelling is how a `|=`, an `update()` "
+        "or a dict-literal re-publication comes back with every shape-specific pin green")
+
     value = writers[0][1].value
     assert (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
             and value.func.attr == "format"
@@ -1518,6 +1537,37 @@ def test_a_walk_that_contradicts_the_graphs_own_count_is_no_verdict():
     assert "could not prove it reached the end" in verdict["reason"]
 
 
+def test_a_floorable_graph_total_is_refused_rather_than_converted():
+    """⛔ `int(graph_total)` FLOORED THE WALK'S OWN PROOF (round-34 review, P3).
+
+    The caller's independently-measured total is the ONLY evidence that a walk reached
+    the end of the feed, so a total the caller never actually stated cannot stand as
+    that evidence: `2.5` floored to 2 and `"2"` parsed to 2, and both then certified
+    `covered` over a walk whose length was never asserted. The module already refuses
+    exactly these inputs by name on its other doors (`record_rows(limit=2.9)`,
+    `_seq`/`#8447`), so this door is held to the same rule instead of converting.
+    """
+    graph = [_row(1, "a"), _row(2, "b")]
+    for floored in (2.5, 2.9, True, float("inf"), "two"):
+        verdict = er.compare(graph, [dict(row) for row in graph], graph_total=floored)
+        assert verdict["verdict"] == er.NO_VERDICT, (
+            f"graph_total {floored!r} was CONVERTED into the walk's proof: {verdict}")
+        assert "not a whole number" in verdict["reason"], verdict
+    # …and a total that IS a whole number still has to agree with the walk, or the
+    # walk cannot claim it reached the end (the leg above).
+    assert er.compare(graph, [dict(row) for row in graph],
+                      graph_total=2)["verdict"] == er.COVERED
+    assert er.compare(graph, [dict(row) for row in graph],
+                      graph_total=3)["verdict"] == er.NO_VERDICT
+    # 2.0 and "2" name the same count as 2 — this module's ONE number rule (`_seq`)
+    # decides by the VALUE, never by the spelling, so the integral spellings pass while
+    # a fractional one, a bool and an infinity are refused by name.
+    for same in (2.0, "2"):
+        assert er.compare(graph, [dict(row) for row in graph],
+                          graph_total=same)["verdict"] == er.COVERED, (
+            f"graph_total {same!r} names the same count as 2 and must be accepted")
+
+
 def test_a_non_numeric_seq_cannot_be_coerced_into_agreement():
     """A coordinate the store admits but nothing can ORDER is a NO-VERDICT.
 
@@ -1725,8 +1775,16 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # policies, an index and a table-level grant — no trigger, no function, no rule, no
     # procedure, and no column DEFAULT that is not one of the two declared ones (`{}`'s
     # cast and `now()`). Anything else is a behaviour of its own and needs re-reading here.
-    forms = re.findall(r"\bcreate\s+(?:or\s+replace\s+)?(trigger|function|rule|procedure)\b",
-                       sql)
+    # ⛔ …AND `CREATE CONSTRAINT TRIGGER` SPELLS A WORD IN BETWEEN (round-34 review, P2):
+    # the form scan required `create [or replace] <form>`, so a `CONSTRAINT TRIGGER`
+    # (or an `EVENT TRIGGER`, and the same two words inside a `DO $$ … EXECUTE 'CREATE
+    # CONSTRAINT TRIGGER …' $$` block, since the scan is text) matched nothing and shipped
+    # a deferred floor trigger with this test green (measured) — the exact harm the pin
+    # was added for, reachable because trigger FUNCTIONS this repo already holds live in
+    # earlier migrations. The qualifier is part of the form.
+    forms = re.findall(
+        r"\bcreate\s+(?:or\s+replace\s+)?(?:(?:constraint|event)\s+)?"
+        r"(trigger|function|rule|procedure)\b", sql)
     assert not forms, (
         "this migration declares executable DDL ("
         f"{sorted(set(forms))}) — a trigger/rule/function is where a retention floor or a "
