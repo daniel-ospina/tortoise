@@ -224,9 +224,11 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
     # this branch's base (`8cc534c11bdb`), and `28907` both at the base this branch is cut from
     # (`origin/main` `f0753381ca09`) and at this head — the move is `#14943`'s `+196/-67` on `sdk.py`,
-    # and this branch touches no `sdk.py` line. So it was stale on that base already, and a reader
-    # following the index chain landed inside `_belief_timeline`'s `# CORRECTS chain` comment — same
-    # file, a function the cite's own sentence is not about.
+    # and this branch touches no `sdk.py` line. So it was stale on that base already, and following the
+    # index chain landed inside `_belief_timeline` at every head measured here: at `8cc534c11bdb`'s
+    # `:28635` that line is `# CORRECTS chain so the timeline keeps the outdated belief (#1080)`, and at
+    # this head's it is the `_belief_timeline` comment about an id-less stub. Same file, a function the
+    # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
     (_EV, '`sdk.py:28907`', _SDK, 28907, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
