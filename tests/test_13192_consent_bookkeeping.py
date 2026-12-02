@@ -531,6 +531,17 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "TMPDIR": str(tmp_path / "no-such-dir"),
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
+        # ⛔ §4.4 tells an operator that NO `[ledger]` line means the resolve never
+        # reached the substrate, so that sentence is only true if this arm really emits
+        # none — and if its warning names the temp file rather than a ledger state.
+        text = _streams(done)
+        assert "[ledger]" not in text, (
+            f"the skip arm emitted a `[ledger]` line, which §4.4 reads as 'the "
+            f"substrate ran and named a cause': {text!r}")
+        assert any("temp file" in ln.lower() for ln in text.splitlines()
+                   if ln.lstrip().startswith("::warning::")), (
+            f"the skip warning does not name the temp file, so the only signal on a "
+            f"GREEN run misdescribes the cause as a ledger state: {text!r}")
         assert done.returncode == 0, (
             f"an unusable $TMPDIR REDDENED a green reading — the exact #13192 class, "
             f"arriving through the fix's own temp file; rc={done.returncode} "
