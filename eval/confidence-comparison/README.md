@@ -35,7 +35,7 @@ A scenario with no stated derivation is **not counted**, and the eval fails if o
 | `double-exponential` | tanh-sinh quadrature — a different rule family, stable at `1e-13` under `h`-halving, shares no nodes or subdivision logic with the system under test |
 | `brute-force-2d` | independent `dblquad` of the coupled joint |
 | `metamorphic-identity` | a relation that must hold whatever the value is |
-| `documented-contract` | a non-numeric claim, labelled as one: a non-Beta pair must raise rather than be scored |
+| `documented-contract` | a non-numeric claim, labelled as one: a non-Beta pair must raise rather than be scored, a cap below the distinct-grid floor must raise rather than quietly answer `None` for every pair, and a refusal must name its REAL cause |
 
 Agreement with another implementation is **supporting evidence only** — two implementations
 can share a bug. That is why three `reference-calibration*` scenarios exist: each reference
@@ -50,6 +50,16 @@ The system under test returns `None` — no value — when it cannot establish a
 agreeing with its reference OR by refusing; what it can never do is return a *wrong number*.
 That is the whole point of the class: the defect this eval exists for was a value that looked
 like a probability and was not, and a refusal is visible where an attenuation is not.
+
+⛔ **The coupled form's refusal has two causes and they are NOT interchangeable**, and both arms
+are asserted: `coupled-cap-exit-refused` pins a FINITE plateau that hits the refinement budget
+(a genuine convergence failure), while `coupled-inner-grid-ceiling-refuses` and
+`coupled-refusal-cause-is-the-grid-not-convergence` pin the other arm — the candidate's posterior
+beta above ~1035 overflows the inner Gauss-Jacobi rule, so no grid exists at ANY order. That
+second cause is a measured CEILING, not a budget, and it is reported as what it is: the earlier
+code reported it as "did not converge", which sends a caller to raise a cap that cannot help.
+In that regime the independent form still answers and the coupled one does not — measured,
+`(1200,1140)` against `(1176,1200)` is `0.890189` independently and `None` coupled.
 
 ## Bugs this class of implementation has actually had
 

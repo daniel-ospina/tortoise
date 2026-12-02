@@ -37,6 +37,10 @@ Every expected value below is derived INDEPENDENTLY of
                          potential.
   analytic-closed-form   A pair whose integral collapses: e.g. a uniform baseline
                          gives P = E[candidate] = a/(a+b) directly.
+  analytic-beta-moment   A value that reduces to a closed-form Beta moment, e.g.
+                         the baseline having a lower support bound, or a ratio of
+                         complete beta functions — no quadrature, no special-function
+                         sum.
   normal-approximation   For large alpha+beta both beliefs are near-normal, so
                          P ~ Phi((mu_b-mu_a)/sqrt(sd_a^2+sd_b^2)) — a derivation that
                          shares no code with the quadrature.
@@ -47,9 +51,22 @@ Every expected value below is derived INDEPENDENTLY of
                          exact-sum value to 1e-15, so it is licensed for the
                          non-integer pairs where no exact form exists.
   brute-force-2d         Independent 2-D ``dblquad`` of the coupled joint.
+  double-exponential     A tanh-sinh (double-exponential) rule on the transformed
+                         integral — a different quadrature family from both the
+                         Gauss-Jacobi grid under test and ``quad``, with its own
+                         convergence behaviour. It is CALIBRATED in this eval like
+                         ``independent-quadrature``: a ``reference-calibration`` row
+                         pins it against an exact-sum value, which is what licenses
+                         it for the pairs that have no closed form.
   metamorphic-identity   A relation that must hold whatever the value is:
                          coupling->0 reproduces the independent form; and
                          P(B>A)+P(A>B) = 1.
+  documented-contract    Not a numeric reference but a CONTRACT the module states
+                         and must keep: a refusal where no answer is certified, a
+                         floor on the caller's cap, a refusal cause that names the
+                         real cause, an orientation-agreement check, or the label
+                         following the form the caller selected. Its ``expected``
+                         is the documented behaviour, not a probability.
 
 A scenario with no derivation class is NOT COUNTED (and the eval fails if one
 appears). Agreement with another implementation is supporting evidence only: two
@@ -76,6 +93,7 @@ from scipy.special import betainc, betaln
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
 
 from tortoise.confidence_comparison import (
+    SuperiorityUnverifiable,
     coupled_probability_of_superiority,
     leader_credible,
     probability_of_superiority,
@@ -284,6 +302,26 @@ def _ident_coupling_to_independent(candidate, baseline, coupling=0.0, tol=1e-6):
     )
     independent_value = probability_of_superiority(candidate, baseline)
     return coupled_value, independent_value, tol
+
+
+def _ident_coupled_ceiling_cause() -> tuple[float, float, float]:
+    """The coupled refusal must name the non-finite grid, never a convergence failure.
+
+    Returns 1.0 when BOTH halves hold — the reason names the inner rule AND does not
+    claim the integrand failed to resolve — so a swapped cause reddens the row instead
+    of passing a string comparison on its own.
+    """
+    try:
+        coupled_probability_of_superiority(
+            (1200.0, 1140.0), (1176.0, 1200.0), coupling=0.0, strict=True
+        )
+    except SuperiorityUnverifiable as exc:
+        reason = str(exc)
+        names_the_grid = "INNER rule" in reason
+        claims_non_convergence = "did not converge" in reason
+        return float(names_the_grid and not claims_non_convergence), 1.0, 0.0
+    # Answered, or raised something else: the contract under test did not hold.
+    return 0.0, 1.0, 0.0
 
 
 def _ident_complement(candidate, baseline, tol=1e-9):
@@ -658,6 +696,58 @@ SCENARIOS: list[Scenario] = [
         tol=1e-6,
         coupled=True,
     ),
+    # ── the coupled form's measured CEILING, and that it names the real cause ─
+    Scenario(
+        name="coupled-inner-grid-ceiling-refuses",
+        candidate=(1200.0, 1140.0),
+        baseline=(1176.0, 1200.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE COUPLED FORM HAS A CEILING AND IT IS A REFUSAL, not a wrong number. Its "
+            "inner rule is a Gauss-Jacobi rule for the candidate's endpoint factor whose raw "
+            "weights sum to 2**(b_c-1)/b_c, which leaves the double range once b_c passes "
+            "~1035 (measured: finite at b_c=1030 with an 8.7e+305 largest weight, non-finite at "
+            "b_c=1040). So the `coupling=0` anchor above is UNOBSERVABLE in this regime: the "
+            "independent form answers 0.890189 and this one must answer None. Refining cannot "
+            "heal it — the overflow is a property of b_c, not of the order — which is why it is "
+            "a ceiling rather than a budget. Asserted by IDENTITY so that a plausible-looking "
+            "number reddens the row rather than passing a tolerance."
+        ),
+        identity=lambda: (
+            float(coupled_probability_of_superiority((1200.0, 1140.0), (1176.0, 1200.0)) is None),
+            1.0,
+            0.0,
+        ),
+        tol=0.0,
+        coupled=True,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
+    Scenario(
+        name="coupled-refusal-cause-is-the-grid-not-convergence",
+        candidate=(1200.0, 1140.0),
+        baseline=(1176.0, 1200.0),
+        expected=None,
+        derivation="documented-contract",
+        note=(
+            "⛔ THE TWO REFUSAL CAUSES ARE NOT INTERCHANGEABLE, and this row is the witness. "
+            "Before this row the coupled form raised \"did not converge by n=128, m=1024 (the "
+            "integrand is not resolved at this order)\" for a pair whose integrand was never "
+            "the problem — every order failed because the inner grid was non-finite. That "
+            "message sends a caller to raise a cap that cannot help, and the module's own "
+            "doctrine (`_estimate`'s three enumerated causes) forbids the swap. Asserts BOTH "
+            "halves by identity: the message must name the inner rule, and it must NOT claim a "
+            "convergence failure. The `coupled-cap-exit-refused` row pins the other arm — a "
+            "finite plateau at the cap still reads as a convergence failure — so neither cause "
+            "can drift into the other."
+        ),
+        identity=_ident_coupled_ceiling_cause,
+        tol=0.0,
+        coupled=True,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     # ── calibrates the quadrature reference itself ───────────────────────────
     Scenario(
         name="reference-calibration",
@@ -698,11 +788,14 @@ SCENARIOS: list[Scenario] = [
         note=(
             "the same pair with the overflowing belief on the BASELINE side, where it is "
             "the grid's own weight sum that overflows rather than the CDF's — the answer "
-            "must still come out, from whichever orientation survives. Tolerance is 1e-7 "
-            "because the complement here is 7e-9: below what a resolved orientation can "
-            "see, and far below any decision-relevant bar."
+            "must still come out, from whichever orientation survives. The tolerance is "
+            "1e-12, not 1e-7: the surviving orientation resolves this complement to 1.8e-17 "
+            "absolute error, so 1e-12 still admits the real module — while a `0.0` clamp, "
+            "which is the WRONG answer this row exists to catch, sits 7.07e-9 away and "
+            "therefore fails. A 1e-7 tolerance exceeds the signal (7.07e-9) and let that "
+            "clamp pass, so the row could not redden."
         ),
-        tol=1e-7,
+        tol=1e-12,
         bug_class_catcher=True,
     ),
     Scenario(
@@ -1349,7 +1442,7 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 if abs(got - float(scenario.expected)) > scenario.tol:
                     misses.append(
-                        f"{scenario.name}: {got:.6f} vs {scenario.expected:.6f}"
+                        f"{scenario.name}: {got:.6g} vs {scenario.expected:.6g}"
                     )
             legacy_failures[label] = misses
             print(f"\n  {label}:")

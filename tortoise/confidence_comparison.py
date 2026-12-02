@@ -459,8 +459,19 @@ def coupled_probability_of_superiority(
     ``coupling -> 0`` limit below.
 
     Metamorphic anchors the eval asserts: ``coupling=0`` must reproduce
-    :func:`probability_of_superiority`, and two IDENTICAL beliefs must give ``1/2``
-    exactly (the joint is symmetric).
+    :func:`probability_of_superiority` **where both forms' grids are finite**, and two
+    IDENTICAL beliefs must give ``1/2`` exactly (the joint is symmetric).
+
+    ⛔ **The form has a MEASURED CEILING, and it is a refusal rather than a wrong number.**
+    The inner rule is a Gauss-Jacobi rule for the candidate's own endpoint factor, whose raw
+    weights sum to ``2**(b_c-1)/b_c``; that leaves the double range once the candidate's
+    ``b_c`` passes ~1035, so no inner grid exists and the form REFUSES. Above that ceiling
+    the ``coupling=0`` anchor is UNOBSERVABLE — the independent form still answers and this
+    one does not (measured: candidate ``(1200,1140)`` against baseline ``(1176,1200)``
+    answers ``0.890189`` independently and ``None`` here). Refinement cannot heal it,
+    because the overflow is a property of ``b_c`` and not of the order — which is what makes
+    it a ceiling rather than a budget. The refusal NAMES this cause; it is never reported as
+    a convergence failure, and the two causes are not interchangeable.
 
     Returns a probability in ``[0, 1]``, or ``None`` (or a raise with
     ``strict=True``) when it cannot be established.
@@ -496,7 +507,7 @@ def coupled_probability_of_superiority(
         # must agree, so a grid must not get a vote on it.
         return 0.5
 
-    forward = _coupled_one(cand, base, coupling, tol, max_nodes, max_inner)
+    forward, forward_why = _coupled_one(cand, base, coupling, tol, max_nodes, max_inner)
     # The joint is the same object with the two options renamed, so the two
     # orientations must be complementary. Measured: agreement to under 3e-12 on the
     # well-conditioned pairs, and 8.8e-7 of drift when one partner is singular
@@ -506,7 +517,7 @@ def coupled_probability_of_superiority(
     # orientations are each individually right (within `1.5e-5` of an independent 2-D
     # `dblquad`), so the refusal withholds a value accurate to 7.3e-7: the bound is a
     # filter for drift at the singular-partner scale, NOT a detector of disagreement.
-    backward = _coupled_one(base, cand, coupling, tol, max_nodes, max_inner)
+    backward, backward_why = _coupled_one(base, cand, coupling, tol, max_nodes, max_inner)
 
     if forward is not None and backward is not None:
         drift = abs(forward + backward - 1.0)
@@ -540,9 +551,15 @@ def coupled_probability_of_superiority(
             return None
         return float(min(1.0, max(0.0, value)))
     if strict:
+        # ⛔ The CAUSE is stated, never assumed. `_coupled_one` returns why it produced no
+        # value, so this form's distinct causes are never interchanged: "no grid exists at
+        # this order" (a non-finite Gauss-Jacobi rule, above alpha+beta ~1035) is a
+        # different fact from "the grid was fine and the refinement budget ran out", and
+        # only the second is a convergence failure. Reporting the first as the second sends
+        # a caller to tune a cap that cannot help.
         raise SuperiorityUnverifiable(
-            f"coupled P({cand} > {base}) did not converge by n={max_nodes}, m={max_inner} "
-            "(the integrand is not resolved at this order)"
+            f"coupled P({cand} > {base}) could not be established by n={max_nodes}, "
+            f"m={max_inner}: forward: {forward_why}; backward: {backward_why}"
         )
     return None
 
@@ -554,28 +571,38 @@ def _coupled_one(
     tol: float,
     max_nodes: int,
     max_inner: int,
-) -> float | None:
-    """One orientation of the coupled probability: ``P(candidate > baseline)``."""
+) -> tuple[float | None, str]:
+    """One orientation of the coupled probability: ``P(candidate > baseline)``.
+
+    Returns ``(value, reason)``: ``(p, "")`` on success, or ``(None, why)`` with the
+    cause stated, so the public function never reports one cause as another.
+    """
     a_c, b_c = cand
     a_b, b_b = base
     log_beta_c = float(_special.betaln(a_c, b_c))
 
-    def outer_and_inner(n: int, m: int) -> float | None:
+    def outer_and_inner(n: int, m: int) -> tuple[float | None, str]:
         outer = _probability_weights(n, a_b, b_b)
         if outer is None:
-            return None
+            return None, (
+                f"the baseline's grid Beta({a_b:g}, {b_b:g}) is not finite — its raw "
+                f"Gauss-Jacobi weights overflow the double range"
+            )
         ca, pa = outer
         ca_col = ca.reshape(-1, 1)
 
         # Z = E_{c_a} [ E_{c_b ~ Beta(a_c,b_c)} [ phi ] ] — the full joint mass.
         inner_full = _probability_weights(n, a_c, b_c)
         if inner_full is None:
-            return None
+            return None, (
+                f"the candidate's own grid Beta({a_c:g}, {b_c:g}) is not finite (the same "
+                f"overflow class)"
+            )
         cb_row, pb = inner_full
         joint = phi_nand(ca.reshape(-1, 1), cb_row.reshape(1, -1), coupling)
         z = float(np.sum(pa.reshape(-1, 1) * pb.reshape(1, -1) * joint))
         if not math.isfinite(z) or z <= 0.0:
-            return None
+            return None, "the joint normaliser Z is not finite and positive"
 
         # The candidate, integrated out over [c_a, 1] in u. The measure
         # `_probability_weights(m, 1, b_c)` is proportional to `(1-u)**(b_c-1) du`,
@@ -583,7 +610,12 @@ def _coupled_one(
         # integrand `c_b**(a_c-1) * phi` is smooth.
         inner_rule = _probability_weights(m, 1.0, b_c)
         if inner_rule is None:
-            return None
+            return None, (
+                f"the INNER rule for the candidate's endpoint factor is not finite — its raw "
+                f"weights sum to 2**({b_c:g}-1)/{b_c:g}, which leaves the double range once "
+                f"the candidate's beta passes ~1035 (here beta={b_c:g}), so no inner grid "
+                f"exists at this order"
+            )
         u, pu = inner_rule
         u_row = u.reshape(1, -1)
         cb = ca_col + (1.0 - ca_col) * u_row
@@ -599,25 +631,35 @@ def _coupled_one(
             log_g = (a_c - 1.0) * np.log(cb)
         g = np.exp(log_g + log_scale) * phi_nand(ca_col, cb, coupling)
         if not np.all(np.isfinite(g)):
-            return None
+            return None, (
+                "the integrand overflows the double range: the prefactor "
+                "(1-c_a)**b_c / (B(a_c,b_c)*b_c) and the kernel c_b**(a_c-1) each leave it "
+                "even where their product is finite"
+            )
         # NOTE: `pa` is 1-D here on purpose. `pa.reshape(-1, 1) * (g @ pu)` — with
         # `g @ pu` also 1-D — silently broadcasts to an (n, n) OUTER PRODUCT and the
         # ratio comes out ~n times too large (measured: 49.8 on the design fixture,
         # where the answer is 0.933). Pin the shapes.
         row = g @ pu
         if row.shape != pa.shape:
-            return None
+            return None, "internal shape error: the inner rule's row does not match the grid"
         num = float(np.sum(pa * row))
         if not math.isfinite(num) or num < 0.0:
-            return None
+            return None, "the numerator is not finite and non-negative"
         value = num / z
-        return value if math.isfinite(value) else None
+        if not math.isfinite(value):
+            return None, "the ratio is not finite"
+        return value, ""
 
     previous = None
     n, m = MIN_NODES * 2, MIN_INNER
     refinements = 0
+    # The most recent UNUSABLE-GRID refusal, so the caller is told which ceiling it hit:
+    # a grid that never existed, or a budget that ran out. `""` means every grid tried was
+    # finite, so a refusal at the cap is a genuine convergence failure.
+    grid_refusal = ""
     while True:
-        current = outer_and_inner(n, m)
+        current, why = outer_and_inner(n, m)
         if (
             current is not None
             and previous is not None
@@ -625,17 +667,30 @@ def _coupled_one(
             and abs(current - previous) <= tol * max(1.0, abs(current))
         ):
             if abs(current) > tol:
-                return float(min(1.0, max(0.0, current)))
+                return float(min(1.0, max(0.0, current))), ""
             # Same resolution-limit rule as `_refine`: a converged value at or below
             # `tol` cannot be certified (a climb from a plateau satisfies the absolute
             # test at every step), so this form refuses it too rather than reporting an
             # unjustified number.
-            return None
+            return None, (
+                f"converged to {current:.2e}, at or below the resolution limit "
+                f"tol={tol:.1e} — the value cannot be shown to exceed the instrument"
+            )
         if current is not None:
             previous = current
+        else:
+            grid_refusal = why
         if n >= max_nodes and m >= max_inner:
-            # A cap exit is not an answer here either (see `_refine`).
-            return None
+            # A cap exit is not an answer here either (see `_refine`). ⛔ But WHICH cap
+            # was hit decides the message: a non-finite grid is not a convergence
+            # failure, and naming it as one sends the caller to raise a bound that
+            # cannot help.
+            if grid_refusal:
+                return None, grid_refusal
+            return None, (
+                f"did not converge by n={max_nodes}, m={max_inner} — the integrand is "
+                f"not resolved at this order (every grid tried was finite)"
+            )
         n = min(n * 2, max_nodes)
         m = min(m * 2, max_inner)
         refinements += 1
