@@ -18279,12 +18279,111 @@ class TestCssDesktopReachAndSpecificity:
 # Bash is tokenised, not searched: `ex"it" 0`, `e\xit 0`, `{ exit 0; }` and
 # `"exit" 0` all run an exit, and a `#` inside a QUOTED message does not begin a
 # comment. A substring regex gets each of those wrong in both directions, so the
-# pins below walk shlex tokens instead.
+# pins below walk shlex tokens instead — with TWO of shlex's own rules replaced
+# by bash's, because shlex's both hide a same-line `exit 0` (a false PASS):
+# `_strip_bash_comment` drops a comment only where a bash WORD begins (`$#`,
+# `${X#pat}`, `$((8#17))` are text, so the line keeps running), and
+# `_split_punctuation` splits shlex's punctuation RUNS so the `;` in `));` is a
+# statement separator again. Both were measured GREEN before they were fixed.
 _REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "&"}
 _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
 _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
+
+
+# Characters a bash WORD can begin after: a `#` right after one of these starts
+# a comment, while the `#` in `$#`, `${X#pat}` or `X=#v` does not.
+_REACH_WORD_START = set(" \t\n;|&(){}<>")
+# The characters shlex's `punctuation_chars` groups into RUNS (`));`, `((`).
+_REACH_PUNCTUATION = ";&|()"
+_REACH_PUNCTUATION_PAIRS = {";;", "&&", "||"}
+
+
+def _strip_bash_comment(line: str) -> str:
+    r"""`line` with a bash comment removed — only a `#` that BEGINS a word.
+
+    bash starts a comment where a WORD begins (`#` after whitespace or a
+    metacharacter), never mid-word: `$#`, `${X#pat}`, `${##pat}`, `${#arr[@]}`,
+    `$((8#17))` and `X=#v` are all TEXT, and everything after them on the same
+    line still runs. `shlex`'s `commenters="#"` ends the line at ANY unquoted
+    `#`, which silently DROPS a same-line `exit 0` after an expansion — the
+    fail-OPEN direction, measured: `echo ${#arr[@]}; exit 0` reported no disarm
+    while bash exits. Quotes, backslash escapes and `${…}`/`$(…)` spans are
+    tracked so their `#` is never read as a comment; a comment ends at the
+    newline, so a trailing `\` inside one does not continue the line (bash's own
+    behaviour, measured).
+    """
+    quote: str | None = None
+    closers: list[str] = []
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                i += 2
+                continue
+            if char == '"':
+                quote = None
+            i += 1
+            continue
+        if char == "\\":
+            i += 2
+            continue
+        if char in "'\"":
+            quote = char
+            i += 1
+            continue
+        if closers:
+            if char in "({":
+                closers.append(")" if char == "(" else "}")
+            elif char == closers[-1]:
+                closers.pop()
+            i += 1
+            continue
+        if char == "$" and i + 1 < len(line) and line[i + 1] in "{(":
+            closers.append("}" if line[i + 1] == "{" else ")")
+            i += 2
+            continue
+        if char == "#" and (i == 0 or line[i - 1] in _REACH_WORD_START):
+            return line[:i]
+        i += 1
+    return line
+
+
+def _split_punctuation(tokens: list[str]) -> list[str]:
+    """Split shlex's punctuation RUNS into the operators and single characters.
+
+    shlex groups ADJACENT punctuation, so a statement separator glues onto the
+    closers before it: `x=$(echo hi); exit 0` tokenised as `);` — one token that
+    is neither `;` nor `)`. The walk then read the whole line as ONE statement
+    and a same-line `exit 0` after a subshell was invisible (measured: `[]` for
+    `x=$(echo hi); exit 0` and `( echo hi ); exit 0`, both of which bash exits
+    from). A false PASS of exactly the class these pins exist for, and the same
+    root as the comment rule above: shlex's tokenisation is not bash's. The
+    multi-char operators the walk looks for (`;;`, `&&`, `||`) are re-joined, so
+    `false || exit 0` is still graded.
+    """
+    out: list[str] = []
+    for token in tokens:
+        if len(token) > 1 and all(c in _REACH_PUNCTUATION for c in token):
+            i = 0
+            while i < len(token):
+                pair = token[i:i + 2]
+                if pair in _REACH_PUNCTUATION_PAIRS:
+                    out.append(pair)
+                    i += 2
+                else:
+                    out.append(token[i])
+                    i += 1
+            continue
+        out.append(token)
+    return out
 
 
 def _reach_tokens(code: str) -> list[str]:
@@ -18295,15 +18394,20 @@ def _reach_tokens(code: str) -> list[str]:
     separates `;`/`&&`/`||`/parentheses so statement boundaries are visible.
     An unbalanced quote raises: there the raw words are returned, which is
     FAIL-CLOSED for the disarm test below (a literal `exit` word still counts)
-    and plainly visible to a reader as unstructured text. ⛔ shlex ends a comment
-    at ANY unquoted `#` where bash only does at a word start, so `exit#x` reads
-    as `exit` — a false RED of a spelling no workflow uses, noted not modelled.
+    and plainly visible to a reader as unstructured text.
+
+    ⛔ `commenters` is EMPTY on purpose: this walker would otherwise inherit
+    shlex's comment rule (a comment at ANY unquoted `#`), which is not bash's
+    (a comment only where a WORD begins) and which fails OPEN — it drops every
+    statement after a `$#`/`${X#pat}` expansion on the same line. Comments are
+    stripped by `_strip_bash_comment` in `_run_code_lines`, before tokenising, so
+    the `exit#x` divergence is gone rather than noted.
     """
     try:
         lexer = shlex.shlex(code, posix=True, punctuation_chars=";&|()")
         lexer.whitespace_split = True
-        lexer.commenters = "#"
-        return list(lexer)
+        lexer.commenters = ""
+        return _split_punctuation(list(lexer))
     except ValueError:
         return code.split()
 
@@ -18393,33 +18497,40 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
 
 
 def _run_code_lines(body: str) -> list[tuple[int, str]]:
-    """`(first physical line, code)` for a `run:` body's code lines only.
+    r"""`(first physical line, code)` for a `run:` body's code lines only.
 
     Comments are dropped and backslash continuations are joined. Both matter for
     the ANCHOR: a comment that QUOTES the pinned statement would otherwise be
     found first, and the pin would then grade that comment's position instead of
     the statement's. Measured: a one-line decoy comment above the body turned a
     pin green with an `exit 0` inserted directly below the marker check.
+
+    The comment rule is BASH's (`_strip_bash_comment`), not shlex's: only a `#`
+    that begins a word comments out the rest of the line, so `$#` / `${X#pat}`
+    keep the statements that follow them on the same line. The strip runs per
+    PHYSICAL line and before the continuation test, which reproduces bash's own
+    two-sided behaviour — a `\` inside a comment does not continue the line
+    (measured: `echo a # b \` then `echo c` runs both commands), while a
+    continuation typed BEFORE the `#` still joins first (`echo ${V\` + `#pre};
+    exit 0` is one line, and its `#` is inside `${...}` so it is not a comment).
     """
     out: list[tuple[int, str]] = []
     pending: tuple[int, str] | None = None
     for i, ln in enumerate(body.splitlines()):
-        stripped = ln.strip()
-        if not stripped or stripped.startswith("#"):
+        stripped = _strip_bash_comment(ln.strip())
+        if pending is None and not stripped:
             continue
         if pending is not None:
             start, text = pending
             joined = text[:-1] + stripped
-            if stripped.endswith("\\"):
-                pending = (start, joined)
-            else:
-                out.append((start, joined))
-                pending = None
+        else:
+            start, joined = i, stripped
+        pending = None
+        if joined.endswith("\\"):
+            pending = (start, joined)
             continue
-        if stripped.endswith("\\"):
-            pending = (i, stripped)
-            continue
-        out.append((i, stripped))
+        if joined.strip():
+            out.append((start, joined))
     if pending is not None:
         out.append(pending)
     return out
@@ -18469,7 +18580,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
       `done` is measured green) — only a `do` body's first statement is graded
       (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
-      since nothing in those bodies can skip the next one);
+      since nothing in those bodies can skip the next one). This one is LIVE on
+      the real poll step, not hypothetical: measured at this head, an `exit 0`
+      inserted after the loop body's first `curl` gives `[]` — the poll can no
+      longer complete while the pin stays green. Grading every statement of a
+      loop body would instead false-RED on a genuinely conditional arm (the
+      preflight body's `break`/`sleep` arms), so this stays declared;
+    - a `#` inside a `$( … )` or `${ … }` span is kept as TEXT rather than read
+      as a comment: bash's word-start rule is applied outside those spans only.
+      `exit 0` in such a span cannot end the step anyway (it runs in a
+      subshell/expansion), so the direction is the harmless one;
     - a `then`/`else` arm whose condition is not the literal `true`/`:`: the arm
       runs only when its condition holds, so `if false; then …; else exit 0; fi`
       is green (declared, not claimed);
@@ -18642,18 +18762,21 @@ class TestGatedStepsAreReachable:
     step's first statement, each gave **259 passed, zero red** — the gap this
     class closes.
 
-    At this head (266 pins) each shape below reds the pin it targets: those two;
-    the same `exit 0` as the poll loop body's first statement; as the preflight
-    retry loop's first body statement (which also reds the pre-existing ordering
-    pin — `2 failed, 259 passed`); `true; exit 0`; `{ exit 0; }`; `\\exit 0`;
-    `"exit" 0`; `ex"it" 0`; `e\\xit 0`; `echo "… #677"` followed by `exit 0`; and
-    the two shapes that defeated the earlier column rule — one stray space, a
-    tab, and a four-space paste. Controls that must stay green, and do: a
-    format-only backslash continuation wrap, a full re-indent of the step's
-    `run:` block, the workflow's own `if …; then break; fi` reformatted onto
-    three lines, and ordinary prose containing `}` or `do` — a substring rule
-    reds the last one on a CORRECT workflow (measured), which is why the tokens
-    are parsed instead of searched.
+    At this head (269 pins, 10 in this class) each shape below reds the pin it
+    targets, each measured here: `exit 0` right after the marker check's `fi`,
+    as the poll step's first statement, as the poll loop body's first statement,
+    and `true; exit 0` as the step's first statement — each `1 failed, 268
+    passed`; and `exit 0` as the preflight retry loop's first body statement —
+    `2 failed, 267 passed`, because it also reds the pre-existing ordering pin.
+    Every spelling in the tokenisation rows (item 3 above) reds too: `{ exit
+    0; }`, `\\exit 0`, `"exit" 0`, `ex"it" 0`, `e\\xit 0`, `echo "… #677"`
+    followed by `exit 0`, and the two shapes that defeated the earlier column
+    rule — one stray space, a tab, and a four-space paste. Controls that must
+    stay green, and do: a format-only backslash continuation wrap (269 passed),
+    a full re-indent of the step's `run:` block, the workflow's own `if …; then
+    break; fi` reformatted onto three lines, and ordinary prose containing `}`
+    or `do` — a substring rule reds the last one on a CORRECT workflow
+    (measured), which is why the tokens are parsed instead of searched.
     """
 
     def test_the_poll_cannot_be_exited_before_it_polls(self):
@@ -18733,6 +18856,78 @@ class TestGatedStepsAreReachable:
         # A continuation joins with NO separator, as bash does: `ex\` + `it 0`.
         assert self._reach_disarms("MAX_ATTEMPTS=3\nex\\\nit 0") == [
             (1, "exit 0")]
+
+    def test_a_hash_inside_an_expansion_never_hides_the_rest_of_the_line(self):
+        """`$#` / `${X#pat}` / `${#arr[@]}` are TEXT, so the line keeps running.
+
+        A `#` begins a comment only where a bash WORD begins. Inside a parameter
+        expansion — `$#`, `${X#pat}`, `${X##pat}`, `${#arr[@]}`, `$((8#17))` —
+        it is an operator, so a statement after it on the SAME physical line
+        still runs. Measured before this rule: the tokeniser ended the line at
+        that `#`, so `if [ $# -eq 0 ]; then :; fi; exit 0` and
+        `echo ${#arr[@]}; exit 0` reported NO disarm — the step died
+        unconditionally while both pins stayed green, the exact one-line false
+        PASS this class exists to close. The quoted assignment is the control:
+        it was caught before, so the miss was the comment rule and nothing else.
+        """
+        for before in (
+                "if [ $# -eq 0 ]; then :; fi; exit 0",
+                "echo ${#arr[@]}; exit 0",
+                "HOP_LOC=${HOP#*/}; exit 0",
+                "x=$((8#17)); exit 0",
+                'HOP_CODE="${HOP%% *}"; exit 0',   # control: caught before
+        ):
+            disarms = self._reach_disarms(before)
+            assert disarms, (
+                f"{before!r} runs `exit 0` on the same line as an expansion whose "
+                "`#` is NOT a comment, so the step dies unconditionally — but the "
+                "helper reported no disarm. A tokeniser that ends the line at any "
+                "unquoted `#` hides every statement after it: the fail-OPEN "
+                "direction of shlex's comment rule.")
+
+    def test_a_close_paren_does_not_swallow_the_separator_after_it(self):
+        """`));` is `)` `)` `;`, so a same-line exit after a subshell still runs.
+
+        shlex groups adjacent punctuation into one token, which glued a statement
+        separator onto the closers before it. Measured before this rule: both
+        bodies below reported NO disarm, so `x=$(probe); exit 0` killed the step
+        with every pin green — the same one-line false PASS as the comment
+        divergence, and the same root (shlex's tokenisation is not bash's).
+        """
+        for before in (
+                "x=$(echo hi); exit 0",
+                "( echo hi ); exit 0",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} exits unconditionally AFTER the subshell closes, but "
+                "the helper reported no disarm: a punctuation run glued the `;` "
+                "to the closers, so the exit never began a statement.")
+        # The split must not dismember the operators the walk relies on.
+        assert self._reach_disarms("false || exit 0") == [(0, "false || exit 0")]
+        assert self._reach_disarms("true && exit 0") == [(0, "true && exit 0")]
+
+    def test_a_real_hash_comment_is_still_dropped(self):
+        """The control for the row above: a WORD-START `#` still comments out.
+
+        bash does not run `; exit 0` after `echo hi #`, so neither may the walk:
+        grading it would be a false RED on a correct step. Both the bare and the
+        quoted `#677` spellings must stay green.
+        """
+        for before in (
+                "echo hi # ; exit 0",
+                'echo "...#677"; exit 0',   # NOT commented: past the `;`
+        ):
+            disarms = self._reach_disarms(before)
+            if before.startswith('echo "'):
+                assert disarms, (
+                    f"{before!r} runs `exit 0` after a QUOTED `#`, which bash "
+                    "does not treat as a comment — the helper missed it: "
+                    f"{disarms!r}.")
+            else:
+                assert not disarms, (
+                    f"{before!r} comments out `; exit 0` (a word-start `#`), so "
+                    "it cannot kill the step — but the helper graded it: "
+                    f"{disarms!r}. That is a false RED on a correct step.")
 
     def test_a_conditional_arm_is_never_graded(self):
         """A legitimate fail-closed arm runs only if its condition holds.
@@ -18818,10 +19013,10 @@ class TestGatedStepsAreReachable:
         """Declared, not claimed: the shapes the docstring puts out of scope.
 
         Green here is the HONEST boundary, not an oversight — each is named in
-        `_unconditional_disarms_before`'s docstring, and the realistic ones (a
-        `do` body's later statement, a `case` arm) are also stated in the PR
-        body. Pinned so a future widening is a deliberate change with this
-        control updated, never a silent extra false RED on a correct workflow.
+        `_unconditional_disarms_before`'s docstring, which is the authority (the
+        PR body carries a scope summary, not this list). Pinned so a future
+        widening is a deliberate change with this control updated, never a
+        silent extra false RED on a correct workflow.
         """
         for before in (
                 "for junk in 1; do\n  echo start\n  exit 0\ndone",  # 2nd do stmt
