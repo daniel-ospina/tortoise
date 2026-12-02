@@ -3163,12 +3163,17 @@ def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
 
     `graph_failures` is persisted as a capped list, and an org-level entry is
     high-cardinality — one per failed org — so in result order a partial
-    control-plane failure fills every slot and pushes out each PER-GRAPH cause.
-    That is the only place a per-graph `error` survives for the arms that return
-    `_graph_read_error` without logging (the mirror leg and a raised per-graph
-    sweep are logged), so in result order a run with 24 org
+    control-plane failure would fill every slot and push out each PER-GRAPH
+    cause. That is the only place a per-graph `error` survives for the arms that
+    return `_graph_read_error` without logging (the mirror leg and a raised
+    per-graph sweep are logged). ⛔ THIS TEST DOES NOT EXECUTE RESULT ORDER
+    (#14996 review round 5, item 3): it asserts the FIXED order and the real
+    20-slot cap. The counterfactual (`in result order a run with 24 org
     failures plus one real graph failure persisted 20 org entries and no graph
-    cause at all, while `graph_totals.errors` still counted the graph failure.
+    cause at all, while graph_totals.errors still counted the graph failure`)
+    was measured by REVERTING the ordering on a copy of the tree — mutation
+    provenance, not an assertion made here. Stating it as pinned would credit
+    this test with evidence it does not produce.
 
     This pins the fix: graph-scope entries sort ahead of org-scope ones, so no
     number of org failures can displace a graph cause from the cap.

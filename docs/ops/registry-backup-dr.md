@@ -122,7 +122,7 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
   counts FAILED UNITS in `errors`: a per-graph failure and an ORG-level failure (a graph list
   that never resolved, a busy per-org lock, a raised per-org sweep) each contribute one, and
   `org_error_count` (+ `orgs_enumerated`, how many orgs were looked at) appears only when at least one org-level
-  failure contributed (#12136 — before it, org-level failures were dropped and the roll-up could
+  failure contributed (#14996 — before it, org-level failures were dropped and the roll-up could
   carry `errors: 0` beside `graph_failures: []` while 68 of the 112 orgs that run enumerated had failed (its own `last_team_count`; the concurrent census read 116));
 - driver direct-R2 DEFAULT-graph age leg (app-down case) — files ONE pooled
   `POOL_STALE` naming every measured-stale tenant with its age in minutes
@@ -599,7 +599,7 @@ carries `scope: "org"` and no `graph_id`, while a GRAPH entry carries
 `graph_id` + `streak` and **no `scope` key at all**, so filter on
 `f.get("scope") == "org"` and never on `== "graph"` — that test matches
 nothing and an empty list reads as "no graph failures", the opposite of the
-truth. An org entry (#12136) has no graph because it never reached one
+truth. An org entry (#14996) has no graph because it never reached one
 — and whose `error` carries raw exception text, with `error_kind` naming
 the CAUSE CLASS when one was recognised — `transport` for a connection/parser
 teardown or a transport-class failure, absent otherwise, so **read it before
@@ -622,7 +622,7 @@ token-like is redacted too — a 26-char hex `org_id` (matched by the generic
 ≥20-char token rule), a ≥6-char single-quoted identifier (the historical
 `(got 'AbCdEfGh')` rule), or a word that merely ends in a credential suffix
 (`hockey:`) — so triage keys on the preserved `graph_id` rather
-than the redacted `org_id` where one exists. An ORG-scoped entry (#12136) has no
+than the redacted `org_id` where one exists. An ORG-scoped entry (#14996) has no
 `graph_id` to key on, and its `org_id` can be redacted out of the public body
 entirely — so the published incident may not name the org at all, and the
 identity is not recoverable from the harness-side body: `results`
