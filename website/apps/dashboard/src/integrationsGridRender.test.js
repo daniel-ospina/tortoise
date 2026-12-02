@@ -50,11 +50,22 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // still read from RAW source — in cycle 6). Cycle 7 took the LIVE mounts' PROPS
 // off text: an attribute of the ELEMENT, read from the AST, because every text
 // window form was satisfiable from OUTSIDE the element (see `wizardMount()` and
-// the mount pins in the `§2` test). Two text forms remain, and both are named so
-// that no sentence above can claim more than the file does: a mount-PRESENCE pin
-// (`/<MemorySources \{\.\.\.memorySourcesProps\} \/>/`, which names no prop) and
-// the dead ARCHIVED block's own window, which must stay untouched because #2361
-// pins that block byte-for-byte. EXCEPT the ONE raw reader named
+// the mount pins in the `§2` test), so no MOUNT is graded through a text window
+// any more. What remains is named, so that no sentence above can claim more than
+// the file does:
+//   * two mount-PRESENCE pins, which name no prop and so cannot be satisfied by a
+//     sibling's props — the `<MemorySources` CENSUS and the Settings mount's
+//     `<MemorySources {...memorySourcesProps} />` literal;
+//   * the prop BUNDLE's own keys (`order:`, `surface:`) — object literals, not
+//     JSX elements, so there is no element to read them from;
+//   * the dead ARCHIVED block is read by AST too now, and grading it that way
+//     edits nothing in `main.jsx`. ⛔ `#2361` does NOT freeze that block
+//     byte-for-byte (a claim this sentence carried for one commit):
+//     `overview.test.js` pins it with a LINE-COUNT canary
+//     (`assert.equal(E.split('\n').length, 280)`) plus two shape regexes, and its
+//     own comment says the count is "kept in sync rather than the block being
+//     frozen". A line-count canary constrains the BLOCK, never how it is graded.
+// EXCEPT the ONE raw reader named
 // below, which needs raw source for a stated reason; if that number ever
 // changes, change this sentence:
 //   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
@@ -82,13 +93,35 @@ const mainAst = () => (mainAstMemo ??= parseModule(mainCode))
 // `<HarnessStatusCard></HarnessStatusCard>` followed by a sibling carrying both
 // props left 16/16 green, and a benign `footer={<span />}` reddened the surface
 // row with the wiring intact).
+//
+// ⛔ THE LAST OCCURRENCE, NOT THE FIRST. The JSX fold is LAST-WRITER-WINS
+// (`createElement(T, {a: 1, a: 2})` keeps `2`), so `.find()` graded a duplicate
+// that the RUNTIME overrides: measured, appending `wizardHarness={null}` after the
+// pinned attribute left 16/16 GREEN while the mount received `null`.
 function attributeIdentifier(element, name) {
-  const attr = element.openingElement.attributes.find(
-    (a) => a.type === 'JSXAttribute' && a.name.name === name,
-  )
+  const attr = namedAttributes(element, name).pop()
   const value = attr && attr.value
   return value && value.type === 'JSXExpressionContainer'
     && value.expression.type === 'Identifier' ? value.expression.name : null
+}
+// The element's OWN attributes with this name, in source order.
+function namedAttributes(element, name) {
+  return element.openingElement.attributes.filter(
+    (a) => a.type === 'JSXAttribute' && a.name && a.name.name === name,
+  )
+}
+// A SPREAD that FOLLOWS the pinned attribute can override it, and cannot be
+// resolved statically — so a pin there is a claim the test cannot check. Measured
+// consequence of missing this: `{...memorySourcesProps}` moved to the LAST
+// position left every pin GREEN while the wizard mount resolved
+// `surface = 'settings'`, i.e. the manual-install recipe rendered on the wizard
+// step — the split epic #1714 decision #2 exists to keep.
+function overriddenAfter(element, name) {
+  const attrs = element.openingElement.attributes
+  const named = attrs.filter((a) => a.type === 'JSXAttribute' && a.name && a.name.name === name)
+  if (!named.length) return false
+  const lastNamed = attrs.lastIndexOf(named[named.length - 1])
+  return attrs.slice(lastNamed + 1).some((a) => a.type === 'JSXSpreadAttribute')
 }
 // The `<MemorySources>` element(s) whose OWN attribute list carries
 // `surface={name}` — by attribute, not by a text window (#14960 cycle 7 P1).
@@ -121,19 +154,15 @@ function staticAttributeValue(openingElement, name) {
 // deliberately answers only the `{identifier}` shape, so it cannot see
 // `wizardHarness={a ? b : null}`; a pin that asks "is this prop ON the element"
 // needs presence, and the ELEMENT, not a text window (#14960 cycle 7 P2).
-function hasAttribute(element, name) {
-  return element.openingElement.attributes.some(
-    (a) => a.type === 'JSXAttribute' && a.name && a.name.name === name,
-  )
-}
+// (`hasAttribute()` and this one were one line apart with no caller; the duplicate
+// is gone — a helper nothing calls is a claim nothing checks.)
 
 // The element's attribute VALUE node, with the `{…}` container unwrapped, or
 // `null` when the attribute is absent — so a pin can assert the SHAPE of the
-// value it requires (`harnessPickEstablished ? wizardHarness : null`).
+// value it requires (`harnessPickEstablished ? wizardHarness : null`). Reads the
+// LAST occurrence, for the reason `attributeIdentifier()` states.
 function attributeExpression(element, name) {
-  const attr = element.openingElement.attributes.find(
-    (a) => a.type === 'JSXAttribute' && a.name && a.name.name === name,
-  )
+  const attr = namedAttributes(element, name).pop()
   const value = attr && attr.value
   return value && value.type === 'JSXExpressionContainer' ? value.expression : null
 }
@@ -188,8 +217,17 @@ function wizardMount() {
   const mounts = jsxElementsNamed(mainAst(), 'MemorySources')
     .filter(({ node }) => node.start > start && node.end < end)
   assert.equal(mounts.length, 1,
-    'exactly one <MemorySources> mount inside the wizard step-3 branch — a second one would render a second, unpinned grid')
-  return mounts[0].node
+    `exactly one <MemorySources> mount inside the wizard step-3 branch — found ${mounts.length}`
+    + ' (none: the step renders no grid; two: a second, unpinned grid)')
+  const mount = mounts[0].node
+  // ⛔ Every pin below reads this element's OWN attributes, so a spread AFTER any
+  // of them would make the pin a claim the test cannot check (see
+  // `overriddenAfter()`).
+  for (const name of ['order', 'surface', 'wizardHarness']) {
+    assert.ok(!overriddenAfter(mount, name),
+      `no spread may FOLLOW the wizard mount's \`${name}\` — a later spread wins at runtime and no static pin can see it`)
+  }
+  return mount
 }
 
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
@@ -304,7 +342,8 @@ test('#3513: the step renders the grid through the ONE shared component', () => 
     && pick.test.type === 'Identifier' && pick.test.name === 'harnessPickEstablished'
     && pick.consequent.type === 'Identifier' && pick.consequent.name === 'wizardHarness'
     && pick.alternate.type === 'NullLiteral',
-    "the wizard mount must pass the user's own pick, and NULL when none was established, so the default is never presented as a choice")
+    "the wizard mount must pass the user's own pick, and NULL when none was established — the WIRING, "
+    + 'not a rendered behaviour: `#14918 c14` records that the prop is read nowhere (main.jsx:9721)')
 })
 
 test('#3513/#14918: ONE forward control reaches done (index 4); Back lands on connect', () => {
@@ -683,6 +722,9 @@ test('#14918: the ARCHIVED rollback mount keeps its recording controls — it mu
     'the archived rollback MemorySources mount moved — this row needs the ONE '
     + 'mount that passes `state={onboarding}` rather than `{...memorySourcesProps}`')
   const archivedMount = archivedMounts[0].node
+  assert.ok(!overriddenAfter(archivedMount, 'surface') && !overriddenAfter(archivedMount, 'onToggleSessions'),
+    'no spread may FOLLOW the archived mount\'s `surface`/`onToggleSessions` — a later spread wins at runtime '
+    + 'and no static pin can see it')
   assert.equal(attributeIdentifier(archivedMount, 'onToggleSessions'), 'toggleSessionRecording',
     'precondition: this is the mount that exposes a sessions toggle')
   assert.equal(attributeIdentifier(archivedMount, 'surface'), 'DEMAND_SURFACE_SETTINGS',
