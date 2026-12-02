@@ -820,14 +820,21 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
         # time.
         coverage_deficit = (
             bool(missing) or bool(reordered) or bool(verdict["missing_types"])
+            # ⛔ `graph_max > record_max` IS IMPLIED for a page in ascending `seq`
+            # order with unique `event_id`s — but `compare()` accepts ANY
+            # `Sequence[Mapping]`, and `missing`/`reordered` are computed over
+            # `graph_by_id`, which collapses a duplicate `event_id` LAST-WINS while
+            # `graph_max` is taken over the FULL population. So a graph row at a high
+            # `seq` can be invisible to both arms (round-3 review, F1, measured:
+            # `[{seq:9,eid:a},{seq:1,eid:a}]` against `[{seq:1,eid:a},{seq:2,eid:b}]`
+            # reads missing 0 / reordered 0 with graph_max 9 > record_max 2). Removing
+            # the arm then publishes "every graph row is present at its own `seq`"
+            # over a population where a coordinate is ABSENT, so it is restated rather
+            # than reasoned away: it costs nothing on the ascending shape and it is
+            # the only guard for the degenerate one.
+            or (graph_max is not None and record_max is not None
+                and graph_max > record_max)
         )
-        # ⛔ `graph_max > record_max` IS NOT ITS OWN ARM (round-2 review, P3): it is
-        # IMPLIED by the three above. If the graph's maximum `seq` were above the
-        # record's, the row that carries it is either absent from the record
-        # (``missing``) or present at a DIFFERENT `seq` (``reordered``) — a row
-        # present at ITS OWN `seq` cannot lower the record's maximum. Checking it
-        # too read as a fourth safeguard while being unreachable, which is the
-        # shape an audit trusts and never exercises.
         if extra and not coverage_deficit:
             verdict["record_only_reading"] = (
                 f"every graph row is present at its own `seq`; the {len(extra)} "
@@ -841,11 +848,14 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
                 "deletes ORDER BY `seq` ASC, so the oldest go first, every absent "
                 "`seq` sits BELOW this verdict's `graph_min_seq` "
                 f"({graph_min}), and NOTHING absent sits above a surviving row. "
-                "⛔ Compare against `graph_min_seq` — the GRAPH's surviving "
-                "minimum — never against `record_span`'s `min_seq`, which is the "
-                "RECORD's: every extra row is IN the record, so that comparison "
-                "is false in exactly the purge case it would be asked about "
-                "(round-2 review, P2). `purge_expired` deletes on `ts`, and a "
+                "⛔ `graph_min_seq` is the lowest `seq` in the GRAPH POPULATION THIS "
+                "VERDICT WAS HANDED — the graph's surviving minimum only when the "
+                "caller passed the whole feed (the `covered` paragraph scopes the "
+                "same way, and `graph_total` is how a caller says it did). ⛔ "
+                "Compare against it — never against `record_span`'s `min_seq`, "
+                "which is the RECORD's: every extra row is IN the record, so that "
+                "comparison is false in exactly the purge case it would be asked "
+                "about (round-2 review, P2). `purge_expired` deletes on `ts`, and a "
                 "caller-supplied `ts` need not agree with `seq` order, so an "
                 "absent `seq` ABOVE `graph_min_seq` can still be a `ts` purge: "
                 "that is the WEAKER signal, never the tie-breaker.")

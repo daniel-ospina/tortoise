@@ -1136,6 +1136,25 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     assert duplicated["verdict"] == er.SHORT, duplicated
     assert "record_only_reading" not in duplicated, duplicated
 
+    # ⛔ THE `graph_max` ARM IS NOT IMPLIED FOR A DEGENERATE POPULATION (round-3
+    # review, F1 — measured). `missing`/`reordered` are computed over a dict keyed by
+    # `event_id` (last wins) while `graph_max` is over the FULL population, so a graph
+    # row at a HIGH `seq` sharing an `event_id` with a lower row is invisible to both:
+    # graph `a@9` then `a@1` against record `a@1, b@2` reads missing 0, reordered 0,
+    # extra 1 — and without the `graph_max` arm the reading would claim "every graph
+    # row is present at its own `seq`" over a graph coordinate that is ABSENT.
+    degenerate = er.compare(
+        [{"seq": 9, "event_id": "a", "type": "T"},
+         {"seq": 1, "event_id": "a", "type": "T"}],
+        [{"seq": 1, "event_id": "a", "type": "T"},
+         {"seq": 2, "event_id": "b", "type": "T"}])
+    assert degenerate["verdict"] == er.SHORT, degenerate
+    assert degenerate["graph_max_seq"] == 9 > degenerate["record_max_seq"] == 2, degenerate
+    assert degenerate["missing_event_ids"] == 0, degenerate
+    assert "record_only_reading" not in degenerate, (
+        "a graph coordinate absent above the record's maximum was annotated as "
+        f"'every graph row is present': {degenerate}")
+
 
 def test_an_empty_record_is_no_verdict_not_a_shortfall():
     """The mis-typed-tenant / never-armed case must not read as "backfill me"."""
