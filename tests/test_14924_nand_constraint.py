@@ -2905,3 +2905,66 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
     def test_a_share_in_a_non_share_disjunction_is_not_asserted(self) -> None:
         assert check_pair("Marketing takes 60% of the budget, or we hire an agency "
                           "instead.", "Sales takes 70% of the budget.") is None
+
+
+class TestANegationReachesOnlyItsOwnClause:
+    """Cycle-6 P0: the window crossed sentence and clause boundaries.
+
+    The six-word filler admitted `.` / `;` / `,`, so a negation that governs nothing
+    near the share silenced a genuine conflict — measured as a regression against the
+    parent head: *"The travel budget is not approved. Marketing takes 60 % of the
+    budget."* beside *"Sales takes 70 %"* went from `130 %` to SILENCE, on the share
+    AND capacity surfaces. The window is now the LAST clause segment, a coordination
+    between the negation and the number means it governs the FIRST predicate, and the
+    sentence adverbs that negate nothing are excluded.
+    """
+
+    OTHER = "Sales takes 70% of the budget."
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    def test_a_previous_sentence_does_not_suppress_the_share(self) -> None:
+        for text in ("The travel budget is not approved. Marketing takes 60% of the "
+                     "budget.",
+                     "We cannot say for sure. Marketing takes 60% of the budget.",
+                     "Not surprisingly, marketing takes 60% of the budget."):
+            assert check_pair(text, self.OTHER) is not None, text
+
+    def test_a_coordinated_predicate_is_not_the_negated_one(self) -> None:
+        assert check_pair("Marketing did not forecast this, and takes 60% of the "
+                          "budget.", self.OTHER) is not None
+
+    def test_the_capacity_surface_too(self) -> None:
+        assert check_pair("The licence permits 20 seats.",
+                          "The roster is not final. Twenty-five people need access.",
+                          constraints=[self.CAP]) is not None
+
+    def test_a_negation_in_THIS_clause_still_suppresses(self) -> None:
+        for text in ("Marketing is not allocated 60% of the budget.",
+                     "Marketing is not, under the current plan, allocated 60% of the "
+                     "budget."):
+            assert check_pair(text, self.OTHER) is None, text
+
+
+class TestBothApostrophesAreRead:
+    """Cycle-6 P1: only the ASCII apostrophe matched, so the typographic one summed."""
+
+    def test_the_typographic_apostrophe_is_a_contraction_too(self) -> None:
+        for text in ("Marketing isn\u2019t allocated 60% of the budget.",
+                     "Marketing doesn\u2019t take 60% of the budget.",
+                     "Marketing won\u2019t spend 60% of the budget."):
+            assert check_pair(text, "Sales takes 70% of the budget.") is None, text
+
+
+class TestTheRestatementGuardReadsTheAssertedSet:
+    """Cycle-6 P2: `_same_pool_total`'s switch to the asserted list was unpinned.
+
+    ⛔ Reverting it to `extract_quantities` changed no arm, no eval case and no gate.
+    This pair is the measured difference: the negated `45 %` is not a draw, so the
+    first side asserts ONE 60 % and the pair is a restatement, not `60 + 60 = 120 %`.
+    """
+
+    def test_a_negated_restatement_is_not_summed(self) -> None:
+        assert check_pair("Marketing takes 60% of the budget, and does not take 45% of "
+                          "the budget.",
+                          "Marketing takes 60% of the budget.") is None

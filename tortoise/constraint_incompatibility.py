@@ -238,7 +238,9 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
         index = haystack.find(needle) if needle else -1
     if index < 0:
         return True
-    pre = haystack[:index].lower()
+    # The LAST clause segment only: a negation in a previous clause or sentence governs
+    # its own predicate, not this number (#14978 review cycle 6, P0).
+    pre = _CLAUSE_BREAK.split(haystack[:index].lower())[-1]
     # ⛔ `not fewer/less than` IS A FLOOR, NOT A NEGATION (#14978 review cycle 5, P1).
     # `_LOWER_BOUND` deliberately KEEPS that spelling ("for a lower bound the total is at
     # least the sum … the answer must FIRE"), and this filter then discarded it, so
@@ -246,7 +248,12 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     # read before the negation, exactly as `_imprecise` reads it.
     if re.search(r"\b(?:no|not)\s+(?:less|fewer)\s+than\s*$", pre):
         return True
-    return not _NEGATION_BEFORE_SHARE.search(pre)
+    matched = _NEGATION_BEFORE_SHARE.search(pre)
+    if matched is None:
+        return True
+    # A coordination between the negation and the number means the negation governs the
+    # FIRST predicate, not this one (*"did not forecast this, and takes 60 %"*).
+    return bool(_COORDINATION.search(matched.group(0)))
 
 
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
@@ -308,8 +315,23 @@ def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
 #: tolerates the punctuation a sentence carries (`"is not, under the current plan,
 #: allocated 60 %"`).
 _NEGATION_BEFORE_SHARE = re.compile(
-    r"(?:\bnot\b|(?<=\w)n't|\bcannot\b)(?!\s+only\b)"
+    # ⛔ BOTH APOSTROPHES (#14978 review cycle 6, P1): a typographic `\u2019` is what
+    # every word processor and CMS produces, and reading only the ASCII one left the
+    # commonest spelling of the shape summed (`isn\u2019t allocated 60 %` + 70 % -> 130 %).
+    # ⛔ `not only` / `not surprisingly` / `not unexpectedly` negate nothing.
+    r"(?:\bnot\b|(?<=\w)n['\u2019]t|\bcannot\b)"
+    r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
     r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
+
+#: A clause boundary. The negation window is taken from the LAST clause segment, so a
+#: `not` in a previous sentence cannot suppress this share (#14978 review cycle 6, P0:
+#: the six-word window with `\W*` filler reached across `.`/`;`, and *"The travel budget
+#: is not approved. Marketing takes 60 % of the budget."* stopped conflicting —
+#: measured, a regression against the parent head, on the share AND capacity surfaces).
+_CLAUSE_BREAK = re.compile(r"[.;:!?]")
+#: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
+#: this number (*"did not forecast this, and takes 60 %"*).
+_COORDINATION = re.compile(r"\b(?:and|but|however|although|while)\b", re.IGNORECASE)
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
 #: captured because two shares are only comparable when they are shares of the
