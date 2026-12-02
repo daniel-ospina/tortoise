@@ -26,9 +26,21 @@
 //
 // NOT a second babel config: it uses `wizardRenderedCopy.js::parseModule`, the
 // module that documents itself as "The ONE Babel parse config for main.jsx", so
-// the plugin set cannot drift from the probe's. (`wizardArchived.test.js`'s
-// `stripCommentsExact` is the same algorithm; unifying the two is #3102's, and
-// this module is deliberately not a third opinion on the algorithm.)
+// the plugin set cannot drift from the probe's.
+//
+// ⛔ THIS IS THE PACKAGE'S THIRD STRIPPER, AND IT IS DELIBERATELY NOT THE SHARED
+// ONE (#14907 review round 6). `testSupport.js::stripComments` is the helper a
+// reader reaches for first — exported there, imported by 21 modules under `src/`,
+// and named by `jsxSourceProbe.js:26-27` as "the SHARED quote-aware comment-stripped
+// source". Do NOT swap this module for it, and do not read this file as a vote
+// against it: `stripComments` REMOVES comment text, so its output is SHORTER than
+// its input and no byte offset survives the strip. That is fatal for exactly the
+// callers here, which locate an anchor in the raw text and slice the stripped
+// text (or the reverse) — the offset is the whole contract. It also returns the
+// source unchanged when there are no comments, where this module throws. So the
+// split is a property, not an accident, and #3102 owns unifying all THREE
+// strippers (this one, `testSupport.js::stripComments`, and
+// `wizardArchived.test.js::stripCommentsExact` — which is this same algorithm).
 import { parseModule } from './wizardRenderedCopy.js'
 
 /**

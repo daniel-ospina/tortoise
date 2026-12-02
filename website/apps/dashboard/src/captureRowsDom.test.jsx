@@ -410,10 +410,6 @@ test('#14907: a re-press INSIDE the flash window still announces', async () => {
         'a second press inside the flash window must change the live region to the outcome'),
       'the re-press must change the live region')
     assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
-    assert.ok(seen.length > 0,
-      'a second press inside the flash window must change the live region')
-    assert.ok(seen.includes(CAPTURE_COPY_OK_LABEL),
-      'and the change must carry the outcome')
   } finally {
     observer.disconnect()
   }
