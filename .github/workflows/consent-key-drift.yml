@@ -298,7 +298,7 @@ jobs:
               # search failure, and the next one folded the refused/unconfirmed
               # close into "still OPEN" — both mis-describe at least one real exit.
               if [ "$rc" -ne 0 ]; then
-                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE a refused close leaves the issue OPEN (nothing is claimed resolved) and the next green tick retries, a close whose RESPONSE did not confirm it leaves the state UNVERIFIED (if the PATCH landed it is CLOSED and no later tick writes the record), and a failure AFTER a close leaves it CLOSED with the record missing (no resolution note, or a note whose author could not be verified) (#13192)" >&2
+                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE a refused close leaves the issue OPEN (nothing is claimed resolved) and the next green tick retries, a close whose RESPONSE did not confirm it leaves the state UNVERIFIED (if the PATCH landed it is CLOSED and no later tick writes the record), and a failure AFTER a close leaves it CLOSED with the RECORD defective — either the resolution note was never POSTED (write it by hand) or it exists and only its AUTHOR is unverified (write nothing) (#13192)" >&2
               fi
               return 0
             }
