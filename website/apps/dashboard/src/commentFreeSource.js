@@ -52,7 +52,8 @@
 //
 // ⛔ THIS IS DELIBERATELY NOT THE PACKAGE'S SHARED STRIPPER (#14907 review round 6).
 // `testSupport.js::stripComments` is the helper a reader reaches for first —
-// exported there, imported by 21 modules under `src/`, and named by
+// exported there, imported by 22 modules under `src/` (counting
+// `testSupport.test.js`, the helper's own test), and named by
 // `jsxSourceProbe.js:26-27` as "the SHARED quote-aware comment-stripped source".
 // Do NOT swap this module for it, and do not read this file as a vote against
 // it: `stripComments` REMOVES comment text, so its output is SHORTER than its
@@ -89,10 +90,15 @@
 // ⚠️ DECLARED RESIDUAL: STRING LITERALS ARE COPIED VERBATIM, so a mount CENSUS can
 // be satisfied by a decoy literal, not a mount. Measured: a source holding
 // `const s = '<MemorySources {...memorySourcesProps} />'` yields a census of 1.
-// Masking literals is REFUSED here, and not out of convenience: every caller also
-// asserts on attribute VALUES (`tabText.includes('id="settings-memory-heading"')`,
-// `'SetupGuideCard state={state} loading={loading}'`), and those values ARE string
-// literals — masking them would red correct code. So this module closes the
+// Masking literals is REFUSED here, and not out of convenience: THE MOUNT CENSUS
+// caller also asserts on attribute VALUES (`tabText.includes('id="settings-memory-heading"')`,
+// `'id="settings-setup-guide-heading"'`), and those values ARE string literals —
+// masking them would red correct code. ⛔ "EVERY caller" WOULD BE AN OVER-CLAIM: the
+// sibling pins assert on JSX EXPRESSION CONTAINERS (`'SetupGuideCard state={state}
+// loading={loading}'`, `cardsBlock`'s `OverviewConnectionCard state={onboarding}`),
+// which a literal masker leaves intact — so those guards would stay green under the
+// decoy-literal mutation. Named because an earlier revision of this note cited the
+// `SetupGuideCard` exemplar as proof, and it does not demonstrate the claim. So this module closes the
 // COMMENT hole only. The literal hole is closed behaviourally by
 // `captureRowsDom.test.jsx` (renders the component and counts rows) and is the
 // remaining half of #8410, which ports the rest to the DOM lane. ⛔ Do not read

@@ -340,7 +340,7 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
 
 test('#14907: an UNMOUNT cancels the flash timer — a late write arms nothing', async () => {
   // ⛔ THE ROUND-5 GUARD HAD NO FALSIFIER (#14907 review round 13, P3). Its
-  // comment at `harnessStatusCard.jsx:107-111` states the measurement
+  // comment at `harnessStatusCard.jsx:106-111` states the measurement
   // (`vi.getTimerCount() === 1 after unmount`) and that the contract "is made
   // true" — but nothing in the repo failed if `mountedRef` were deleted, so the
   // one fix in the head had no gate behind it. That is this PR's own thesis.
