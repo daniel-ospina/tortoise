@@ -1177,7 +1177,8 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # so an implementation that used the RECORD's minimum satisfies it unchanged —
     # the exact inversion `record_span`'s minimum produces. The provenance is pinned
     # where the two minima DIFFER: the `purged_prefix` leg below (graph `5,6` vs
-    # record `1..6`, asserting the field AND the rendered `(5)`). Naming one
+    # record `1,5,6` — min 1, max 6, NOT a contiguous range — asserting the field AND
+    # the rendered `(5)`). Naming one
     # instrument here instead would re-introduce the absolute the round-5 cut removed,
     # since `purge_expired` can leave an absence above that number.
     assert purged["graph_min_seq"] == 1, purged
@@ -1195,15 +1196,21 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     assert "graph_min_seq" in reading, reading
 
     # ⛔ WHAT WAS ACTUALLY UNPINNED, MEASURED RATHER THAN PARAPHRASED (review round 24,
-    # P2/P3). On the pre-round-23 tree EVERY leg here either suppressed through
-    # `bool(missing)` or carried NO extras, so which conjunct was doing the work could
-    # not be read off the suite: deleting `bool(verdict["missing_types"])` red the row
-    # (through the `mapped` leg below), but deleting `graph_max > record_max` changed
-    # nothing (`46 passed`) — that conjunct is the BELT, implied once the population is
-    # pairable (`event_record.py` says so beside it). The two legs below carry EXTRAS
-    # **and** one deficit each, which isolates `bool(missing)` and `bool(reordered)`;
-    # `bool(verdict["missing_types"])` is isolated by `mapped` and the collapse arm by
-    # `duplicated`. ⛔ An earlier cut of THIS comment claimed `missing_types` was a
+    # P2/P3). ⚠️ The pre-round-23 tree did NOT short-circuit everywhere — `permuted`,
+    # `mapped` and `collapsed` each carried an extra and suppressed through ONE other
+    # arm, so `bool(missing_types)` and the collapse guard were already isolated; an
+    # earlier cut of this comment claimed "EVERY leg suppressed through `bool(missing)`
+    # or carried no extras", which is false on that tree (round-9 review, P3). What was
+    # genuinely unpinned is narrower and was MEASURED: deleting `graph_max > record_max`
+    # changed nothing (`46 passed`) — that conjunct is the BELT, implied once the
+    # population is pairable (`event_record.py` says so beside it) — while deleting
+    # `bool(verdict["missing_types"])` red the row through `mapped`.
+    # The two legs below carry EXTRAS **and** exactly one deficit each, which is what
+    # isolates `bool(missing)` and `bool(reordered)` specifically. Coverage by leg:
+    # `bool(missing_types)` -> `mapped`; collapse guard -> `collapsed` (extra 1, collapse
+    # the only deficit). ⛔ NOT `duplicated`, which has NO extras and therefore
+    # short-circuits on the first conjunct before `coverage_deficit` is read at all
+    # (round-9 review, P3). ⛔ An earlier cut of THIS comment claimed `missing_types` was a
     # subset of the `event_id` arms "by construction" — measurably FALSE (graph
     # `a@1 PointRetracted, b@2` against record `a@1 EntityMutated, b@2, c@3` reads
     # missing 0, reordered 0, `graph_max` 2 <= 3, `missing_types` the only deficit),
@@ -1280,7 +1287,7 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
 
     # ⛔ `graph_min_seq` COMES FROM THE GRAPH, not the record (round-4 review, R2): the
     # two minima coincide in every other case above, so this is the population that
-    # tells them apart (graph `5, 6` vs record `1..6`).
+    # tells them apart (graph `5, 6` vs record `1, 5, 6`).
     purged_prefix = er.compare([_row(5, "e"), _row(6, "f")],
                                [_row(1, "a"), _row(5, "e"), _row(6, "f")])
     assert purged_prefix["verdict"] == er.SHORT, purged_prefix
