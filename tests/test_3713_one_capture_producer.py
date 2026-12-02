@@ -1736,6 +1736,46 @@ def test_a_legitimate_duplicate_collapse_is_not_refused(tmp_path):
     assert dedupe.quarantine_problems(root) == [], dedupe.quarantine_problems(root)
 
 
+def test_a_shortened_per_line_witness_is_refused(tmp_path):
+    """Review P2, cycle 13 — the FALSIFIER for the count arm beside the emptiness arm.
+
+    Cycle 12 added two arms and tested only one of them. The emptiness arm
+    (`wants_names`) had falsifiers; the EXACT-LENGTH arm
+    (`len(dropped_line_sha256) != dropped` → damage) had none, so deleting the
+    whole `isinstance(line_hashes, list)` block left the suite green (measured:
+    71 passed either way). An unguarded arm is the no-op-gate class this module
+    keeps refusing: the false PASS returns on the next refactor and nothing reds.
+
+    `dropped_line_sha256` is a LIST comprehension — one entry per dropped line —
+    so its length is exactly `dropped`, and a shortened list means the row can no
+    longer account for what it dropped. `dropped_fingerprints` cannot serve here:
+    it is a SET, so duplicate lines legitimately collapse it.
+
+    Mutation: delete the `isinstance(line_hashes, list)` arm and this row reports
+    ok=True / rc 0 over a row that dropped more than it names.
+    """
+    root = tmp_path / "session-events"
+    one = _record("a", _turns(2))
+    _write_day(root, date(2026, 11, 29), [one, one, one])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="tf")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    row = manifest["files"][0]
+    assert row["dropped"] == 2 and len(row["dropped_line_sha256"]) == 2, row
+    row["dropped_line_sha256"] = row["dropped_line_sha256"][:1]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    ok, message = dedupe.verify(root, "tf", today=TODAY)
+    assert not ok, (
+        "verify accepted a row whose per-line witness names fewer lines than the "
+        f"drop count it states: {message}")
+    assert "dropped_line_sha256" in message or "witness" in message, message
+    rc = dedupe.main(["--root", str(root), "--verify", "--stamp", "tf",
+                      "--today", TODAY.isoformat()])
+    assert rc == dedupe.EXIT_VERIFY_FAILED, f"expected EXIT_VERIFY_FAILED (3), got {rc}"
+
+
 def test_a_row_with_no_drop_information_at_all_is_not_certified(tmp_path):
     """Review P2, cycle 12.  The cycle-11 arm graded EMPTINESS against the
     `dropped` count, so a row stripped of BOTH drop fields still examined zero

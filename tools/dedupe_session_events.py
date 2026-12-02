@@ -1356,9 +1356,12 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
         problems.append(f"{manifest_path}: {len(raw) - len(rows)} of {len(raw)} "
                         f"row(s) are not objects")
     # ⛔ A `dropped_fingerprints` that is PRESENT and not a list is a shape problem,
-    # checked HERE because this is the one loader `verify`, `restore` and
+    # checked HERE because this is the one loader `verify` and
     # `quarantine_problems` share — and the split between them about one on-disk
-    # state is the drift this function exists to end (review P1).
+    # state is the drift this function exists to end (review P1).  ⛔ `restore` is
+    # NOT one of its callers and deliberately so; see the docstring above.  This
+    # sentence said "`verify`, `restore` and `quarantine_problems`" until a review
+    # caught that the correction had been applied to the docstring and not here.
     #
     # Reachable and misreported before this: `{"dropped_fingerprints": 5}` made
     # `for item in row.get(...) or []` raise `TypeError`, which is NOT in `main`'s
