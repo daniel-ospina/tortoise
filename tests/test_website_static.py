@@ -3818,13 +3818,46 @@ class TestProductRootMarkerContract:
         assert canon.group(1) == "https://premiselabs.co/tortoise", (
             f"CANONICAL_PRODUCT_URL is {canon.group(1)!r}, not the company "
             "product URL the tortoise host 301s onto (#11762)")
-        fetch = next(
-            (ln for ln in body_flat.splitlines() if '-o "$ROOT_MARKER_FILE"' in ln),
-            None)
-        assert fetch is not None, (
-            'the `Host preflight` step no longer writes $ROOT_MARKER_FILE, so '
-            'there is no body for the marker check to grep')
-        assert '"$CANONICAL_PRODUCT_URL"' in fetch, (
+        # ⛔ THE FLAG'S SPELLING IS NOT THE CONTRACT (measured, PR #15018 review):
+        # requiring the literal `-o "$ROOT_MARKER_FILE"` redded the FUSED short
+        # form `-o"$ROOT_MARKER_FILE"` — the identical argv to curl — with a
+        # message claiming the step "no longer writes $ROOT_MARKER_FILE", which is
+        # false. Grade the fetch's TARGET, tolerating the space (and the quotes)
+        # between the flag and the value, in either fused or separated spelling.
+        # ⛔ THE FLAG'S SPELLING IS NOT THE CONTRACT, THE TARGET IS. Requiring the
+        # literal `-o "$VAR"` redded, in turn: the fused form `-o"$VAR"`, the long
+        # form `--output="$VAR"`, and the CLUSTERED `-so"$VAR"` (all the identical
+        # argv to curl — measured) — each with a message claiming the step "no
+        # longer writes $ROOT_MARKER_FILE", which was false every time. So the pin
+        # grades the TARGET: a CURL line whose `-o`-family flag (short, clustered,
+        # or long) is followed by the marker file, glued or spaced.
+        # ⛔ EXACTLY ONE WRITER, and it is the canonical fetch (measured, PR #15018
+        # review round 5). Every OTHER pin in this class counts its writers
+        # (`TARGET_CODE`, `HOP_CODE`, `HOP_LOC`, `C`, `P`, `T`, `$GITHUB_ENV`); this
+        # one took the FIRST match and asserted nothing about the count, so a
+        # SECOND `-o`-family write of the marker file was invisible:
+        #     curl ... -o "$ROOT_MARKER_FILE" -w '%{http_code}' \
+        #          https://mirror.example/product.html || true
+        # inserted BEFORE the grep left all 16 pins green, and the grep then reads
+        # the DECOY's body — so a deploy whose product page answers 200 WITHOUT the
+        # marker greens whenever the decoy host serves one. That is the #8605 false
+        # PASS this whole step exists to retire, and it predates this PR (the same
+        # mutation is green against the merged ladder).
+        writer_pat = re.compile(
+            r'(?:--output|-[A-Za-z]*o)\s*=?\s*"?\$\{?ROOT_MARKER_FILE\}?"?')
+        writers = [
+            ln for ln in body_flat.splitlines() if "curl" in ln and writer_pat.search(ln)
+        ]
+        assert len(writers) == 1, (
+            f"the `Host preflight` step writes $ROOT_MARKER_FILE on {len(writers)} "
+            f"`curl` lines ({[w.strip() for w in writers]}); it needs exactly ONE — "
+            "the product-URL fetch the marker check is about. A second writer is a "
+            "DECOY: the grep then reads whatever that one fetched, so a deploy whose "
+            "product page answers 200 without the marker still greens (#8605), and "
+            "measured, inserting one before the grep left every pin in this class "
+            "green.")
+        fetch = writers[0]
+        assert re.search(r'"?\$\{?CANONICAL_PRODUCT_URL\}?"?', fetch), (
             "the marker body is fetched from somewhere other than "
             f"$CANONICAL_PRODUCT_URL: {fetch.strip()!r}. A half-revert to the "
             "tortoise host's own root greps a 301's EMPTY body and warns past "
@@ -18994,30 +19027,93 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     """
 
     CURL_STUB = """#!/usr/bin/env bash
-    # Answer from $STUB_FILE (`<url> <code> <location|->`) and log every probe.
+    # Answer from $STUB_FILE (`<url> <code> <location|-> <marker|plain>`), log every probe.
     # An unstubbed URL is a HARNESS error: a step that starts fetching somewhere
     # else must not be graded green by a stub that guessed.
+    #
+    # ⛔ THE FLAGS ARE PARSED THE WAY CURL PARSES THEM, not positionally. A first
+    # cut matched only `-w`/`-o` and took the LAST argument as the URL, which
+    # FALSELY REDDED two `curl` spellings that are the same request:
+    # `--output/--write-out` (the long forms) and options written AFTER the URL.
+    # Both are ordinary rewrites a reviewer called the kind of false RED that
+    # gets a pin deleted, so the shape these bodies use is not the shape graded:
+    # short or long, `=`-joined or space-separated, in any order, with the URL
+    # recognised by its scheme and required to be present.
     args=("$@")
-    fmt=""; out=""; i=0
+    fmt=""; out=""; url=""; i=0
     while [ "$i" -lt "${#args[@]}" ]; do
-      case "${args[$i]}" in
-        -w) i=$((i + 1)); fmt="${args[$i]}" ;;
-        -o) i=$((i + 1)); out="${args[$i]}" ;;
+      a="${args[$i]}"
+      case "$a" in
+        --write-out) i=$((i + 1)); fmt="${args[$i]}" ;;
+        --write-out=*) fmt="${a#*=}" ;;
+        --output) i=$((i + 1)); out="${args[$i]}" ;;
+        --output=*) out="${a#*=}" ;;
+        # Any other LONG flag is not modelled (and must NOT be walked as a
+        # cluster: `--location` would hand its own `o` the rest of the word).
+        --*) ;;
+        # ⛔ SHORT FLAGS, ONE CHARACTER AT A TIME. curl lets them be CLUSTERED and
+        # lets a value-taking flag glue its value on (`-so FILE`, `-soFILE`,
+        # `-sSLo FILE`, `-sw FMT`; measured with curl 8.5.0: all three write the
+        # file / print the code). Matching only the bare `-o`/`-w` redded
+        # `-so"$ROOT_MARKER_FILE"` — a correct line, 3 failed — and matching
+        # `-o?*` alone still missed the cluster. So walk the cluster: `o` and `w`
+        # take the remainder of the word as their value, or the next argument
+        # when the word ends there.
+        -?*)
+          rest="${a#-}"
+          while [ -n "$rest" ]; do
+            ch="${rest%"${rest#?}"}"
+            rest="${rest#?}"
+            case "$ch" in
+              o)
+                if [ -n "$rest" ]; then out="$rest"; rest=""
+                else i=$((i + 1)); out="${args[$i]}"; fi ;;
+              w)
+                if [ -n "$rest" ]; then fmt="$rest"; rest=""
+                else i=$((i + 1)); fmt="${args[$i]}"; fi ;;
+            esac
+          done ;;
+        # ⛔ FUSED SHORT FORMS. `-o"$FILE"` and `-w'%{http_code}'` are the SAME
+        # argv as the space-separated spellings (curl accepts the value glued to
+        # the flag), and this stub used to fall through them — so the marker file
+        # was never written and a HEALTHY deploy redded (measured: 3 failed). That
+        # is the false-RED class this class exists to remove, so it is parsed.
+        -o?*) out="${a#-o}" ;;
+        -w?*) fmt="${a#-w}" ;;
+        http://*|https://*) url="$a" ;;
       esac
       i=$((i + 1))
     done
-    url="${args[$((${#args[@]} - 1))]}"
+    if [ -z "$url" ]; then
+      echo "harness-error: no URL argument" >&2
+      exit 98
+    fi
     printf '%s\\n' "$url" >> "$PROBE_LOG"
-    code=""; loc=""
-    while read -r u c l; do
-      if [ "$u" = "$url" ]; then code="$c"; loc="$l"; fi
+    code=""; loc=""; body="marker"
+    while read -r u c l b; do
+      if [ "$u" = "$url" ]; then code="$c"; loc="$l"; body="${b:-marker}"; fi
     done < "$STUB_FILE"
     if [ -z "$code" ]; then
       echo "harness-error: unstubbed url $url" >&2
       exit 99
     fi
-    if [ -n "$out" ] && [ "$out" != "/dev/null" ] && [ "$loc" = "-" ]; then
-      printf '<html><body data-page="product">stub</body></html>' > "$out"
+    # ⛔ WHAT A BODY GETS WHEN IT ASKS FOR NO `-w`. Real curl prints the RESPONSE
+    # BODY (or nothing when `-o` sends it to a file). This stub used to print the
+    # status code regardless, so a probe that never reads a status still graded
+    # GREEN — the harness could not tell "reads the status" from "does not"
+    # (measured: dropping `-w` from either body stayed green).
+    document='<html><body data-page="product">stub</body></html>'
+    if [ "$body" = "plain" ]; then
+      document='<html><body><p>no marker here</p></body></html>'
+    fi
+    if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+      printf '%s' "$document" > "$out"
+    fi
+    if [ -z "$fmt" ]; then
+      if [ "$loc" = "-" ] && { [ -z "$out" ] || [ "$out" = "/dev/null" ]; }; then
+        printf '%s' "$document"
+      fi
+      exit 0
     fi
     case "$fmt" in
       *redirect_url*)
@@ -19029,7 +19125,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     def _run_step(
         self,
         run_body: str,
-        contract: dict[str, tuple[str, str]],
+        contract: dict[str, tuple[str, ...]],
         tmp_path: Path,
     ) -> tuple[int, str, str, list[str]]:
         """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes)."""
@@ -19046,7 +19142,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         stub_file = tmp_path / "stub.txt"
         stub_file.write_text(
-            "".join(f"{url} {code} {loc}\n" for url, (code, loc) in contract.items()))
+            "".join(f"{url} {spec[0]} {spec[1]} {spec[2] if len(spec) > 2 else 'marker'}\n"
+                    for url, spec in contract.items()))
         probe_log = tmp_path / "probes.txt"
         probe_log.write_text("")
         env_file = tmp_path / "github_env.txt"
@@ -19054,10 +19151,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         script = tmp_path / "step.sh"
         script.write_text(run_body)
-        environ = dict(os.environ)
-        environ.update(PATH=f"{bin_dir}{os.pathsep}{environ.get('PATH', '')}",
-                       STUB_FILE=str(stub_file), PROBE_LOG=str(probe_log),
-                       GITHUB_ENV=str(env_file), RUNNER_TEMP=str(tmp_path))
+        environ = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "STUB_FILE": str(stub_file),
+            "PROBE_LOG": str(probe_log),
+            "GITHUB_ENV": str(env_file),
+            "RUNNER_TEMP": str(tmp_path),
+        }
         done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
             ["bash", "-e", str(script)], capture_output=True, text=True,
             env=environ, timeout=120, check=False)
@@ -19066,15 +19167,130 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 env_file.read_text(), probes)
 
     # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
-    PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+    PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
         "https://premiselabs.co/tortoise": ("200", "-"),
         "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
     }
-    POLL_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+    POLL_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
         "https://premiselabs.co/docs": ("301", "https://premiselabs.co/tortoise/docs"),
         "https://premiselabs.co/privacy": ("200", "-"),
         "https://tortoise.premiselabs.co/privacy": ("301", "https://premiselabs.co/privacy"),
     }
+
+    def test_the_config_layer_cannot_shell_the_gates_away_or_exile_them(self) -> None:
+        """⛔ THE CONFIG LAYER, not the body text — the layer a defuser reaches first.
+
+        Every measurement below was taken on the body assertions above: they were
+        GREEN while the step never ran, or ran in a job that cannot fail.
+
+          * `shell: 'true {0}'` as a SIBLING of `run:` — GitHub templates the
+            command and appends the script path, so the step is
+            `true /tmp/<script>`: exit 0, body NEVER executed. Driven, the
+            preflight never exports `TORTISE_HOST_CHECK=1` and the poll never
+            polls. Both layers of pins stayed green (measured; `env: BASH_ENV`
+            is the same class — non-interactive bash sources it first, so one
+            committed file containing `trap 'exit 0' EXIT` runs the whole body
+            and flips only the status);
+          * moving the step into `verify-blog`, whose `continue-on-error: true`
+            is legitimate (warn-only, #1800) — the `::error::`/`exit 1` then
+            lands in a job that cannot fail and the `$GITHUB_ENV` write lands in
+            the wrong job. Body pins green, whole suite 773 passed.
+
+        So this pins the STRUCTURE the body pins assume: the two gate steps are
+        members of `verify-legal`, they declare nothing beyond `name`/`run`, and
+        nothing above them can change what running them means.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs") or {}
+        preflight_name = "Host preflight"
+        for prefix in ("Host preflight", "Poll deploy completion"):
+            owners = [
+                job_name
+                for job_name, job in jobs.items()
+                for step in ((job or {}).get("steps") or [])
+                if str((step or {}).get("name", "")).startswith(prefix)
+            ]
+            assert owners == ["verify-legal"], (
+                f"the `{prefix}` step lives in {owners} — not exactly once in "
+                "`verify-legal`. That job is the one that can FAIL; the only other "
+                "candidate (`verify-blog`) legitimately carries "
+                "`continue-on-error: true` (#1800, warn-only), so moving the step "
+                "there turns its `::error::`/`exit 1` into a warning and its "
+                "`$GITHUB_ENV` write into a no-op for the legal suite — measured: "
+                "every body assertion stayed green and the whole suite passed.")
+            step = next(
+                (step for step in (jobs.get("verify-legal") or {}).get("steps") or []
+                 if str((step or {}).get("name", "")).startswith(prefix)), None)
+            assert step is not None, (
+                f"the `{prefix}` step is not a member of `verify-legal`")
+            assert set(step) == {"name", "run"}, (
+                f"the `{prefix}` step declares {sorted(set(step) - {'name', 'run'})} "
+                "besides `name:`/`run:`. Each of those keys decides whether the "
+                "body MEANS what it says: `shell: 'true {0}'` runs the script "
+                "through `true` (exit 0, body never executed — measured GREEN on "
+                "every body assertion), `env: BASH_ENV` sources a file that can "
+                "`trap 'exit 0' EXIT` (same), and `continue-on-error:` re-labels "
+                "the verdict. Nothing else is needed by these two steps.")
+        # …and nothing above them redefines the shell or the environment, at any
+        # of the three levels (workflow → job) that Actions applies.
+        assert not workflow.get("defaults"), (
+            "`deploy-pages.yml` declares workflow-level `defaults:` — with "
+            "`run: shell:` there, every step's body runs through another "
+            "interpreter while the body text stays perfect (measured: "
+            "`shell: 'true {0}'` left every assertion green and the body dead)")
+        assert not (workflow.get("env") or {}), (
+            "`deploy-pages.yml` declares workflow-level `env:`. It reaches every "
+            "step, so a single `BASH_ENV:`/`GITHUB_ENV:` key decides whether a "
+            "gate step's export lands anywhere — measured: a workflow-level "
+            "`GITHUB_ENV: /dev/null` left the step's `echo … >> $GITHUB_ENV` "
+            "perfectly intact and the tortoise half skipping green")
+        legal_job = jobs.get("verify-legal") or {}
+        # ⛔ THE JOB'S RUNTIME ENVELOPE IS A FOURTH LEVEL, and it is reachable from
+        # a SIBLING step: `$GITHUB_ENV` is appended-to, then every LATER step in
+        # the job inherits those variables. So one extra step —
+        #   - name: repair env
+        #     run: echo "BASH_ENV=<file>" >> "$GITHUB_ENV"
+        # placed BEFORE the gates, hands them a `BASH_ENV` that sources a file
+        # with `trap 'exit 0' EXIT` — the same defusal the step-level `env:` pin
+        # closes, arriving sideways. Measured: 16 passed, and driven, both bodies
+        # flipped rc 1 → 0 (the poll still printed its `::error::` and still spent
+        # its 60 probes; only the status changed). The invariant is exact today:
+        # the preflight's `TORTISE_HOST_CHECK=1` is the ONE `$GITHUB_ENV` write in
+        # this job, so any second one is a new route into the gates' environment.
+        writers = [
+            str((step or {}).get("name", ""))
+            for step in legal_job.get("steps") or []
+            if "GITHUB_ENV" in str((step or {}).get("run", ""))
+        ]
+        assert len(writers) == 1 and writers[0].startswith(preflight_name), (
+            f"`$GITHUB_ENV` is written by {writers} in `verify-legal`, not only by "
+            f"`{preflight_name}`. The environment it appends to is inherited by "
+            "every LATER step in the job, so a sibling step can hand the gate "
+            "steps a `BASH_ENV` (a sourced file that can `trap 'exit 0' EXIT`) "
+            "without touching their `env:`/`shell:` — measured: every assertion "
+            "stayed green and both bodies flipped rc 1 → 0.")
+        # ⛔ AND THE ORDERING. `needs: deploy` is what makes this job grade THIS
+        # deploy; without it the job runs in PARALLEL with the deploy, so the
+        # poll's "deploy complete" and the preflight's 200+marker are both
+        # satisfiable by the PREVIOUS generation while the new one ships without
+        # its product page — the #8605 shape, green. Measured: deleting the key
+        # left 16 passed.
+        needs = legal_job.get("needs")
+        needed = [needs] if isinstance(needs, str) else list(needs or [])
+        assert "deploy" in needed, (
+            f"`verify-legal` declares needs={needed!r}; it must include "
+            "`deploy`. Without the edge this job runs BEFORE the deploy it is "
+            "supposed to grade, and every assertion — poll, preflight, marker, "
+            "export — is then about the PREVIOUS generation (measured: removing "
+            "the key left the whole pin set green).")
+        assert not legal_job.get("defaults"), (
+            "`verify-legal` declares job-level `defaults:` — `run: shell:` there "
+            "is the same defusal one level down")
+        assert not (legal_job.get("env") or {}), (
+            "`verify-legal` declares job-level `env:` — it is applied to every "
+            "step of the job, so the two gate steps inherit it without declaring "
+            "anything (measured: job-level `GITHUB_ENV: /dev/null` was invisible "
+            "to the step-level pin)")
 
     def test_the_preflight_enables_the_tortoise_half_only_on_a_healthy_map(
         self, tmp_path: Path,
@@ -19124,8 +19340,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a STALE map enabled the tortoise half — the tests then run against "
             "whatever the retired site serves")
 
-    def test_the_preflight_reds_on_a_missing_marker(self, tmp_path: Path) -> None:
-        """A 200 with no product marker is a deploy that shipped no product page."""
+    def test_the_preflight_reds_on_an_unreachable_product_page(self, tmp_path: Path) -> None:
+        """The STATUS arm: a product URL that does not answer 200 reds the job."""
         body = _deploy_step("Host preflight").get("run") or ""
         markerless = dict(self.PREFLIGHT_CONTRACT)
         markerless["https://premiselabs.co/tortoise"] = ("404", "-")
@@ -19137,6 +19353,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             f"that answers 404 exited 0: out={out[-400:]!r} — a deploy without "
             "its product page would report green")
         assert "TORTISE_HOST_CHECK=1" not in env_text
+
+    def test_the_preflight_reds_on_a_200_that_carries_no_marker(self, tmp_path: Path) -> None:
+        """⛔ The OTHER arm, and the #8605 shape itself: 200 but no marker.
+
+        A previous version of the test above called itself "a missing marker"
+        while serving `404` — i.e. it drove the STATUS arm and left this one
+        unreachable (the stub wrote the marker into every 200 it served), which a
+        review measured as an undriven arm behind a docstring that claimed it.
+        The body column (`plain`) is what makes it reachable: a 200 whose document
+        does not carry `data-page="product"`.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        markerless = dict(self.PREFLIGHT_CONTRACT)
+        markerless["https://premiselabs.co/tortoise"] = ("200", "-", "plain")
+        (tmp_path / "markerless").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body, markerless, tmp_path / "markerless")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a product URL "
+            "that answers 200 WITHOUT the root marker exited 0 — the marker "
+            f"check never fired: out={out[-400:]!r}")
+        assert "root-marker" in out or "marker" in out, (
+            f"the marker-less 200 said nothing about the marker: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "a product page without its marker still enabled the tortoise half")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
@@ -19154,6 +19395,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "driving the committed poll against a HEALTHY deploy did not report "
             f"completion (rc={rc}, out={out[-400:]!r}) — a correct deploy would "
             "red the job")
+        assert probes == [
+            "https://premiselabs.co/docs",
+            "https://premiselabs.co/privacy",
+            "https://tortoise.premiselabs.co/privacy",
+        ], (
+            f"the healthy poll probed {probes!r}, not the three hosts the step's "
+            "own message names. The tortoise probe is warn-only by design, so a "
+            "probe moved onto the apex is answered plausibly by the stub and "
+            "kills the diagnostic that the warning text is about (measured: it "
+            "then prints a false 'stale DNS?' warning on every real deploy).")
         assert len(probes) == 3 * 1, (
             f"the healthy poll issued {len(probes)} probes; a first-attempt "
             "success issues three (the `/docs`, `/privacy` and tortoise probes) "
