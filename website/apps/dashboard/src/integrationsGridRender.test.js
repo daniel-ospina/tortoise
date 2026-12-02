@@ -47,10 +47,14 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // cycle 3, the logo branch, the Show-more gate, the dialog focus pair and the
 // fail-closed default in cycle 4, the dialog CONTRACT and the shared prop bundle
 // in cycle 5, and the done branch's element-behaviour literals — the last ones
-// still read from RAW source — in cycle 6). Cycle 7 took the MOUNT PROPS off
-// text entirely: an attribute of the element, read from the AST, because every
-// text window form was satisfiable from OUTSIDE the element (see the mount pins
-// in the `§2` test). EXCEPT the ONE raw reader named
+// still read from RAW source — in cycle 6). Cycle 7 took the LIVE mounts' PROPS
+// off text: an attribute of the ELEMENT, read from the AST, because every text
+// window form was satisfiable from OUTSIDE the element (see `wizardMount()` and
+// the mount pins in the `§2` test). Two text forms remain, and both are named so
+// that no sentence above can claim more than the file does: a mount-PRESENCE pin
+// (`/<MemorySources \{\.\.\.memorySourcesProps\} \/>/`, which names no prop) and
+// the dead ARCHIVED block's own window, which must stay untouched because #2361
+// pins that block byte-for-byte. EXCEPT the ONE raw reader named
 // below, which needs raw source for a stated reason; if that number ever
 // changes, change this sentence:
 //   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
@@ -113,6 +117,27 @@ function staticAttributeValue(openingElement, name) {
   return null
 }
 
+// Does the element's OWN attribute list carry `name` at all? `attributeIdentifier()`
+// deliberately answers only the `{identifier}` shape, so it cannot see
+// `wizardHarness={a ? b : null}`; a pin that asks "is this prop ON the element"
+// needs presence, and the ELEMENT, not a text window (#14960 cycle 7 P2).
+function hasAttribute(element, name) {
+  return element.openingElement.attributes.some(
+    (a) => a.type === 'JSXAttribute' && a.name && a.name.name === name,
+  )
+}
+
+// The element's attribute VALUE node, with the `{…}` container unwrapped, or
+// `null` when the attribute is absent — so a pin can assert the SHAPE of the
+// value it requires (`harnessPickEstablished ? wizardHarness : null`).
+function attributeExpression(element, name) {
+  const attr = element.openingElement.attributes.find(
+    (a) => a.type === 'JSXAttribute' && a.name && a.name.name === name,
+  )
+  const value = attr && attr.value
+  return value && value.type === 'JSXExpressionContainer' ? value.expression : null
+}
+
 // The grid's `<ul>` NODE, located by AST rather than by spelling. The `[^>]*`
 // text window this replaced cannot cross a `>` that appears inside a prop VALUE,
 // so a benign `onClick={() => {}}` added to the `<ul>` reddened three rows with
@@ -150,6 +175,23 @@ function gateIndex(pattern, from = 0) {
 const SOURCES_GATE = /\{\s*wizardStep\s*===\s*3\s*&&\s*\(/g
 const DONE_GATE = /\{\s*wizardStep\s*===\s*4\s*&&\s*\(/g
 const LEGACY_GATE = /\{\s*LEGACY_WIZARD_ARCHIVED\s*&&\s*welcomeOriented\s*&&\s*\(/g
+// The wizard's `<MemorySources>` mount: the ONE mount whose span lies INSIDE the
+// live step-3 branch. Selecting the ELEMENT is what makes the prop pins below
+// unfalsifiable from a sibling — measured at `7c38dcf`, moving the mount's
+// `wizardHarness` onto a neighbouring `<div>` left the WHOLE static suite
+// 1206 pass / 0 fail GREEN with the prop off the mount, because the pin was a
+// text window over the branch and the sibling sat in the same window
+// (#14960 cycle 7 P2).
+function wizardMount() {
+  const start = gateIndex(SOURCES_GATE)
+  const end = gateIndex(DONE_GATE, start)
+  const mounts = jsxElementsNamed(mainAst(), 'MemorySources')
+    .filter(({ node }) => node.start > start && node.end < end)
+  assert.equal(mounts.length, 1,
+    'exactly one <MemorySources> mount inside the wizard step-3 branch — a second one would render a second, unpinned grid')
+  return mounts[0].node
+}
+
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
@@ -227,8 +269,12 @@ test('#3513: the Data-sources step is index 3 and done is index 4', () => {
 })
 
 test('#3513: the step renders the grid through the ONE shared component', () => {
-  const branch = dataSourcesBranch()
-  assert.match(branch, /<MemorySources\s*\{\.\.\.memorySourcesProps\}\s*order=\{DATA_SOURCES_ORDER\}/,
+  // ⛔ THE ELEMENT, NOT A TEXT WINDOW (#14960 cycle 7 P2). All three are props ON
+  // the mount, and a window over the branch was satisfiable from a SIBLING: the
+  // mount's `wizardHarness` moved onto a neighbouring `<div>` left the whole
+  // static suite 1206/0 GREEN. `wizardMount()` selects the element.
+  const mount = wizardMount()
+  assert.equal(attributeIdentifier(mount, 'order'), 'DATA_SOURCES_ORDER',
     'the wizard mount must pass the explicit order')
   // #3514: `surface` is BACK, and this time it is READ — it is the request
   // body's `surface` field (`tortoise/demand.py::DEMAND_PROPS`), so the wizard
@@ -240,13 +286,25 @@ test('#3513: the step renders the grid through the ONE shared component', () => 
   // `DEMAND_SURFACE_WIZARD` (= 'wizard') rather than a second string literal:
   // one prop, one value, two readers — the full surface assertion lives in the
   // dedicated test below.
-  assert.match(branch, /surface=\{DEMAND_SURFACE_WIZARD\}/,
+  assert.equal(attributeIdentifier(mount, 'surface'), 'DEMAND_SURFACE_WIZARD',
     'the wizard mount must declare its surface (the recipe gate AND the demand record read it)')
   // review P2: the wizard is the ONE mount that knows the connect-step pick, so
   // it must pass it — null when no pick was established, so the 'claude' default
   // is never presented as a user choice.
-  assert.match(branch, /wizardHarness=\{harnessPickEstablished \? wizardHarness : null\}/,
-    "the wizard mount must mark the user's own harness row current")
+  // ⛔ AND IT IS READ NOWHERE. `MemorySources` destructures `wizardHarness` and
+  // never references it again — a decision recorded at `main.jsx:9721`
+  // ("nothing there READS it (#14918 c14)"; the prop is kept because deleting it
+  // moves the world-projection census and its generated snapshot for no
+  // behavioural gain). So this row pins the WIRING, not a rendered behaviour: it
+  // used to claim the mount "marks the user's own harness row current", which no
+  // code does. The value SHAPE is what is asserted — the conditional, so a
+  // constant (or a spread) cannot satisfy it.
+  const pick = attributeExpression(mount, 'wizardHarness')
+  assert.ok(pick && pick.type === 'ConditionalExpression'
+    && pick.test.type === 'Identifier' && pick.test.name === 'harnessPickEstablished'
+    && pick.consequent.type === 'Identifier' && pick.consequent.name === 'wizardHarness'
+    && pick.alternate.type === 'NullLiteral',
+    "the wizard mount must pass the user's own pick, and NULL when none was established, so the default is never presented as a choice")
 })
 
 test('#3513/#14918: ONE forward control reaches done (index 4); Back lands on connect', () => {
