@@ -93,7 +93,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "COVERED",
+    "DUPLICATE",
     "GRAPH_EVENT_TABLE",
+    "MIRRORED",
     "MIRRORED_COLUMNS",
     "MIRROR_ENV",
     "NOT_ARMED",
@@ -276,9 +278,18 @@ def mirror_event(seq: int, type_: str, event_id: str, payload: Any,
                  connect: Any = None) -> MirrorOutcome:
     """Mirror ONE `:GraphEvent` append into `public.graph_event`.
 
-    Never raises: ``_emit_event`` is best-effort by contract and the GRAPH holds
-    the row already, so a refusal here loses nothing today. It is recorded as a
-    NAMED deficit (see the module docstring) rather than swallowed.
+    Never raises FROM THE MIRROR: ``_emit_event`` is best-effort by contract and
+    the GRAPH holds the row already, so a refusal here loses nothing today. It is
+    recorded as a NAMED deficit (see the module docstring) rather than swallowed.
+
+    ⛔ THE ARMING AND TENANT RESOLUTION RUN BEFORE THE `try`, so a failure there
+    propagates — and it is still never silent: the caller
+    (`event_store._mirror_append`) wraps the whole call and records it through
+    :func:`record_refusal`, which is the deficit map's public spelling. The two
+    halves are one contract, not two: `mirror_armed()` reads the flag through
+    `env_flag` (total) and `_tenant()` resolves through `record_writer` (which can
+    raise on an unreadable ambient scope), and claiming "never raises" for the
+    pre-`try` half would be a comment the code does not keep (#13094 review, P3).
 
     ``graph`` is the graph's NAME, used only to key the deficit map and the log
     line — the tenancy columns come from ``tenant`` (or the ambient scope / the
@@ -379,6 +390,106 @@ def _refused(graph: str, stage: str, type_: str, event_id: str,
 
 
 # ── The record READ door ────────────────────────────────────────────────────
+#: The savepoint the READ door takes around its tenant scope (#13094 review, P1).
+#: ⛔ THE TRANSACTION BOUNDARY BELONGS TO THE CALLER. This door used to END it —
+#: a bare `conn.rollback()` labelled "release the transaction the GUC lives in" —
+#: which silently DISCARDS whatever the caller had written in that same
+#: transaction, from a read helper nothing looks at for transaction control. The
+#: record already pays for the correct shape twice, and both citations are in
+#: this repo: `record_projection._EXPORT_READ_SAVEPOINT` (#14002 review cycle 4)
+#: keeps a failed presence read from aborting the caller's transaction, and
+#: `record_writer._default_connect`'s own contract says the same in one line
+#: ("`autocommit` is deliberately NOT touched: the transaction boundary belongs
+#: to the caller"). `postgres_bytes` MEASURED the cost of getting this wrong
+#: (#12781: without the savepoint the caller's `commit()` silently became a
+#: ROLLBACK and the write was gone).
+#:
+#: `ROLLBACK TO SAVEPOINT` is also what makes the tenant GUC safe to leave
+#: un-leaked: `set_config(..., true)` is TRANSACTION-local, so a read that did
+#: not undo it would leave the caller's REMAINING statements on that transaction
+#: scoped to THIS read's tenant — a cross-tenant read is what that scoping bug
+#: buys. Rolling back to the read's own savepoint restores the caller's pre-read
+#: scope and leaves the transaction USABLE, which is exactly what a bare
+#: `ROLLBACK` cannot do.
+_READ_SAVEPOINT = "tortoise_graph_event_read"
+
+
+def _close_read_savepoint(conn: Any) -> None:
+    """Undo the read (GUC included) and drop its savepoint. Caller's txn stays OPEN."""
+    with conn.cursor() as cur:
+        cur.execute(f"ROLLBACK TO SAVEPOINT {_READ_SAVEPOINT}")
+        cur.execute(f"RELEASE SAVEPOINT {_READ_SAVEPOINT}")
+
+
+def _dirty_transaction_warning(why: str) -> None:
+    """Say it at WARNING when the SAVEPOINT cleanup itself failed.
+
+    ⛔ THE RECOVERY IS THE SAFETY PROPERTY, SO ITS OWN FAILURE MUST NOT LOOK LIKE
+    THE HARMLESS ONE — the split `postgres_bytes._meter_statement` and
+    `record_projection._export_statement` both make, for the same measured reason
+    (`#12781`). A caller whose transaction is left ABORTED (`25P02`) sees its next
+    statement fail and any `commit()` become a ROLLBACK; a DEBUG line would hide
+    exactly that.
+    """
+    logger.warning(
+        "event_record: could not ROLLBACK TO / RELEASE the record read's "
+        "savepoint (%s) — the caller's transaction may now be ABORTED (25P02), "
+        "so its next statement fails and any `commit()` becomes a ROLLBACK. "
+        "This is NOT the harmless 'the read returned nothing' path (#13094 "
+        "review, P1).",
+        why, exc_info=True)
+
+
+@contextlib.contextmanager
+def _scoped_read(conn: Any, org_id: str):
+    """Apply the tenant scope inside a SAVEPOINT the CALLER's transaction survives.
+
+    Both arms warn when the CLEANUP fails, and the success arm is not the benign
+    one either: a cleanup that cannot be issued after a read that SUCCEEDED leaves
+    the caller's transaction dirty while the rows it just read are thrown away with
+    the raise, so the same WARNING names it before the error escapes. The ORIGINAL
+    read failure is what propagates on the failure arm: the caller acts on the
+    read, and a read that failed has no rows to keep.
+
+    ⚠️ RESIDUAL, DISCLOSED RATHER THAN REPAIRED (the shape
+    `record_projection._journal_is_export` states for its own savepoint): an
+    AUTOCOMMIT connection is refused below rather than silently read unscoped —
+    `SAVEPOINT` outside a transaction block is `25P01`, and on autocommit the
+    transaction-local `set_config` is discarded the moment its statement ends, so
+    the policy would read an empty GUC and deny every row. The production door
+    (`record_serve.open_record`) is never autocommit, and `record_writer`
+    normalises a borrowed handle back to False; an INJECTED `conn=` is the only
+    way here, and it gets a named refusal instead of a driver error.
+    """
+    from .record_projection import scope_connection
+
+    if getattr(conn, "autocommit", False):
+        raise RuntimeError(
+            "the record READ door needs a connection INSIDE a transaction: the "
+            "tenant GUC is transaction-local (`set_config(..., true)`), so on an "
+            "AUTOCOMMIT connection the policy reads an empty GUC and denies "
+            "every row, and a SAVEPOINT cannot be issued outside a transaction "
+            "block (25P01). Pass a non-autocommit connection — the production "
+            "door, `record_serve.open_record`, is one (#13094 review, P3).")
+    with conn.cursor() as cur:
+        cur.execute(f"SAVEPOINT {_READ_SAVEPOINT}")
+    try:
+        scope_connection(conn, org_id)
+        yield
+    except BaseException:
+        try:
+            _close_read_savepoint(conn)
+        except Exception:
+            _dirty_transaction_warning("after a failed read")
+        raise
+    else:
+        try:
+            _close_read_savepoint(conn)
+        except Exception:
+            _dirty_transaction_warning("after a successful read")
+            raise
+
+
 def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
                 types: Sequence[str] | None = None, limit: int = DEFAULT_PAGE,
                 columns: Iterable[str] = MIRRORED_COLUMNS) -> list[dict[str, Any]]:
@@ -437,7 +548,6 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
             f"limit must be between 1 and {MAX_PAGE}, got {limit}. An out-of-domain "
             "page size is REFUSED rather than clamped: a silently clamped page is "
             "indistinguishable from a complete one (#8447).")
-    from .record_projection import scope_connection
 
     cols = list(columns)
     # ⛔ A COLUMN NAME IS NOT A BIND PARAMETER (review round 14, P3-4). Every other
@@ -462,8 +572,7 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
         where += " AND type = ANY(%s)"
         params.append(list(types))
     params.append(limit)
-    scope_connection(conn, org_id)   # the R6 tenant GUC, transaction-local
-    with conn.cursor() as cur:
+    with _scoped_read(conn, org_id), conn.cursor() as cur:   # the R6 tenant GUC
         cur.execute(
             f"SELECT {select} FROM public.{GRAPH_EVENT_TABLE} "
             f"WHERE {where} ORDER BY seq ASC, event_id ASC LIMIT %s",
@@ -475,7 +584,6 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
             if record.get("ts") is not None:
                 record["ts"] = _feed_iso(record["ts"])
             out.append(record)
-    conn.rollback()                  # release the transaction the GUC lives in
     return out
 
 
@@ -509,15 +617,12 @@ def record_span(conn: Any, *, org_id: str, graph_id: str,
     (`capture_watermark`'s `max/min`, `webhook_delivery._head_seq`'s `max`,
     `purge_overflow`'s count), which is why it is one statement and not three.
     """
-    from .record_projection import scope_connection
-
     params: list[Any] = [org_id, graph_id]
     where = "org_id = %s AND graph_id = %s"
     if types:
         where += " AND type = ANY(%s)"
         params.append(list(types))
-    scope_connection(conn, org_id)
-    with conn.cursor() as cur:
+    with _scoped_read(conn, org_id), conn.cursor() as cur:
         cur.execute(
             f"SELECT count(*), max(seq), min(seq) FROM public.{GRAPH_EVENT_TABLE} "
             f"WHERE {where}",
@@ -530,7 +635,6 @@ def record_span(conn: Any, *, org_id: str, graph_id: str,
             tuple(params),
         )
         by_type = {row[0]: row[1] for row in cur.fetchall()}
-    conn.rollback()
     return {"count": int(count), "max_seq": max_seq, "min_seq": min_seq,
             "by_type": by_type}
 
@@ -680,6 +784,38 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             f"record and {len(extra)} the record holds are absent from the graph; "
             f"{len(reordered)} event_id(s) sit at a DIFFERENT seq in the two "
             "populations")
+        # ⛔ A RECORD THAT HOLDS **MORE** THAN THE GRAPH IS NOT AUTOMATICALLY A
+        # BACKLOG (review, P2). The two populations have DIFFERENT LIFETIMES by
+        # construction: the graph purges (`event_store`'s `DETACH DELETE`) and the
+        # record is append-only (`20261201000001_record_graph_event.sql`: "SELECT+
+        # INSERT and NO update/delete"), so a retention-purged tenant leaves rows
+        # the record keeps and the graph no longer has. `short` still holds — the
+        # populations disagree and this census does not get to guess why — but the
+        # reason must not leave "backfill" as the only reading, because backfilling
+        # a purge is how the longer-lived copy gets its own rows written a second
+        # time.
+        coverage_deficit = (
+            bool(missing) or bool(reordered) or bool(verdict["missing_types"])
+            or (graph_max is not None and record_max is not None
+                and graph_max > record_max)
+        )
+        if extra and not coverage_deficit:
+            verdict["record_only_reading"] = (
+                f"every graph row is present at its own `seq`; the {len(extra)} "
+                "extra row(s) exist ONLY in the record. Two readings, and they "
+                "call for OPPOSITE actions: (1) the graph's RETENTION purged them "
+                "and the record is the longer-lived copy — nothing is missing and "
+                "a backfill would be the wrong response; (2) the read was OVER-"
+                "BROAD (a dropped tenant filter, a bypassing role), so it pulled in "
+                "another tenant's or another graph's rows. ⛔ The discriminator is "
+                "`seq`, and it is only as sharp as the purge: `purge_overflow` "
+                "deletes ORDER BY `seq` ASC, so it leaves everything absent from "
+                "the graph BELOW the surviving minimum `seq` — a purge by that "
+                "path never leaves a hole. `purge_expired` deletes on `ts`, and a "
+                "caller-supplied `ts` need not agree with `seq` order, so a "
+                "HOLE can be a `ts` purge too. Do not read \"not a prefix\" as "
+                "\"wrong scope\" on its own: run `record_span` and check whether "
+                "the absent `seq`s are all below its `min_seq`.")
         return verdict
     verdict["verdict"] = COVERED
     return verdict

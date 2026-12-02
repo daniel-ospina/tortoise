@@ -854,6 +854,63 @@ def test_the_record_door_hands_back_the_feeds_ts_shape_not_a_datetime():
     assert er._feed_iso("2026-12-01T00:00:00+00:00") == "2026-12-01T00:00:00+00:00"
 
 
+def test_the_read_door_leaves_the_callers_transaction_open():
+    """The read door's transaction boundary is the CALLER's (review, P1).
+
+    `record_rows`/`record_span` used to end their caller's transaction with a bare
+    `conn.rollback()` — "release the transaction the GUC lives in" — from a READ
+    helper nothing looks at for transaction control, so any write the caller had
+    already made on that connection was silently discarded. The record already
+    pays for the correct shape elsewhere (`record_projection._EXPORT_READ_SAVEPOINT`,
+    and `postgres_bytes`' `#12781` measurement: without the savepoint the caller's
+    `commit()` became a ROLLBACK and the write was gone).
+
+    Two directions, both pinned: NO `conn.rollback()` is ever issued, and the scope
+    is taken inside a savepoint that is rolled back TO and RELEASED — which is what
+    also un-sets the transaction-local tenant GUC instead of leaving the caller's
+    remaining statements scoped to this read's tenant.
+    """
+    conn = _FakeRecord(rows=[(7, "2026-12-01T00:00:00+00:00", "PointAdded",
+                              "ev-7", {"n": 7})])
+    assert er.record_rows(conn, org_id="o", graph_id="g")[0]["event_id"] == "ev-7"
+    assert conn.rolled_back == 0, (
+        "the read door rolled the CALLER's transaction back — every write the "
+        f"caller had made on it is gone: {conn.statements!r}")
+    sqls = [sql for sql, _params in conn.statements]
+    assert sqls[0].startswith("SAVEPOINT "), (
+        f"the scope must open inside a savepoint, before any SET: {sqls!r}")
+    assert any(s.startswith("ROLLBACK TO SAVEPOINT ") for s in sqls), (
+        f"the read never rolled back TO its savepoint, so the tenant GUC stays "
+        f"set on the caller's transaction: {sqls!r}")
+    assert any(s.startswith("RELEASE SAVEPOINT ") for s in sqls), (
+        f"the savepoint was left open on the caller's handle: {sqls!r}")
+
+
+def test_a_failed_read_recovers_to_its_own_savepoint(monkeypatch):
+    """A read that fails must not leave the caller's transaction ABORTED (P1).
+
+    In PostgreSQL a failed statement poisons the enclosing transaction (`25P02`)
+    until a ROLLBACK, so the recovery is the safety property: it must `ROLLBACK TO`
+    the read's own savepoint (not the caller's whole transaction) and still let the
+    original failure propagate, because that is what the caller acts on.
+    """
+    conn = _FakeRecord(rows=[])
+
+    def _boom(_conn, _org_id):
+        raise RuntimeError("the tenant scope could not be applied")
+
+    monkeypatch.setattr("tortoise.record_projection.scope_connection", _boom)
+    with pytest.raises(RuntimeError, match="tenant scope"):
+        er.record_rows(conn, org_id="o", graph_id="g")
+    assert conn.rolled_back == 0, (
+        f"a FAILED read ended the caller's transaction: {conn.statements!r}")
+    sqls = [sql for sql, _params in conn.statements]
+    assert any(s.startswith("ROLLBACK TO SAVEPOINT ") for s in sqls), (
+        f"the caller's transaction is left ABORTED (25P02): {sqls!r}")
+    assert any(s.startswith("RELEASE SAVEPOINT ") for s in sqls), (
+        f"the failed read leaked its savepoint: {sqls!r}")
+
+
 def test_a_connect_failure_is_named_apart_from_an_insert_failure(monkeypatch):
     """P3-4: "the record is unreachable" and "the statement was refused" differ.
 
@@ -959,6 +1016,55 @@ def test_an_extra_record_row_is_short_too():
     verdict = er.compare(graph, record)
     assert verdict["verdict"] == er.SHORT
     assert verdict["extra_event_ids"] == 1
+
+
+def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
+    """`short` is unchanged — but a PURGE must not read as "backfill me" (P2).
+
+    The graph purges (`event_store`'s `DETACH DELETE`) while the record is
+    append-only (the migration: "SELECT+INSERT and NO update/delete"), so a
+    retention-purged tenant legitimately holds rows the graph no longer has. The
+    verdict stays `SHORT` — the populations DO disagree and this census does not get
+    to guess why — but the report has to name both readings, because backfilling a
+    purge writes the longer-lived copy's own rows a second time. The annotation is
+    withheld the moment there is a real COVERAGE deficit, so it can never become a
+    blanket excuse for a missing row.
+    """
+    purged = er.compare([_row(1, "a")], [_row(1, "a"), _row(2, "b")])
+    assert purged["verdict"] == er.SHORT, purged
+    assert purged["extra_event_ids"] == 1, purged
+    reading = purged.get("record_only_reading")
+    assert reading, f"a record-only row published no retention reading: {purged}"
+    assert "RETENTION" in reading and "min_seq" in reading, reading
+    # ⛔ `purge_expired` deletes on `ts`, not `seq`, and a caller-supplied `ts` need
+    # not agree with `seq` order — so the reading must NOT promise that a purge
+    # leaves a contiguous prefix. It names the sharp test (absent seqs below the
+    # record's own `min_seq`) instead, or an operator hunts a tenancy bug that is
+    # a `ts` purge.
+    assert "CONTIGUOUS PREFIX" not in reading, reading
+
+    # ⛔ ALL FOUR deficit arms suppress it, each pinned — dropping one from
+    # `coverage_deficit` would leave the operator told to ignore a real hole.
+    gap = er.compare([_row(1, "a"), _row(2, "b")], [_row(1, "a")])
+    assert gap["verdict"] == er.SHORT and "record_only_reading" not in gap, gap
+    permuted = er.compare([_row(1, "a"), _row(2, "b")],
+                          [_row(1, "b"), _row(2, "a")])
+    assert permuted["verdict"] == er.SHORT, permuted
+    assert "record_only_reading" not in permuted, permuted
+    mapped = er.compare([_row(1, "a", "PointRetracted")],
+                        [_row(1, "a", "EntityMutated")])
+    assert mapped["verdict"] == er.SHORT, mapped
+    assert "record_only_reading" not in mapped, mapped
+    behind = er.compare([_row(5, "a")], [_row(5, "a"), _row(4, "b")])
+    assert behind["record_only_reading"], behind
+
+    # …and NO extras at all publishes nothing: two graph rows sharing one
+    # `event_id` is `short` by count, but the reading would then say "0 extra
+    # row(s) ... nothing is missing", which is an absurdity an operator would act on.
+    duplicated = er.compare([_row(1, "a"), _row(2, "b"), _row(2, "b")],
+                            [_row(1, "a"), _row(2, "b")])
+    assert duplicated["verdict"] == er.SHORT, duplicated
+    assert "record_only_reading" not in duplicated, duplicated
 
 
 def test_an_empty_record_is_no_verdict_not_a_shortfall():
@@ -1123,7 +1229,7 @@ def test_read_after_still_reads_the_graph_and_not_the_record():
 
 
 def test_the_mirror_is_the_only_record_caller_in_the_event_store():
-    """One boundary, so "does the feed write the record" has one answer.
+    r"""One boundary, so "does the feed write the record" has one answer.
 
     ⛔ BOTH SPELLINGS ARE READ (review round 5's note): the outer handler binds the
     module as `_er` (`from . import event_record as _er`) and calls
