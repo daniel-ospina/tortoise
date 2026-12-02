@@ -4500,7 +4500,7 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*pool listing did NOT complete'
   "130. … beside the partial-measurement warning (append, never overwrite)"
 # Round-2 review F3: the `pool: PARTIAL` summary branch's whole point is that a
 # partial listing never reports the full-measurement shape, and nothing pinned
-# it — mutating :1547 back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
+# it — mutating :1562 back to `pool: ${R2_TEAM_COUNT} prefix(es) measured …`
 # left the suite green. This run IS a partial listing (STUB_FLAT_FAIL=1).
 assert_contains "$OUT" "pool: PARTIAL (R2_LIST_OK=0)" \
   "130. … and the summary itself names the partial measurement (never the full shape)"
@@ -4585,6 +4585,29 @@ run_driver
 assert_eq "$RC" 0 "133. a CONFIRMED eligibility read still scopes the leg"
 assert_contains "$OUT" "eligibility scope: CONFIRMED — 1 org(s) outside the sweep's eligible set" \
   "133. … so the clause is not a blanket disable"
+
+# ── 133b. #14981 round-7 review P3: a MALFORMED flag must not scope the leg ─
+# The clause form `(.watcher.eligible_degraded != true)` treated any non-`true`
+# value as CONFIRMED, so a string `"true"` or a number `1` SCOPED the leg — the
+# silencing direction — while the correct form refuses both. Nothing pinned that
+# difference: reverting to `!= true` left every assertion green, so the hardening
+# was unobservable and could be undone silently. Both shapes are exercised here,
+# and each must behave exactly like the boolean `true` arm above (fail open: the
+# out-of-scope tenant is still asserted).
+for bad_flag in '"true"' '1'; do
+  reset_case
+  export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'
+  export R2_DEFAULT_LIST_A="$TS_RECENT"
+  export R2_DEFAULT_LIST="$TS_STALE"
+  export STUB_STATUS_BODY="$(printf '{"enabled":true,"config_error":null,"storage_error":null,"per_team":{"teamA":"ok","teamB":"not_eligible"},"last_sweep":{"last_sweep_at":"%s","last_team_count":1},"watcher":{"running":true,"age_minutes":1,"eligible_degraded":%s}}' "$TS_RECENT" "$bad_flag")"
+  export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":0}'
+  run_driver
+  assert_eq "$RC" 1 "133b. a MALFORMED eligible_degraded ($bad_flag) does not scope the leg"
+  assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher's last eligibility read was DEGRADED" \
+    "133b. … it is refused as untrusted, not read as CONFIRMED ($bad_flag)"
+  assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 1 team' \
+    "133b. … so the out-of-scope tenant stays asserted (fail-open, $bad_flag)"
+done
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"

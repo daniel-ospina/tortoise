@@ -1533,7 +1533,8 @@ fi
 # (#14981): every listing answered (R2_LIST_OK=1), the preflight passed
 # (R2_OK=1), and no team IN SCOPE is stale or archive-less (STALE_TEAM_COUNT=0,
 # POOL_STALE=0) — a prefix the scope probe put outside the sweep's eligible set
-# is measured and logged but contributes to neither counter, which is exactly
+# is measured — and logged when stale, unparseable or archive-less — but
+# contributes to neither counter, which is exactly
 # what makes the recovery window reachable. An unmeasurable pool is never read
 # as fresh — the same rule as everywhere else in this driver.
 POOL_MEASURED_FRESH=0
