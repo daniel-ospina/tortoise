@@ -108,13 +108,62 @@ chain already lives in `_report_capture`, a nested `async def`, and nesting a
 coroutine changes nothing about which thread runs it (it is `await`ed on the
 loop). That assertion was falsified against `origin/main` before it landed.
 
+⛔ AND A SUBMISSION THAT NAMES NOTHING IS NOT A SUBMISSION (#14535). Properties
+1-5 all decide on a NAME — a bare `def` name or an `obj.name` attribute whose
+`.attr` matches — so a submission of an ATTRIBUTE that merely shares the chain's
+name satisfied every one of them while the only real definition was never handed
+to the pool; the pin reported "submitted and awaited" about a callable that does
+not exist, and at run time the spelling raised at the CALLER's own argument
+evaluation, on the loop — the existing `except` logged the non-fatal warning, and
+what did not happen was any stamping: no record, no `PointRevised`, no eventId, no
+chain (measured GREEN before `_unresolved_submissions` existed).
+The spelling must therefore RESOLVE to a definition before it counts: an
+attribute to a method of the class the submission's `self`/`cls` belongs to (bases
+are NOT walked, so an inherited method REDs; any OTHER receiver SPELLING — `holder.x`,
+`super().x`, `self.member.x` — is resolved module-wide, because the receiver's type is
+not inferred, and a name only a SIBLING class defines is therefore ACCEPTED there even
+though it raises `AttributeError` at run time — a declared limit of that leg, not a
+claim the receiver was unknowable), a bare name to a
+binding that is IN PLACE where the submission evaluates it — one of the
+module-level forms this walk COLLECTS (a `def`, a `class`, an import, an
+assignment; in place once the module body has FINISHED, which carries an
+assumption stated just below), or a `def` in the same or an enclosing function
+scope that has already executed. Where the walk cannot see, it REFUSES: a method
+inherited from a BASE class REDs, whether that base is defined in this module or
+in another, and so does a module-level binding form the collector does not
+recognise — a `for` or
+`with` target, a tuple or walrus target — because refusing a legal spelling is
+friction on a pin, never a silent pass.
+
+⛔ AN `except … as` TARGET IS NOT THAT FRICTION (round-15 finding 2, P3, measured):
+its name is CLEARED when the handler ends (`exec` of the same source leaves it
+unbound — the reference's own `finally: del N` translation), so refusing it is
+CORRECT and a reader must not "fix" the over-block. ⛔ AND `del` IS NOT A BINDING
+BUT IT IS NOT NOTHING EITHER (corrected, round-23): the RECEIVER collector gathers
+`ast.Del` deliberately (`del self` leaves the name unbound, so the submission raises
+`UnboundLocalError`), while the BARE-NAME leg answers "resolves" off the preceding
+assignment and relies on the STRAY-REFERENCE arm. Reading this paragraph as "the
+collector never sees `del`" would delete the receiver arm's `Del` clause and reopen
+the fail-open it closes.
+
+⛔ ASSUMED, and stated rather than implied (round-15 finding 1, P2, measured): the
+module-level half is accepted on the premise that a submission first EVALUATES
+after the module body has finished. No walk can see call sites, so a module that
+RUNS the submitting function during import — a top-level `asyncio.run(…)` above the
+`def` — reports GREEN over a `NameError`. That shape is DECLARED OUT OF SCOPE in
+the resolver's docstring; the short-circuit is not made order-aware, because any
+rule that did would RED legal trees whose top-level statements never reach the
+submission.
+
 WHAT WOULD RED IT. Reverting the chain to the loop (the pre-#13722 shape, no
 submission at all) reds 1; a submission to a different pool reds 1; dropping the
 `await` (`asyncio.ensure_future`, a bare un-awaited `_run_off_loop(...)`) reds 2;
 turning the containing function into a coroutine function reds 3; and any second
 reference to the chain — an inline `_stamp_chain()` beside a surviving (even
 unreachable) submission, an extra inline call next to the real one, or
-`_CAPTURE_EXECUTOR.submit(_stamp_chain)` — reds 4.
+`_CAPTURE_EXECUTOR.submit(_stamp_chain)` — reds 4. Submitting
+`self._stamp_chain` while the local `def` is never handed to the pool reds the
+resolution arm (#14535).
 
 ⛔ WHY ARM 4 EXISTS AT ALL (review finding, measured on `/tmp` mutants): arms 1
 and 2 asked whether an awaited submission **of that name** exists ANYWHERE, which
@@ -299,8 +348,10 @@ def _off_loop_submissions(
     but an attribute-spelled CALLEE (`hosted_api._run_off_loop(…)`) is outside
     this population. Declared rather than widened because widening it would let a
     same-named attribute satisfy "the owner is submitted" for a local `def` that
-    is never handed to the pool — #14535's tracked FAIL-OPEN, which the `fn`
-    argument already carries. The direction is the SAFE one (measured): because
+    is never handed to the pool — the #14535 fail-open, which
+    `_unresolved_submissions` now CLOSES for the `fn` argument by requiring a
+    spelling to RESOLVE to a definition; widening the callee would spread that
+    exposure to a second site. The direction is the SAFE one (measured): because
     `_submitted_names` cannot see that spelling either, the owner has no visible
     submission and arm 1 REDs, i.e. a false RED on a legal refactor rather than a
     silent pass. `test_the_submission_callee_spelling_is_declared_not_silently_widened`
@@ -404,6 +455,657 @@ def _submitted_names(tree: ast.Module) -> list[ast.Name | ast.Attribute]:
         ):
             out.append(args[1])
     return out
+
+
+def _unresolved_submissions(
+    tree: ast.Module, owners: set[str],
+) -> dict[int, str]:
+    """`line -> spelling` for every submission OF AN OWNER whose callable resolves to NO definition.
+
+    ⛔ A SUBMISSION THAT NAMES NOTHING IS NOT A SUBMISSION (#14535, measured).
+    Every other arm agrees on a NAME — `_callable_name` answers the `id` of a bare
+    `ast.Name` or the `.attr` of an `ast.Attribute` — so a submission of an
+    ATTRIBUTE whose `attr` merely equals the chain's name satisfies arms 1-3 while
+    the only real definition is never handed to the pool. Measured on this very
+    checker before this arm existed: a module keeping its nested
+    `def _stamp_chain` untouched and unreferenced, and submitting
+
+        await _run_off_loop(_CAPTURE_EXECUTOR, self._stamp_chain)
+
+    left the pin GREEN (`1 passed`). At run time the spelling raises at the CALLER's
+    own argument evaluation — `hosted_api.py` binds no `self` anywhere at module scope
+    and the enclosing functions (`_report_capture` at `:24958`,
+    `_capture_session_impl`
+    at `:23808`) take none, so `self` is UNBOUND and the raise is a `NameError`; in a
+    tree where a module-level `self` DID exist it would be an `AttributeError`. Either
+    way it raises BEFORE `_run_off_loop` is entered, on the loop, inside the capture's
+    stamp `try:` (`hosted_api.py:25270-25289`) — and BOTH are `Exception`, so the
+    mechanism below is the same. ⛔ WHERE IT SURFACES MATTERS, and this file said it
+    wrong until a review measured it: the exception is caught by the caller's existing
+    `except Exception`, which LOGS `session provenance stamp failed (non-fatal)` and
+    appends to `extraction_warnings` — so a warning IS emitted; what is lost is the
+    stamping itself (no record, no `PointRevised`, no eventId, no chain). The same
+    `except` also carries a raise from INSIDE the worker (that is what the comment at
+    `hosted_api.py:25271-25277` states), so the leaf site is the same either way; the
+    claim here is only that the chain does not run — never that it fails silently — and
+    property 5's claim ("every submission … is REACHABLE") is false about a callable
+    that does not exist. `self._stamp_chain` is not a shape the shipped
+    module has; it is the shape one typo or one refactor produces, and a gate that
+    reads it as "submitted and awaited" is the silent-loss state this file exists
+    to refuse.
+
+    So a spelling must RESOLVE before it counts, and the namespace it resolves in
+    is the one its SHAPE implies — a name graded in the wrong namespace is exactly
+    the false pass above:
+
+    * an `ast.Attribute` (`holder._stamp_chain`) resolves only to a METHOD, and in
+      which CLASS depends on the receiver. When the receiver is `self`/`cls` inside a
+      class body it must be a method of THE CLASS THAT BODY BELONGS TO — bases are NOT
+      walked. ⛔ "SOME class in the file defines that name" is not resolution (review
+      finding 4, P2, measured): `self._stamp_chain` submitted from a class that does
+      NOT define it was GREEN as long as a SIBLING class happened to define a method by
+      that name, while at run time `self` has no such attribute. The module-wide leg is
+      kept for every OTHER receiver SPELLING. ⛔ "THE `self`/`cls` LEG IS THE ONE THAT CAN
+      BE DECIDED" IS TRUE OF THE CLASS **AND OF THE BINDING** (round-19 finding, P2,
+      FIXED in round 20): the leg picks the class by SPELLING and by the INNERMOST
+      ENCLOSING CLASS, and round-19 measured that it did not check that the name IS that
+      class's own instance parameter — a `self` REBOUND in the method (`self = point`,
+      `for self in …`), or a `self`/`cls` that is a parameter of a nested
+      `def`/`lambda`/`@staticmethod` inside the class body, resolved against the enclosing
+      class and was ACCEPTED while the run raised at the submission's argument evaluation
+      (full checker GREEN, run `AttributeError`). `_receiver_is_bound` now walks the
+      function path from the class body to the submission and refuses each of those.
+      ⛔ EACH CLAUSE NAMES THE ROW THAT REDS IT (so a deletion is never silent):
+      `@staticmethod` → (27); a rebinding in a nested function → (28); `self = …` /
+      `for self in …` in the METHOD body, order-aware → (29) and (39); a `match` capture →
+      (30); `global self` → (31); the parameter must be POSITIONAL → (43) and
+      FIRST → (35)/(36);
+      annotation-only `self: T` binds nothing → (34); and the collector's other forms
+      (`import … as`, `except … as`, `del`, walrus, `match {**rest}`, a nested `def`
+      named `self`) → (38). ⛔ `nonlocal self` is NOT a rebinding of the instance — it
+      re-binds to the ENCLOSING function's `self`, which IS the instance — so it is not
+      collected and row (37) pins it GREEN. The forms that COUNT as a binding are
+      therefore `_own_bindings`' set (`Store`/`Del` names, `import` aliases,
+      `except … as`, `match` captures, walrus, `global`, nested `def`/`class` names), MINUS
+      two deliberate exclusions: a COMPREHENSION target is its own scope (row (32)) and an
+      annotation without a value binds nothing (row (34)). The ARITY of the callable is
+      still DECLARED, not analysed — see the unbound-class-function paragraph below.
+      ⛔ ONE NAMED GAP REMAINS, DECLARED rather than papered over: a `lambda` parameter
+      named `self` is not inspected (`fn_info` records function nodes only), so a lambda
+      that shadows the receiver is resolved against the class — the property survives today
+      only because `await` cannot appear inside a lambda, and it is named here so a future
+      reader does not read this leg as total. ⛔ TWO OVER-BLOCKS, BOTH
+      DELIBERATE (measured, round 16),
+      and the boundary is the class's OWN BODY, not inheritance: (a) `class Impl(Base)`
+      submitting `self._stamp_chain` REDs even though the MRO resolves it at run time,
+      because bases are not walked; and (b) an attribute supplied some other way —
+      assigned in `__init__` (`self._stamp_chain = _build_chain()`), set via `setattr`,
+      or provided by `__getattr__` — is not seen either, so it REDs too, although all
+      three resolve at run time. Both need analysis this walk does not do
+      (multiple-inheritance/dynamic-base and instance-attribute tracking), so the leg
+      refuses rather than guesses. Friction on a pin, never a silent pass; do not
+      "widen the prose" to cover it, and do not re-derive it as a bug.
+
+      ⛔ AND THE MODULE-WIDE LEG ACCEPTS ONE SHAPE IT CANNOT GRADE, DECLARED rather than
+      papered over (round 17, measured): the receiver's TYPE IS NOT INFERRED, so the leg
+      is chosen by SPELLING — only a receiver written literally `self`/`cls` gets the
+      class-scoped treatment, and everything else (`holder._stamp_chain`,
+      `super()._stamp_chain`, `self.member._stamp_chain`) is resolved module-wide. So a
+      `super().x` or a `self.member.x` whose name only a SIBLING class defines is
+      ACCEPTED here while it raises `AttributeError` at run time. That is a LIMIT of this
+      leg — an accepted fail-open, not a claim that the receiver was unknowable — and it
+      is declared so a reader does not read "any OTHER receiver resolves against the
+      module's classes" as a stronger guarantee than it is.
+
+      ⛔ AND THE LITERAL `self`/`cls` LEG NEVER FALLS BACK TO THAT MODULE-WIDE SET WHEN
+      THERE IS NO ENCLOSING CLASS (round-18 finding, P1, measured GREEN before the
+      fallback was removed): a module-level `self = Holder()` beside a SIBLING class that
+      defines the name resolved through it, while `Holder()` has no such attribute —
+      "SOME class in the file defines it" one scope out from finding 4. Deciding it needs
+      the receiver's type inferred from a module-level assignment, which is the analysis
+      this walk declines everywhere else, so the leg refuses instead. ⛔ AND A METHOD IS A
+      DIRECT STATEMENT OF THE CLASS BODY (round-18 finding 2, P3, measured): a `def`
+      under `if`/`try` inside a class body REDs — the same conditional-binding boundary
+      the module-level leg declares out of scope below, refused for the same reason
+      rather than decided by guessing the branch, and pinned as RED by row (24) so
+      widening it is deliberate. ⛔ AND A CLASS ATTRIBUTE HOLDING THE CALLABLE IS A
+      DIFFERENT SHAPE, NOT THAT ONE (review finding, P2, measured):
+      `_stamp_chain = _build()` in a class body is an UNCONDITIONAL statement — there is
+      no branch to guess — and it resolves at run time. It is refused because THE WALK
+      SEES CLASS-BODY METHODS, NOT ARBITRARY CLASS-BODY BINDINGS (`methods_of_class`
+      collects `def`s from a class body's direct statements and nothing else), so it is an
+      over-block of the same KIND as the two above — deliberately, not a bug. Pinned RED by
+      row (25), as its own row, because row (24) does NOT cover it — measured in TWO
+      states, named so the sentence is not read as one: with row (25)
+      excised, widening `methods_of_class` to collect class-body `Assign` targets left the
+      whole file green (128/128); at this head the same widening reds row (25) and nothing
+      else. ⛔ AND AN UNBOUND CLASS FUNCTION IS ACCEPTED MODULE-WIDE (round-18 finding, P3,
+      measured): `Holder._stamp_chain`, where `_stamp_chain` is an INSTANCE method,
+      resolves here — and the pool does not supply the arguments that would make it
+      work. ⛔ THE ARITY IS THE CALLER'S, NOT THE POOL'S (review finding, P2, measured):
+      `_run_off_loop(executor, fn, /, *args, **kwargs)` takes arguments as OPTIONAL
+      extras, and the SHIPPED submission passes none
+      (`await _run_off_loop(_CAPTURE_EXECUTOR, _stamp_chain)` at `hosted_api.py:25277`,
+      against `def _stamp_chain() -> None:` at `:25112`). So an unbound instance method
+      raises `TypeError` missing `self` AND its parameter; hand the same spelling one
+      extra argument and it binds that argument to `self` and raises `TypeError` for the
+      next parameter. Either way the chain runs nowhere — the same harm this arm exists to
+      refuse, and the arm's own message invites the spelling. Deciding it needs the call's
+      ARGUMENTS and the method's arity and binding form, which this leg does not analyse,
+      so it is DECLARED rather than guessed. ⛔ AND IT IS NOT ONLY THE MODULE-WIDE LEG
+      (round-19, measured): the class-scoped leg accepts the same gap — a `@classmethod`
+      handler submitting `cls._stamp_chain` where `_stamp_chain` is an INSTANCE method
+      resolves `{}` here, while at run time `cls._stamp_chain` is the plain function and
+      the call binds its first argument to `self`, so it raises `TypeError` and the chain
+      runs nowhere. Row (26)'s `cls` fixture puts `@classmethod` on BOTH sides and
+      therefore never exercises it. ⛔ AND THE `@staticmethod` ESCAPE IS NARROWER THAN IT
+      LOOKS (review finding, P2, measured): `Holder._stamp_chain` under `@staticmethod`
+      with NO PARAMETERS stays GREEN and is legal; a static method that declares one —
+      `@staticmethod def _stamp_chain(point)` — is ALSO reported GREEN here and still raises
+      `TypeError` (missing `point`), which is this same declared limit one spelling over,
+      not an exempt spelling.
+      ⛔ THE BINDING ITSELF IS NO LONGER ONE OF THESE LIMITS (round-20, P2, FIXED):
+      `_receiver_is_bound` walks the function path and refuses a `@staticmethod` method
+      spelling `self`/`cls`, a method whose first parameter is not the receiver, a
+      receiver re-bound in the method body, and a receiver re-bound in a nested function.
+      ⛔ THE CLAUSE MAP IS PER-DISJUNCT, AND IT IS MEASURED RATHER THAN CLAIMED (review
+      finding, P2): the guard is
+      `if is_static or not positional or positional[0] != receiver:` — the names are the
+      CODE's, not a paraphrase; an earlier draft of this map spelled them `params`, which
+      is not an identifier in the resolver. `is_static` is pinned by row (27) — its
+      fixture spells `self` first, so ONLY that disjunct refuses it, and dropping it reds
+      (27) alone (1 failed / 127 passed); `positional[0] != receiver` is pinned by row
+      (35); the body re-bind and the nested re-bind are rows (29) and (28). ⛔ ONE
+      DISJUNCT IS DELIBERATELY NOT PINNED: `not positional` (a method that takes NO
+      parameter at all). No row submits from one, so nothing grades it as a clean
+      refusal — but it is a LOUD gap, not a silent one: dropping the disjunct makes
+      `positional[0]` raise `IndexError: list index out of range` at the guard (measured),
+      never a `{}` PASS. The sibling POSITIONAL disjunct IS refused by a row — row (43)'s
+      `*, self` fixture has an empty positional list. What remains declared here
+      is ARITY only.
+    * a bare `ast.Name` resolves only if the name is bound where the submission
+      EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
+      in place once the module body has FINISHED, so line order cannot matter
+      there), or by a `def` in the SAME lexical scope OR IN AN ENCLOSING FUNCTION
+      scope that appears BEFORE the submission. ⛔ THE ORDER RULE APPLIES IN BOTH
+      SCOPES (round-11 finding 1, P2, measured): a closure CELL is created with the
+      inner function but stays EMPTY until the enclosing `def` statement executes,
+      so a submission that evaluates first raises `NameError` at its own argument
+      evaluation, in the caller — the
+      arm reported PASS over that until the clause was applied to the prefix case
+      too. "Reachable at call time regardless of line order" was false and is gone.
+      ⛔ A CLASS SCOPE IS NOT ONE OF THOSE (round-7
+      finding, measured): a `def` nested inside ANOTHER method binds in that
+      METHOD's local scope, and a `def` in a CLASS body binds only in that CLASS's
+      namespace — a bare name at a submission elsewhere sees neither, so both are
+      `NameError` at the submission site and both RED here. ⛔ "Bound somewhere in
+      the file" is not a resolver (review finding 1, P2, measured), and neither is
+      "somewhere in the same scope" (finding 3, P3, measured): a `def` textually
+      AFTER the submission in the same scope is a local the compiler has already
+      claimed, so the earlier reference raises `UnboundLocalError` at the submission's
+      argument evaluation, in the caller, and the chain runs nowhere. ⛔ AND THE LEG IS A
+      PREFIX, NOT AN EQUALITY (finding 5, P2, measured):
+      an enclosing-scope `def` is a closure cell the submission genuinely reaches,
+      so refusing it reported "resolves to NO definition" about a real definition —
+      a false RED on a legal hoist. ⛔ AND A DECORATED `def` IS NOT ONE OF THE
+      DEFINITIONS EITHER SIDE RESOLVES (round-12 finding 1, P2, fail-open, measured
+      GREEN before this gate): a decorator replaces the bound VALUE, so `@_kill def
+      _stamp_chain(…)` returning `None` (or `@contextlib.contextmanager`) left the
+      pool a non-chain callable while the name resolved — at MODULE level (`module_level`)
+      and in a NESTED `def` (`def_scopes`) alike. Only `classmethod`/`staticmethod`
+      keep the def a plain callable, the same rule the class sets apply; the
+      free-function sites are reddened by row (44) and the method one by row (42).
+
+    ⛔ DECLARED OUT OF SCOPE, so the boundary is not re-derived: a `def` under a
+    CONDITIONAL in the same scope (`if flag: def _stamp_chain…` before the
+    submission) can still be unbound when the branch is not taken, and deciding it
+    needs the dataflow this file deliberately avoids. The line rule does not claim
+    to cover it.
+
+    ⛔ DECLARED OUT OF SCOPE (round-15 finding 1, P2, measured): WHEN the submission
+    first evaluates. The module-level leg is a short-circuit over a set, so it cannot
+    see the call site — a module whose body RUNS the submitting function during
+    import, before the module-level `def` has executed, resolves GREEN while the run
+    raises `NameError` and the chain runs nowhere. Deciding it needs module-body
+    reachability analysis, which this walk does not do, and a rule that guessed
+    conservatively would RED every tree whose top-level statements simply never
+    reach the submission. Named here because `hosted_api.py` does not execute a
+    capture during import and the shape is exotic — NOT because it is harmless.
+
+    ⛔ DECLARED FRICTION, in the same direction (round-11 finding 1): a closure
+    RETURNED from its enclosing function and called AFTER that function returns,
+    with the `def` textually AFTER the submission, genuinely resolves at run time —
+    the enclosing body has finished, so the cell is full when the closure runs. The
+    line rule cannot see the call site, so it REDs that shape. Friction on a pin
+    (the author hoists the `def`), never a silent pass — which is the direction
+    this resolver takes everywhere it cannot see, and it is recorded here so the
+    over-block is not re-derived as a bug.
+
+    ⛔ THE POPULATION IS THE OWNERS, NOT EVERY CAPTURE-POOL SUBMISSION IN THE
+    MODULE (measured on `hosted_api.py` when this arm was first written): the
+    module hands other callables to `_CAPTURE_EXECUTOR` (`_write_capture_phase`,
+    `_write_session_and_turns`, `sdk._create_event`,
+    `sdk._materialize_session_source`, `_link_off_loop`, `build_master_list`,
+    `_enrichment_read`) and two of them are ATTRIBUTE submissions whose owners are
+    not in this pin's population at all. A module-wide rule therefore reported
+    unreachable callables that are none of this pin's business — a gate reding
+    about a seam it does not grade. Scoping to `owners` (the functions a stamp
+    call lives in) keeps the claim and the measurement the same population.
+
+    An unresolved spelling REDs rather than being ignored, and deliberately not
+    dropped the way an unstamped pool send is dropped in
+    `test_13722_projection_open_round_trips.py`: there, dropping under-counts a
+    metric; here, dropping would leave `submitted` populated by a name no
+    definition backs, which is the state this function exists to refuse.
+    """
+    # ⛔ A DECORATED `def` IS NOT A KNOWN CALLABLE (round-20 finding, P2, measured): the
+    # sets below carry NAMES, and a DECORATOR replaces the name's VALUE. `@property` makes
+    # `self._stamp_chain` the property's RESULT — not callable at all, and its body runs on
+    # the caller's thread during argument evaluation, i.e. the #13722 wedge — while an
+    # arbitrary decorator may return a wrapper, a coroutine function, or `None`. Both were
+    # measured GREEN here while the run raised `TypeError`/never ran the chain, and neither
+    # is one of the declared boundaries: the decorator is STATICALLY VISIBLE, merely unread.
+    # Only the two decorators whose effect this walk DOES know keep the def a plain callable,
+    # so only they are admitted; everything else is REFUSED — the direction this file takes
+    # wherever it cannot see the value, and the same rule the module-level conditional-`def`
+    # boundary states.
+    # ⛔ AND THE RULE IS ABOUT THE `def` KEYWORD, NOT ABOUT METHODS (round-12 finding 1, P2,
+    # FAIL-OPEN — measured GREEN here before this gate covered free functions): the check
+    # used to be consulted only in the TWO CLASS SETS, so a decorated MODULE-LEVEL `def` and
+    # a decorated `def` NESTED in the submitting function both kept resolving — `@_kill`
+    # returning `None`, or `@contextlib.contextmanager`, left the submission GREEN while the
+    # pool received `None` / a non-chain callable. Same harm as the method leg, one binding
+    # form over, so the SAME gate is applied to `module_level` and to `def_scopes` below.
+    # ⛔ THE DECLARED RESIDUAL: a decorated `ClassDef` is still admitted to `module_level`
+    # (a class binding is not a callable handed to the pool; method resolution goes through
+    # `methods_of_class`, which reads the CLASS BODY), recorded here so it is not re-derived.
+    _CALLABLE_PRESERVING_DECORATORS = {"classmethod", "staticmethod"}
+
+    def _is_plain_callable(node: ast.AST) -> bool:
+        """True when `node`'s decorators leave the bound name a plain callable.
+
+        Applied to every `def`/`async def` the walk can RESOLVE — class-body methods
+        (round 20) and free/nested functions (round 12 finding 1) — because a decorator
+        replaces the value in all three places.
+        """
+        return all(
+            isinstance(decorator, ast.Name)
+            and decorator.id in _CALLABLE_PRESERVING_DECORATORS
+            for decorator in getattr(node, "decorator_list", []))
+
+    class_methods = {
+        id(child)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+        for child in node.body
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and _is_plain_callable(child)
+    }
+    class_attrs = {
+        node.name for node in ast.walk(tree) if id(node) in class_methods
+    }
+    # ⛔ AND WHICH CLASS (review finding 4, P2; keyed on the NODE by note 1, round 5): the
+    # module-wide set answers "does some class define it", which is not what `self.x` asks —
+    # and a NAME key let two same-named classes collapse, so `self.x` in one `Impl` resolved
+    # against another `Impl`'s methods (measured GREEN).
+    methods_of_class: dict[int, set[str]] = {
+        id(node): {
+            child.name for child in node.body
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _is_plain_callable(child)
+        }
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+    }
+
+    # ── the bare-name namespace, resolved LEXICALLY (review finding 1, P2) ────────────────
+    # ONE pass, because the rule needs every def's SCOPE PATH and a per-def walk would be
+    # O(nodes x defs) on `hosted_api.py`. `submission_path` is filled for the submission
+    # nodes we are about to grade; `def_scopes` holds each def's PARENT scope WITH ITS LINE,
+    # because execution order inside one scope decides whether the reference can run at all.
+    # "is this name visible at the submission site" asks.
+    module_level: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # ⛔ A DECORATED MODULE-LEVEL `def` IS NOT A RESOLUTION (round-12 finding 1, P2,
+            # measured GREEN before this gate): the decorator replaces the module binding
+            # with its RESULT, so `@_kill def _stamp_chain(…)` leaves the pool a `None`
+            # while the name still resolves here. Refused — the same rule the class sets
+            # apply, and the same direction as every other value this walk cannot see.
+            if _is_plain_callable(stmt):
+                module_level.add(stmt.name)
+        elif isinstance(stmt, ast.ClassDef):
+            # ⛔ `ClassDef` IS HERE DELIBERATELY (round-10 P3-1, corrected in round 11): the
+            # leg's contract is "is this name BOUND at module level", not "is it a
+            # function", and a module-level `class` is a binding — so a bare-name
+            # submission of one resolves, exactly as a `def`'s does. Round-10 recorded that
+            # "no row can red it" because it reasoned about a module-level SUBMISSION (whose
+            # `await` does not parse); the expressible shape is a submission inside a
+            # function, which row (20) uses. All three arms of this leg are reddened now:
+            # `def`/`async def` by (19), `from … import` by (14) and the dotted plain
+            # `import` by (21), assignments by (18), `class` by (20).
+            module_level.add(stmt.name)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            # ⛔ `.add` in a loop, NOT `set.update(…)`: the SDK privatisation sweep
+            # (`tools/sdk_privatise.py --check`) counts every untyped `.update(` receiver
+            # as a residue, and that count is a RATCHET — a set method spelled `.update(`
+            # raises it and reds the `surface-guard` job. The receiver here is a `set`,
+            # so the sweep's reading is a false positive, but the ratchet is the gate and
+            # "do not add one" is satisfied by not spelling it that way.
+            # ⛔ A PLAIN DOTTED `import` BINDS ITS ROOT ONLY (round-12 finding 2, P2,
+            # measured with `symtable` on this host): `import pkg._stamp_chain` puts `pkg`
+            # in the module namespace and NOTHING ELSE — `_stamp_chain` is not a name, so a
+            # bare-name submission of it is a `NameError` at the submission's argument
+            # evaluation. Taking the
+            # LAST component (`split(".")[-1]`) invented that binding, which is this PR's
+            # own fail-open shape one leg over: the NAME matched and the definition was
+            # never bound. `from a.b import c` is different and already right — it binds
+            # `c` (with no dot in `alias.name`), so it falls out of the same expression.
+            for alias in stmt.names:
+                module_level.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(stmt, ast.Assign) or (
+            isinstance(stmt, ast.AnnAssign) and stmt.value is not None
+        ):
+            # ⛔ AN ANNOTATION WITHOUT A VALUE BINDS NOTHING (round-13 finding 1, P2,
+            # measured): `x: T` performs no assignment (PEP 526 — `exec("x: T")` leaves an
+            # EMPTY namespace), so counting it INVENTED a module-level binding, exactly the
+            # defect `split(".")[-1]` was one arm above. It REACHED a full PASS through the
+            # `self`/`cls` leg WHILE that leg read `receiver.id in module_level` (the fallback
+            # round 18 removed — see the leg's own note below): an annotation-only `self`
+            # beside a class that DOES define the method resolved, over a `NameError`. ⛔ THAT
+            # ROUTE IS GONE, so do not read this as describing the present — but do not credit
+            # its removal for red-ing THIS shape either: it is RED for the ROUND-13 reason
+            # below, not the round-18 one, and it stays RED with the fallback restored
+            # (measured `{8: 'self._stamp_chain'}` in BOTH states), because an annotation-only
+            # `self` is absent from `module_level` under either leg. What the round-18 refusal
+            # reds is the BOUND `self = Holder()` shape — row (23). What pins the
+            # annotation-only half today is row (22)'s bare-name leg (`name in
+            # module_level`), which is unaffected.
+            for target in (
+                stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            ):
+                if isinstance(target, ast.Name):
+                    module_level.add(target.id)
+
+    wanted = {id(node) for node in _submitted_names(tree)}
+    # ⛔ A `self`/`cls` RECEIVER MUST BE BOUND TO THE INSTANCE, NOT MERELY SPELLED (round-20
+    # finding, P2, measured GREEN before this check). The class-scoped leg used to ask only
+    # "does the enclosing class define a method by that name", so a submission whose `self`
+    # is NOT the instance passed: a `@staticmethod` handler spelling `self` (a `NameError`),
+    # or a nested function that REBINDS `self` as its own parameter (`AttributeError`). Both
+    # ran nowhere while the pin reported PASS — the harm this arm exists to refuse, one
+    # nesting level in. So every function on the path from the class body to the submission
+    # is inspected: the METHOD must take the receiver as its first parameter and not be a
+    # `@staticmethod`, and no function nested between it and the submission may bind that
+    # name at all. Everything here REFUSES on doubt — a rebound receiver is friction on a
+    # pin, a false GREEN is the state the file exists to refuse.
+    def _positional_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+        """The POSITIONAL parameters, in order — the only ones `self`/`cls` can be.
+
+        ⛔ NOT THE FULL PARAMETER LIST (round-22 finding, P2, measured): folding
+        `kwonlyargs`/`vararg`/`kwarg` into the same list let `async def handler(**self)` and
+        `async def handler(*, self, point)` satisfy "the receiver is the first parameter"
+        while at run time `self` is a `dict` (or a keyword) — a false GREEN, the direction
+        this file exists to refuse.
+        """
+        a = fn.args
+        return [p.arg for p in (*a.posonlyargs, *a.args)]
+
+    def _own_bindings(
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    ) -> dict[str, list[int]]:
+        """`name -> lines` bound in THIS function's own scope — nested scopes/comprehensions out.
+
+        ⛔ THE COLLECTOR IS THE LIMIT OF WHAT `_receiver_is_bound` CAN SEE, so every form
+        Python gives a name is loaded here: `Store`/`Del` names, `import` aliases,
+        `except … as`, `match … as` (a `MatchAs`/`MatchStar`/`MatchMapping` capture is a
+        STRING, not a `Store` Name — round-21 finding, P2, measured: `case _ as self:`
+        re-bound the receiver while the arm stayed GREEN), and a `global` declaration (it
+        does not bind, but it moves the name OFF this scope's instance — round-21 finding,
+        P3, measured). ⛔ `nonlocal` IS NOT COLLECTED (round-22 finding, P3, measured): it
+        re-binds to the ENCLOSING function's `self`, which is the instance, so treating it
+        like `global` refused legal code. ⛔ A COMPREHENSION IS ITS OWN SCOPE and its target
+        is NOT a binding here (round-21 finding, P3, measured: `[self for self in points]`
+        in a method left the method's `self` untouched); a walrus inside one DOES bind out
+        here, so its target is collected anyway. ⛔ AN ANNOTATION WITH NO VALUE BINDS
+        NOTHING (round-22 finding, P2, measured — the same PEP 526 rule the module-level
+        leg already applies at row (22)): `self: T` performs no assignment, so collecting
+        its `Store`-shaped target refused an idiomatic legal method. ⛔ THE LINES ARE KEPT
+        because the METHOD's own rebinding is ORDER-SENSITIVE (round-22 finding, P3): a
+        `self = …` AFTER the submission runs later and resolves at run time, so it must not
+        refuse (see `_receiver_is_bound`); a nested function's binding is not order-bounded
+        and is refused on any line.
+        """
+        found: dict[str, list[int]] = {}
+
+        def add(name: str, line: int) -> None:
+            found.setdefault(name, []).append(line)
+
+        def visit(node: ast.AST, in_comprehension: bool = False) -> None:
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.Lambda):
+                    # ⛔ A LAMBDA IS ITS OWN SCOPE (round-23 finding, P3, measured): a
+                    # walrus inside it binds the LAMBDA's scope, so attributing that to the
+                    # method refused a legal submission — an undeclared over-block.
+                    continue
+                if isinstance(
+                    child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+                ):
+                    add(child.name, child.lineno)  # a binding HERE; its body is elsewhere
+                    continue
+                if isinstance(
+                    child,
+                    (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
+                ):
+                    visit(child, True)
+                    continue
+                if isinstance(child, ast.AnnAssign) and child.value is None:
+                    visit(child.annotation, in_comprehension)
+                    continue  # `self: T` binds nothing (PEP 526)
+                if isinstance(child, ast.NamedExpr) and isinstance(
+                    child.target, ast.Name,
+                ):
+                    add(child.target.id, child.lineno)  # binds in the ENCLOSING scope
+                elif isinstance(child, ast.Name) and isinstance(
+                    child.ctx, (ast.Store, ast.Del),
+                ) and not in_comprehension:
+                    add(child.id, child.lineno)
+                elif isinstance(child, ast.alias):
+                    add(child.asname or child.name.split(".")[0], child.lineno or 0)
+                elif isinstance(child, ast.ExceptHandler) and child.name:
+                    add(child.name, child.lineno)
+                elif isinstance(child, ast.Global):
+                    # ⛔ `.add`-in-a-loop, never `.update(…)`, keeps the SDK privatisation
+                    # sweep (`tools/sdk_privatise.py --check`) from counting a residue — the
+                    # same ratchet the `module_level` import arm is written around.
+                    for nm in child.names:
+                        add(nm, child.lineno)
+                elif isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
+                    add(child.name, child.lineno)
+                elif isinstance(child, ast.MatchMapping) and child.rest:
+                    add(child.rest, child.lineno)
+                visit(child, in_comprehension)
+
+        visit(fn)
+        return found
+
+    def _is_static(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        return any(
+            (ast.unparse(d).split(".")[-1] == "staticmethod") for d in fn.decorator_list
+        )
+
+    fn_info: dict[
+        int, tuple[list[str], dict[str, list[int]], bool]
+    ] = {}
+
+    def _receiver_is_bound(
+        path_ids: tuple[int, ...], receiver: str, owner_class: int | None,
+        submission_line: int,
+    ) -> bool:
+        """Is `receiver` the INSTANCE of `owner_class` at this submission?
+
+        ⛔ THE METHOD IS THE FUNCTION DIRECTLY AFTER THE INNERMOST ENCLOSING CLASS, NOT THE
+        OUTERMOST FUNCTION ON THE PATH (round-21 finding, P2, measured as a false RED): a
+        class nested inside a factory function — `def make_impl(): class Impl: def
+        handler(self): …` — carries the factory FIRST on its path, and reading `fns[0]`
+        graded the FACTORY's first parameter, so an ordinary legal tree was refused with
+        "resolves to NO definition" (the defect row (8) exists to refuse).
+        ⛔ AND THE RULE IS ORDER-INSENSITIVE ON PURPOSE (round-23 finding, P2, measured
+        GREEN in a LOOP): straight-line order made `await …; self = point` legal, but the
+        same two statements inside a `for`/`while` body re-bind the receiver and the SECOND
+        iteration submits a non-instance — the full checker returned silently while `exec`
+        raised `AttributeError` at the submission's own argument evaluation. So ANY
+        rebinding of the receiver in the method refuses, wherever it sits: the later-
+        rebinding shape is declared FRICTION (rename it or hoist it out of the method),
+        which is the direction this file takes wherever it cannot see, and never a silent
+        pass. Row (39) pins that friction; moving the rule back to a line comparison reopens
+        the loop false GREEN and reds row (39).
+        """
+        if owner_class is None or owner_class not in path_ids:
+            return False
+        after_class = path_ids[path_ids.index(owner_class) + 1:]
+        method_ids = [f for f in after_class if f in fn_info]
+        if not method_ids:
+            return False
+        method = method_ids[0]
+        positional, body_bindings, is_static = fn_info[method]
+        if is_static or not positional or positional[0] != receiver:
+            return False
+        if receiver in body_bindings:
+            return False
+        for inner in method_ids[1:]:
+            inner_positional, inner_body, _ = fn_info[inner]
+            if receiver in inner_positional or receiver in inner_body:
+                return False
+        return True
+    # ⛔ THE NESTING PATH IS ORDERED AND NODE-KEYED (round-6 finding F1, P2, measured). A
+    # path of NAMES cannot express "this def is in ANOTHER class' method of the same name":
+    # `A.handler` and `B.handler` collapse to `('handler',)` and a cross-class `NameError`
+    # reads GREEN. Node ids are unique per definition, so a prefix test over them is exact.
+    # The path interleaves functions and classes in nesting order, which is what lets a def
+    # nested in a METHOD (a method local) resolve while a def in a CLASS BODY does not.
+    submission_path: dict[int, tuple[int, ...]] = {}
+    submission_class: dict[int, int | None] = {}
+    def_scopes: dict[
+        str, set[tuple[tuple[int, ...], int, bool]]
+    ] = {}
+
+    def walk(node: ast.AST, path: tuple[int, ...], cls_id: int | None,
+             in_class_body: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if id(child) in wanted:
+                    submission_path[id(child)] = path
+                    submission_class[id(child)] = cls_id
+                # ⛔ `_own_bindings` NEVER COLLECTS A PARAMETER (an `ast.arg` is not a
+                # `Store` Name), so the recorded positional list is not "params minus
+                # bindings": subtracting them erased exactly the REBINDING the set exists
+                # to catch — `self = point` inside the method was subtracted back out as if
+                # it were the parameter (measured in review).
+                fn_info[id(child)] = (
+                    _positional_names(child),
+                    _own_bindings(child),
+                    _is_static(child),
+                )
+                # ⛔ AND A DECORATED `def` IS NOT ONE OF THE DEFINITIONS THIS LEG
+                # RESOLVES (round-12 finding 1, P2, measured GREEN for a decorated
+                # module-level def and for one nested in the submitting function). The
+                # name is still RECORDED elsewhere (`fn_info`, `submission_path`) so the
+                # receiver leg grades it; what is withheld is the resolution claim.
+                if _is_plain_callable(child):
+                    def_scopes.setdefault(child.name, set()).add(
+                        (path, child.lineno, in_class_body))
+                walk(child, (*path, id(child)), cls_id, False)
+            elif isinstance(child, ast.ClassDef):
+                if id(child) in wanted:
+                    submission_path[id(child)] = path
+                    submission_class[id(child)] = cls_id
+                walk(child, (*path, id(child)), id(child), True)
+            else:
+                if id(child) in wanted:
+                    submission_path[id(child)] = path
+                    submission_class[id(child)] = cls_id
+                walk(child, path, cls_id, in_class_body)
+
+    walk(tree, (), None, False)
+
+    unresolved: dict[int, str] = {}
+    for node in _submitted_names(tree):
+        name = _callable_name(node)
+        if name is None or name not in owners:
+            # ⛔ NOT DEAD, AND NOT A "CANNOT HAPPEN" (review finding 2, P3): the shipped
+            # module submits NON-OWNER callables through this same spelling
+            # (`_write_capture_phase`, `_link_off_loop`, `_enrichment_read`), so this
+            # `continue` EXECUTES on `hosted_api.py` — that is the population scoping the
+            # paragraph above states, not an unreachable branch.
+            continue
+        if isinstance(node, ast.Attribute):
+            receiver = node.value
+            selfish = (isinstance(receiver, ast.Name)
+                       and receiver.id in {"self", "cls"})
+            if selfish:
+                # ⛔ A `self`/`cls` RECEIVER IS DECIDED BY ITS OWN CLASS, and by nothing at
+                # all when there is no enclosing class (round-5 finding F2, P2, measured):
+                # `self._stamp_chain` in a MODULE-LEVEL function with a class elsewhere in
+                # the file defining that name was GREEN — the module-wide rule this PR calls
+                # "not resolution", and the shape the PR's OWN measured mutant has
+                # (`_capture_session_impl` has no class path). With no enclosing class there
+                # is nothing here that can decide the receiver's type (the module-level
+                # `self = Holder()` binding is not type-inferred — see directly below).
+                owner_class = submission_class.get(id(node))
+                # ⛔ WITH NO ENCLOSING CLASS THE LEG REFUSES; IT DOES NOT FALL BACK TO THE
+                # MODULE-WIDE SET (round-18 finding, P1, measured). The fallback used to be
+                # `receiver.id in module_level and name in class_attrs` — which is the very
+                # "SOME class in the file defines that name" rule finding 4 rejected one leg
+                # up: with `self = Holder()` at module scope and a SIBLING class defining
+                # `_stamp_chain`, `Holder` has no such attribute, so the submission raised
+                # `AttributeError` at the caller's argument evaluation while the pin stayed
+                # GREEN (`_unresolved_submissions` → `{}`, measured). Round-6 closed only the
+                # case no class defines the name, which is why that decoy has to be a SECOND
+                # class. Deciding it properly means inferring the receiver's type from a
+                # module-level assignment, and that is exactly the receiver-type analysis this
+                # walk declines for every non-`self` receiver (`holder._stamp_chain` is graded
+                # module-wide by row (2)), so the leg refuses the way it refuses an inherited
+                # method: friction on a pin, never a silent pass.
+                resolves = (owner_class is not None
+                            and name in methods_of_class.get(owner_class, set())
+                            # ⛔ AND THE RECEIVER IS ACTUALLY BOUND (round-20, P2): a
+                            # method defining the name is not enough — a `@staticmethod`
+                            # handler spelling `self`, or a nested function rebinding it,
+                            # leaves the receiver unbound and the submission raising at its
+                            # own argument evaluation.
+                            and _receiver_is_bound(
+                                submission_path.get(id(node), ()), receiver.id,
+                                owner_class, node.lineno))
+            else:
+                # A receiver whose type is not statically known (`holder`, `sdk`): the
+                # module-wide set is all this walk has, and that is what keeps row (2) GREEN.
+                resolves = name in class_attrs
+        else:
+            sub_path = submission_path.get(id(node))
+            # ⛔ A CLASS BODY IS NOT A CLOSURE SCOPE (round-5 F1) AND A METHOD LOCAL IS ONE
+            # (round-6 F1, P2, measured): the def's own `in_class_body` flag refuses the
+            # former, and the ordered, node-keyed path prefix admits the latter without
+            # letting `A.handler`'s def resolve `B.handler`'s submission.
+            # ⛔ THE ORDER CLAUSE APPLIES TO THE ENCLOSING-SCOPE CASE TOO (round-11
+            # finding 1, P2, measured): it used to be gated on `sub_path == path`, so a `def`
+            # in an ENCLOSING function was accepted regardless of line order — and the
+            # closure cell is EMPTY until that `def` statement runs, so
+            # `run(inner)` above the `def` raised `NameError` at the submission's argument
+            # evaluation while the
+            # arm stayed silent (the same silent-loss state as row (6), one scope out).
+            # `module_level` still short-circuits, because a module-level binding is in
+            # place once the MODULE BODY has finished — that is row (19), and it assumes
+            # the submission first evaluates after that point (a module that runs the
+            # submitter during import is a declared gap, not a covered shape).
+            resolves = name in module_level or any(
+                not in_class_body and sub_path is not None
+                and sub_path[:len(path)] == path
+                and line < node.lineno
+                for (path, line, in_class_body) in def_scopes.get(name, set()))
+        if not resolves:
+            unresolved[node.lineno] = ast.unparse(node)
+    return unresolved
 
 
 def _off_loop_references(tree: ast.Module, name: str) -> list[tuple[int, bool]]:
@@ -1008,6 +1710,26 @@ def _check_stamp_chain_off_loop(
     submitted = {(pool, fn) for _line, pool, fn, _aw in submissions}
     awaited = {(pool, fn) for _line, pool, fn, aw in submissions if aw}
 
+    # ⛔ THE SPELLING MUST RESOLVE TO A DEFINITION BEFORE IT COUNTS (#14535). This
+    # arm sits BEFORE the name-uniqueness and submission arms on purpose: those two
+    # are the arms a name-matching attribute satisfies, so a reader who is told
+    # "the owner is submitted" must not have to discover afterwards that the
+    # submitted thing does not exist. `_unresolved_submissions` carries the
+    # measurement (a GREEN pin over a chain that runs nowhere) and the resolution
+    # rule for each shape.
+    unresolved = _unresolved_submissions(tree, owners)
+    assert not unresolved, (
+        f"a {_OFF_LOOP}({_OFF_LOOP_POOL}, …) submission in {label} hands the pool "
+        f"a callable that resolves to NO definition: {sorted(unresolved.items())} "
+        "(line: spelling). Every other arm here matches a NAME — a bare name or "
+        "an `obj.name` attribute — so the spelling is accepted without asking what "
+        "it resolves to, and at run time the spelling raises at the submission's OWN "
+        "argument evaluation (in the caller, on the loop): the chain never runs, so "
+        "there is no record, no `PointRevised` and no eventId, and this pin would "
+        "stay GREEN (#14535). Submit the definition itself: a bare `def` name, or a "
+        "method of the class the submission's `self`/`cls` belongs to (bases are not "
+        "walked, so an inherited method REDs).")
+
     # ⛔ THE NAME MUST RESOLVE TO ONE DEFINITION (#13722 review cycle 7, P2). The
     # match above is on the function NAME, so a SECOND def with the same name — the
     # natural thing when a handler is cloned — is graded by the FIRST one's
@@ -1130,7 +1852,7 @@ def _check_stamp_chain_off_loop(
     # ⛔ THE DOOR UNDER ANOTHER NAME IS STILL THE DOOR (review finding, P2,
     # measured). `_stamp_calls` resolves its callee through `_callable_name`, so a
     # bare `ast.Name` AND an `obj.name` attribute in call position are both in the
-    # graded population (`_stamp_calls`' own docstring, `:239-245`, records why:
+    # graded population (`_stamp_calls`' own docstring records why:
     # the attribute spelling was a measured fail-open until `c3955990`). What this
     # arm rejects is a reference to
     # the door OUTSIDE a call: `_prov = _stamp_capture_provenance; _prov(…)` inline
@@ -1330,6 +2052,24 @@ async def handler():
     await _run_off_loop(_CAPTURE_EXECUTOR, _stamp_chain)
 ''',
         "definitions in",
+    ),
+    (
+        # arm 3b — a submission whose spelling resolves to NO definition is not a
+        # submission (#14535). `self._stamp_chain` matches the chain's NAME while
+        # the only `def` is never handed to the pool, so arms 1-3 are satisfied by
+        # an AttributeError waiting to happen at the caller's argument evaluation.
+        "submission-spells-an-attribute-no-class-defines",
+        '''
+class Holder:
+    pass
+
+def _stamp_chain(point):
+    _stamp_capture_provenance(point)
+
+async def handler():
+    await _run_off_loop(_CAPTURE_EXECUTOR, self._stamp_chain)
+''',
+        "resolves to NO definition",
     ),
     (
         # arm 4 — the chain is submitted to the capture pool at all.
@@ -1852,6 +2592,1154 @@ def test_the_arms_agree_on_what_a_reference_is() -> None:
     assert [n.lineno for n in _submitted_names(not_awaited)] == [2]
 
 
+def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
+    """#14535: a matching NAME is not a submission — a DEFINING shape is.
+
+    ⛔ THE FALSE PASS THIS CLOSES, AND BOTH HALVES OF ITS DIRECTION.
+    `_unresolved_submissions`' docstring carries the measurement (a GREEN pin over
+    a chain that runs nowhere). What needs a pin of its own is the DIRECTION of the
+    resolution rule: a fix that simply rejected every attribute would close the
+    false pass by over-blocking the legal refactor `_refers_to` blesses — the safe
+    direction, but still a gate that mis-grades real code. So all three shapes are
+    asserted here: an attribute NO class in the module defines REDs, a CLASS METHOD
+    submitted by attribute stays GREEN, and a bare name bound only by a method REDs
+    (it is a `NameError` at run time — the same hole one spelling over).
+
+    ⛔ ROW (1) IS THE SHIPPED CHECKER'S OWN MEASURED OUTPUT, not a hypothetical: at
+    the head this arm was added to, `_check_stamp_chain_off_loop` returned silently
+    on that source. The assertion on `_off_loop_submissions` above the raise keeps
+    the row honest — if the fixture stops being a shape arms 1-3 accept, the row
+    would no longer prove that a name match alone is not enough, and it would pass
+    for the wrong reason.
+    """
+    # (1) THE MEASURED FALSE PASS. The local `def` exists and is never submitted;
+    #     `self._stamp_chain` satisfies every name-matching arm on its own.
+    false_pass = _tree([
+        "class Holder:",
+        "    pass",
+        "",
+        "def _stamp_chain(point):",
+        f"    {_STAMP_DOOR}(point)",
+        "",
+        "async def handler():",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _off_loop_submissions(false_pass) == [
+        (8, _OFF_LOOP_POOL, "_stamp_chain", True)
+    ], (
+        "the fixture stopped being a shape arms 1-3 accept, so the row below no "
+        "longer proves that a matching name is not enough on its own")
+    assert _unresolved_submissions(false_pass, {"_stamp_chain"}) == {
+        8: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            false_pass, ast.unparse(false_pass), "attr-no-definition")
+
+    # (2) THE NEGATIVE CONTROL: the legal class-method refactor stays GREEN. Without
+    #     this row, "reject every attribute submission" would satisfy row (1).
+    legal = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(holder):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(legal, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(legal, ast.unparse(legal), "attr-defined")
+
+    # (3) THE BARE SPELLING IS GRADED IN ITS OWN NAMESPACE: a name bound only by a
+    #     METHOD is not a module-scope `def`, so handing it to the pool is a
+    #     `NameError` — accepted here, it would re-open row (1) one spelling over.
+    method_only = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler():",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(method_only, {"_stamp_chain"}) == {
+        6: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            method_only, ast.unparse(method_only), "bare-method-only")
+
+    # (4) THE SAME HOLE ONE NESTING LEVEL IN (review finding 1, P2 — this fixture was GREEN
+    #     before the lexical rule). A `def` nested inside ANOTHER METHOD is textually inside a
+    #     class body, so it binds in that method's local scope and nowhere else: a bare name at
+    #     module scope is still a `NameError`. A rule that answers "is the spelling bound
+    #     somewhere in the file" accepts it; a resolver does not.
+    nested_in_a_method = _tree([
+        "class Holder:",
+        "    def m(self):",
+        "        def _stamp_chain(point):",
+        f"            {_STAMP_DOOR}(point)",
+        "",
+        "async def handler():",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        nested_in_a_method, {"_stamp_chain"}) == {7: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            nested_in_a_method, ast.unparse(nested_in_a_method),
+            "bare-nested-in-a-method")
+
+    # (5) AND THE LEXICAL RULE IS NOT "MODULE LEVEL ONLY": the SHIPPED shape — a `def` nested
+    #     in the same function that submits it — must stay GREEN, because that is exactly how
+    #     `hosted_api.py` writes it. Without this row, "only module-level defs resolve" would
+    #     pass rows (1)-(4) and red the real module.
+    nested_in_the_submitter = _tree([
+        "async def handler(point):",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        "",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        nested_in_the_submitter, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        nested_in_the_submitter, ast.unparse(nested_in_the_submitter),
+        "bare-nested-in-the-submitter")
+
+    # (6) SAME SCOPE, WRONG ORDER (review finding 3, P3 — GREEN before the line rule). A `def`
+    #     textually AFTER the submission is a local the compiler has already claimed, so the
+    #     earlier reference raises `UnboundLocalError` at its own argument evaluation and the chain runs
+    #     nowhere. "Same scope" is not "reaches it"; only the ORDER is missing, and it is
+    #     strictly more accurate to grade it — a def after its use in one scope is never
+    #     executable, so this cannot false-RED a correct tree.
+    def_after_use = _tree([
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+    ])
+    assert _unresolved_submissions(def_after_use, {"_stamp_chain"}) == {
+        2: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            def_after_use, ast.unparse(def_after_use), "def-after-use")
+
+    # (7) THE RECEIVER DECIDES THE ATTRIBUTE LEG (review finding 4, P2 — GREEN before this
+    #     row). `self._stamp_chain` from a class that does NOT define it was accepted because
+    #     a SIBLING class defines a method by that name; at run time `self` has no such
+    #     attribute, so the caller's argument evaluation raises `AttributeError` and the
+    #     chain runs nowhere (that raise lands in the caller's own `except`, which logs the
+    #     non-fatal warning — what is lost is the stamping).
+    receiver_blind = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "class Impl:",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        receiver_blind, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            receiver_blind, ast.unparse(receiver_blind), "receiver-blind")
+
+    # (8) …AND A LEGAL CLOSURE CAPTURE IS NOT A FALSE RED (review finding 5, P2 — RED before
+    #     this row). A `def` in an ENCLOSING function is a closure cell the submission really
+    #     reaches, so an equality test on the scope path refused it with "resolves to NO
+    #     definition" — a false statement about a real definition.
+    closure_capture = _tree([
+        "def outer(point):",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        "",
+        "    async def inner():",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "    return inner",
+    ])
+    assert _unresolved_submissions(closure_capture, {"_stamp_chain"}) == {}
+
+    # (9) A CLASS-BODY `def` DOES NOT RESOLVE A BARE NAME (round-5 finding F1, P2 — GREEN before
+    #     this row). A Python class block is not a closure scope, so a bare name inside that
+    #     class's methods is a `NameError`; the prefix test alone resolved it.
+    bare_from_a_class_body = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        bare_from_a_class_body, {"_stamp_chain"}) == {6: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            bare_from_a_class_body, ast.unparse(bare_from_a_class_body),
+            "bare-from-a-class-body")
+
+    # (10) A `self` RECEIVER WITH NO ENCLOSING CLASS (round-5 finding F2, P2 — GREEN before this
+    #      row). `self` is not bound at module scope, so the reference is a `NameError` however
+    #      many classes happen to define the method name — and this is the SHAPE the PR's own
+    #      measured mutant has (`_capture_session_impl` has no class path).
+    selfish_outside_a_class = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        selfish_outside_a_class, {"_stamp_chain"}) == {6: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            selfish_outside_a_class, ast.unparse(selfish_outside_a_class),
+            "selfish-outside-a-class")
+
+    # (11) A `def` NESTED IN THE SUBMITTING METHOD IS A METHOD LOCAL AND MUST STAY GREEN
+    #      (round-6 finding F1, P2 — RED before this row, i.e. a REGRESSION against the
+    #      pre-PR gate). Requiring an empty class path refused it with "resolves to NO
+    #      definition" — false about a real definition.
+    method_local = _tree([
+        "class Impl:",
+        "    async def handler(self, point):",
+        "        def _stamp_chain(p):",
+        f"            {_STAMP_DOOR}(p)",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(method_local, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        method_local, ast.unparse(method_local), "method-local")
+
+    # (12) …WHILE A CROSS-CLASS SAME-NAME PATH MUST RED (round-6 F1's stated TRAP: a path of
+    #      NAMES collapses `A.handler` and `B.handler`, so the naive fix to (11) turns this
+    #      genuine `NameError` GREEN). The path is node-keyed, so the two do not collapse.
+    cross_class = _tree([
+        "class A:",
+        "    async def handler(self, point):",
+        "        def _stamp_chain(p):",
+        f"            {_STAMP_DOOR}(p)",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "class B:",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(cross_class, {"_stamp_chain"}) == {
+        9: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            cross_class, ast.unparse(cross_class), "cross-class")
+
+    # (13) A MODULE-LEVEL `self` BINDING DOES NOT MAKE THE RECEIVER DECIDABLE (round-6 finding
+    #      F2, P3 — GREEN before this row; RESTATED round-18/19, measured). ⛔ CORRECTED IN
+    #      ROUND 20: this row pins the SUPERSEDED single-clause fallback
+    #      (`receiver.id in module_level` ALONE, replaced in round 6), not the two-clause one
+    #      round 18 removed — measured, restoring the single-clause read turns this row GREEN
+    #      while the two-clause read leaves it RED. The two-clause fallback
+    #      (`… and name in class_attrs`) is pinned by row (23) ONLY. Here `self = Holder()` is
+    #      module-bound, `Holder` defines nothing, the module has its own `def _stamp_chain`,
+    #      and the submission still REDs, because the literal `self`/`cls` leg consults the
+    #      CLASS the body belongs to and nothing else. ⛔ Rows (10) and (13) ride the same
+    #      final rule ("no enclosing class ⇒ refuse"), so the `Holder`/`self = Holder()` setup
+    #      is INERT; it is kept because it is the fixture the superseded rule mis-resolved.
+    module_self = _tree([
+        "class Holder:",
+        "    pass",
+        "",
+        "self = Holder()",
+        "",
+        "def _stamp_chain(point):",
+        f"    {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_self, {"_stamp_chain"}) == {
+        10: "self._stamp_chain"}
+
+    # (14) THE `module_level` LEG HAS A REDDENING MUTANT AT LAST (round-6/7 note, uncovered
+    #      leg). A name bound by a module-level IMPORT resolves a bare-name submission — and
+    #      dropping `module_level` from the bare leg turns this row RED, so that leg is no
+    #      longer pinned by nothing.
+    imported_chain = _tree([
+        "from somewhere import _stamp_chain",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(imported_chain, {"_stamp_chain"}) == {}
+
+    # (15) THE MODULE-WIDE ATTRIBUTE LEG HAS A REDDENING MUTANT (round-8 finding, P3, fail-open
+    #      direction). Every fixture that reached this branch was the row-(2) GREEN control, so
+    #      `resolves = True` there left the whole suite green. A non-`self` receiver whose name
+    #      NO class in the module defines is an `AttributeError` at that submission's
+    #      argument evaluation, in the caller.
+    receiver_unbacked = _tree([
+        "def _stamp_chain(point):",
+        f"    {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(holder, point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        receiver_unbacked, {"_stamp_chain"}) == {5: "holder._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            receiver_unbacked, ast.unparse(receiver_unbacked), "receiver-unbacked")
+
+    # (16) A MODULE-LEVEL ASSIGNMENT BINDS THE RECEIVER'S NAME (round-10 P3-1's SHAPE, but
+    #      this is the ATTRIBUTE leg, not the `Assign` arm — corrected round 11). `holder` is a
+    #      module-level assignment, so `holder._stamp_chain` resolves through
+    #      `class_attrs`; the reddening mutant is the attribute leg's
+    #      `resolves = name in class_attrs` → `False`, which reds this row and
+    #      row (2). The shape is real: `sdk = _build_sdk()` at module scope is how several
+    #      seams take their receiver, which is exactly what row (13) then grades further.
+    module_assign_receiver = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "holder = Holder()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_assign_receiver, {"_stamp_chain"}) == {}
+
+    # (17) A `def` IN AN ENCLOSING FUNCTION SCOPE, TEXTUALLY AFTER THE SUBMISSION, REDs
+    #      (round-11 finding 1, P2, fail-open — measured GREEN before the order clause was
+    #      applied to the prefix case). The closure cell exists from the moment `inner` is
+    #      created but is EMPTY until `def _stamp_chain` executes, so `run(inner)` above it
+    #      raises `NameError` at the submission's argument evaluation and the chain runs nowhere — the same
+    #      silent-loss state row (6) closes one scope in. Row (8) is the GREEN control that
+    #      keeps this from being "reject every closure".
+    closure_captured_after_call = _tree([
+        "def outer(point, run):",
+        "    async def inner():",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "    run(inner)",
+        "",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        "",
+        "    return inner",
+    ])
+    assert _unresolved_submissions(
+        closure_captured_after_call, {"_stamp_chain"}) == {3: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            closure_captured_after_call,
+            ast.unparse(closure_captured_after_call),
+            "closure-captured-after-call")
+
+    # (18) THE `Assign` ARM OF `module_level` HAS A REDDENING MUTANT (round-11 finding 2, P3 —
+    #      round 10 claimed this arm was pinned by row (16), and that measurement was not
+    #      taken). A module-level assignment binding a BARE name the submission uses: deleting
+    #      the `Assign`/`AnnAssign` arm of the `module_level` collector turns this row RED
+    #      (`{}` → `{4: '_stamp_chain'}`).
+    module_assign_bare = _tree([
+        "_stamp_chain = _build_chain()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_assign_bare, {"_stamp_chain"}) == {}
+
+    # (19) …AND A MODULE-LEVEL `def` IS IN PLACE ONCE THE MODULE BODY HAS FINISHED, so it
+    #      resolves even when it is textually AFTER the submitting function — which is why
+    #      `module_level` must keep its `def`/`async def` arm (round-11 finding 2, P3: round 10
+    #      asserted this arm was reddened by rows (5)/(8)/(11), which it is not). Dropping the
+    #      `def`/`async def` half of the `module_level.add(stmt.name)` arm turns this row RED,
+    #      because the enclosing-scope prefix now consults the
+    #      order clause and this `def` is behind the submission in the file. The row is TRUE
+    #      for any call made AFTER import, which is every call `hosted_api.py` makes; a module
+    #      that calls `handler` DURING its own body is the declared when-does-it-evaluate gap.
+    module_def_after_the_submitter = _tree([
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        "",
+        "def _stamp_chain(p):",
+        f"    {_STAMP_DOOR}(p)",
+    ])
+    assert _unresolved_submissions(
+        module_def_after_the_submitter, {"_stamp_chain"}) == {}
+
+    # (21) A PLAIN DOTTED `import` BINDS ITS ROOT, NOT ITS LAST COMPONENT (round-12
+    #      finding 2, P2, fail-open — measured with `symtable` on this host:
+    #      `import pkg._stamp_chain` → module symbols `['pkg']`). The arm added the last
+    #      component, so a bare-name submission of `_stamp_chain` resolved GREEN while the
+    #      name is not bound at all. Taking the ROOT (`split(".")[0]`) turns this row RED;
+    #      row (14) still keeps `from somewhere import …` GREEN, and the `asname` case is
+    #      unchanged because an `asname` IS the binding (`import pkg._stamp_chain as sc`
+    #      binds `sc`, measured with `symtable`) — `alias.name` is the binding in NEITHER
+    #      dotted spelling, which is why the split has to pick the root.
+    #      ⛔ ASSERTED ON THE RESOLVER ALONE, like row (14): a module with NO definition of
+    #      the name trips the earlier "the stamp chain moved" arm instead, so the full
+    #      checker's message here would grade that arm rather than this one.
+    dotted_plain_import = _tree([
+        "import somewhere._stamp_chain",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        dotted_plain_import, {"_stamp_chain"}) == {4: "_stamp_chain"}
+
+    # …and the `asname` spelling of the SAME import is a real binding, so the row is about
+    # the root rule and not about dotted imports as a class.
+    dotted_import_aliased = _tree([
+        "import somewhere._stamp_chain as _stamp_chain",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(dotted_import_aliased, {"_stamp_chain"}) == {}
+
+    # (22) AN ANNOTATED ASSIGNMENT BINDS, AN ANNOTATION ALONE DOES NOT (round-13 findings
+    #      1 and 2, P2/P3, measured): `x: T = v` is a module-level binding; `x: T` performs
+    #      no assignment (PEP 526 — `exec("x: T")` leaves an empty namespace), so it must not
+    #      resolve. BOTH halves are needed, and they pin different edits: deleting the
+    #      `AnnAssign` arm turns the WITH-value row RED, and dropping `and stmt.value is not
+    #      None` turns the annotation-only row RED. Before this row no fixture in the file
+    #      contained an annotated statement at all — which is how the annotation-only half
+    #      stayed green.
+    annotated_assignment = _tree([
+        "_stamp_chain: object = _build_chain()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(annotated_assignment, {"_stamp_chain"}) == {}
+
+    annotation_only = _tree([
+        "_stamp_chain: object",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        annotation_only, {"_stamp_chain"}) == {4: "_stamp_chain"}
+
+    # (20) …AND SO IS A MODULE-LEVEL `class` (round-10 P3-1's stated reason was that no row
+    #      could red the `ClassDef` arm; it is expressible — the submission lives in a
+    #      function, which is where every submission actually lives). The arm's contract is
+    #      "is this name BOUND at module level", and a `class` is a binding; dropping the
+    #      `ClassDef` half of the `module_level.add(stmt.name)` arm turns this row RED. The
+    #      class is given `__call__` so the shape is the
+    #      one the leg claims (a callable name bound at module level), not nonsense code.
+    module_class_bound = _tree([
+        "class _stamp_chain:",
+        "    def __call__(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(module_class_bound, {"_stamp_chain"}) == {}
+
+    # (23) …AND WITH NO ENCLOSING CLASS THE `self`/`cls` LEG REFUSES RATHER THAN CONSULTING A
+    #      SIBLING CLASS (round-18 finding, P1, measured GREEN before this row). `self` IS
+    #      module-bound here, and `Other` — a DIFFERENT class — defines the method name, so
+    #      the removed fallback (`receiver.id in module_level` AND the name in the
+    #      module-wide `class_attrs`) resolved it; `Holder()` has no `_stamp_chain`, so the
+    #      submission raised `AttributeError` at the caller's argument evaluation and the
+    #      chain ran nowhere while the pin reported PASS. ⛔ ROW (13) IS NOT ITS DISTINGUISHING
+    #      FEATURE (round-19, measured): after the fallback was removed both rows are decided by
+    #      "no enclosing class ⇒ refuse", so the SECOND class is not what makes this RED — it is
+    #      kept because it is the shape the round-18 finding was measured on, and because it
+    #      would go GREEN again the moment the fallback (or any module-wide `class_attrs` read on
+    #      this leg) came back. ⛔ THIS IS THE ROW THAT PINS THE REMOVED TWO-CLAUSE FALLBACK
+    #      (round-20, measured): restoring `receiver.id in module_level and name in
+    #      class_attrs` leaves row (13) RED and turns THIS row `{}`; row (13) pins the earlier
+    #      single-clause version. The reddening mutant is restoring the fallback (this row goes
+    #      `{}` and the raise stops firing).
+    module_self_sibling_decoy = _tree([
+        "class Holder:",
+        "    pass",
+        "",
+        "class Other:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "self = Holder()",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        module_self_sibling_decoy, {"_stamp_chain"}) == {11: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            module_self_sibling_decoy,
+            ast.unparse(module_self_sibling_decoy),
+            "module-self-sibling-decoy")
+
+    # (24) A METHOD DEFINED UNDER A CONDITIONAL IN A CLASS BODY REDs — DECLARED, NOT WIDENED
+    #      (round-18 finding 2, P3, measured). `methods_of_class` reads the class body's
+    #      DIRECT statements only, so `if flag: def _stamp_chain…` is not a method this walk
+    #      can see, even though it resolves when the branch runs. Widening it needs the
+    #      same branch dataflow the module-level conditional `def` is declared out of scope
+    #      for — and guessing the branch taken is the false-GREEN direction. Pinned as RED so
+    #      that widening it later is a deliberate act (this row reds) and the over-block lives
+    #      where the walk does, not only in a docstring.
+    conditional_method = _tree([
+        "class Impl:",
+        "    if flag:",
+        "        def _stamp_chain(self, point):",
+        f"            {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        conditional_method, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            conditional_method, ast.unparse(conditional_method),
+            "conditional-method")
+
+    # (25) A CLASS ATTRIBUTE HOLDING THE CALLABLE IS ITS OWN SHAPE, AND ITS OWN PIN (review
+    #      finding, P2, measured). The resolver's round-18 paragraph originally bundled it with
+    #      row (24)'s conditional `def` and called both "pinned as RED by row (24)"; it was not.
+    #      Measured: widening `methods_of_class` to also collect class-body `Assign` targets —
+    #      the plausible incremental fix for this half — left the whole file GREEN (128/128)
+    #      with row (24) still red, i.e. that widening was SILENT, which is the one property a
+    #      pin exists to refuse. This row is the only one that reds on it. ⛔ AND IT IS AN
+    #      OVER-BLOCK, NOT A CORRECT RED: `_stamp_chain = _build()` is UNCONDITIONAL (no branch
+    #      to guess) and `Impl()._stamp_chain` resolves at run time, so this is the same family
+    #      as bases and `__init__`-assigned attributes — the walk sees class-body METHODS, not
+    #      arbitrary class-body bindings. Asserted on the RESOLVER alone, like rows (14)/(21):
+    #      the module has no `def _stamp_chain`, so the full checker would trip the earlier
+    #      "the stamp chain moved" arm and grade THAT arm's message instead of this one.
+    class_attribute_callable = _tree([
+        "class Impl:",
+        "    _stamp_chain = _build()",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        class_attribute_callable, {"_stamp_chain"}) == {5: "self._stamp_chain"}
+
+    # (26) THE CLASS-SCOPED `self`/`cls` LEG NEEDS A GREEN PIN OF ITS OWN (round-18 finding,
+    #      P2, measured). Every other fixture that spells `self._stamp_chain` asserts RED, and
+    #      row (2) — the control the leg's comment leans on — spells a `holder` receiver,
+    #      which never enters this branch at all. Measured: replacing the branch with
+    #      `resolves = False` ("refuse every literal `self`/`cls` attribute submission", the
+    #      over-block that cannot pass as the fix) left the whole suite at 128 passed. Both
+    #      legal spellings are asserted here — the instance method, and the
+    #      `classmethod`/`cls` one — so a future NARROWING on this leg cannot land silently.
+    #      ⛔ THIS ROW DOES NOT CATCH A WIDENING (round-19, measured): mutating the leg to
+    #      `resolves = True` leaves both asserts here GREEN, because a GREEN pin can only see a
+    #      refusal. The widening IS caught — by row (1), whose attribute fixture asserts RED, and
+    #      by the arm-3b mutant `submission-spells-an-attribute-no-class-defines` (measured: both
+    #      fail under `resolves = True`). Do not read this row as the widening pin.
+    legal_self_submission = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(legal_self_submission, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        legal_self_submission, ast.unparse(legal_self_submission), "legal-self")
+
+    legal_cls_submission = _tree([
+        "class Impl:",
+        "    @classmethod",
+        "    def _stamp_chain(cls, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    @classmethod",
+        "    async def handler(cls, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, cls._stamp_chain)",
+    ])
+    assert _unresolved_submissions(legal_cls_submission, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        legal_cls_submission, ast.unparse(legal_cls_submission), "legal-cls")
+
+    # (27) …AND THE RECEIVER MUST BE BOUND, NOT MERELY SPELLED (round-20 finding, P2, measured
+    #      GREEN before this row). A `@staticmethod` handler has no `self`, so spelling it is a
+    #      `NameError` at the submission's argument evaluation however many classes define the
+    #      method name — and the class-scoped leg, which decides on "the enclosing class
+    #      defines this method", had no way to see that. ⛔ THE HANDLER DECLARES `self` ON
+    #      PURPOSE (round-21 finding, P2): the first cut took `handler(point)`, where the
+    #      PARAMETER clause already fires, so the `is_static` clause was pinned by nothing —
+    #      deleting it left the file at 128 passed while this shape measured `{}`. With
+    #      `handler(self, point)` the parameter is the receiver and only `@staticmethod` can
+    #      refuse, so deleting the `is_static` disjunct now reds this row (measured).
+    static_handler_spells_self = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    @staticmethod",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        static_handler_spells_self, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            static_handler_spells_self,
+            ast.unparse(static_handler_spells_self),
+            "static-handler-spells-self")
+
+    # (28) …AND IT IS NOT RE-BOUND IN A NESTED SCOPE EITHER (round-20 finding, P2, measured
+    #      GREEN before this row). A nested function whose own parameter is called `self`
+    #      shadows the method's receiver, so the submission reads THAT object — and no class
+    #      has to define the method for the sibling leg to accept it. Both shapes above ran
+    #      nowhere while the pin reported PASS.
+    nested_rebinds_self = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self):",
+        "        async def helper(self):",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        await helper(object())",
+    ])
+    assert _unresolved_submissions(
+        nested_rebinds_self, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            nested_rebinds_self, ast.unparse(nested_rebinds_self),
+            "nested-rebinds-self")
+
+    # (29) …AND A RECEIVER REBOUND IN THE METHOD'S OWN BODY IS NOT THE CLASS'S INSTANCE
+    #      EITHER (round-20, P2, measured GREEN before `_receiver_is_bound` looked at the
+    #      body — and GREEN again on the first cut of this fix, which subtracted the
+    #      parameter set from the body bindings and thereby erased the very store it was
+    #      looking for). `self = point` and `for self in …` both make the submission read
+    #      THAT object, so no class needs to define anything for the run to raise; the
+    #      `for` row's LEGAL twin (`for point in points`) stays GREEN below, so the check is
+    #      about the receiver's name and not about loops.
+    rebound_in_the_method = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        self = point",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        rebound_in_the_method, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            rebound_in_the_method, ast.unparse(rebound_in_the_method),
+            "rebound-in-the-method")
+
+    rebound_for_target = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, points):",
+        "        for self in points:",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        rebound_for_target, {"_stamp_chain"}) == {7: "self._stamp_chain"}
+
+    # (35) THE "FIRST PARAMETER IS NOT THE RECEIVER" CLAUSE HAS ITS OWN ROW (review finding, P2,
+    #      measured). `async def handler(me)` with `self._stamp_chain` submitted is a measured
+    #      `NameError` at run time (`self` is not defined). Before this row the
+    #      `params[0] != receiver` disjunct had no reddening mutant of its own: every other
+    #      fixture spells `self` first, so reducing the guard to `if is_static:` left the suite
+    #      at 128 passed while this shape ran nowhere. The mutant here is that disjunct; this
+    #      row is what reds it (`assert {} == {6: 'self._stamp_chain'}`). ⛔ NUMBERED 35, NOT
+    #      30-34: those labels are already taken by other arms (that is why the first cut of
+    #      this row collided with two existing (30)/(31) rows and had to be renumbered) — the
+    #      placement here is by subject, not by number, exactly as (21)/(22) sit before (20).
+    method_first_param_is_not_the_receiver = _tree([
+        "class Impl:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(me):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        method_first_param_is_not_the_receiver, {"_stamp_chain"}) == {
+            6: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            method_first_param_is_not_the_receiver,
+            ast.unparse(method_first_param_is_not_the_receiver),
+            "method-first-param-is-not-the-receiver")
+
+    legal_loop_over_points = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, points):",
+        "        for point in points:",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        legal_loop_over_points, {"_stamp_chain"}) == {}
+
+    # (42) A DECORATED METHOD IS NOT A KNOWN CALLABLE (round-20 finding, P2, fail-open —
+    #      measured GREEN at this head before the decorator check existed). The sets carry
+    #      NAMES and a decorator replaces the name's VALUE: `@property` makes
+    #      `self._stamp_chain` the property's RESULT — not callable, and its body runs during
+    #      argument evaluation ON THE CALLER'S THREAD, which is the #13722 wedge — and an
+    #      arbitrary decorator may return a wrapper, a coroutine function or `None`. Both
+    #      were GREEN while the run raised `TypeError` / never ran the chain. The decorator is
+    #      STATICALLY VISIBLE, so this is refused rather than declared: only `classmethod` and
+    #      `staticmethod` keep the bound name a plain callable, and row (26) still pins the
+    #      `classmethod` spelling GREEN. ⛔ THE GATE FEEDS TWO SETS AND EACH HAS ITS OWN
+    #      MUTANT: dropping it from `methods_of_class` greens the two `self` fixtures just
+    #      below (row 42); dropping it from `class_methods` — which `class_attrs`, the
+    #      MODULE-WIDE attribute leg, is derived from — greens only the `holder` fixture, so
+    #      that one is asserted here too or the wider leg would re-open silently. Its two
+    #      FREE-FUNCTION call sites (`module_level`, `def_scopes`) are row (44)'s.
+    for decorated, label in (
+        ("@property", "property"),
+        ("@make_sync", "custom-decorator"),
+    ):
+        decorated_method = _tree([
+            "class Holder:",
+            f"    {decorated}",
+            "    def _stamp_chain(self, point):",
+            f"        {_STAMP_DOOR}(point)",
+            "",
+            "    async def handler(self, point):",
+            f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ])
+        assert _unresolved_submissions(
+            decorated_method, {"_stamp_chain"}) == {7: "self._stamp_chain"}, label
+        with pytest.raises(AssertionError, match="resolves to NO definition"):
+            _check_stamp_chain_off_loop(
+                decorated_method, ast.unparse(decorated_method), label)
+
+    # …and the two decorators whose effect the walk DOES know stay GREEN, so the rule is
+    # about the VALUE the decorator leaves behind and not about decorators as a class.
+    for preserving in ("@classmethod", "@staticmethod"):
+        preserved_method = _tree([
+            "class Holder:",
+            f"    {preserving}",
+            "    def _stamp_chain(self, point):",
+            f"        {_STAMP_DOOR}(point)",
+            "",
+            "    async def handler(self, point):",
+            f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ])
+        assert _unresolved_submissions(
+            preserved_method, {"_stamp_chain"}) == {}, preserving
+
+    # …and the MODULE-WIDE attribute leg reads the same gate through `class_attrs` (derived
+    # from `class_methods`), so a decorated method behind a NON-`self` receiver is refused
+    # there as well. Measured: deleting the gate from `class_methods` alone leaves every
+    # other decorator row GREEN, so without this fixture that arm is unpinned.
+    decorated_module_wide = _tree([
+        "class Holder:",
+        "    @make_sync",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(holder, point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        decorated_module_wide, {"_stamp_chain"}) == {7: "holder._stamp_chain"}
+
+    # (30) …INCLUDING A `match` CAPTURE, WHICH IS NOT A `Store` NAME (round-21 finding, P2,
+    #      measured GREEN before this row). `case _ as self:` re-binds the receiver in the
+    #      enclosing FUNCTION scope, so the submission reads that object while the pin said
+    #      the definition resolved. `ast.MatchAs.name` is a STRING — like
+    #      `ExceptHandler.name`, which the collector already special-cased — so an
+    #      `ast.Name(Store)` walk misses it. Deleting the `MatchAs`/`MatchStar`/`MatchMapping`
+    #      arm reds this row.
+    match_capture_rebinds_self = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, kind):",
+        "        match kind:",
+        "            case _ as self:",
+        f"                await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        match_capture_rebinds_self, {"_stamp_chain"}) == {8: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            match_capture_rebinds_self, ast.unparse(match_capture_rebinds_self),
+            "match-capture-rebinds-self")
+
+    # (31) …AND A `global self` MOVES THE NAME OFF THE INSTANCE WITHOUT BINDING IT (round-21
+    #      finding, P3, measured GREEN). Nothing is `Store`d, so the collector missed it;
+    #      the submission then reads the MODULE binding at run time. ⛔ ONLY THE `Global`
+    #      ARM IS NAMED: there is no `ast.Nonlocal` in the collector, deliberately —
+    #      `nonlocal self` re-binds to the ENCLOSING function's `self`, which IS the
+    #      instance, so collecting it refused legal code (row (37) pins that GREEN).
+    #      Deleting the `Global` arm reds this row, and re-adding a `Nonlocal` arm reds
+    #      (37) — the two directions have a row each, and this sentence named only one of
+    #      them before (round-12 finding 4, P2).
+    global_rebinds_self = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self):",
+        "        async def helper():",
+        "            global self",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        await helper()",
+    ])
+    assert _unresolved_submissions(
+        global_rebinds_self, {"_stamp_chain"}) == {8: "self._stamp_chain"}
+
+    # (32) …BUT A COMPREHENSION TARGET IS ITS OWN SCOPE AND MUST STAY GREEN (round-21
+    #      finding, P3, measured RED before this row): `[self for self in points]` leaves the
+    #      METHOD's `self` untouched, so collecting that target as a binding was a false RED
+    #      on ordinary legal code — the direction this file treats as a bug, not as caution.
+    comprehension_target = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, points):",
+        "        names = [self for self in points]",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(comprehension_target, {"_stamp_chain"}) == {}
+
+    # (33) …AND THE METHOD IS THE FUNCTION AFTER THE CLASS, NOT THE OUTERMOST ON THE PATH
+    #      (round-21 finding, P2, measured as a FALSE RED before this row): a class nested in
+    #      a factory function carries the factory first, and reading `fns[0]` graded the
+    #      FACTORY's first parameter — so ordinary legal trees were refused with "resolves to
+    #      NO definition". Both nestings are legal code and both must stay GREEN; changing
+    #      the attribution back to `fns[0]` reds this row.
+    class_in_a_factory = _tree([
+        "def make_impl():",
+        "    class Impl:",
+        "        def _stamp_chain(self, point):",
+        f"            {_STAMP_DOOR}(point)",
+        "",
+        "        async def handler(self, point):",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "    return Impl",
+    ])
+    assert _unresolved_submissions(class_in_a_factory, {"_stamp_chain"}) == {}
+
+    class_in_a_method = _tree([
+        "class Outer:",
+        "    async def h(self):",
+        "        class Impl:",
+        "            def _stamp_chain(self, point):",
+        f"                {_STAMP_DOOR}(point)",
+        "",
+        "            async def go(self, point):",
+        f"                await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(class_in_a_method, {"_stamp_chain"}) == {}
+
+    # (34) AN ANNOTATION WITH NO VALUE BINDS NOTHING HERE EITHER (round-22 finding, P2,
+    #      measured RED before this row): `self: object` performs no assignment (PEP 526), so
+    #      collecting its `Store`-shaped target refused an idiomatic legal method. The rule is
+    #      the same one row (22) applies at module level; removing the `AnnAssign`-without-
+    #      value guard from `_own_bindings` reds this row.
+    def _sub_line(lines: list[str]) -> int:
+        return next(i for i, line in enumerate(lines, 1) if _OFF_LOOP in line)
+
+    annotated_only_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        self: object",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(annotated_only_receiver), {"_stamp_chain"}) == {}
+
+    # (43) THE RECEIVER MUST BE A POSITIONAL PARAMETER (round-22 finding, P2, measured GREEN
+    #      before this row): `*, self` and `**self` make `self` a keyword/`dict`, not the
+    #      instance, so the submission fails at run time while a full parameter list read the
+    #      name as "first". Narrowing the test to the POSITIONAL parameters reds both rows;
+    #      widening it back to every parameter greens them.
+    kwonly_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(*, self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(_tree(kwonly_receiver), {"_stamp_chain"}) == {
+        _sub_line(kwonly_receiver): "self._stamp_chain"}
+
+    kwargs_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(**self):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(_tree(kwargs_receiver), {"_stamp_chain"}) == {
+        _sub_line(kwargs_receiver): "self._stamp_chain"}
+
+    # (36) …AND THE "FIRST PARAMETER IS NOT THE RECEIVER" CLAUSE NEEDS ITS OWN ROW (round-22
+    #      finding, P2, measured: deleting that clause left the suite at 128 passed, because
+    #      row (27) had been re-pointed at the `@staticmethod` clause). A method whose first
+    #      parameter is something else cannot have the receiver bound by it.
+    first_param_is_not_the_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(holder, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(first_param_is_not_the_receiver), {"_stamp_chain"}) == {
+            _sub_line(first_param_is_not_the_receiver): "self._stamp_chain"}
+
+    # (37) …WHILE `nonlocal self` RE-BINDS TO THE ENCLOSING FUNCTION'S `self`, WHICH IS THE
+    #      INSTANCE (round-22 finding, P3, measured RED before this row): treating `nonlocal`
+    #      like `global` refused a legal shape. Collecting `Global` only reds nothing else —
+    #      row (31) still pins the `global` arm, which is the ONLY arm the collector carries
+    #      (`grep -c 'ast\.Nonlocal'` on this file is 0, deliberately: see `_own_bindings`).
+    nonlocal_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        async def helper():",
+        "            nonlocal self",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        await helper()",
+    ]
+    assert _unresolved_submissions(_tree(nonlocal_receiver), {"_stamp_chain"}) == {}
+
+    # (38) EVERY COLLECTOR FORM THE DOCSTRING NAMES IS PINNED (round-22 finding, P3, then
+    #      round-23, P3, which measured FOUR of them still unpinned: `MatchStar`, a nested
+    #      `ClassDef` named `self`, a comprehension-scoped walrus, and the annotation walk —
+    #      deleting any of those clauses left the suite at 128 passed). Each fixture binds the
+    #      receiver, so each must RED on the resolver alone; the four round-23 forms are in
+    #      the list below.
+    collector_forms: list[list[str]] = [
+        [  # `import … as`
+            "        import os as self",
+        ],
+        [  # `except … as`
+            "        try:",
+            "            pass",
+            "        except Exception as self:",
+            f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ],
+        [  # `del`
+            "        del self",
+        ],
+        [  # walrus
+            "        (self := point)",
+        ],
+        [  # `match` mapping rest
+            "        match point:",
+            "            case {**self}:",
+            f"                await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        ],
+        [  # a nested def NAMED `self`
+            "        def self():",
+            "            pass",
+        ],
+        [  # a nested CLASS named `self`
+            "        class self:",
+            "            pass",
+        ],
+        [  # `match` sequence star capture
+            "        match point:",
+            "            case [*self]:",
+            "                pass",
+        ],
+        [  # a WALRUS inside a comprehension binds outward, so it counts
+            "        xs = [(self := p) for p in point]",
+        ],
+        [  # a WALRUS inside an ANNOTATION — the annotation walk is a collector too
+            "        self: Annotated[int, (self := point)]",
+        ],
+    ]
+    for body in collector_forms:
+        lines = [
+            "class Holder:",
+            "    def _stamp_chain(self, point):",
+            f"        {_STAMP_DOOR}(point)",
+            "",
+            "    async def handler(self, point):",
+            *body,
+        ]
+        if not any(_OFF_LOOP in line for line in lines):
+            lines.append(
+                f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)")
+        assert _unresolved_submissions(_tree(lines), {"_stamp_chain"}) == {
+            _sub_line(lines): "self._stamp_chain"}, body
+
+    # (39) …AND A REBINDING ANYWHERE IN THE METHOD REFUSES, ORDER-INSENSITIVELY — DECLARED
+    #      FRICTION (round-23 finding, P2, measured GREEN in a LOOP before this row).
+    #      Straight-line order made `await …; self = point` legal, and that was WRONG inside
+    #      a `for`/`while` body: the second iteration submits the rebound object (measured:
+    #      full checker silent, `exec` raising `AttributeError` at the submission's own
+    #      argument evaluation). The conservative rule costs the later-rebinding shape — the
+    #      author renames or hoists — and buys the repeated-block case; reintroducing a line
+    #      comparison reds this row.
+    rebind_after_the_submission = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        self = point",
+    ]
+    assert _unresolved_submissions(
+        _tree(rebind_after_the_submission), {"_stamp_chain"}) == {
+            _sub_line(rebind_after_the_submission): "self._stamp_chain"}
+
+    # (40) …INCLUDING THE LOOP CASE THE ORDER RULE MISSED (round-23 finding, P2, measured
+    #      GREEN end-to-end before this row): the submission sits in a `for` body and the
+    #      rebinding follows it, so iteration 2 hands the pool a non-instance.
+    rebind_inside_a_loop = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        for _ in range(2):",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "            self = point",
+    ]
+    assert _unresolved_submissions(
+        _tree(rebind_inside_a_loop), {"_stamp_chain"}) == {
+            _sub_line(rebind_inside_a_loop): "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            _tree(rebind_inside_a_loop), ast.unparse(_tree(rebind_inside_a_loop)),
+            "rebind-inside-a-loop")
+
+    # (41) …AND A WALRUS INSIDE A LAMBDA BINDS THE LAMBDA, NOT THE METHOD (round-23 finding,
+    #      P3, measured RED before this row): a lambda is its own scope, so attributing its
+    #      walrus to the method refused a legal submission.
+    lambda_scope_walrus = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, point):",
+        "        f = lambda: (self := point)",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(_tree(lambda_scope_walrus), {"_stamp_chain"}) == {}
+
+    # (44) A DECORATED FREE FUNCTION IS NOT A KNOWN CALLABLE EITHER (round-12 finding 1,
+    #      P2, FAIL-OPEN — measured GREEN at this head before the gate was widened).
+    #      `_is_plain_callable` was consulted only in the TWO CLASS SETS, so a
+    #      decorated MODULE-LEVEL `def` (the `module_level.add(stmt.name)` arm) and a
+    #      decorated `def` NESTED in the submitting function (`def_scopes`) both kept
+    #      resolving — the decorator replaces the name's VALUE, so `@_kill` returning
+    #      `None` (or `@contextlib.contextmanager`) left the pool a non-chain callable
+    #      while the pin stayed GREEN. Same harm as row (42), one binding form over.
+    #      Deleting the gate from `module_level` reds the module-level fixtures below;
+    #      deleting it from `def_scopes` reds the nested one.
+    for decorator in ("@_kill", "@contextlib.contextmanager"):
+        decorated_free_def = [
+            "def _kill(fn):",
+            "    return None",
+            decorator,
+            "def _stamp_chain(point):",
+            f"    {_STAMP_DOOR}(point)",
+            "",
+            "async def handler(point):",
+            f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+        ]
+        assert _unresolved_submissions(
+            _tree(decorated_free_def), {"_stamp_chain"}) == {
+                _sub_line(decorated_free_def): "_stamp_chain"}, decorator
+        with pytest.raises(AssertionError, match="resolves to NO definition"):
+            _check_stamp_chain_off_loop(
+                _tree(decorated_free_def), ast.unparse(_tree(decorated_free_def)),
+                f"decorated-free-def-{decorator.lstrip('@')}")
+
+    decorated_nested_def = [
+        "def _kill(fn):",
+        "    return None",
+        "async def handler(point):",
+        "    @_kill",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(decorated_nested_def), {"_stamp_chain"}) == {
+            _sub_line(decorated_nested_def): "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            _tree(decorated_nested_def), ast.unparse(_tree(decorated_nested_def)),
+            "decorated-nested-def")
+
+    # …and the SAME fixtures WITHOUT the decorator stay GREEN, so the row is about the
+    # decorator and not about the shape (row (19) already pins the module-level `def`;
+    # this is the nested half, so a widened gate cannot pass itself by refusing all defs).
+    undecorated_nested_def = [
+        "async def handler(point):",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(undecorated_nested_def), {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        _tree(undecorated_nested_def), ast.unparse(_tree(undecorated_nested_def)),
+        "undecorated-nested-def")
+
+    # (45) …AND THE RECEIVER MAY BE POSITIONAL-ONLY (round-12 finding 2, P2, measured: the
+    #      `posonlyargs` half of `_positional_names` had NO row that reds its deletion —
+    #      replacing the return with `[p.arg for p in a.args]` left the suite at 128
+    #      passed). `async def handler(self, /, point)` is ordinary legal code, and on the
+    #      mutant `positional[0]` becomes `point`, so the receiver clause refuses it — a
+    #      false RED, the direction this file treats as a bug. Both fixtures below red on
+    #      that mutation; neither depends on any other arm.
+    positional_only_receiver = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, /, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(positional_only_receiver), {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        _tree(positional_only_receiver), ast.unparse(_tree(positional_only_receiver)),
+        "positional-only-receiver")
+
+    positional_only_receiver_among_posonly = [
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, extra, /, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ]
+    assert _unresolved_submissions(
+        _tree(positional_only_receiver_among_posonly), {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        _tree(positional_only_receiver_among_posonly),
+        ast.unparse(_tree(positional_only_receiver_among_posonly)),
+        "positional-only-receiver-among-posonly")
+
+
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
     """The submission CALLEE is a bare name — declared, and pinned in BOTH directions.
 
@@ -1860,8 +3748,10 @@ def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> No
     handed to `_run_off_loop(_CAPTURE_EXECUTOR, …)`" without naming a spelling, so
     a reader infers the attribute form counts; it does not, and it is NOT widened
     here because a same-named attribute would then satisfy "submitted" for a
-    local `def` never handed to the pool — the fail-open #14535 owns for the `fn`
-    argument already. Widening the callee would spread that exposure.
+    local `def` never handed to the pool — the fail-open #14535 owned for the `fn`
+    argument, which `_unresolved_submissions` now closes by requiring a spelling to
+    resolve to a definition. Widening the callee would spread that exposure to a
+    second site; it is refused here and `fn` is graded instead.
 
     ⛔ AND THE RESIDUAL IS THE SAFE DIRECTION (measured): the attribute-spelled
     callee is invisible to `_submitted_names` too, so arm 1 REDs — a false RED on

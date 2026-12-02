@@ -16327,7 +16327,7 @@ class TortoiseSDK:
                 proj = self._get_proj()
                 ensure_event_schema(proj)
                 seq = next_seq(proj)
-                append_event(proj, seq, type_, graph_payload, self._ulid())
+                append_event(proj, seq, type_, graph_payload, self._ulid(), mirror_tenant=getattr(self, "_record_tenant", None) or None)  # #13094: the CARRIED tenant — the hosted REST lane carries it by value and enters no ambient scope, so an ambient-only resolution would answer `no_tenant` there (record_tenant_effective still lets the scope/env pair answer where this is None)
             except Exception as exc:  # noqa: BLE001, RUF100
                 # #9208: this leg stays BEST-EFFORT — `_emit_event` is the
                 # outbox's commit signal for the JSONL journal below, and a

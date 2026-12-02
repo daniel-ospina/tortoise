@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -657,6 +658,43 @@ def test_cli_rejects_an_unknown_harness(cli):
     bad = run("record", "on", "--harness", "cline")
     assert bad.returncode != 0, "an unknown harness must not be accepted"
     assert "cline" in bad.stderr and "invalid choice" in bad.stderr, bad.stderr
+    # ⛔ BOTH DIRECTIONS, DERIVED — NOT ONE NAMED OUTSIDER. Rejecting only
+    # `cline` pinned "choices ⊇ RECORD_SEAMS" and nothing else: round 2 measured
+    # that adding `devin` to the parser left 40/40 green and made `record on`
+    # FAIL at runtime ("no capture seam"), and adding `openclaw` left 40/40 green
+    # while the verb STARTED a recorder the spec deliberately does not offer. So
+    # the outsider set is derived from the library: every seam that is NOT
+    # recordable must be refused by the parser, plus a token outside every table.
+    for harness in sorted(set(capture_install.CAPTURE_SEAM) - set(capture_install.RECORD_SEAMS)):
+        res = run("record", "on", "--harness", harness, "--dry-run")
+        assert res.returncode != 0, (
+            f"{harness} has a capture seam but no recorder — the verb must refuse it, "
+            f"not accept it and then fail (or worse, install it)")
+    # ⛔ THE ACCEPTED SET IS THE LIBRARY'S SET, BY INTROSPECTION — the derived loop
+    # above cannot see a name that is in NEITHER table. `CAPTURE_SEAM -
+    # RECORD_SEAMS` is `{openclaw}` today, and `devin` is in neither — while the
+    # `install` parser DOES accept it (`tortoise/__main__.py`: install's `choices`
+    # list, ~60 lines above its `record` parser — not in this test module) — so
+    # adding `devin` to
+    # `record --harness` left all 40 tests green while `record on` then failed at
+    # RUNTIME ("no capture seam for harness 'devin'"), i.e. exactly the defect this
+    # test's docstring names. argparse renders its choice set in `--help`, so the
+    # parser's REAL set is readable without reaching into its private structure,
+    # and it is pinned EQUAL to the library's set — both directions at once.
+    help_out = run("record", "--help")
+    assert help_out.returncode == 0, help_out.stderr
+    rendered = re.search(r"--harness \{([^}]+)\}", help_out.stdout)
+    assert rendered, f"the help must render the accepted set: {help_out.stdout!r}"
+    assert set(rendered.group(1).split(",")) == set(capture_install.RECORD_SEAMS), (
+        "the parser's accepted set must BE the library's set; a name in neither "
+        "table (e.g. `devin`) is the drift this pins")
+    # ⛔ A REAL TOKEN, AND THE REASON PINNED (#14907 review round 4): a leading `--`
+    # is parsed as an OPTION, so `--not-a-harness--` failed with "expected one
+    # argument" — it stayed green even with `choices` widened to every string, a
+    # barrier of exactly the class this test exists to remove.
+    outside = run("record", "on", "--harness", "not-a-harness")
+    assert outside.returncode != 0
+    assert "invalid choice" in outside.stderr, outside.stderr
     # Every seam the library can act on is accepted by the parser, on BOTH
     # directions of the toggle (`--dry-run` keeps it from touching disk).
     for harness in sorted(capture_install.RECORD_SEAMS):

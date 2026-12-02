@@ -53,13 +53,13 @@
 // command — `src/domSuite.test.js` (a `node:test` file, inside
 // `node --test src/*.test.js`) runs this suite and reds if any file here is not
 // collected or does not pass. `npm run test:dom` runs it directly.
-import { test, afterEach } from 'vitest'
+import { test, afterEach, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import React from 'react'
-import { render, cleanup } from '@testing-library/react'
+import { render, cleanup, act } from '@testing-library/react'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -98,6 +98,49 @@ const SUPPORTED = 'claude'
 const UNSUPPORTED = HARNESS_ORDER.find((h) => !HARNESS_CAPTURE_SUPPORT[h])
 
 const norm = (s) => s.replace(/\s+/g, ' ').trim()
+
+// ⛔ A BARE TICK IS NOT A SETTLE — measured under load (#14907 review round 6).
+// `button.click()` starts an ASYNCHRONOUS handler (`copy` awaits the clipboard
+// write), and a single `setTimeout(resolve, 0)` can land BEFORE React commits the
+// outcome. The region then reads `''` — the leading `setAnnounce('')` rendered,
+// the outcome did not — which is exactly how `a re-press INSIDE the flash window`
+// flaked inside the parallel DOM lane (2 of ~8 full runs, same assertion, same
+// empty string). Polling removes the race without weakening the assertion: the
+// condition is still required, just allowed to converge. The bound is 400 ms per
+// wait — two waits are 800 ms, comfortably INSIDE the 1600 ms flash window, so a
+// run slow enough to expire the window still reds the precondition assert below
+// rather than passing vacuously.
+const waitUntil = async (assertion, what, timeout = 400) => {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    try {
+      return assertion()
+    } catch (err) {
+      if (Date.now() >= deadline) throw new Error(`${what} (within ${timeout} ms): ${err.message}`)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+}
+
+// The INVERSE primitive, for the one arm that asserts an ABSENCE (#14959 review P3):
+// `waitUntil` resolves as soon as its condition holds, so it cannot see a LATE
+// write — the condition is already true when the damage has not landed yet. `stays`
+// re-asserts over a bounded window and throws on the first violation, which is the
+// only shape that can catch a stale continuation overwriting a committed outcome.
+// It is a window, not a settle: the residual is stated at its one call site.
+const stays = async (assertion, what, window = 100) => {
+  const deadline = Date.now() + window
+  for (;;) {
+    try {
+      assertion()
+    } catch (err) {
+      throw new Error(`${what} (held for ${window} ms): ${err.message}`)
+    }
+    if (Date.now() >= deadline) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 const rowOf = (container, h) => container.querySelector(`#harness-note-${h}`).closest('.harness-status')
 const accessibleName = (el, container) => {
   // HTML-AAM: `aria-labelledby` targets when present, else the text content.
@@ -203,8 +246,14 @@ test('#14907: the Copy control carries the COMMAND — the same sentence the spe
     'the copy labels must not be literals in the component')
 
   button.click()
-  // The click's handler is async (it awaits the clipboard); let it settle.
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // POLLED, not ticked (#14959 review P2, and this file's own `waitUntil` note):
+  // `lastCopied` is assigned after the handler's `await`, so a slow clipboard
+  // outruns a single tick exactly as a React commit does. Measured with an
+  // artificial 120 ms write: the tick reds this test, the poll does not.
+  await waitUntil(
+    () => assert.equal(lastCopied, captureCopySentence(SUPPORTED, 'off')),
+    'the clipboard must receive the sentence, not the bare verb',
+  )
   assert.equal(lastCopied, captureCopySentence(SUPPORTED, 'off'),
     'the clipboard receives the sentence, not the bare verb')
   // The spec's own sentence for the stop direction, verbatim — including the
@@ -212,6 +261,13 @@ test('#14907: the Copy control carries the COMMAND — the same sentence the spe
   assert.equal(lastCopied,
     'Stop recording Tortoise sessions on this machine: run '
     + `\`tortoise record off --harness ${SUPPORTED}\`. Leave the MCP connection in place.`)
+  // The label is a RENDER, so it is polled separately from `lastCopied` — the mock
+  // assigns that before React commits, and asserting the label on the strength of
+  // the clipboard poll reds (measured) even with no latency at all.
+  await waitUntil(
+    () => assert.ok(norm(button.textContent).includes(CAPTURE_COPY_OK_LABEL)),
+    'the control must report the copy happened',
+  )
   assert.ok(norm(button.textContent).includes(CAPTURE_COPY_OK_LABEL),
     'the control reports the copy happened')
 })
@@ -220,10 +276,11 @@ test('#14907: the start direction copies the START sentence with the on-command'
   const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
   const button = rowOf(container, SUPPORTED).querySelector('button')
   button.click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(lastCopied,
-    'Start recording Tortoise sessions on this machine: run '
-    + `\`tortoise record on --harness ${SUPPORTED}\`.`)
+  const expected = 'Start recording Tortoise sessions on this machine: run '
+    + `\`tortoise record on --harness ${SUPPORTED}\`.`
+  // polled for the same reason as the stop direction above
+  await waitUntil(() => assert.equal(lastCopied, expected), 'the start sentence must be copied')
+  assert.equal(lastCopied, expected)
 })
 
 test('#14907: a refused clipboard write says so — a failure never reads as a success', async () => {
@@ -231,9 +288,31 @@ test('#14907: a refused clipboard write says so — a failure never reads as a s
   const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
   const button = rowOf(container, SUPPORTED).querySelector('button')
   button.click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // ⛔ A BARE TICK IS NOT A SETTLE — the same class this file's `waitUntil` helper
+  // exists to remove, left in the one test that still predates it (#14959 review
+  // P2). Measured: with the tick, `npm test` reds this test roughly 1 run in 7
+  // (`actual ['…a refused clipboard write says so…'] vs expected []`, a 25 ms
+  // clipboard write beating the tick) — which is also why this PR's own
+  // "1213 / 0 failed" was not reliably reproducible. The outcome is a React
+  // commit, so it is polled, like its siblings.
+  // ⚠️ SCOPE, because "the one" is how a next reviewer stops looking. After this
+  // commit NO await in this file is a bare tick: every settle that awaited an async
+  // handler now polls, except the OVERLAPPING-PRESS test's `deferred.length`
+  // precondition, which needs no wait at all (it is already true synchronously).
+  //
+  // ⚠️ DECLARED RESIDUAL, measured with a 120 ms mocked write: exactly TWO tests red
+  // under that probe — the two FLASH-WINDOW ones ("RE-ANNOUNCEABLE", "the VISIBLE
+  // half"). They drive the 1600 ms revert with `vi.useFakeTimers()`, so the injected
+  // latency becomes a FAKED timer that their zero-width
+  // `advanceTimersByTimeAsync(0)` never flushes. That is a property of injecting
+  // latency into a fake-timer test (they pass if the advance is widened), not a
+  // race — their clipboard mock resolves with no delay, so the latency they would
+  // need to survive does not exist.
+  await waitUntil(
+    () => assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL),
+    'the refusal must be reported',
+  )
   assert.equal(lastCopied, null)
-  assert.equal(norm(button.textContent), CAPTURE_COPY_FAILED_LABEL)
 })
 
 test('#14907: the outcome is SPOKEN, not only painted (the accessible name never changes)', async () => {
@@ -247,11 +326,43 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
   assert.ok(region, 'the row carries a live region for the copy outcome')
   assert.equal(region.getAttribute('aria-live'), 'polite')
+  // ⛔ VISUALLY HIDDEN IS HALF THE CONTRACT (#14907 review round 2): dropping
+  // `sr-only` left 18/18 and 1205/1205 green while the row printed the outcome
+  // TWICE to every sighted user — the button label and the "hidden" region. The
+  // class AND the computed style are pinned, because the class alone is a name.
+  assert.equal(region.className, 'sr-only',
+    'the announcement is visually hidden, not a second visible label')
+  const hidden = getComputedStyle(region)
+  assert.equal(hidden.position, 'absolute', 'sr-only takes the node out of flow')
+  assert.equal(hidden.overflow, 'hidden')
+  // ⛔ `position`+`overflow` ALONE DO NOT HIDE IT (#14907 round-12 review P2):
+  // measured, reducing `.sr-only` to `{ position: absolute; overflow: hidden;
+  // border: 0 }` — dropping width/height/margin/clip/clip-path/white-space —
+  // brought back the DOUBLE-VISIBLE outcome the round-2 finding was about
+  // (the row printed the outcome twice to every sighted user) with 22/22 green,
+  // because the node keeps its natural width and wraps into view. jsdom
+  // computes all of these, so pin the declarations that actually shrink and
+  // clip the box — not just the two that name the technique.
+  assert.equal(hidden.width, '1px', 'sr-only must collapse the box to a pixel')
+  assert.equal(hidden.height, '1px')
+  assert.equal(hidden.margin, '-1px')
+  assert.equal(hidden.whiteSpace, 'nowrap')
+  assert.equal(hidden.clipPath, 'inset(50%)', 'the box is clipped out of sight, not merely small')
+  // ⛔ `display` IS THE ONE THAT SILENCES IT (#14907 review round 3): measured,
+  // appending `.sr-only { display: none }` left 1205/1205 and 99/99 green while the
+  // live region was removed from the accessibility tree — a region nobody can
+  // hear is the same defect as no region, and every other assertion here passes.
+  assert.notEqual(hidden.display, 'none',
+    'display:none removes the live region from the accessibility tree')
   assert.equal(norm(region.textContent), '', 'it must say nothing until it has something to say')
   const button = rowOf(container, SUPPORTED).querySelector('button')
   const nameBefore = button.getAttribute('aria-label')
   button.click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // polled, not ticked: the assertion below reads a React commit (#14959 review P2)
+  await waitUntil(
+    () => assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL),
+    'the press must announce its outcome',
+  )
   assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
     'the press announces its outcome')
   assert.equal(button.getAttribute('aria-label'), nameBefore,
@@ -263,8 +374,281 @@ test('#14907: the outcome is SPOKEN, not only painted (the accessible name never
   const second = render(<HarnessStatusCard state={{ session_recording: true }} />)
   const failRegion = rowOf(second.container, SUPPORTED).querySelector('[role="status"]')
   rowOf(second.container, SUPPORTED).querySelector('button').click()
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  // the failure arm is a React commit too — polled, not ticked (#14959 review P2)
+  await waitUntil(
+    () => assert.equal(norm(failRegion.textContent), CAPTURE_COPY_FAILED_LABEL),
+    'the failure arm must speak the failure',
+  )
   assert.equal(norm(failRegion.textContent), CAPTURE_COPY_FAILED_LABEL)
+})
+
+test('#14907: an UNMOUNT cancels the flash timer — a late write arms nothing', async () => {
+  // ⛔ THE ROUND-5 GUARD HAD NO FALSIFIER (#14907 review round 13, P3). Its
+  // comment at `harnessStatusCard.jsx:106-111` states the measurement
+  // (`vi.getTimerCount() === 1 after unmount`) and that the contract "is made
+  // true" — but nothing in the repo failed if `mountedRef` were deleted, so the
+  // one fix in the head had no gate behind it. That is this PR's own thesis.
+  //
+  // Why the case exists: `mode` goes null when the Organization switch flips
+  // off, which UNMOUNTS this action block and already ran the cleanup — so a
+  // clipboard write that settles afterwards used to arm a fresh flash timer on a
+  // dead component. The guard makes that a no-op; this test is what fails when
+  // it is removed.
+  //
+  // Mutation, measured: change `if (!mountedRef.current || press !== pressRef.current)`
+  // to `if (press !== pressRef.current)` → the late continuation arms a timer and
+  // the final assertion reads 1 instead of 0.
+  const original = navigator.clipboard.writeText
+  let settle
+  navigator.clipboard.writeText = () => new Promise((resolve) => { settle = resolve })
+  vi.useFakeTimers()
+  try {
+    const { container, unmount } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    rowOf(container, SUPPORTED).querySelector('button').click()
+    // The handler is parked on the clipboard write, so nothing is armed yet —
+    // without this precondition a 1 below could be the flash of a completed copy.
+    assert.equal(vi.getTimerCount(), 0, 'precondition: no timer while the write is in flight')
+    unmount()
+    await act(async () => { settle() })
+    assert.equal(vi.getTimerCount(), 0,
+      'a write that settles AFTER unmount must arm no timer on the dead component')
+  } finally {
+    navigator.clipboard.writeText = original
+    vi.useRealTimers()
+  }
+})
+
+test('#14907: the mounted guard RE-ARMS — the copy still works under StrictMode', async () => {
+  // ⛔ A ONE-WAY LATCH WAS A PRODUCT BUG WITH NO GATE (#14959 review P2, measured).
+  // `mountedRef` was initialised `true` and only ever set `false` in the effect's
+  // CLEANUP, so it never came back. React's StrictMode double-invokes effects
+  // (setup → cleanup → setup), so after the artificial cleanup the guard read
+  // `false` for ever and every outcome was suppressed: rendered inside
+  // `<React.StrictMode>`, a click left the label at `Copy` and the live region
+  // empty — with the whole static suite green, because main.jsx does not currently
+  // wrap `<App />` in StrictMode and the unmount test above only pins the
+  // DISARM direction.
+  //
+  // Mutation, measured: drop `mountedRef.current = true` from the effect body
+  // (`harnessStatusCard.jsx`, the setup half) and this reads `''` instead of OK.
+  // That is the whole falsifier — the guard now has both directions pinned.
+  // ⛔ REAL TIMERS, NO `advanceTimersByTime` (#14959 review P2): a fake-timer test
+  // cannot survive a slow clipboard ON A ZERO-WIDTH ADVANCE, because the latency is
+  // itself faked and `advanceTimersByTimeAsync(0)` never flushes it (measured: this
+  // test red under a 120 ms probe while it still used fake timers and advanced 0 —
+  // and passes if the same fake-timer version advances 200 ms instead). A polling
+  // `waitUntil` is also a poor fit alongside faked timers, since it measures real
+  // elapsed time. Nothing here tests the flash window, so real timers + polling is
+  // the shape that holds.
+  try {
+    const { container } = render(
+      <React.StrictMode><HarnessStatusCard state={{ session_recording: true }} /></React.StrictMode>,
+    )
+    const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    assert.ok(button, 'precondition: the control renders under StrictMode')
+    // ⛔ NO BARE TICK, AND NO `advanceTimersByTime(0)` (#14959 review P2): the
+    // clipboard round-trip is a promise, and a 120 ms write outran a zero advance
+    // (measured — this test red under the latency probe). Polling under REAL timers
+    // is the shape that survives it, so the flash window is simply not controlled
+    // here: nothing below depends on it, `cleanup()` clears the timer, and the
+    // 1600 ms revert is far outside this assertion.
+    await act(async () => { button.click() })
+    await waitUntil(
+      () => assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL),
+      'a copy under StrictMode must announce its outcome — the mounted guard re-arms on setup',
+    )
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'and the visible label shows it too')
+  } finally {
+    cleanup()
+  }
+})
+
+test('#14907: the announcement is RE-ANNOUNCEABLE — it clears with the label', async () => {
+  // ⛔ THE SAME-STRING BAIL (#14907 review round 2, measured): an outcome left in
+  // the region makes the NEXT press set the same string, and React bails out — so a
+  // copy that copied said nothing. TWO clears fix it, in two different jobs: the
+  // `setAnnounce('')` at the TOP of `copy` is what makes every press a region
+  // change (the in-window test below pins exactly that, with an observer); the
+  // timer's clear only keeps the RESTING state honest — the region empties with
+  // the label, and the `''` assertion below reds without it.
+  vi.useFakeTimers()
+  try {
+    const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1700) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL, 'the label reverted')
+    assert.equal(norm(region.textContent), '',
+      'and the announcement cleared with it, so the next press can speak')
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
+      'a second identical copy announces again')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('#14907: the VISIBLE half — the label shows the outcome, holds, then reverts', async () => {
+  // ⛔ THE VISIBLE CONTRACT HAD NO TEST OF ITS OWN (#14907 review round 3 P2,
+  // closed here): the announced half got one, and the label was pinned only
+  // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
+  // announcement (`the label reverted`, in the announcement test; `the flash
+  // must still be up for this to be a test of the window`, in the re-press test).
+  // ⛔ NO LINE NUMBERS HERE, AND THE HISTORY IS THE REASON (#14959 review, six
+  // rounds on this one paragraph). It cited `:402`/`:325`; a review measured them
+  // +49 out. The fix renumbered to `:451`/`:374` — correct at the PARENT commit,
+  // already stale at the head that wrote them, because the same commit inserted
+  // lines above. The next review found the replacement's own gloss wrong about
+  // WHICH test `:451` sat in at that head (it is in the VISIBLE-half test, which
+  // starts at `:436`; the re-press test starts at `:481`) — and the review after
+  // that retracted the whole clause as "true at NO head", which was itself wrong:
+  // at `313793a5` the re-press test ran 446-491, so `:451` WAS a comment inside
+  // it. A retraction is a claim like any other and gets measured like one.
+  //
+  // Three attempts, three corrections, in a paragraph whose subject is citation
+  // accuracy: that is the argument, and it needs no residual numbers. A comment
+  // that carries a line number is a SECOND COPY of a fact the file already owns,
+  // so it goes stale in the commit that writes it and again in the commit that
+  // fixes it. The ASSERTION TEXT was always the anchor; it is now the only one.
+  // Both are LABEL assertions inside tests whose SUBJECT is the
+  // announcement: what was missing is a test whose subject is the visible
+  // control (the button's `aria-label` is deliberately constant, so this label is
+  // a sighted user's ONLY feedback — hence a pin of its own, below).
+  // Mutations, both measured: delete `setLabel(shown)` in `copy` → the label
+  // never flashes and this reds on the outcome-is-visible assertion below (NOT
+  // on the resting-label precondition above it — that one still passes); delete
+  // `setLabel(CAPTURE_COPY_LABEL)` from the revert timer → the label holds the
+  // outcome for ever and this reds on the last.
+  vi.useFakeTimers()
+  try {
+    const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL,
+      'precondition: the control rests on the command label')
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'the outcome is VISIBLE on the control itself, not only announced')
+    // The window is the useful half of a flash: a revert at once would be an
+    // unreadable flicker, and a label that never reverted would leave the row
+    // claiming an outcome it no longer has. Success window is 1600 ms.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'the flash HOLDS for the window — a 0 ms revert is not a flash')
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    assert.equal(norm(button.textContent), CAPTURE_COPY_LABEL,
+      'and it reverts to the command label once the window has passed')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('#14907: a re-press INSIDE the flash window still announces', async () => {
+  // ⛔ THE WINDOW IS THE CASE THAT MATTERS (#14907 review round 3, measured with a
+  // MutationObserver): React bails out when the same string is re-set, so with
+  // `setAnnounce(shown)` alone a press while the region still held "Copied"
+  // produced ZERO mutations — silence. On the FAILURE path the window is 4 s,
+  // which is exactly the retry (the copy just failed, the user presses again).
+  // `setAnnounce('')` at the top of the handler is what makes every press a
+  // change; this observes the region rather than reading its final text, because
+  // the final text is identical either way.
+  // Mutation: delete that leading `setAnnounce('')` → no mutation for the second
+  // press and this reds.
+  const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+  const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+  const button = rowOf(container, SUPPORTED).querySelector('button')
+  const seen = []
+  const observer = new MutationObserver(() => seen.push(norm(region.textContent)))
+  observer.observe(region, { childList: true, characterData: true, subtree: true })
+  try {
+    button.click()
+    await waitUntil(
+      () => assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL),
+      'the first press must announce its outcome')
+    seen.length = 0            // forget the first press; only the second is under test
+    // ⛔ THE PRECONDITION IS ASSERTED (#14907 review round 4): the whole test is
+    // about a press INSIDE the flash window, and a stalled CI run that let the
+    // 1600 ms timer expire first would make the same assertions pass with the bug
+    // present (measured: with the guard removed and the window expired, this test
+    // still went green). Fail loudly instead of silently passing.
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'the flash must still be up for this to be a test of the window')
+    button.click()             // still inside the 1600 ms flash window
+    // ⛔ WAITED ON THE MUTATION, NOT THE FINAL TEXT — the final text is `Copied`
+    // either way, so `waitUntil(textContent === 'Copied')` here would be
+    // satisfied at once by the stale `Copied` from the press above and pass
+    // vacuously even with the leading clear deleted. `seen` only fills when the
+    // region actually CHANGES, which is the contract this test exists to pin.
+    await waitUntil(
+      () => assert.ok(seen.includes(CAPTURE_COPY_OK_LABEL),
+        'a second press inside the flash window must change the live region to the outcome'),
+      'the re-press must change the live region')
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+  } finally {
+    observer.disconnect()
+  }
+})
+
+test('#14907: overlapping presses resolve in PRESS order, not in clipboard order', async () => {
+  // ⛔ THE STALE CONTINUATION (#14907 review round 4, measured): the clipboard
+  // write is awaited with no generation counter, so when press 1 settles AFTER
+  // press 2, press 1 used to overwrite the row — a SUCCESSFUL copy could leave the
+  // label and the announcement reading "Copy failed" for four seconds, the
+  // inverse of the contract this control keeps. The guard is one ref.
+  // Mutation: drop `if (press !== pressRef.current) return` → this reds with the
+  // stale outcome on screen.
+  const deferred = []
+  const original = navigator.clipboard.writeText
+  navigator.clipboard.writeText = (text) => new Promise((resolve, reject) => {
+    deferred.push({ text, resolve, reject })
+  })
+  try {
+    const { container } = render(<HarnessStatusCard state={{ session_recording: true }} />)
+    const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    button.click()                       // press 1 — will be made to FAIL, last
+    button.click()                       // press 2 — resolves first, succeeds
+    // No wait here at all: `copy()` evaluates `navigator.clipboard.writeText(...)`
+    // SYNCHRONOUSLY inside `click()`, so both calls have happened by the time the
+    // second click returns — this precondition is already true, and it was only
+    // ever asserted as a guard against the clicks not firing (#14959 review P2:
+    // "a poll cannot express this" was false, a poll expresses a positive
+    // precondition fine; only an ABSENCE needs `stays`).
+    assert.equal(deferred.length, 2, 'both presses reached the clipboard')
+    deferred[1].resolve()                // the LATER press succeeds first
+    // ⛔ A BARE TICK IS NOT A SETTLE (#14959 review P3): this is the exact shape the
+    // `waitUntil` note above measures — the outcome is a React commit, which a single
+    // `setTimeout(resolve, 0)` can beat, so the assertion below would read `''` and
+    // red a CORRECT tree. Polling is what that note prescribes and what the two
+    // announcement tests above already do.
+    await waitUntil(() => {
+      assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL)
+      assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL)
+    }, 'the later press must own the row')
+    deferred[0].reject(new Error('clipboard refused')) // the EARLIER press lands late
+    // ⛔ THIS ARM ASSERTS AN ABSENCE, AND A POLL CANNOT EXPRESS ONE (#14959 review
+    // P3): the stale continuation's damage is a CHANGE, so `waitUntil(label is OK)`
+    // is satisfied at t=0 in BOTH the fixed and the mutated tree — it would certify
+    // a corpse. So the assertion is HELD over a bounded window and required to stay
+    // true, which is the one shape that can see a late write. 100 ms is two orders of
+    // magnitude past the microtask the stale continuation runs in, so the mutant
+    // (dropping the generation guard) reds here. ⚠️ DECLARED RESIDUAL: a box slow
+    // enough to take >100 ms between the reject and React's commit would let the
+    // mutant through THIS arm — the same class as the `waitUntil` note, in the one
+    // direction polling cannot fix; the positive pins above and the press-order
+    // assertion below are unaffected.
+    await stays(
+      () => assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+        'a stale press must not overwrite the outcome the user is looking at'),
+      'the outcome the user is looking at must not change')
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
+      'nor what the user is told')
+  } finally {
+    navigator.clipboard.writeText = original
+  }
 })
 
 test('#14907: four actionable rows announce four DISTINCT controls', () => {
@@ -352,25 +736,46 @@ test('#14907: the rendered rows are VISIBLE — no stylesheet rule hides them', 
   // an unstyled document certifies nothing.
   assert.ok(document.styleSheets.length > 0,
     'index.css must be loaded into the jsdom document — otherwise the computed-style assertions below are vacuous')
-  const { container } = render(
-    <HarnessStatusCard state={{ session_recording: true }} surface="settings" />)
-  for (const el of [
-    rowOf(container, SUPPORTED).querySelector('.capture-state'),
-    rowOf(container, SUPPORTED).querySelector('button'),
+  // ⛔ EVERY ROW, IN BOTH SWITCH STATES (#14907 review round 2, measured): this
+  // test walked ONE row of seven, rendered with the switch ON (which resolves
+  // `status-install-pending`), so `index.css` gaining
+  // `.harness-status.status-off { display: none }` left it 18/18 green while
+  // every Off row — i.e. most users — vanished from the screen. The population
+  // is asserted FIRST so a rule that removes a row's class cannot pass by
+  // absence, and both renders are checked because the state word drives the
+  // row's modifier class.
+  for (const state of [
+    { session_recording: true },
+    { session_recording: false },
   ]) {
-    assert.ok(el, 'the node must exist before its visibility means anything')
-    // The whole ANCESTOR CHAIN, not only the leaf: a rule hiding
-    // `.harness-status` or `.harness-statuses` leaves the leaf's own computed
-    // style intact and would pass a leaf-only check while the user sees nothing.
-    for (let node = el; node && node !== container; node = node.parentElement) {
-      const style = getComputedStyle(node)
-      assert.notEqual(style.display, 'none',
-        `a CSS rule must not hide the row (${node.className || node.tagName})`)
-      assert.notEqual(style.visibility, 'hidden',
-        `a CSS rule must not hide the row (${node.className || node.tagName})`)
-      assert.notEqual(style.opacity, '0',
-        `a CSS rule must not hide the row (${node.className || node.tagName})`)
+    const { container } = render(<HarnessStatusCard state={state} surface="settings" />)
+    const rows = [...container.querySelectorAll('.harness-status')]
+    assert.equal(rows.length, HARNESS_ORDER.length,
+      'every harness must render a row before any row\'s visibility means anything')
+    for (const row of rows) {
+      // ⛔ THE WALK STARTS AT THE ROW ITSELF, NOT AT ITS LEAVES (#14907 review
+      // round 3): an unsupported row renders a REASON and no `.capture-state` and
+      // no button, so a leaves-only walk skipped three of seven rows entirely —
+      // measured: `.harness-status:nth-of-type(2), :nth-of-type(3), :nth-of-type(7)
+      // { display: none }` left 99/99 green with three rows gone from the screen.
+      // The row div always exists, so it is the only reliable anchor.
+      const nodes = [row, ...row.querySelectorAll('*')]
+      for (const node of nodes) {
+        // The whole ANCESTOR CHAIN, not only the leaf: a rule hiding
+        // `.harness-status` or `.harness-statuses` leaves the leaf's own computed
+        // style intact and would pass a leaf-only check while the user sees nothing.
+        for (let el = node; el && el !== container; el = el.parentElement) {
+          const style = getComputedStyle(el)
+          assert.notEqual(style.display, 'none',
+            `a CSS rule must not hide the row (${el.className || el.tagName})`)
+          assert.notEqual(style.visibility, 'hidden',
+            `a CSS rule must not hide the row (${el.className || el.tagName})`)
+          assert.notEqual(style.opacity, '0',
+            `a CSS rule must not hide the row (${el.className || el.tagName})`)
+        }
+      }
     }
+    cleanup()
   }
 })
 
