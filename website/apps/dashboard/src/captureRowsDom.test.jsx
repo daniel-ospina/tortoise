@@ -439,13 +439,16 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
   // announcement (`the label reverted`, in the announcement test; `the flash
   // must still be up for this to be a test of the window`, in the re-press test).
-  // ⛔ NO LINE NUMBERS, AND THAT IS THE FIX (#14959 review, twice): the first
-  // version cited `:402`/`:325`, which had drifted by +49; the second cited the
-  // then-current `:451`/`:374`, which the `stays` helper this same commit added
-  // above them moved again — by the time it was written, `:451` was a comment
-  // inside the re-press test and `:374` the closing brace of the unmount test.
-  // A number that rots as it is typed is not evidence, so the ASSERTION TEXT is
-  // the anchor and there is no number left to go stale.
+  // ⛔ NO LINE NUMBERS, AND THAT IS THE FIX (#14959 review, three times): the
+  // first version cited `:402`/`:325`, which had drifted by +49; the second cited
+  // the then-current `:451`/`:374`, which the `stays` helper this same commit
+  // added above them moved again — by the time it was written, `:451` was a
+  // comment inside the re-press test and `:374` was the `finally` brace INSIDE the
+  // unmount test (that test closes on the next line, `:375`). The third reading
+  // corrected that off-by-one, which is the point: three attempts, three
+  // corrections, all of them in a paragraph about citation accuracy. A number that
+  // rots as it is typed is not evidence, so the ASSERTION TEXT is the anchor now
+  // and there is no number left to go stale.
   // Both are LABEL assertions inside tests whose SUBJECT is the
   // announcement: what was missing is a test whose subject is the visible
   // control (the button's `aria-label` is deliberately constant, so this label is
