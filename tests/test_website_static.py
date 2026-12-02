@@ -3955,19 +3955,47 @@ class TestProductRootMarkerContract:
             "the `Host preflight` step no longer branches on `$HOP_CODE` via "
             '`case "$HOP_CODE" in` — the propagation split moved, so the '
             "warn-arm label pin below cannot find it")
-        warn_at = next(
+        esac_at = next(
             (i for i in range(case_at + 1, len(arm_lines))
-             if arm_lines[i].strip().endswith(")")), None)
-        assert warn_at is not None, (
-            'the `case "$HOP_CODE" in` has no pattern label — the propagation '
-            "split was emptied out")
-        assert arm_lines[warn_at].strip() == "200|5??)", (
-            "the propagation `case` no longer selects exactly `200|5??)` as its "
-            f"warn-and-skip label (found {arm_lines[warn_at].strip()!r}). "
-            "Widening it (e.g. `200|3??|5??)`) moves the non-301 3xx class out "
-            "of the `*)` fail-closed arm and into warn+skip, so a deployed 3xx "
-            "answer certifies the host. The warn set is a MEASURED shape set — "
-            "widen it only with a run id, in the step's own comment.")
+             if arm_lines[i].strip() == "esac"), None)
+        assert esac_at is not None, (
+            'the `case "$HOP_CODE" in` has no `esac` — the pin cannot bound the '
+            "arm set it grades")
+        # ⛔ THE WHOLE ARM SET, not the first label. Two measured holes in the
+        # single-label form this replaces:
+        #   * it read `strip().endswith(")")`, so a trailing COMMENT — the style
+        #     `301) ;;  # the fixture …` uses two lines below — made the label
+        #     line stop `endswith(")")` and the pin then graded the NEXT label,
+        #     reporting "found '*'", a FALSE RED accusing the contract of a
+        #     change that did not happen;
+        #   * and it could only catch the SAME label widening, so adding a NEW
+        #     arm (`3??)` → `::warning::` → `exit 0 ;;`) left all 8 pins green
+        #     while the non-301 3xx class moved out of the fail-closed `*)` arm
+        #     into warn+skip.
+        # The step's own comment says the set is CLOSED, so grade the SET.
+        labels = {
+            m.group(1)
+            for ln in arm_lines[case_at + 1:esac_at]
+            if (m := re.match(r"^([^\s)]*(?:\|[^\s)]*)*)\)",
+                              re.sub(r"\s+#.*$", "", ln.strip())))
+        }
+        assert labels == {"200|5??", "301", "*"}, (
+            "the propagation `case` no longer selects exactly the three measured "
+            f"labels — found {sorted(labels)}. ⛔ THE SET IS CLOSED, so this "
+            "grades the whole arm set: reading only the first label caught the "
+            "same-label widening it named and nothing else, so a NEW arm "
+            "(`3??)` → `::warning::` → `exit 0 ;;`) left every pin green while "
+            "the non-301 3xx class moved out of the fail-closed `*)` arm into "
+            "warn+skip. Widen only with a run id, in the step's own comment.")
+        case_exits0 = [
+            ln for ln in arm_lines[case_at + 1:esac_at]
+            if re.fullmatch(r"exit\s+0\s*(?:;;)?",
+                            re.sub(r"\s+#.*$", "", ln.strip()))]
+        assert len(case_exits0) == 1, (
+            f"the propagation `case` carries {len(case_exits0)} `exit 0` "
+            "arm(s); it needs exactly one — the single warn-and-skip its "
+            "comment describes. Each extra one is a status class that stops "
+            "failing the job.")
         # The EXPORT must be reachable: no step-level `exit`/`return` between the
         # hop-location compare and the export. The compare's OWN nested `exit 1`
         # is deeper-indented and is the arm's verdict, so indent decides.
@@ -4257,8 +4285,8 @@ class TestProductRootMarkerContract:
             "condition turns the no-answer propagation arm into dead code: a "
             "unreachable host then falls into the `case`, where `000` has no arm, "
             "so `*)` reds a stale-DNS deploy that #677 says must not red.")
-        _pre = code.splitlines()
-        assert '            200|5??)' in _pre or '        200|5??)' in _pre, (
+        _pre = [re.sub(r"\s+#.*$", "", ln.strip()) for ln in code.splitlines()]
+        assert "200|5??)" in _pre, (
             "the `Host preflight` step's warn arm no longer has the status set it "
             "was measured against — `200|5??` and nothing else. Widening it "
             "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
@@ -4524,6 +4552,90 @@ class TestProductRootMarkerContract:
             "`|| true` cannot release it, because it only runs once curl "
             "RETURNS. The step is warn-only, so nothing else in this repo "
             "notices the flag is gone.")
+    def test_the_retry_budgets_and_probe_flags_are_what_the_comments_promise(self):
+        """The loops must WAIT, and the probes must not follow the fixture.
+
+        Every pin above grades reachability and operands: that the probes are
+        issued, that the guard is reachable, that the arms exist, that nothing
+        re-forces a guarded value. None of them grades the FLAGS the probes carry
+        or HOW LONG the loops are willing to wait, so both can be narrowed to a
+        single instant with all of them green. Measured on the committed steps,
+        each **8 passed**:
+
+          * `-L` added to the `/docs` probe: curl follows the fixture's 301 and
+            reports the TARGET's status (verified live: plain →
+            `301 https://premiselabs.co/tortoise/docs`, with `-L` → `200 `), so
+            `$C` can never equal the pinned literal — 19 attempts, `::error::`,
+            and a CORRECT deploy reds. That is the "assertion that cannot pass
+            on a correct deploy" class this PR removes.
+          * `--max-time` removed from a probe: the poll's own comment says it
+            "bounds the WAIT, so a blackholed connect or a stalled transfer
+            cannot hold the retry loop", and this step runs in a
+            `cancel-in-progress: false` concurrency group — one stalled
+            transfer then holds the REQUIRED `verify-legal` job until the job
+            timeout.
+          * `MAX_ATTEMPTS=20` → `1` / `2`, `sleep 30` → `sleep 1`,
+            `for attempt in 1 2 3` → `for attempt in 1`, `sleep 5` → `sleep 0`:
+            the retry budget the step comments promise is gone, and a deploy
+            that is merely still propagating reds.
+        """
+        poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
+        poll_lines = [ln.strip() for ln in poll_run.splitlines()
+                      if not ln.lstrip().startswith("#")]
+        pre_lines = [
+            ln.strip() for ln in _deploy_preflight_body().splitlines()
+            if not ln.lstrip().startswith("#")]
+
+        for name in ("C", "P", "T"):
+            probes = [ln for ln in poll_lines
+                      if re.search(rf"(?:^|\s){name}=\$\(curl", ln)]
+            assert len(probes) == 1, (
+                f"the poll's `{name}` probe is not exactly one curl assignment: "
+                f"{probes}")
+            probe = probes[0]
+            assert not any(
+                tok in ("-L", "--location")
+                or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
+                for tok in probe.split()), (
+                f"the poll's `{name}` probe follows redirects "
+                f"(`-L`/`--location`): {probe!r}. curl then reports the "
+                "redirect TARGET's status instead of the fixture's own, so the "
+                "success condition can never match and a CORRECT deploy reds "
+                "after exhausting the attempts — the \"assertion that cannot "
+                "pass on a correct deploy\" class this PR exists to remove.")
+            assert "--max-time" in probe, (
+                f"the poll's `{name}` probe carries no `--max-time`: {probe!r}. "
+                "The step's own comment says `--max-time` bounds the WAIT so a "
+                "blackholed connect cannot hold the retry loop, and this step "
+                "runs in a `cancel-in-progress: false` concurrency group — one "
+                "stalled transfer then holds the REQUIRED `verify-legal` job "
+                "until the job timeout.")
+
+        hop = [ln for ln in pre_lines
+               if re.search(r"(?:^|\s)HOP=\$\(curl", ln)]
+        assert len(hop) == 1 and "--max-time" in hop[0], (
+            "the `Host preflight` hop probe is not one `curl` assignment "
+            f"carrying `--max-time`: {hop}")
+
+        for literal, why in (
+                ("MAX_ATTEMPTS=20",
+                 "the poll's attempt budget. A `1`/`2` budget checks one or two "
+                 "instants and reds a deploy that is still propagating, while "
+                 "the step comment still promises ~10 minutes"),
+                ("sleep 30",
+                 "the poll's inter-attempt wait. A shorter sleep turns the "
+                 "documented ~10-minute budget into seconds"),
+                ("for attempt in 1 2 3",
+                 "the preflight's 3 bounded attempts. One attempt reds a correct "
+                 "deploy on a single blip — the class this PR removes"),
+                ("sleep 5",
+                 "the preflight's inter-attempt wait, whose comment promises "
+                 "'3 attempts, 5s'")):
+            assert any(literal in ln for ln in pre_lines + poll_lines), (
+                f"the retry loops no longer carry `{literal}` — {why}. The pins "
+                "above grade reachability only, so the wait can be narrowed to a "
+                "single instant with every one of them green (measured: 8 "
+                "passed with this literal changed).")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
