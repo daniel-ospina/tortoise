@@ -268,7 +268,7 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     # BEFORE the window is read. The comma form requires its CLOSING comma, which is what
     # keeps a coordinated predicate (*"did not forecast this, and takes 60 %"*, which has
     # none) firing; a bracket/dash slash form is delimited by its own pair.
-    pre = _PARENTHETICAL.sub(" ", pre)
+    pre = _strip_asides(pre)
     matched = _NEGATION_BEFORE_SHARE.search(pre)
     if matched is None:
         return True
@@ -356,17 +356,31 @@ def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
 #: spending plan — allocated 60 %"* and *"is not (under the current annual spending plan)
 #: allocated 60 %"* both minted `60 + 70 = 130 %` while the comma version abstained. One
 #: fact, four spellings — the class this module exists to decide ONCE.
-_PARENTHETICAL = re.compile(
-    r"\([^()]{1,160}\)"            # ( … )
-    r"|\[[^\[\]]{1,160}\]"          # [ … ]
-    r"|\u2014[^\u2014]{1,160}\u2014"  # — … —   (em dash)
-    r"|\u2013[^\u2013]{1,160}\u2013"  # – … –   (en dash)
-    r"|/[^/]{1,160}/"              # / … /
-    # ⛔ `.` IS ALLOWED INSIDE THE COMMA FORM: this substitution runs on ONE clause
-    # segment, so any genuine sentence boundary is already gone — a dot here is a DECIMAL
-    # or an ABBREVIATION (*", per the U.S. Treasury,"*), and excluding it left that aside
-    # unstripped and minting. `;`/`!`/`?` stay excluded (they end the clause themselves).
-    r"|,\s*[^,;!?]{1,160},\s*")  # , … ,   (the comma form; closing comma required)
+#: ⛔ AND NO LENGTH BOUND, BECAUSE LENGTH MUST NOT DECIDE (#14978 review, P1). The comma
+#: form carried `{1,160}`, so the SAME sentence minted at a 161-character aside and
+#: abstained at 160 — a bound that exists for COST was deciding the ANSWER. This
+#: substitution runs inside ONE clause segment (already bounded by the row), so the body
+#: is unbounded here and the cost is still linear: the segment is scanned once.
+#: ⛔ AND THE SUBSTITUTION MUST NOT DELETE THE NEGATION (#14978 review, P1): replacing the
+#: aside with a SPACE removed `(not)` itself, so *"Marketing is (not) allocated 60 %"*
+#: minted. An aside carrying a negation is replaced by `not`; every other aside by a space.
+_ASIDE = re.compile(
+    r"\([^()]+\)"                 # ( … )
+    r"|\[[^\[\]]+\]"               # [ … ]
+    r"|\u2014[^\u2014]+\u2014"       # — … —   (em dash)
+    r"|\u2013[^\u2013]+\u2013"       # – … –   (en dash)
+    r"|/[^/]+/"                   # / … /
+    r"|,\s*[^,;!?]+,\s*")        # , … ,   (the comma form; closing comma required)
+
+
+def _strip_asides(text: str) -> str:
+    """Remove every parenthetical aside, KEEPING any negation the aside carried."""
+    def _repl(match: re.Match[str]) -> str:
+        return " not " if _NEGATION_WORD.search(match.group(0)) else " "
+
+    return _ASIDE.sub(_repl, text)
+
+
 _NEGATION_BEFORE_SHARE = re.compile(
     # ⛔ BOTH APOSTROPHES (#14978 review cycle 6, P1): a typographic `\u2019` is what
     # every word processor and CMS produces, and reading only the ASCII one left the
@@ -383,35 +397,68 @@ _NEGATION_BEFORE_SHARE = re.compile(
     # here. ⛔ `question` is NOT exempt wholesale: `no question THAT` asserts, but `no
     # question OF` DENIES (#14978 review, P2) — the preposition decides.
     r"(?:\bnot\b|\bnever\b|\bneither\b|\bno\b"
-    r"(?!\s+(?:doubt|surprise|wonder|more|less|fewer|greater|earlier|later|sooner"
-    r"|longer)\b)"
+    r"(?!\s+(?:doubt|surprise|wonder|more|less|fewer|greater|earlier|later|sooner)\b)"
+    # ⛔ `no longer` DENIES (#14978 review, P1) — it is "not any more", not a bound, so
+    # listing `longer` with the comparatives read *"Marketing no longer takes 60 %"* as an
+    # assertion and minted. Only `no longer THAN` is a bound.
+    r"(?!\s+longer\s+than\b)"
     r"(?!\s+question\s+(?:that|whether|but)\b)|(?<=\w)n['\u2019]t|\bcannot\b)"
     r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
     r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
 
-#: A clause boundary. The negation window is taken from the LAST clause segment, so a
-#: `not` in a previous sentence cannot suppress this share (#14978 review cycle 6, P0:
-#: the six-word window with `\W*` filler reached across `.`/`;`, and *"The travel budget
-#: is not approved. Marketing takes 60 % of the budget."* stopped conflicting —
-#: measured, a regression against the parent head, on the share AND capacity surfaces).
-#: ⛔ NOT EVERY PERIOD IS A CLAUSE BREAK (#14978 review cycle 7, P0). Splitting on
-#: every `[.;:!?]` cut a DECIMAL (`40.5 %`) and an ABBREVIATION (`e.g.`, `U.S.`) in two,
-#: discarded the negation that governed the share, and resurrected it as asserted:
-#: *"Marketing is not allocated 40.5 % and 60 % of the budget."* wrote a NAND through
-#: `dispatch_connections`. A terminator only breaks the clause when it is followed by
-#: whitespace and a NEW sentence (an uppercase letter or a digit).
-#: ⛔ A TERMINATOR AFTER A SHORT TOKEN IS AN ABBREVIATION, NOT A BOUNDARY (#14978
-#: review, P1). The boundary test was "punctuation, whitespace, capital", so `U.S.
-#: Treasury` — the `.` after `S`, one letter — split the clause, discarded the negation
-#: before it, and minted: *"Marketing is not, per the U.S. Treasury, allocated 60 %"*
-#: written `60 + 70 = 130 %`. A boundary now needs at least THREE letters before the
-#: terminator, which keeps `U.S.`/`e.g.`/`i.e.`/`Mr.`/`St.` inside one clause while
-#: `approved. Marketing` still splits. The residual is a sentence ending in a one- or
-#: two-letter word, which now abstains instead of minting — the safe direction.
-_CLAUSE_BREAK = re.compile(
-    r"(?<=[A-Za-z]{3}[.!?])\s+(?=[\"'(A-Z0-9]|$)"
-    r"|(?<=[0-9][.!?])\s+(?=[A-Z0-9])"
-    r"|;|:")
+#: The terminator CANDIDATES of a clause boundary. Whether a candidate IS a boundary is
+#: decided by `_is_boundary`, because the answer depends on the TOKEN before it and a
+#: lookbehind cannot express that vocabulary.
+#: ⛔ A PERIOD AFTER AN ABBREVIATION IS NOT A BOUNDARY (#14978 review cycles 7 and 28,
+#: P0 + P1). Splitting on every `[.;:!?]` cut a DECIMAL (`40.5 %`), an ELLIPSIS and an
+#: ABBREVIATION (`e.g.`, `U.S.`), discarded the negation that governed the share, and
+#: resurrected it as asserted — `60 + 70 = 130 %` through `dispatch_connections`. A
+#: "≥3 letters before the terminator" rule fixed `U.S.`/`e.g.` and then MINTED for every
+#: four-letter one (`Prof.`, `Corp.`, `Inc.`, `Dept.`, `Univ.` — 18 of 20 tried), because
+#: the fix was pinned only in the direction its own threshold covered. The rule is now the
+#: abbreviation VOCABULARY plus "capital-initial and short", which is what an abbreviation
+#: actually looks like, and `approved. Marketing` still splits.
+_TERMINATOR = re.compile(r"[.!?](?=\s)|[;:]")
+#: The token immediately before a terminator is read against this list.
+_ABBREVIATIONS = frozenset({
+    "approx", "assn", "bros", "cf", "corp", "dept", "dr", "e.g", "esp", "est", "etc",
+    "fig", "gov", "i.e", "inc", "incl", "jr", "ltd", "max", "min", "mr", "mrs", "ms",
+    "no", "prof", "pty", "resp", "rev", "sen", "sr", "st", "univ", "us", "vs",
+})
+#: A token at most this long that starts capitalised is an abbreviation (`Dept.`, `Inc.`).
+_ABBREV_MAX_CAPITALISED = 4
+
+
+def _is_boundary(text: str, match: re.Match[str]) -> bool:
+    """Whether the terminator at `match` really ends the clause it sits in."""
+    if match.group(0) in (";", ":"):
+        return True
+    # ⛔ AN ELLIPSIS IS ONE MARK, NOT THREE BOUNDARIES (#14978 review): the last dot of
+    # `...` is preceded by another, so the token before it is empty and the old rule read
+    # it as a boundary and minted *"Marketing does not ... take 60 %"*.
+    if text[max(0, match.start() - 1):match.start()] in (".", "!", "?"):
+        return False
+    # ⛔ THE TOKEN IMMEDIATELY BEFORE, and only a bounded slice of it (#14978 review):
+    # a `search(…, 0, pos)` returns the FIRST word of the prefix (the sentence's opening
+    # `The`), not the word the terminator follows, and a full-prefix slice per terminator
+    # is O(n^2) over a row. 48 characters is longer than any abbreviation this reads.
+    window = text[max(0, match.start() - 48):match.start()]
+    token = _WORD_TOKEN_BEFORE.search(window)
+    if token is None:
+        return True
+    word = token.group(0)
+    # A DECIMAL (`40.5`) is never a boundary, and neither is a dotted acronym (`U.S.`).
+    if "." in word:
+        return False
+    bare = word.strip(".")
+    lowered = bare.lower()
+    if lowered in _ABBREVIATIONS:
+        return False
+    return not (bare[:1].isupper() and len(bare) <= _ABBREV_MAX_CAPITALISED)
+
+
+#: The word (letters/dots only) immediately preceding a position.
+_WORD_TOKEN_BEFORE = re.compile(r"([A-Za-z][A-Za-z.]*)$")
 #: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
 #: this number (*"did not forecast this, and takes 60 %"*) — UNLESS the coordinated
 #: clause carries its OWN negation (*"does not, and will not, take 60 %"*), which
@@ -421,7 +468,7 @@ _CLAUSE_BREAK = re.compile(
 #: adverb, not a second predicate: *"Marketing does not, however, take 60 % of the budget."*
 #: was read as ASSERTED and summed to `60 + 70 = 130 %` while the same sentence without
 #: `however` abstained. A genuine second predicate after a contrast is joined by `;`/`.`
-#: (which `_CLAUSE_BREAK` already splits) or by `but`.
+#: (which a sentence boundary already splits, see `_is_boundary`) or by `but`.
 #: ⛔ A CONNECTIVE FOLLOWED BY AN AUXILIARY IS ELLIPTICAL, NOT A SECOND PREDICATE
 #: (#14978 review, P2). *"We do not, but SHOULD, allocate 60 % …"* and *"did not, and HAS
 #: never been, allocated 60 % …"* omit the verb — the modal is the SAME predicate restated —
@@ -438,8 +485,11 @@ _COORDINATION = re.compile(
 #: `60 + 70 = 130 %` because the only negative in the sentence was outside this set.
 _NEGATION_WORD = re.compile(
     r"(?:\bnot\b|\bnever\b|\bneither\b|\bno\b"
-    r"(?!\s+(?:doubt|surprise|wonder|more|less|fewer|greater|earlier|later|sooner"
-    r"|longer)\b)"
+    r"(?!\s+(?:doubt|surprise|wonder|more|less|fewer|greater|earlier|later|sooner)\b)"
+    # ⛔ `no longer` DENIES (#14978 review, P1) — it is "not any more", not a bound, so
+    # listing `longer` with the comparatives read *"Marketing no longer takes 60 %"* as an
+    # assertion and minted. Only `no longer THAN` is a bound.
+    r"(?!\s+longer\s+than\b)"
     # ⛔ `no question THAT` asserts; `no question OF` DENIES (#14978 review, P2) — the
     # preposition decides, and exempting the noun wholesale made the denying spelling
     # mint: *"There is no question of marketing taking 60 %"* was summed to 130 %.
@@ -623,14 +673,16 @@ def _clause_segments(text: str) -> tuple[int, ...]:
 
     ⛔ COMPUTED ONCE PER SIDE, NEVER PER QUANTITY (#14978 review, P2). The negation and
     allocation tests each want "the clause that reaches this number", and the first cut
-    spelled that `_CLAUSE_BREAK.split(text[:index])]` — an O(index) copy plus a full split,
+    spelled that `split(text[:index])` — an O(index) copy plus a full split,
     once per quantity, so the row walk was O(quantities x row length): measured on a
     sentence-dense row, 39 KB 0.56 s, 78 KB 2.10 s, 158 KB **8.41 s** (x2 input, ~x4
     time). `_digitise` is memoised on the same string, so this rides the same cache
     boundary and turns the per-quantity cost into a bounded slice inside ONE segment.
     """
     starts = [0]
-    starts.extend(m.end() for m in _CLAUSE_BREAK.finditer(text))
+    for match in _TERMINATOR.finditer(text):
+        if _is_boundary(text, match):
+            starts.append(match.end())
     return tuple(starts)
 
 
@@ -941,8 +993,12 @@ _LOWER_BOUND = re.compile(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", re.
 #: Whether a matched quantity is spelled as a PERCENTAGE (share) or as a COUNT. The two
 #: differ in how far their postfix modifier is looked for — see `_imprecise`.
 _PERCENT_SPELLED = re.compile(r"%|\bper\s?cent\b", re.IGNORECASE)
-#: The first clause terminator, which bounds a count's postfix-modifier search.
-_CLAUSE_TERMINATOR = re.compile(r"[,;.!?]")
+#: Where a COUNT's postfix-modifier search stops. ⛔ NOT AT ANY COMMA (#14978 review,
+#: P1): `", at most"` is this number's own phrase, and cutting at the comma made
+#: *"25 people need access, at most."* write a capacity NAND while the comma-less
+#: spelling abstained — the very spelling the branch's docstring says it exists for. A
+#: comma only ends the search when it opens a NEW CLAUSE.
+_CLAUSE_TERMINATOR = re.compile(r"[;.!?]|,\s*(?:and|but|while|although)\b")
 _BOUND_TRAILING = re.compile(
     # `at the very` is its own alternative because the greedy pool capture can cut it
     # BEFORE `most` (`"60% of the budget at the very"`), so requiring the full phrase
@@ -1086,9 +1142,15 @@ def period_tokens(text: str) -> frozenset[str]:
     # reverse direction (`2025` vs `2025-2026`) was already covered, which is why the
     # only pin could not see it: the guard's stated rule held for the FIRST year of a
     # span and failed for the second.
-    span_years = {g for m in _YEAR_SPAN.finditer(text) for g in m.groups() if g}
+    # ⛔ SUPPRESSED POSITIONALLY, NOT BY VALUE (#14978 review, P2). `span_years` was a
+    # SET of the years any span mentions, so a row that merely NAMED a span lost an
+    # unrelated standalone year: *"Fund A takes 60 % of the budget in 2026, and the
+    # 2025-2026 plan confirms it"* yielded `{span:2025-2026}` and SILENCED the legitimate
+    # *"70 % in 2026"* claim. A `_PERIOD` match is dropped only when its OWN span lies
+    # inside a year span's.
+    span_ranges = [m.span() for m in _YEAR_SPAN.finditer(text)]
     tokens = {m.group(1).lower().replace(" ", "") for m in _PERIOD.finditer(text)
-              if m.group(1) not in span_years}
+              if not any(lo <= m.start() and m.end() <= hi for lo, hi in span_ranges)}
     # A month is dated only by its context (#14924 review F10) — see _CONTEXTUAL_MONTH.
     # Normalised to its THREE-letter form, which is what `_FINE_PERIOD` names, so a
     # full spelling ("January") compares at the same granularity as the bare one.

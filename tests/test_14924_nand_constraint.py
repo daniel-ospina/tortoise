@@ -3079,6 +3079,108 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheFourthReviewRound:
+    """#14978 round-28 review — the fixes above, each broken one step from its own pin.
+
+    Three of the four mints below were introduced BY the previous round's fix: the aside
+    strip deleted a negation it was written to respect, its length bound decided the
+    answer, and its "three letters before the terminator" rule minted for every
+    four-letter abbreviation. That is why each is now pinned in the neighbouring shape
+    rather than only the shape that was measured."""
+
+    OTHER = "Sales is allocated 70% of the budget."
+
+    def test_an_aside_that_carries_the_negation_still_negates(self) -> None:
+        """P1 — the strip replaced the aside with a SPACE, deleting `(not)` itself."""
+        for spelling in ("Marketing is (not) allocated 60% of the budget.",
+                         "Marketing is [never] allocated 60% of the budget.",
+                         "Marketing is — not — allocated 60% of the budget.",
+                         "Marketing is (no longer) allocated 60% of the budget.",
+                         "Marketing is /not/ allocated 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+
+    def test_an_asides_length_does_not_decide_the_answer(self) -> None:
+        """P1 — the `{1,160}` cost bound flipped abstain→mint at 161 characters.
+
+        A 184-character finance aside is ordinary business prose; a bound that exists for
+        COST must not be the thing that decides whether a NAND is written.
+        """
+        long_aside = (
+            "Marketing is not, approved by the finance committee and subject to the "
+            "usual quarterly review process before the final sign-off by the board of "
+            "directors, allocated 60% of the budget.")
+        assert len(long_aside) > 160
+        assert check_pair(long_aside, self.OTHER) is None
+
+    def test_a_four_letter_abbreviation_is_not_a_sentence_boundary(self) -> None:
+        """P1 — "≥3 letters before the terminator" minted for `Prof.`, `Inc.`, `Dept.`…
+
+        The rule was pinned only in the direction its own threshold covered (`U.S.`,
+        `e.g.` — two letters), so every four-letter abbreviation one step past it split
+        the clause, discarded the negation and wrote 130 %.
+        """
+        for abbrev in ("Prof. Smith", "Inc.", "Corp.", "Dept.", "Univ.", "Gov.", "Rev.",
+                       "Est.", "approx.", "etc.", "U.S. Treasury", "Mr. Smith"):
+            spelling = f"Marketing is not, per {abbrev}, allocated 60% of the budget."
+            assert check_pair(spelling, self.OTHER) is None, abbrev
+        # …while a real sentence boundary still splits, in every spelling.
+        for spelling in (
+            "The travel budget is not approved. Marketing takes 60% of the budget.",
+            "The travel budget is not approved; Marketing takes 60% of the budget.",
+            "The travel budget is not approved: Marketing takes 60% of the budget.",
+        ):
+            assert check_pair(spelling, self.OTHER) is not None, spelling
+
+    def test_no_longer_denies(self) -> None:
+        """P1 — `longer` sat with the comparatives, so `no longer` read as an assertion.
+
+        *"Marketing no longer takes 60 %"* means it STOPPED, so a 70 % claim beside it is
+        compatible — but the exclusion suppressed the negation and the pair minted 130 %.
+        Only `no longer THAN` is a bound.
+        """
+        assert check_pair("Marketing no longer takes 60% of the budget.",
+                          self.OTHER) is None
+        assert check_pair("Marketing no longer allocates 60% of the budget.",
+                          "Sales is allocated 70% of the budget.") is None
+        # a real comparitive bound is still a bound (and a cap is not summed)
+        assert check_pair("Marketing takes no more than 60% of the budget.",
+                          self.OTHER) is None
+
+    def test_a_comma_before_a_counts_cap_does_not_hide_it(self) -> None:
+        """P1 — the count's tail was cut at ANY comma, so `", at most"` minted.
+
+        *"25 people need access, at most."* is compatible with a 20-seat licence (demand
+        could be 12) and wrote a capacity NAND, one comma away from the comma-less
+        spelling the same branch pins as abstaining. The search now stops only where a
+        NEW CLAUSE opens.
+        """
+        for spelling in ("25 people need access, at most.",
+                         "25 people need access, or so.",
+                         "25 people need access, max.",
+                         "25 people need access at most."):
+            assert check_pair("The licence is 20 seats.", spelling,
+                              constraints=[CAPACITY]) is None, spelling
+        # a NEW CLAUSE still ends the search, so an unrelated maximum cannot excuse it
+        assert check_pair(
+            "The licence is 20 seats.",
+            "25 people need access, and the plan allows a maximum of three tranches.",
+            constraints=[CAPACITY]) is not None
+
+    def test_a_named_span_does_not_swallow_a_standalone_year(self) -> None:
+        """P2 — the span suppression was SET-WIDE, so an unrelated year vanished.
+
+        A row that merely NAMES a span lost its own standalone year, so two shares of the
+        SAME year stopped competing. Suppression is positional now: a year inside a span
+        is dropped, a year beside one is not.
+        """
+        assert check_pair(
+            "Fund A takes 60% of the budget in 2026, and the 2025-2026 plan confirms it.",
+            "Fund B takes 70% of the budget in 2026.") is not None
+        # …and a span still does not compete with its own years (the round-21 fix).
+        assert check_pair("Fund A takes 60% of the budget in 2026.",
+                          "Fund B takes 70% of the budget in 2025-2026.") is None
+
+
 class TestTheThirdReviewRound:
     """#14978 round-27 review, P1s — four mints the previous guards could not see.
 
