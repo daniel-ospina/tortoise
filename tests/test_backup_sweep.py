@@ -2581,10 +2581,15 @@ def test_state_object_probe_stops_at_a_truthy_graph_key():
     `previous: null` that never closes, filed against a graph whose baseline is
     perfectly readable.
 
-    The sibling `test_state_object_probe_mirrors_the_baseline_read_order` covers
-    the other half of the walk — a parsed-EMPTY per-graph object (`{}`), which
-    contributes nothing and DOES fall through to the mirror. This test covers the
-    TRUTHY object, which must not.
+    The other half of the walk — a parsed-EMPTY per-graph object (`{}`), which
+    contributes nothing and DOES fall through to the mirror — is pinned by
+    `test_sweep_parsed_empty_graph_key_does_not_mask_a_corrupt_mirror` (per-graph
+    `{}` beside a truncated org mirror ⇒ the probe answers True and the sweep
+    files the incident). The sibling
+    `test_state_object_probe_mirrors_the_baseline_read_order` covers a parsed-empty
+    object for a graph with NO mirror, where no fall-through happens at all — it
+    pins "parsed-empty is readable, not corrupt", not the walk order. This test
+    covers the TRUTHY object, which must stop the walk.
     """
     from tortoise.backup_sweep import _write_json
 
