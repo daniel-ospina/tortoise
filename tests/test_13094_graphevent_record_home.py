@@ -1194,6 +1194,18 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # review, P2).
     assert "run `record_span`" not in reading, reading
     assert "graph_min_seq" in reading, reading
+    # ⛔ NEITHER PURGE PATH'S CLAUSE WAS PINNED, AND NOW BOTH ARE (round-25 review, P3):
+    # deleting the `purge_overflow` direction or the whole `purge_expired` caveat left
+    # the suite green (`46 passed, 4 skipped`), including the claim the round-2 P2 fix
+    # exists to state — that a `ts` purge CAN leave an absence above `graph_min_seq`,
+    # which is why `seq` is the WEAKER signal there and not a tie-breaker. Substring
+    # pins on purpose: the wording may be re-cut, these two claims may not be dropped.
+    assert "purge_overflow" in reading and "ORDER BY seq ASC" in reading, (
+        "the reading must say WHAT `purge_overflow` produces (it deletes the OLDEST), "
+        f"or the `seq` test loses the half it is sharp for: {reading}")
+    assert "purge_expired" in reading and "deletes on `ts`" in reading, (
+        "the reading must say that `purge_expired` deletes on `ts` — without it the "
+        f"`seq` test reads as a tie-breaker it is not: {reading}")
 
     # ⛔ WHAT WAS ACTUALLY UNPINNED, MEASURED RATHER THAN PARAPHRASED (review round 24,
     # P2/P3). ⚠️ The pre-round-23 tree did NOT short-circuit everywhere — `permuted`,
@@ -1213,9 +1225,9 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # (round-9 review, P3). ⛔ An earlier cut of THIS comment claimed `missing_types` was a
     # subset of the `event_id` arms "by construction" — measurably FALSE (graph
     # `a@1 PointRetracted, b@2` against record `a@1 EntityMutated, b@2, c@3` reads
-    # missing 0, reordered 0, `graph_max` 2 <= 3, `missing_types` the only deficit),
-    # which is the same defect class this PR keeps producing: a comment that reads as
-    # diligence over an arm nobody measured.
+    # missing 0, reordered 0, `graph_max` 2 <= `record_max` 3, with `missing_types` the
+    # only deficit (that is the `mapped` leg below). A comment that reads as diligence
+    # over an arm nobody measured is this PR's most recurrent defect.
     gap_with_extras = er.compare([_row(1, "a"), _row(2, "b")],
                                  [_row(1, "a"), _row(3, "c")])
     assert gap_with_extras["verdict"] == er.SHORT, gap_with_extras
@@ -1230,8 +1242,12 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     assert permuted_with_extras["reordered_event_ids"] == 2, permuted_with_extras
     assert permuted_with_extras["missing_event_ids"] == 0, permuted_with_extras
     assert "record_only_reading" not in permuted_with_extras, permuted_with_extras
+    # ⛔ THIS LEG PINS ONLY THE VERDICT, NOT THE READING (review round 25, P3): with no
+    # extra row, `if extra and not coverage_deficit` refuses publication before the
+    # suppressor is consulted, so a `"record_only_reading" not in` clause here would be
+    # dead. `gap_with_extras` is the leg that carries that pin.
     gap = er.compare([_row(1, "a"), _row(2, "b")], [_row(1, "a")])
-    assert gap["verdict"] == er.SHORT and "record_only_reading" not in gap, gap
+    assert gap["verdict"] == er.SHORT, gap
     permuted = er.compare([_row(1, "a"), _row(2, "b")],
                           [_row(2, "a"), _row(1, "b"), _row(3, "c")])
     assert permuted["verdict"] == er.SHORT, permuted
