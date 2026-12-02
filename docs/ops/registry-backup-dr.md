@@ -467,11 +467,18 @@ resolved GRAPHS only, so `errors > attempted` is a legitimate shape — this
 PR's incident measured `attempted 47` with 68 org-level failures, which the
 fixed summation publishes as `errors: 68` (no persisted roll-up has ever
 carried it: the pre-fix one read `errors: 0`) — `orgs_attempted` is the org-side
-denominator — and only `backed_up` answers "did this run cover the pool". The
+denominator. ⚠️ No AUTOMATED consumer reads these counts yet (#12136): the
+driver's self-heal still resolves a coverage incident on `status` alone
+(`.github/scripts/registry-cron.sh`), so an org-heavy run that backed one graph
+up still logs "closed open incidents for a healthy run" — measured on the very
+run this section cites (68 of 112 orgs failed, that line at 19:32:54).
+`graph_totals` makes the failure MEASURABLE; it does not yet make it ALARM.
+Only `backed_up` answers "did this run cover the pool". The
 sweep's own `status` stays a GRAPH-level verdict: an org-level failure is
-counted in `graph_totals`/`graph_failures[]` but does NOT turn `status` into
-`degraded`, so `status: backed_up` beside `errors > 0` is intended — judge the
-run by `graph_totals`.
+counted in `graph_totals`/`graph_failures[]` (a capped 20-entry sample, org
+entries last) and does NOT turn `status` into `degraded`, so
+`status: backed_up` beside `errors > 0` is intended — judge the run by
+`graph_totals`.
 
 **Storage errors are not the kill-switch.** A non-null `storage_error` files
 **R2_UNLISTABLE** whether or not the sweep is enabled (the enabled path used to
@@ -615,13 +622,18 @@ identity is not recoverable from the harness-side body: `results`
 is NOT in the persisted roll-up, and the only published copy of the sweep
 *response* is a 300-character redacted truncation, far short of it. Triage starts
 from what the body does say — `graph_totals.org_errors` (failed orgs) and
-`errors` (failed UNITS, graph + org — subtract `org_errors` for the graph half)
-and the `scope: "org"` entry count — and the identity is read on the APP side:
-from the sweep response's `results`, or the app log for the one shape that logs
-(a raised per-org sweep; the busy-lock and resolution-failure arms log nothing);
-the INTERNAL route that always carries it is `/status` →
+`errors` (failed UNITS, graph + org — subtract `org_errors` for the graph half);
+the `scope: "org"` entries visible in that truncated prefix are a LOWER BOUND
+(at most one or two fit in 300 characters, and the `last_sweep` block in the
+same body is the PREVIOUS run's), never a count — `org_errors` is the count. The
+identity is read on the APP side: from the sweep response's `results`, or the app
+log for the one shape that logs (a raised per-org sweep; the busy-lock and
+resolution-failure arms log nothing). The INTERNAL route is `/status` →
 `last_sweep.graph_failures[].org_id` — that roll-up is pre-publication, so
-`redact()` never touched it. Never from the published `org_id`. `redact_truncate()` redacts *before*
+`redact()` never touched it — but it is the same capped 20-entry sample, with org
+entries sorted last: with 20+ graph causes it names no org at all, so read
+`org_errors` for the count and this list only for the causes that fit. Never
+from the published `org_id`. `redact_truncate()` redacts *before*
 truncating so a secret is never cut into a sub-threshold fragment. Known
 residuals (regex-inherent, both bounded): a secret with no recognisable prefix
 split by raw whitespace into fragments each under 20 characters, and a value
