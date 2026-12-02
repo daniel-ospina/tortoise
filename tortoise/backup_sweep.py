@@ -34,6 +34,16 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   EXPLAINED — the just-uploaded archive is kept and the baseline advances, which
   closes the window — never as a data-loss candidate (and never via a skip list,
   which would blind the guard to a real wipe).
+  A breach on a LABEL-WIDE bookkeeping label (`_EXPORT_SKIP_LABELS`: `EpMeta` /
+  `GraphEventMeta` / `TeamMeta`) is MIGRATED instead (#12136): the counting
+  predicate excludes any node carrying such a label, so a legacy baseline's
+  `n → 0` for it is an artefact of that baseline's definition — provable, no
+  judgement call — and the archive is kept while the baseline advances. A MIXED
+  label (`Meta`) is NOT migrated: it may have been real content. Every accepted
+  baseline also records `label_counts_provenance` (predicate + skip sets +
+  digest), so a FUTURE definition change reads as a definition change — the
+  sweep keeps the archive, reports `label_drift_provenance_changed`, and
+  re-establishes the baseline — instead of as a 100% data loss.
   Triage and disposition for the kind: the
   ``DATA_LOSS_CANDIDATE`` row of docs/ops/registry-backup-dr.md. Which field
   to read there follows the TRIGGER: this per-label path emits both
@@ -48,6 +58,7 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -430,6 +441,118 @@ def query_label_counts(graph) -> dict[str, int]:
         "meta_keys": sorted(str(k) for k in _EXPORT_SKIP_META_KEYS),
     }).result_set
     return {str(r[0]): int(r[1]) for r in rows if r and r[0]}
+
+
+#: The per-graph state field naming WHICH content definition produced
+#: ``label_counts`` (#12136). It carries the predicate text and the label/meta
+#: skip sets the census was evaluated over, plus a digest of all three — see
+#: :func:`_label_counts_provenance` for why a baseline MUST carry it.
+_LABEL_COUNTS_PROVENANCE_KEY = "label_counts_provenance"
+
+
+def _label_counts_provenance() -> dict[str, Any]:
+    """The content definition THIS sweep's ``label_counts`` are measured with.
+
+    #12136 (a CLASS defect, not an instance of one). A baseline records a
+    per-label CENSUS but not the PREDICATE that produced it, so a change to what
+    counts as content — a label added to ``_EXPORT_SKIP_LABELS``, a meta key
+    added to ``_EXPORT_SKIP_META_KEYS``, the predicate itself — is
+    indistinguishable at the consumer from a real drop: every label the new
+    definition stops counting reads ``n → 0``, the guard fires
+    ``DATA_LOSS_CANDIDATE``, and because a fire returns BEFORE the baseline
+    write it re-fires on every sweep, deleting each run's archive until a human
+    re-baselines by hand. That is exactly the #8595 aftermath (a corrected query
+    plus stranded baselines) and it recurs on EVERY future change, so the stamp
+    is what makes the NEXT one detectable instead of a forever-refiring
+    incident.
+
+    Shape (all JSON-native, so it round-trips through ``state.json``):
+
+    - ``predicate`` — ``hosted_backup._CONTENT_NODE_PREDICATE``, the same
+      textual definition ``_COUNT_DATA_NODES_QUERY`` is built from;
+    - ``skip_labels`` / ``meta_keys`` — the sorted skip sets the predicate is
+      evaluated with, so a change to either is visible in the record itself and
+      not only in its digest;
+    - ``digest`` — sha256 over the canonical JSON of the three, the one field a
+      consumer compares. ``hashlib`` and NOT ``hash()``: the builtin is SALTED
+      per process, so it would differ between the sweep and a re-baseline in
+      another worker for the SAME definition and read every one as a change.
+
+    ⛔ THE STAMP IS NOT A MIGRATION RULE. It licenses no retroactive judgement:
+    a baseline WITHOUT it was written by an unknown predicate, so the consumer
+    compares normally (see the per-label guard in ``_backup_graph``) —
+    auto-migrating a legacy baseline on the stamp's absence would advance past a
+    REAL loss. What migration IS licensed is decided per label, from what the
+    CURRENT predicate proves (:func:`_split_structural_label_breaches`).
+    """
+    from tortoise.hosted_api import (
+        _EXPORT_SKIP_LABELS,
+        _EXPORT_SKIP_META_KEYS,
+    )
+    skip_labels = sorted(str(l) for l in _EXPORT_SKIP_LABELS)  # noqa: E741
+    meta_keys = sorted(str(k) for k in _EXPORT_SKIP_META_KEYS)
+    # ``sort_keys`` + explicit ``separators`` so the digest is a function of the
+    # VALUES alone — not of dict insertion order or json's default whitespace.
+    canonical = json.dumps(
+        {
+            "predicate": _CONTENT_NODE_PREDICATE,
+            "skip_labels": skip_labels,
+            "meta_keys": meta_keys,
+        },
+        sort_keys=True, separators=(",", ":"),
+    )
+    return {
+        "predicate": _CONTENT_NODE_PREDICATE,
+        "skip_labels": skip_labels,
+        "meta_keys": meta_keys,
+        "digest": hashlib.sha256(canonical.encode()).hexdigest()[:32],
+    }
+
+
+def _split_structural_label_breaches(
+    breaches: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Split per-label breaches into ``(structurally-excluded, content)``.
+
+    #12136, item (1) — the label-set migration, and the largest measured cause
+    of the red ``drive`` check.
+
+    A label in ``_EXPORT_SKIP_LABELS`` is OUTSIDE the counting predicate
+    (``NOT any(l IN labels(n) WHERE l IN $skip_labels)``), so the census can
+    never contain it: ``current_counts.get(label, 0)`` is 0 for a skip label on
+    EVERY sweep. A baseline that DOES carry one was written by the pre-#8595
+    bare ``MATCH (n)`` counter, which counted the projection's own bookkeeping
+    (``EpMeta`` / ``GraphEventMeta`` / ``TeamMeta``). Its ``n → 0`` is therefore
+    STRUCTURAL — an artefact of the baseline's definition, provable from the
+    current predicate with no node read and no judgement call — and it is what
+    makes the guard fire, delete the just-uploaded archive, and re-fire forever
+    (a fire does not advance the baseline).
+
+    Migration is deliberately limited to what is PROVABLE, i.e. the label-wide
+    skip set. A MIXED label such as ``Meta`` is NOT migrated, even though the
+    pre-#8595 counter inflated it too: ``_CONTENT_NODE_PREDICATE`` excludes
+    ``Meta`` only when its ``key`` is in ``_EXPORT_SKIP_META_KEYS``, so a legacy
+    ``Meta: 1`` may have been a real content node (``Meta {key:
+    'calibration_milestone'}``, or a ``Meta`` with NO key — both CONTENT, pinned
+    by ``tests/test_dr_endpoints.py``'s #4233 parity test) and migrating it
+    would advance the baseline past a real loss. The keyed markers the pre-fix
+    counter also inflated are unprovable retroactively: the nodes are gone, so
+    no read can reveal what the baseline's ``1`` was (#12136's withdrawn
+    measurement). Those baselines need a re-baseline.
+
+    Returning the SPLIT and not a boolean is what keeps the guard honest on a
+    mixed breach: a real label drop in the same sweep still fires, and the fire
+    names only the content labels — so a phantom bookkeeping entry can neither
+    be read as the loss nor mask one.
+    """
+    from tortoise.hosted_api import _EXPORT_SKIP_LABELS
+
+    structural: dict[str, dict[str, Any]] = {}
+    content: dict[str, dict[str, Any]] = {}
+    for label, breach in breaches.items():
+        target = structural if label in _EXPORT_SKIP_LABELS else content
+        target[label] = breach
+    return structural, content
 
 
 def _refuse_wrong_dialect(source) -> None:
@@ -1079,6 +1202,21 @@ def _backup_graph(
     prev_node_count = int(prior.get("node_count") or 0)
     prev_label_counts: dict[str, int] = prior.get("label_counts") or {}
 
+    # ── #12136: WHICH content definition produced the baseline census this
+    # sweep is about to compare against. Stamped on every accepted run and
+    # compared here, so a FUTURE predicate/skip-set change is measurable as a
+    # definition change instead of reading as a 100% loss of every label it
+    # stops counting. A baseline with NO stamp (every production baseline at
+    # deploy time, and any written by a host that predates this field) yields
+    # `definition_changed = False`: the stamp must never license a RETROACTIVE
+    # migration, only make forward changes detectable. ──
+    baseline_provenance = prior.get(_LABEL_COUNTS_PROVENANCE_KEY) or {}
+    provenance = _label_counts_provenance()
+    definition_changed = (
+        bool(baseline_provenance)
+        and baseline_provenance.get("digest") != provenance["digest"]
+    )
+
     # ── Query per-label counts (before dump — same snapshot window). ──
     label_counts: dict[str, int] = {}
     try:
@@ -1187,10 +1325,47 @@ def _backup_graph(
     # ── Per-label drift guard (#661): fires when the overall >50% ratio is
     # quiet but a low-count label took a hit (e.g. invitations). ──
     explained_breaches: dict[str, dict[str, Any]] = {}
+    structural_breaches: dict[str, dict[str, Any]] = {}
+    definition_skipped: dict[str, dict[str, Any]] = {}
     if prev_label_counts and label_counts:
         breaches = _check_per_label_drift(
             prev_counts=prev_label_counts, current_counts=label_counts,
         )
+        if breaches:
+            # #12136 (1): a label INSIDE `_EXPORT_SKIP_LABELS` is outside the
+            # counting predicate, so `now == 0` for it is structural — a
+            # baseline written by the pre-#8595 bare `MATCH (n)` counter, not a
+            # loss. Migrate it: the archive is kept and the baseline advances
+            # (fall through to the state write) instead of firing forever.
+            structural_breaches, breaches = _split_structural_label_breaches(
+                breaches)
+            if structural_breaches:
+                logger.warning(
+                    "per-label drift on %s/%s names labels the CURRENT content "
+                    "predicate excludes (%s) — pre-#8595 baseline, migrated: "
+                    "archive kept, baseline advances",
+                    org_id, graph_id,
+                    ", ".join(sorted(structural_breaches)))
+            # #12136 (2): the baseline was stamped with a DIFFERENT content
+            # definition than this sweep's, so the two censuses are not
+            # comparable — a drop across definitions cannot distinguish a real
+            # loss from the definition change itself. Re-establish the baseline
+            # (keep the archive, advance) rather than accuse the graph. Only
+            # possible when BOTH sides are stamped, so a legacy baseline is
+            # never migrated by this route.
+            if definition_changed and breaches:
+                definition_skipped = breaches
+                logger.warning(
+                    "per-label drift on %s/%s NOT evaluated: the baseline's "
+                    "content definition (%s) is not this sweep's (%s) — a "
+                    "cross-definition comparison cannot tell a real drop from "
+                    "the definition change, so the baseline is re-established "
+                    "instead (archive kept, baseline advances); breaches not "
+                    "accused: %s",
+                    org_id, graph_id, baseline_provenance.get("digest"),
+                    provenance["digest"],
+                    ", ".join(sorted(definition_skipped)))
+                breaches = {}
         if breaches:
             # #8660: an AUDITED onboarding repair (PR #4152) deletes an
             # unearned `decide-completed` OnboardingStep node and stamps the
@@ -1221,6 +1396,15 @@ def _backup_graph(
                     # repair, so the triager does not re-derive it as loss. The
                     # FIRING set is `label_breaches`, never this field.
                     detail["label_breaches_explained"] = explained_breaches
+                if structural_breaches:
+                    # #12136 (1), additive like the field above: part of the raw
+                    # breach set was pre-#8595 bookkeeping, so an operator does
+                    # NOT read it as loss. It is evidence FOR the re-baseline
+                    # decision (the legacy entries leave with the baseline), and
+                    # again the FIRING set stays `label_breaches` — a fire does
+                    # not write state, so those entries survive on the baseline
+                    # until an accepted sweep migrates them.
+                    detail["label_breaches_structural"] = structural_breaches
                 incidents.append(
                     {
                         "kind": KIND_DATA_LOSS_CANDIDATE,
@@ -1271,6 +1455,11 @@ def _backup_graph(
         "node_count": node_count,
         "counts": {"nodes": node_count, "edges": manifest.get("edge_count")},
         "label_counts": label_counts,
+        # #12136: the content definition `label_counts` above was measured with.
+        # Stamped on every write so a FUTURE change to that definition is
+        # detectable at the consumer, instead of being permanently
+        # indistinguishable from a 100% data loss.
+        _LABEL_COUNTS_PROVENANCE_KEY: provenance,
         # #8660: the completed-repair count at THIS baseline — the reference the
         # next sweep measures `repairs_since_baseline` against. Written ONLY
         # when the count is known: on a legacy baseline whose count could not be
@@ -1327,6 +1516,24 @@ def _backup_graph(
         # results, so the WARNING emitted above is the app-log trace.
         **({"label_drift_explained": explained_breaches}
            if explained_breaches else {}),
+        # #12136 (1): present ONLY when a per-label breach named a label the
+        # CURRENT content predicate excludes, and was migrated past (the archive
+        # was kept and the baseline advanced). Its presence is the signal that a
+        # legacy baseline was carried forward; /status does not carry per-graph
+        # results, so the WARNING emitted above is the app-log trace.
+        **({"label_drift_structural_migrated": structural_breaches}
+           if structural_breaches else {}),
+        # #12136 (2): present ONLY when the baseline's content definition
+        # differed from this sweep's, so the per-label guard was not evaluated
+        # and the baseline was re-established instead. Names the two digests and
+        # the breaches that were NOT accused, so a definition change is
+        # auditable after the fact rather than looking like a quiet acceptance.
+        **({"label_drift_provenance_changed": {
+              "baseline": baseline_provenance.get("digest"),
+              "now": provenance["digest"],
+              "label_breaches": definition_skipped,
+           }}
+           if definition_skipped else {}),
     }
 
 

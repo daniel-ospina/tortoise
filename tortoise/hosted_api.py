@@ -52041,7 +52041,9 @@ async def backups_rebaseline(request: Request):
         raise HTTPException(status_code=400, detail=f"Re-baseline rejected: {e}")  # noqa: B904
     from tortoise.backup_sweep import (
         _COMPLETED_REPAIRS_KEY,
+        _LABEL_COUNTS_PROVENANCE_KEY,
         _graph_state_key,
+        _label_counts_provenance,
         _write_json,
         query_label_counts,
         read_graph_state,
@@ -52120,6 +52122,14 @@ async def backups_rebaseline(request: Request):
         # baseline, so a re-baseline closes it the same way a sweep's success
         # path does.
         _COMPLETED_REPAIRS_KEY: completed_repairs,
+        # #12136: stamp the content definition the refreshed `label_counts` were
+        # measured with. Written EXPLICITLY (not left to the merge above) for
+        # the same reason as the count: `label_counts` is recomputed here under
+        # the CURRENT predicate, so a legacy baseline that never carried a stamp
+        # would otherwise stay unstamped — and an unstamped baseline is exactly
+        # the undiagnosable shape the stamp exists to end. A sweep-written stamp
+        # survives the merge either way; this closes the legacy case.
+        _LABEL_COUNTS_PROVENANCE_KEY: _label_counts_provenance(),
         "updated_at": datetime.now(UTC).isoformat(),
     }
     _write_json(storage, _graph_state_key(org_id, graph_id), state)

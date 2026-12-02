@@ -1298,6 +1298,278 @@ def test_sweep_legacy_baseline_without_updated_at_closes_the_window(shared_proj)
             res["results"]["team_x"]
 
 
+def test_split_structural_label_breaches_unit():
+    """#12136 (1): only LABEL-WIDE skip labels are structurally excluded.
+
+    The migration is limited to what the CURRENT predicate PROVES. A label in
+    `_EXPORT_SKIP_LABELS` can never appear in the census (the predicate excludes
+    any node carrying it), so a baseline that has one is provably pre-#8595 and
+    its `n → 0` is an artefact of the baseline's definition, not a loss. A
+    MIXED label such as `Meta` is NOT structural: the predicate drops `Meta`
+    only when its `key` is a skip key, so a legacy `Meta: 1` may have been real
+    content and must still fire.
+    """
+    structural, content = backup_sweep._split_structural_label_breaches({
+        "EpMeta": {"previous": 1, "now": 0},
+        "GraphEventMeta": {"previous": 2, "now": 0},
+        "TeamMeta": {"previous": 1, "now": 0},
+        "Meta": {"previous": 1, "now": 0},
+        "Point": {"previous": 5, "now": 1},
+    })
+    assert set(structural) == {"EpMeta", "GraphEventMeta", "TeamMeta"}
+    # `Meta` rides with the CONTENT labels — the withdrawn measurement is not
+    # resurrected by a migration rule (#12136 §1–§3).
+    assert set(content) == {"Meta", "Point"}
+    assert backup_sweep._split_structural_label_breaches({}) == ({}, {})
+
+
+def test_label_counts_provenance_digest_is_a_function_of_the_recorded_fields():
+    """#12136 (2): the provenance stamp names the content definition, and its
+    digest is reproducible FROM the record — not from process state.
+
+    A salted builtin `hash()` would differ between the writing process (the
+    sweep) and a later re-baseline in another worker for the SAME definition,
+    so every run would read a false definition change.
+    """
+    prov = backup_sweep._label_counts_provenance()
+    assert prov["digest"] == backup_sweep._label_counts_provenance()["digest"]
+    # Recomputed independently from the PERSISTED fields — this is the property
+    # a consumer relies on: same record ⇒ same digest.
+    canonical = json.dumps(
+        {"predicate": prov["predicate"],
+         "skip_labels": prov["skip_labels"],
+         "meta_keys": prov["meta_keys"]},
+        sort_keys=True, separators=(",", ":"),
+    )
+    assert prov["digest"] == hashlib.sha256(canonical.encode()).hexdigest()[:32]
+    from tortoise.hosted_api import _EXPORT_SKIP_LABELS, _EXPORT_SKIP_META_KEYS
+    assert prov["skip_labels"] == sorted(_EXPORT_SKIP_LABELS)
+    assert prov["meta_keys"] == sorted(_EXPORT_SKIP_META_KEYS)
+    assert "$skip_labels" in prov["predicate"]
+
+
+def test_sweep_legacy_baseline_structural_label_breach_is_migrated(shared_proj):
+    """#12136 (1) — the concrete cause of the red `drive` check.
+
+    A baseline written by the pre-#8595 bare `MATCH (n)` counter carries the
+    projection's bookkeeping labels. The current census excludes them, so each
+    reads `n → 0` on EVERY sweep: the guard fires, deletes the just-uploaded
+    archive, and — because a fire does not write state — re-fires forever. Those
+    labels are structurally outside the predicate, so the archive is KEPT and
+    the baseline ADVANCES (item 1 of the diagnosis's remedy ordering).
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        # Legacy baseline: the org graph has 1 content node; the baseline
+        # additionally counted the projection's own bookkeeping, as the old
+        # per-label counter did. `node_count` itself was always the content
+        # count (a different query), so it is accurate here — this baseline
+        # trips ONLY the per-label guard.
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": 1, "EpMeta": 1,
+                                  "GraphEventMeta": 1, "TeamMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+
+        # (1) NOT a loss — no incident, no fire.
+        assert org_res["status"] == "backed_up", org_res
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"])
+
+        # (2) The archive SURVIVES — the destructive re-fire is what made the
+        #     pool stale (the driver's `newest archive … pool stale`).
+        assert len(list_backups(store, "team_x", "default")) == 1
+
+        # (3) The baseline ADVANCED: the structural labels are gone from it, so
+        #     the SAME breach cannot re-fire next sweep.
+        state = read_graph_state(store, "team_x", "default")
+        assert state["label_counts"] == {"Point": 1}
+        assert org_res["label_drift_structural_migrated"]["EpMeta"]["now"] == 0
+
+        # (4) …and a SECOND sweep is accepted too (no recurrence).
+        res2 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        assert res2["results"]["team_x"]["status"] == "backed_up", \
+            res2["results"]["team_x"]
+        assert "label_drift_structural_migrated" not in res2["results"]["team_x"]
+        assert len(list_backups(store, "team_x", "default")) == 2
+
+
+def test_sweep_legacy_mixed_structural_breach_still_fires_content_drop(shared_proj):
+    """#12136 (1): the migration must not MASK a real drop that lands in the
+    same sweep.
+
+    A legacy baseline can carry both a structural label and a content label
+    whose count genuinely fell. The fire must still happen, and
+    `label_breaches` must name only the content label — a phantom bookkeeping
+    entry is never the attributed loss, and its presence never becomes a
+    blanket acceptance.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        team_g = proj.db.select_graph(_team_graph("team_x"))
+        for i in range(1, 4):
+            team_g.query("CREATE (p:Point {id:$id})", params={"id": f"pt-{i}"})
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 5,
+                "label_counts": {"Point": 4, "EpMeta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        team_g.query("MATCH (p:Point {id:'pt-3'}) DETACH DELETE p")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert set(inc["detail"]["label_breaches"]) == {"Point"}
+        assert (inc["detail"]["label_breaches"]["Point"]["previous"],
+                inc["detail"]["label_breaches"]["Point"]["now"]) == (4, 3)
+        # The migrated part is ATTRIBUTED additively, never left invisible: the
+        # triager must be able to see that one of the baseline's entries was
+        # pre-#8595 bookkeeping (and that the FIRING set is `Point` alone).
+        assert set(inc["detail"]["label_breaches_structural"]) == {"EpMeta"}
+        assert "label_breaches_structural" not in inc["detail"]["label_breaches"]
+        # A fire still deletes its archive and does NOT advance the baseline.
+        assert list_backups(store, "team_x", "default") == []
+
+
+def test_sweep_legacy_meta_label_breach_still_fires(shared_proj):
+    """#12136 (3): the 6 `Meta` breaches are NOT migrated.
+
+    `Meta` is a MIXED label — the predicate excludes it only when the `key` is a
+    skip key, so a legacy `Meta: 1` may have been a real content node (a
+    `calibration_milestone` marker, or a `Meta` with no key: both CONTENT, per
+    the #4233 parity test). Auto-migrating it would advance the baseline past a
+    real loss, and the keyed markers the old counter inflated are unprovable
+    retroactively. It must keep firing; re-baseline is the operator path.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 2,
+                "label_counts": {"Point": 1, "Meta": 1},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert set(inc["detail"]["label_breaches"]) == {"Meta"}
+        assert "label_drift_structural_migrated" not in org_res
+
+
+def test_sweep_stamps_label_counts_provenance(shared_proj):
+    """#12136 (2): every accepted write records WHICH content definition
+    produced its `label_counts`, so the NEXT definition change is detectable
+    instead of being indistinguishable from a 100% loss."""
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "backed_up"
+        state = read_graph_state(store, "team_x", "default")
+        assert state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY] == \
+            backup_sweep._label_counts_provenance()
+        # The legacy org-level mirror carries the same stamp (same dict).
+        assert read_org_state(store, "team_x")[
+            backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"]
+
+
+def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
+    """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
+    must not be read as data loss — and the reprieve is exactly ONE sweep.
+
+    A baseline stamped with another definition is not comparable with this
+    sweep's census: the drop it shows may be the definition change itself. The
+    archive is kept and the baseline is re-established under the current
+    definition (a `label_drift_provenance_changed` record names both digests).
+    From the NEXT sweep on the baseline is stamped with today's definition, so a
+    genuine loss measured against it fires — the change is not a permanent free
+    pass.
+
+    This is scoped to a baseline that CARRIES a stamp: a legacy baseline (none)
+    compares normally, because absence of provenance must never license a
+    retroactive migration.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        team_g = proj.db.select_graph(_team_graph("team_x"))
+        for i in range(1, 4):
+            team_g.query("CREATE (p:Point {id:$id})", params={"id": f"pt-{i}"})
+        # A baseline stamped under a PREVIOUS definition (same census shape, so
+        # the only breach is the label the old definition still counted).
+        other = dict(backup_sweep._label_counts_provenance())
+        other["digest"] = "0" * 32
+        other["skip_labels"] = sorted(set(other["skip_labels"]) | {"RetiredMeta"})
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 5,
+                "label_counts": {"Point": 4, "RetiredMeta": 1},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: other,
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE" for i in res["incidents"])
+        changed = org_res["label_drift_provenance_changed"]
+        assert changed["baseline"] == other["digest"]
+        assert changed["now"] == backup_sweep._label_counts_provenance()["digest"]
+        assert set(changed["label_breaches"]) == {"RetiredMeta"}
+        state = read_graph_state(store, "team_x", "default")
+        assert state["label_counts"] == {"Point": 4}
+        assert state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            backup_sweep._label_counts_provenance()["digest"]
+
+        # ONE sweep only: the baseline now carries today's definition, so a real
+        # loss on the next sweep fires.
+        team_g.query("MATCH (p:Point {id:'pt-3'}) DETACH DELETE p")
+        res2 = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                                config=_config())
+        assert res2["results"]["team_x"]["status"] == "data_loss_candidate", \
+            res2["results"]["team_x"]
+
+
 def test_sweep_repair_count_read_failure_leaves_a_legacy_baseline_legacy(monkeypatch, shared_proj):
     """#8660: a failed completed-repair count read must NOT persist a fabricated
     `completed_repairs: 0` on a legacy baseline.

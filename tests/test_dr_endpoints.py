@@ -1472,6 +1472,46 @@ class TestDrRebaseline:
             "re-baseline left the count window open, so the next sweep could "
             "explain a real OnboardingStep loss as an already-absorbed repair")
 
+    def test_rebaseline_stamps_label_counts_provenance(
+            self, client, dr_env, mem_storage):
+        """#12136 (2): a re-baseline must stamp the content definition it
+        refreshed ``label_counts`` with.
+
+        The re-baseline MERGES the prior state, so a stamp the sweep wrote
+        survives on its own — but a LEGACY baseline that never carried one
+        would stay unstamped forever, which is exactly the undiagnosable shape
+        the stamp exists to end (and precisely the baselines an operator
+        re-baselines to clear these incidents). RED (pre-fix): no
+        ``label_counts_provenance`` key at all.
+        """
+        from tortoise.backup_sweep import (
+            _LABEL_COUNTS_PROVENANCE_KEY,
+            _label_counts_provenance,
+        )
+
+        _seed_team("team_x", nodes=3)
+        sdk = TortoiseSDK(namespace="registry")
+        _SEED_SDKS.append(sdk)
+        g = sdk._get_proj().db.select_graph("org_team_x")
+        g.query("MERGE (m:Meta {key:'point_fts_v2'})")
+        # A pre-#12136 baseline: counts, no provenance.
+        mem_storage.upload(
+            "ops/teams/team_x/state.json",
+            json.dumps({
+                "node_count": 16,
+                "label_counts": {"OnboardingStep": 4},
+            }).encode(),
+        )
+        r = client.post(
+            "/v1/internal/backups/re-baseline", headers=INTERNAL_HEADERS,
+            json={"org_id": "team_x"},
+        )
+        assert r.status_code == 200, r.text
+        state = json.loads(mem_storage.download("ops/teams/team_x/state.json"))
+        assert state[_LABEL_COUNTS_PROVENANCE_KEY] == _label_counts_provenance(), (
+            "re-baseline left the baseline unstamped, so the next content-"
+            "definition change is again indistinguishable from a 100% loss")
+
     def test_rebaseline_survives_a_resolve_failure(self, client, dr_env, mem_storage,
                                                     monkeypatch):
         """Cycle-2 review P2: `resolve_incident` RAISES on a failed close, and the
