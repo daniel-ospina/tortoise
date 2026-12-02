@@ -2537,3 +2537,41 @@ def test_the_INSTALL_message_names_the_path_it_actually_wrote(tmp_path, monkeypa
     shown = cli._display_pi_ext_file("seam.ts")
     assert shown == f"{outside}/extensions/seam.ts", shown
     assert "~/" not in shown
+
+
+def test_a_PROJECT_only_auth_entry_is_the_ENTRY_PI_DROPS(project, tmp_path, monkeypatch):
+    """`auth` in a PROJECT file is refused by pi — alone or beside a user layer.
+
+    ⛔ MEASURED (review round 19, P2): the project-scope `auth` test sat behind
+    `len(layers) > 1`, so a project-only `.pi/mcp.json` carrying `url` + `auth` was
+    graded as the LIVE config. With `headers` also present it reached
+    `resolves-unprobed` and the `--live` default answered `OK` for an entry pi never
+    registers (`loadMcpConfig` → `errors: ["… auth is only allowed in the global
+    mcp.json"]`, `present: false`) — #14904's shape, on the config a human writes by
+    copying a global entry into a project file. Without `headers` it was DOWN, but for
+    the WRONG reason ("declares no credential"), whose remedy is the edit that turns it
+    into the false green.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    _trust_store(home, {str(Path(project).resolve()): True})
+    (project / ".pi").mkdir(parents=True, exist_ok=True)
+    project_layer = project / ".pi" / "mcp.json"
+
+    for entry in ({"url": "https://proj.test/mcp/", "auth": {"provider": "p"}},
+                  {"url": "https://proj.test/mcp/", "auth": {"provider": "p"},
+                   "headers": {"Authorization": "Bearer t"}}):
+        project_layer.write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status == mcp_selfcheck.ENTRY_INVALID, (
+            f"pi drops a project entry carrying `auth` — got {verdict.line()}")
+        assert "auth is only allowed in the global" in verdict.line(), verdict.line()
+
+    # A USER-layer entry with `auth` is legal, and stays legal.
+    project_layer.unlink()
+    (home / ".pi" / "agent" / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"tortoise": {
+            "url": "https://user.test/mcp/", "auth": {"provider": "p"},
+            "headers": {"Authorization": "Bearer t"}}}}), encoding="utf-8")
+    legal = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert legal.status != mcp_selfcheck.ENTRY_INVALID, legal.line()

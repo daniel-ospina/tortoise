@@ -95,29 +95,29 @@ So THAT box's deployed build carries both `resolveMcpConfigPaths` (`:1247`) and 
 (`:806`, used at `:1499`) — the two-layer, per-field merge — which is exactly what
 `Loader(… merge_mode="field-delta")` models.
 
-⛔ **BUT "THE DEPLOYED BUILD" IS NOT ONE THING, AND BOTH SIDES OF THIS PARAGRAPH HAVE NOW BEEN
-WRITTEN FROM A SINGLE BOX.** The greps above were taken on one cell (`mtime Nov 17`, the newer
-build); on the `cmux` cell the same path is an OLDER build and the same four commands return the
-opposite, verbatim:
+⛔ **THIS PARAGRAPH ONCE CLAIMED THE FLEET CARRIES TWO EXTENSION SHAPES, AND THE SECOND ONE IS
+FALSIFIED.** It said the `cmux` cell ran an OLDER `mcp-client` (`54537` bytes, 1376 lines,
+`mergeMcpLayers` ×0), from a transcript headed "verbatim". Re-measured at this head, ON `cmux`:
 
 ```text
+$ hostname
+cmux
 $ ls -la ~/.pi/agent/extensions/mcp-client/index.ts
--rw-r--r-- 1 cmux cmux 54537 Nov  5 13:45 …/index.ts      # 1376 lines, sha256 9e21edd0fc915fbd…
+-rw-r--r-- 1 cmux cmux 108121 Nov 17 04:56 …/index.ts      # 2192 lines, sha256 c34d984b7be9a78c…
 $ grep -c 'export function resolveMcpConfigPaths' ~/.pi/agent/extensions/mcp-client/index.ts
-0
+1
 $ grep -c mergeMcpLayers ~/.pi/agent/extensions/mcp-client/index.ts
-0
-$ grep -n 'export function resolveMcpJsonPath' ~/.pi/agent/extensions/mcp-client/index.ts
-580:export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
+16
 ```
 
-`agent-infra/extensions/mcp-client/index.ts` — the source agent-infra ships — is 2192 lines with
-`mergeMcpLayers` ×16, matching the newer build. So the fleet carries BOTH shapes at once: a cell
-whose extension predates `mergeMcpLayers` (`.mcp.json` first-match-wins, no per-field merge) and one
-that has it. The `Loader(… merge_mode="field-delta")` model describes the newer one, and on a box
-running the older one a `url`-only repo entry does NOT inherit a base-layer credential even though
-`mcp-status --offline` credits it — which is §5's residual, and it is a state of the BOX, not a
-mistake in either measurement.
+— the NEWER build, the same one the earlier half of this section measured, and a bounded scan found
+no 1376-line build anywhere on the box. So `agent-infra/extensions/mcp-client/index.ts` (2192 lines,
+`mergeMcpLayers` ×16) and every cell measured so far are the SAME shape, and
+`Loader(… merge_mode="field-delta")` describes all of them. ⚠️ An OLDER extension (`.mcp.json`
+first-match-wins, no per-field merge) would not inherit a base-layer credential for a `url`-only repo
+entry even though `mcp-status --offline` credits it — that remains §5's residual, but it is a
+HYPOTHESIS, not a shape observed on any cell measured. The falsification is recorded rather than
+tidied away, by this section's own standard.
 
 ### 1c · both run at once
 

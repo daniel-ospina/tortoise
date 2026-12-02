@@ -2141,6 +2141,21 @@ def _entry_validation_error(entry: dict) -> str | None:
     return 'needs either "command" (stdio) or "url" (streamable HTTP)'
 
 
+#: Set on an entry a PROJECT layer declares with `url` + `auth`, which pi refuses.
+_PROJECT_SCOPE_AUTH = "_project_scope_auth"
+
+
+def _is_user_layer(source: str, rels: tuple[str, ...]) -> bool:
+    """Did `source` come from one of this loader's USER-layer rels?
+
+    The project-scope `auth` prohibition is pi's rule for PROJECT files only, so the
+    check has to know which layer the entry was read from — a `~`-rooted rel is the
+    user layer, everything else in the list is a project candidate.
+    """
+    return any(rel.startswith("~") and source.endswith(
+        str(_resolve_layer(rel))) for rel in rels)
+
+
 def _read_entry_for_layers(harness: str, project_dir: Path,
                            rels: tuple[str, ...], *,
                            walkup: bool = True,
@@ -2196,6 +2211,26 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
             layers.append((str(path), entry))
     if not layers:
         return None, None, read, ENTRY_ABSENT
+    # ⛔ THE PROJECT-SCOPE `auth` PROHIBITION APPLIES TO A SINGLE LAYER TOO (round 19, P2).
+    # `dist/extensions/mcp/config.js` drops a PROJECT entry carrying a credential
+    # provider — "auth is only allowed in the global mcp.json" — whether or not a user
+    # layer exists beside it. Gating that test behind `len(layers) > 1` meant a project
+    # `.pi/mcp.json` with `url` + `auth` graded as the LIVE config: with `headers` also
+    # present it reached `resolves-unprobed`, and the `--live` default then answered
+    # `OK` for an entry pi never registers — #14904's exact shape, on a config a human
+    # writes by copying a global entry into a project file. Reported as the entry pi
+    # refuses rather than as a healthy declaration.
+    # `layers` is MOST-SPECIFIC FIRST, so a project layer is `layers[0]` — the same
+    # position the replacement arm below reads as `top_entry`.
+    if merge_mode == "replace" and layers and "url" in layers[0][1] \
+            and "auth" in layers[0][1] and not _is_user_layer(layers[0][0], rels):
+        # Marked, not DROPPED: `entry-absent` would say "no server is declared" about a
+        # file that declares one, and its remedy ("register it") is an edit the user has
+        # already made. The marker is read by `_entry_rejected_by_its_loader`, which
+        # reports the class pi actually applies.
+        marked = dict(layers[0][1])
+        marked[_PROJECT_SCOPE_AUTH] = True
+        return layers[0][0], marked, read, "ok"
     if merge_mode == "replace" and len(layers) > 1:
         # ⛔ TWO ARMS, AND SKIPPING THE SECOND WAS A FALSE DOWN. pi's built-in
         # (`dist/extensions/mcp/config.js`) treats a project entry that declares a
@@ -2989,6 +3024,10 @@ def _entry_rejected_by_its_loader(harness: str, project_dir: Path | None,
         value = entry.get(field)
         if value is False:
             return loader.name, where, "disabled", "enabled"
+        if entry.get(_PROJECT_SCOPE_AUTH):
+            return (loader.name, source, "invalid",
+                    "auth is only allowed in the global mcp.json — pi drops a PROJECT "
+                    "entry that declares a credential provider, so nothing connects")
         error = _entry_validation_error(entry)
         if error is not None:
             # Attribute the offending field to the LAYER that declared it, using the
