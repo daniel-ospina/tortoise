@@ -509,7 +509,6 @@ def _unresolved_submissions(
       three resolve at run time. Both need analysis this walk does not do
       (multiple-inheritance/dynamic-base and instance-attribute tracking), so the leg
       refuses rather than guesses. Friction on a pin, never a silent pass; do not
-      refuses rather than guesses. Friction on a pin, never a silent pass; do not
       "widen the prose" to cover it, and do not re-derive it as a bug.
 
       ⛔ AND THE MODULE-WIDE LEG ACCEPTS ONE SHAPE IT CANNOT GRADE, DECLARED rather than
