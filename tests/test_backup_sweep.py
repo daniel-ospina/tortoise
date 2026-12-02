@@ -1822,6 +1822,48 @@ def test_state_object_exists_mirrors_the_baseline_read_order():
     assert backup_sweep._state_object_exists(store, "team_absent", "default") is False
 
 
+def test_sweep_numeric_string_state_is_compared_not_called_blind(
+        shared_proj, caplog):
+    """#12136 (review P3): a coercion that loses NOTHING must not be reported as
+    a blind spot.
+
+    Some out-of-band writers stringify numbers, so `{"node_count": 1,
+    "label_counts": {"Point": "10"}}` is a real shape — and it coerces to a fully
+    usable baseline (1, {"Point": 10}) that the guards DO compare. Warning "the
+    baseline guards do not compare … a drop landing in this sweep is NOT accused"
+    for it would invert an operator's conclusion about whether the drop was
+    measured, on the very line the runbook tells them to grep. The gate is
+    therefore the coercion's OUTCOME, not `coerced != raw`.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": {"Point": "10"},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        # The census WAS compared: the stringified "10" is the baseline for a
+        # graph that now holds one Point, so the breach fires.
+        assert org_res["status"] == "data_loss_candidate", org_res
+        inc = next(i for i in res["incidents"]
+                   if i["kind"] == "DATA_LOSS_CANDIDATE")
+        assert (inc["detail"]["label_breaches"]["Point"]["previous"],
+                inc["detail"]["label_breaches"]["Point"]["now"]) == (10, 1)
+        assert not [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            [r.getMessage() for r in caplog.records]
+
+
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
     """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
     must not be read as data loss — and the reprieve is exactly ONE sweep.

@@ -535,7 +535,7 @@ def _label_counts_provenance() -> dict[str, Any]:
     }
 
 
-def _coerce_state_count(value: Any) -> int:
+def _coerce_state_count(value: Any) -> tuple[int, bool]:
     """An ``int`` count from operator-writable state, or 0 when it is not one.
 
     #12136 (review P3): ``state.json`` is writable out-of-band and
@@ -552,15 +552,22 @@ def _coerce_state_count(value: Any) -> int:
     A NEGATIVE count is normalised to 0 too: it makes no sense as a count, keeps
     `-3` out of an incident's ``previous`` field, and every guard already treats
     "not > 0" as "nothing to compare".
+
+    Returns ``(count, usable)``. ``usable`` is about MEANING, not
+    representation: a value that coerces without losing the count it encoded (an
+    int, or a numeric string such as ``"42"`` — some out-of-band writers
+    stringify) is USABLE, so the caller must NOT report a blind spot for it. Only
+    an unusable value (unparsable, ``Infinity``, negative, non-numeric) costs the
+    sweep its comparison (#12136 review P3).
     """
     try:
         count = int(value)
     except (TypeError, ValueError, OverflowError):
-        return 0
-    return count if count > 0 else 0
+        return 0, False
+    return (count, True) if count > 0 else (0, False)
 
 
-def _coerce_state_label_counts(value: Any) -> dict[str, int]:
+def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
     """A usable previous per-label census, or ``{}`` if ANY entry is not a count.
 
     Same corruption surface as :func:`_coerce_state_count`, one level deeper: a
@@ -580,15 +587,20 @@ def _coerce_state_label_counts(value: Any) -> dict[str, int]:
     residual. The alternative is worse (a raise means the graph never backs up
     again); the call site logs every coercion so the condition is visible rather
     than silent.
+
+    Returns ``(counts, usable)``, where ``usable`` follows
+    :func:`_coerce_state_count`'s meaning-not-representation rule: a census whose
+    values are numeric strings is USABLE (it is compared in full), so the caller
+    must not claim the guards ran blind.
     """
     if not isinstance(value, dict):
-        return {}
+        return {}, False
     counts: dict[str, int] = {}
     for label, count in value.items():
         try:
             coerced = int(count)
         except (TypeError, ValueError, OverflowError):
-            return {}
+            return {}, False
         if coerced <= 0:
             # `query_label_counts` only ever emits counts > 0, so a
             # non-positive entry is CORRUPT, not a real baseline: keeping it
@@ -596,9 +608,9 @@ def _coerce_state_label_counts(value: Any) -> dict[str, int]:
             # continue`) with no warning — the invisible variant of the blind
             # spot this whole normalisation exists to make visible (#12136
             # review P3).
-            return {}
+            return {}, False
         counts[str(label)] = coerced
-    return counts
+    return counts, True
 
 
 def _split_structural_label_breaches(
@@ -1326,7 +1338,8 @@ def _backup_graph(
                 "graph_id": graph_id, "count": count}
 
     prior = read_graph_state(storage, org_id, graph_id)
-    prev_node_count = _coerce_state_count(prior.get("node_count"))
+    prev_node_count, node_count_usable = _coerce_state_count(
+        prior.get("node_count"))
     # `state.json` is operator-writable and `read_graph_state` does not type-check,
     # so a TRUTHY non-dict or a dict of non-numbers is a real input shape. Left
     # unguarded it reaches `_check_per_label_drift`'s `.items()`/`prev_n <= 0` and
@@ -1335,7 +1348,8 @@ def _backup_graph(
     # again (review P3). Normalise it to "no baseline census": the guard then has
     # nothing to compare, which is the conservative reading of a value the code
     # cannot interpret, and the next accepted sweep re-stamps a clean one.
-    prev_label_counts = _coerce_state_label_counts(prior.get("label_counts"))
+    prev_label_counts, census_usable = _coerce_state_label_counts(
+        prior.get("label_counts"))
     # ⛔ Only a PRESENT-and-unusable field warns: `prior.get("node_count")` is
     # `None` for a graph with no baseline at all (every new org), and `None != 0`
     # would log the corruption warning on EVERY sweep of every chronic-empty org
@@ -1343,10 +1357,14 @@ def _backup_graph(
     # never acquires a baseline to stop warning about. That is log noise on clean
     # runs, and it dilutes the very grep the runbook tells operators to trust
     # (#12136 review P3).
+    # ⛔ Gate on the coercion's OUTCOME, not on the representation (#12136 review
+    # P3): `{"node_count": "42"}` coerces to a fully usable 42 and the guards DO
+    # compare it, so reporting "the guards do not compare" for it would invert an
+    # operator's conclusion — and this very line is what the runbook tells them to
+    # grep. Only a value that could NOT be made usable is a blind spot.
     unusable_fields = (
-        ("node_count" in prior and prev_node_count != prior["node_count"])
-        or ("label_counts" in prior
-            and prev_label_counts != prior["label_counts"]))
+        ("node_count" in prior and not node_count_usable)
+        or ("label_counts" in prior and not census_usable))
     if not unusable_fields and not prior and _state_object_exists(
             storage, org_id, graph_id):
         # ⛔ PRESENT BUT UNPARSABLE is the OTHER corruption shape, and the
