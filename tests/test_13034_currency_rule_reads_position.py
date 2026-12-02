@@ -1242,9 +1242,11 @@ def _vocabulary_marker(name: str) -> ast.AST:
     local this resolver does not model" and reads as NOT the vocabulary
     everywhere except the MODULE block, where `_name_is_vocabulary`'s
     literal-spelling fallback happens to apply. Leaving it unrecorded therefore
-    made every function-local plain import invisible — `tortoise/
-    fallback_snapshot.py:838`'s lazy import is a live one, and it answers
-    currency from the WORD alone (review round 1 of this branch, P1).
+    made every function-local plain import invisible — the lazy
+    `from tortoise.search_engine import (…, TERMINAL_EXCLUDED_STATUSES)` at
+    `tortoise/fallback_snapshot.py:820` (its membership is the row at `:838`) is
+    a live one, and it answers currency from the WORD alone (review round 1 of
+    this branch, P1; the pointer corrected in round 2).
 
     The value cannot be an `ast.Name` of the same spelling: that binding is
     self-referential, `_resolves_bound`'s cycle guard refuses it, and the
@@ -1673,7 +1675,9 @@ def _name_is_vocabulary(name: str, scope: _Scope,
 
     ⛔ CONSEQUENCE, stated rather than left to be discovered later: a module that
     DEFINES the vocabulary (`tortoise/live.py:114` binds
-    `TERMINAL_EXCLUDED_STATUSES` to a literal tuple) binds the name to something
+    `TERMINAL_EXCLUDED_STATUSES` to a derived `frozenset` —
+    `TERMINAL_STATUS_VALUES | LEGACY_NON_CURRENT_STATUS_VALUES`) binds the name to
+    something
     that is not itself the vocabulary, so resolve-first answers False and that
     module's own word-axis reads are NOT reported — MEASURED:
     `live.ending_axes` :229 and `live.terminal_row_marker` :718, two rows a
@@ -2227,7 +2231,9 @@ class TestNoModuleSpellsAVocabularyMembership:
         # answered only at MODULE scope, where the literal-spelling fallback
         # happens to apply — and a `nonlocal` binding was recorded in the INNER
         # block while the read skips outward, so the parent's stale value won.
-        # `tortoise/fallback_snapshot.py:838` is a live function-local plain
+        # `tortoise/fallback_snapshot.py:820`'s lazy
+        # `from tortoise.search_engine import (…, TERMINAL_EXCLUDED_STATUSES)` (its
+        # row is at `:838`) is a live function-local plain
         # import that answers currency from the WORD alone.
         for label, source, statement in (
             ("function-local plain import",
