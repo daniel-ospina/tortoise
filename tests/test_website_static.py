@@ -3643,7 +3643,7 @@ class TestProductRootMarkerContract:
         indent = len(arm_lines[gidx]) - len(arm_lines[gidx].lstrip())
         close_at = next(
             (i for i in range(gidx + 1, len(arm_lines))
-             if re.fullmatch(r" {0,%d}fi\s*(#.*)?" % indent, arm_lines[i])), None)
+             if re.fullmatch(rf" {{0,{indent}}}fi\s*(#.*)?", arm_lines[i])), None)
         assert close_at is not None, (
             "the marker `if grep -qF …` has no closing `fi` at its own indent — "
             "an unreadable miss arm is not a passing one")
