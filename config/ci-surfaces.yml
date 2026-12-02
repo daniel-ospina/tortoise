@@ -95,26 +95,28 @@ version: 1
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
 # and this PR registers ONE row of its OWN on
-# top of them: `tests/test_14911_layered_eval.py` (`core`, carrying NO `durations` row, so the
-# header default applies). ⛔ `main`'s rows include `#8694`'s
+# top of them: `tests/test_11609_p12_query_destination.py` (`core`, carrying the ONE `durations` row
+# this tree has that `main` does not), beside the four suite files this PR RETIRES
+# (`tests/test_12372_entity_type_dropped.py`, `tests/test_12455_text_filters_dropped.py`,
+# `tests/test_12500_query_args_dropped.py`, `tests/test_12582_kind_typeerror.py`). ⛔ `main`'s rows
+# include `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py` on `api`/`core`/`sdk` (three registrations, ONE pool
-# member — the pool is a SET); that row is NOT this lane's, and reading it (or any other `main` row)
+# member — the pool is a SET) and `#14928`'s `tests/test_14911_layered_eval.py` (`core`); neither is
+# this lane's, and reading either (or any other `main` row)
 # as this PR's delta would credit this PR's pool move to a row it did not add.
 # With `main`'s rows AND this PR's registration on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
-# (`core`, `#14790`) and its `tests/test_key_revocation_cascade_8694.py`, beside this PR's
-# `tests/test_14911_layered_eval.py` (`core`) and THIS PR's own
-# `tests/test_14910_batch_normalisation.py`/`_connection_dispatch.py`/`_admission.py`/
-# `_pipeline_stages34.py` — the verb packs ten shards at 790.9 s
-# (a, d, e, f, g, h, i, j, k, l) and two at 791.0 s (b, c), so `ceil(791.0/60 x 2)` = 27 m
-# `_pipeline_stages34.py`, plus THIS lane's `tests/test_14904_pi_loader_path.py` (`core`) and
-# `main`'s `tests/test_record_verb.py` registration (`core`+`api`, #14907) beside it — the verb
-# packs two shards at 791.2 s (b, c) and ten at 791.1 s
-# (a, d, e, f, g, h, i, j, k, l), so `ceil(791.2/60 x 2)` = 27 m
+# (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py`, its
+# `tests/test_14911_layered_eval.py` and its `tests/test_14910_batch_normalisation.py`/
+# `_connection_dispatch.py`/`_admission.py`/`_pipeline_stages34.py` (`core`), plus `main`'s
+# `tests/test_14904_pi_loader_path.py` (`core`, #14904) and its `tests/test_record_verb.py`
+# registration (`core`+`api`, #14907), beside this PR's own
+# `tests/test_11609_p12_query_destination.py` — the verb packs ten shards at 791.1 s
+# (a, b, c, d, e, g, h, j, k, l) and two at 791.0 s (f, i), so `ceil(791.1/60 x 2)` = 27 m
 # governs (a shard's job-level wall clock is the SLOWEST shard's) — and the same emission prints
 # `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 791.0 = 2.0480) on every one of the twelve shards, so the two agree by construction
+# (1620 / 791.1 = 2.0478) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree, which folds
 # `main`'s rows — `#14858`'s triple, `#14790`'s `tests/test_relation_orientation_14304.py`, `#8694`'s
 # `tests/test_key_revocation_cascade_8694.py`, and `#14938`'s `tests/test_record_verb.py` (dual
@@ -131,21 +133,9 @@ version: 1
 # `six at 789.5 / six at 789.4`, the pre-`#14858` fold's `six at 789.8 / two at 789.7`, and
 # `main`'s pre-`#14911` `six at 789.9 / six at 790.0`. A carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red.
-# ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT MADE WITH `tests/test_relation_orientation_14304.py`
-# (`core`, #14790), plus
-# (1620 / 791.2 = 2.0475) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS MERGED tree after
-# `#14858`'s, `#14860`'s and `#8694`'s rows moved the bins, and RE-DERIVED AGAIN when `main`'s own
-# `tests/test_record_verb.py` registration (dual `core`+`api`, #14907) added a pool member; the previous
-# spellings of this sentence
-# were the pre-registration `two at 790.7 / ten at 790.8`, this branch's
-# `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this
-# branch's pre-fold `six at 789.5 / six at 789.4`, the pre-`#14858` fold's
-# `six at 789.8 / two at 789.7`, `main`'s pre-`#14911` `six at 789.9 / six at 790.0`, and the
-# `two at 790.7 / ten at 790.8` this block stated BEFORE THIS LANE registered
-# `tests/test_14904_pi_loader_path.py` (`core`) — NONE of
-# which describes this tree, and a carried figure is the class
-# `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
+# ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT with `--emit-push-matrix` on THIS MERGED tree — run
+# after `#14858`'s, `#14860`'s, `#8694`'s, `#14928`'s and `#14904`'s rows moved the bins — and
+# derived from
 # `tests/test_relation_orientation_14304.py` (`core`, #14790), plus
 # `tests/test_14721_superseded_never_outranks.py` (`ep`, #14721) — and this tree carries
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
@@ -195,9 +185,11 @@ version: 1
 # reads). Measured by loading each tree's OWN manifest through `fast_pool()` — `git show
 # origin/main:config/ci-surfaces.yml` for the other side:
 # `set(fast_pool(head)) - set(fast_pool(main))` returns exactly ONE entry at this head —
-# `tests/test_14904_pi_loader_path.py`, from the single `core` registration this lane adds (the
-# pool is a SET, so a registration is one member) — and the
-# REVERSE difference is empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
+# `tests/test_11609_p12_query_destination.py`, from the single `core` registration this lane adds
+# (the pool is a SET, so a registration is one member) — and the
+# REVERSE difference is the four suite files this PR RETIRES (`test_12372_entity_type_dropped`,
+# `test_12455_text_filters_dropped`, `test_12500_query_args_dropped`,
+# `test_12582_kind_typeerror`), so a reader must not read the reverse as empty. ⛔ THIS SAID "EMPTY at this head, in BOTH directions: this lane
 # adds no test file" — `main`'s reading, true of `main` and FALSE here, and it contradicted the
 # emission sentence above, which counts "this PR's own registration". The rule
 # survives the figure; the figure did not. ⚠️ An earlier cut named
@@ -221,9 +213,10 @@ version: 1
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
 # `main`'s at this head — including the three #14858 pins, which landed on `main` (#14889) and are
 # therefore in BOTH pools, so no set difference can name them — and the only entry this lane adds is
-# `tests/test_14904_pi_loader_path.py`: one `core` registration, ONE pool member, and the
-# ONE `durations` row this tree carries that `main` does not. Reading any of `main`'s rows as this
-# lane's delta would credit the move to a row that did not cause it.
+# `tests/test_11609_p12_query_destination.py`: one `core` registration, ONE pool member, and the
+# ONE `durations` row this tree carries that `main` does not. `tests/test_14904_pi_loader_path.py`
+# is `main`'s (#14904) and sits in BOTH pools, so no set difference names it. Reading any of
+# `main`'s rows as this lane's delta would credit the move to a row that did not cause it.
 # ⛔ THE GRADED CLAUSE IS A CLAIM ABOUT THIS HEAD; the rest of this paragraph is a MEASUREMENT
 # RULE. On THIS tree — `origin/main` folded in at this branch's last merge (`git log --first-parent
 # --merges` names it; the sha is deliberately NOT restated: it moves with every fold, nothing grades
