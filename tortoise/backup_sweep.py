@@ -1615,9 +1615,20 @@ def _backup_graph(
     # this PR rescues — would file a false `DATA_LOSS_CANDIDATE` hourly.
     from tortoise.hosted_api import _EXPORT_SKIP_LABELS as _structural_labels
 
+    # ⛔ `Meta` BELONGS HERE FOR THIS ARM, although it is a MIXED label
+    # (#12136 review round 11, P2). `_CONTENT_NODE_PREDICATE` excludes TWO
+    # classes: the label-wide skip set, and `Meta` nodes whose `key` is in
+    # `_EXPORT_SKIP_META_KEYS`. A KEYLESS `Meta` (or one with a content key) is
+    # counted by `count_data_nodes`, so a baseline carrying `node_count: 0`
+    # cannot contain a content `Meta` — any `Meta` entry beside a zero count is
+    # the keyed FTS marker the pre-#8595 bare `MATCH (n)` projection recorded,
+    # i.e. the same structural artefact as `EpMeta`. Treating it as content
+    # filed an hourly `DATA_LOSS_CANDIDATE` on exactly the chronic-empty legacy
+    # population this PR rescues (the runbook states that population exists).
+    content_labels = set(_structural_labels) | {"Meta"}
     content_census_without_a_total = (
         prev_node_count == 0
-        and any(label not in _structural_labels for label in prev_label_counts))
+        and any(label not in content_labels for label in prev_label_counts))
     # The prior TOTAL is unknown if any unreadable shape applies. Report it as
     # unknown (never a fabricated `0`) wherever the total is used.
     prior_total_unknown = (
@@ -1920,7 +1931,9 @@ def _backup_graph(
                     # finding, and the sibling empty-branch arm already reports
                     # `null` for the identical input. The per-label breach is
                     # still the finding; only the total is unknown.
-                    "previous": prev_node_count if node_count_usable else None,
+                    "previous": (
+                    prev_node_count
+                    if (node_count_usable and not prior_total_unknown) else None),
                     "now": node_count,
                     # `None`, not a raise, when the prior count is unusable: the
                     # per-label finding is still a finding (#12136 review P2).

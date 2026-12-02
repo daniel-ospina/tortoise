@@ -2019,6 +2019,10 @@ def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj
     # baseline carries ONLY bookkeeping labels must stay silent, or the fix
     # re-mints the hourly false incident this PR exists to end.
     ({"EpMeta": 1}, "empty_skipped"),
+    # `Meta` is the OTHER half of the same predicate (`_EXPORT_SKIP_META_KEYS`,
+    # keyed) — beside a zero count it can only be the keyed marker, since a
+    # KEYLESS `Meta` is content and would have raised the count.
+    ({"Meta": 1}, "empty_skipped"),
 ])
 def test_sweep_zero_count_beside_a_content_census_is_unknown(shared_proj, census,
                                                              expected):
@@ -2049,6 +2053,10 @@ def test_sweep_zero_count_beside_a_content_census_is_unknown(shared_proj, census
                        if i["kind"] == "DATA_LOSS_CANDIDATE")
             assert inc["detail"]["previous"] is None, inc["detail"]
             assert inc["detail"]["previous_unreadable"] is True, inc["detail"]
+            # …and the derived percentage too: `drop_pct: 100` beside a null
+            # prior is the fabricated "wipe from empty" this arm exists to
+            # prevent, and it is the one field no other test pins.
+            assert inc["detail"]["drop_pct"] is None, inc["detail"]
 
 
 def test_sweep_parsed_empty_graph_key_does_not_mask_a_corrupt_mirror(shared_proj):
