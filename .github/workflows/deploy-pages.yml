@@ -1459,8 +1459,12 @@ jobs:
       # ×19, because the 20th iteration takes the `::error::` branch instead of
       # printing an attempt line). Measured on runs 46777882046 and 45916527768
       # with `grep -cE 'attempt [0-9]+/20: company'` → 19, plus one `::error::`.
-      # A bare `grep -c 'attempt '` over-counts to 21, because the log echoes the
-      # script's own `echo "attempt $i/$MAX_ATTEMPTS: …"` line.
+      # A bare `grep -c 'attempt '` over that step's log BLOCK over-counts to 21:
+      # 19 output lines plus the two echoed script lines that contain the word
+      # (`echo "deploy complete — … (attempt $i)"` and
+      # `echo "attempt $i/$MAX_ATTEMPTS: …"`). Scope matters: the same grep over
+      # a whole `gh run view --log` returns 56 for that run, because other steps
+      # print the word too.
       # Measured identical on every `Deploy Landing Pages` run since the
       # inversion, including the two that PRECEDE the ace9ddaf9498 merge
       # (runs 46777882046 / 46680075818), so the red is the assertion's age, not
@@ -1517,15 +1521,23 @@ jobs:
       # product URL in ONE hop AND that target must serve the product document;
       # green ⇒ set TORTISE_HOST_CHECK=1 (the tortoise.* tests run).
       #
-      # ⛔ THE TWO MISS BRANCHES ARE NOT THE SAME KIND OF MISS, so they do not
-      # share a branch (a review finding of this change):
-      #   - NO ANSWER, or an answer that is not the 301 fixture (a 200 = a stale
-      #     CNAME onto the legacy project) is a PROPAGATION problem — `::warning::`
-      #     and skip, because #677 rules that a stale subdomain must never red
-      #     this job;
-      #   - the host ANSWERS 301 but onto the wrong target — the host is reachable
-      #     and Function-backed, so this is THIS deploy's own artifact:
-      #     `::error::` + exit 1.
+      # ⛔ THE MISSES ARE NOT THE SAME KIND OF MISS, so they do not share a
+      # branch (a review finding of this change):
+      #   - the STALE shapes — NO ANSWER, a `200` from an older deployment (a
+      #     stale CNAME onto the legacy project), and a `5xx` (an edge/gateway
+      #     failure rather than the map's answer) — are a `::warning::` and skip
+      #     of the host-map COMPARISON only, because #677 rules that a stale
+      #     subdomain must never red this job. ⛔ That shape set is THIS gate's
+      #     measured judgement, not #677's text: the one status #677 names is
+      #     `200`, and it belongs to its apex `/privacy` poll, not to this host
+      #     (whose preflight there is a `dig` CNAME check plus a root-marker
+      #     curl);
+      #   - ANY OTHER ANSWER — the host answers `301` onto the wrong target, or
+      #     answers a non-301 3xx / a 4xx — is the DEPLOYED MAP, not a
+      #     propagation symptom (a redirect carrying a Location cannot be
+      #     produced by a stale CNAME): `::error::` + exit 1.
+      #   - the 301's target not answering `200` (after 3 bounded retries), or
+      #     the product root-marker missing from it, is likewise `::error::`.
       #
       # ⛔ THE PRODUCT PAGE IS ASSERTED FIRST, BEFORE EITHER PROPAGATION ARM, and
       # that ordering is the whole point (a review finding of this change). Both

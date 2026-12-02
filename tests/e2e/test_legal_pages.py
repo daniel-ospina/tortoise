@@ -172,10 +172,12 @@ TORTISE_HOST_CHECK = os.environ.get("TORTISE_HOST_CHECK") == "1"
 #   1. `.github/workflows/deploy-pages.yml` — the `verify-legal` host preflight
 #      follows the root 301 onto the canonical product URL and greps THAT target
 #      for this exact string before exporting `TORTISE_HOST_CHECK=1`. Its
-#      propagation misses (no answer, or a non-301 answer from a stale CNAME) only
-#      `::warning::` and skip; a wrong 301 target, a non-200 target, or this
-#      marker missing after a correct 301 is an `::error::`, because the host
-#      answered — that is the deploy's own artifact.
+#      STALE shapes (no answer, a `200` from an older deployment, a `5xx`) only
+#      `::warning::` and skip the host-map comparison; ANY OTHER ANSWER — a
+#      wrong 301 target, a non-301 3xx, a 4xx, a target that is not 200 after
+#      bounded retries, or this marker missing after a correct 301 — is an
+#      `::error::`, because the host answered and that is the deploy's own
+#      artifact (a redirect carrying a Location cannot be stale DNS).
 #   2. `tests/test_website_static.py::TestProductRootMarkerContract` — pinned so
 #      the two strings cannot drift, the marker still occurs in the committed
 #      page, and it stays structural.
