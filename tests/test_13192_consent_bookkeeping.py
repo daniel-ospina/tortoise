@@ -113,8 +113,15 @@ def _streams(done: subprocess.CompletedProcess) -> str:
 def _plain(s: str) -> str:
     """Emphasis stripped before matching: the runbook bolds its load-bearing words
     (`the note **EXISTS**`), and a pin defeated by a `**` would false-red on a
-    cosmetic edit while still missing a real revert."""
-    return s.replace("*", "").lower()
+    cosmetic edit while still missing a real revert.
+
+    ⛔ BOTH Markdown emphasis characters are stripped, `*` AND `_` (#14969 review
+    round 7). Stripping only `*` left the OTHER spelling of the same emphasis as a
+    false PASS: `_` is a WORD character to Python's `re`, so `\b(?:open|…)\b`
+    cannot match `_OPEN_` — the state term went ungraded and the pin stayed green
+    on a claim it exists to refuse (measured: `the state is _OPEN_` kept all ten
+    pins green, while `**OPEN**` and plain `OPEN` both red it)."""
+    return s.replace("*", "").replace("_", "").lower()
 
 
 #: The workflow commands that do NOT redden a run. `::warning::` is an annotation,
@@ -567,7 +574,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         landed) and not a promise that a tick will fix it.
 
         ⛔ §4.4 IS ANOTHER FILE'S PROSE, so its pins are on the MEANING, never on one
-        lexeme — the convention the sibling pin at `:339-342` documents ("a reword inside
+        lexeme — the convention the sibling pin at `:408-409` documents ("a reword inside
         one family stays green, dropping an arm does not"). Measured against the single
         lexemes this file used to carry: `check the issue itself` → `verify the issue's
         state first`, and `unless the refusal is a permissions one` → `unless the token has
@@ -618,9 +625,19 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #   · an enumerated `folded` tuple — the ordinary phrasings `leaves the ISSUE
         #     open`, `the state remains open`, `still OPEN` were all absent from it and
         #     passed (measured). A spelling list is never the claim.
+        # ⛔ ONE NEGATOR VOCABULARY, read by BOTH sides of this pin (#14969 review round
+        # 7). The gate below and `_is_true_sub_case` used to carry DIFFERENT sets — the
+        # gate `not|never|no`, the check `not|never|no|nobody|neither|nor|without` — and
+        # the consequence family additionally accepts `nobody ever writes the record`. So
+        # a TRUE sub-case `(if the PATCH landed it is CLOSED and nobody ever writes the
+        # record)` was refused at the gate, its `CLOSED` graded as an unguarded claim,
+        # and a CORRECT reword false-RED (measured). `55e1ae68df`'s whole point is that
+        # this predicate is written down ONCE; a second vocabulary is the defect it
+        # closed, one arm over.
+        _NEG_ALTERNATION = "not|never|no|nobody|neither|nor|without"
         _true_sub_case = re.compile(
             r"\((?:if|unless|otherwise|where|when)\b[^()]*"
-            r"(?:\bnot\b|\bnever\b|\bno\b)[^()]*\)")
+            rf"(?:\b(?:{_NEG_ALTERNATION})\b)[^()]*\)")
         # ⛔ BUT A NEGATOR ANYWHERE IN THE PAREN IS NOT ENOUGH — an OPEN claim can be the
         # ANTECEDENT rather than the consequent. Measured GREEN against the negator-only
         # test: `(if the issue stays OPEN, no tick will retry …)` — it opens with `if`,
@@ -630,7 +647,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # So: a conditional paren may state CLOSED freely (the landed branch), but it may
         # state OPEN only when a negator PRECEDES that OPEN inside the paren.
         _OPEN_WORD = re.compile(r"\bopen\b")
-        _NEG_WORD = re.compile(r"\b(not|never|no|nobody|neither|nor|without)\b")
+        _NEG_WORD = re.compile(rf"\b(?:{_NEG_ALTERNATION})\b")
 
         def _is_true_sub_case(paren: str) -> bool:
             low = _plain(paren)
