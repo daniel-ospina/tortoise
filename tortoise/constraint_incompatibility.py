@@ -239,8 +239,11 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     if index < 0:
         return True
     # The LAST clause segment only: a negation in a previous clause or sentence governs
-    # its own predicate, not this number (#14978 review cycle 6, P0).
-    pre = _CLAUSE_BREAK.split(haystack[:index].lower())[-1]
+    # its own predicate, not this number (#14978 review cycles 6 and 7, P0). ⛔ SPLIT
+    # BEFORE LOWER-CASING: the boundary test is "a capital or digit starts the new
+    # sentence", and lowercasing first made `[A-Z]` unmatchable, so the split never
+    # happened and a `not` two sentences earlier still suppressed the share.
+    pre = _CLAUSE_BREAK.split(haystack[:max(index, 0)])[-1].lower()
     # ⛔ `not fewer/less than` IS A FLOOR, NOT A NEGATION (#14978 review cycle 5, P1).
     # `_LOWER_BOUND` deliberately KEEPS that spelling ("for a lower bound the total is at
     # least the sum … the answer must FIRE"), and this filter then discarded it, so
@@ -251,9 +254,15 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     matched = _NEGATION_BEFORE_SHARE.search(pre)
     if matched is None:
         return True
-    # A coordination between the negation and the number means the negation governs the
-    # FIRST predicate, not this one (*"did not forecast this, and takes 60 %"*).
-    return bool(_COORDINATION.search(matched.group(0)))
+    # The clause that ACTUALLY reaches the number is the last segment of the filler: a
+    # coordination starts a new predicate, and it is that predicate's own negation (or
+    # absence of one) that decides (#14978 review cycle 7, P0).
+    last_clause = _COORDINATION.split(matched.group(0))[-1]
+    # An EMPTY tail means the coordination joined OBJECTS inside one negated predicate
+    # (*"not allocated 40.5 % and 60 %"*), so the negation still governs this number.
+    if not _NEGATION_WORD.sub("", last_clause).strip(" ,;%.-0123456789\t"):
+        return _NEGATION_WORD.search(matched.group(0)) is None
+    return not _NEGATION_WORD.search(last_clause)
 
 
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
@@ -328,10 +337,21 @@ _NEGATION_BEFORE_SHARE = re.compile(
 #: the six-word window with `\W*` filler reached across `.`/`;`, and *"The travel budget
 #: is not approved. Marketing takes 60 % of the budget."* stopped conflicting —
 #: measured, a regression against the parent head, on the share AND capacity surfaces).
-_CLAUSE_BREAK = re.compile(r"[.;:!?]")
+#: ⛔ NOT EVERY PERIOD IS A CLAUSE BREAK (#14978 review cycle 7, P0). Splitting on
+#: every `[.;:!?]` cut a DECIMAL (`40.5 %`) and an ABBREVIATION (`e.g.`, `U.S.`) in two,
+#: discarded the negation that governed the share, and resurrected it as asserted:
+#: *"Marketing is not allocated 40.5 % and 60 % of the budget."* wrote a NAND through
+#: `dispatch_connections`. A terminator only breaks the clause when it is followed by
+#: whitespace and a NEW sentence (an uppercase letter or a digit).
+_CLAUSE_BREAK = re.compile(r"[.;:!?]\s+(?=[A-Z0-9]|$)")
 #: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
-#: this number (*"did not forecast this, and takes 60 %"*).
+#: this number (*"did not forecast this, and takes 60 %"*) — UNLESS the coordinated
+#: clause carries its OWN negation (*"does not, and will not, take 60 %"*), which
+#: governs it and must still suppress (#14978 review cycle 7, P0: reading every
+#: coordination as an assertion wrote a NAND from that sentence).
 _COORDINATION = re.compile(r"\b(?:and|but|however|although|while)\b", re.IGNORECASE)
+_NEGATION_WORD = re.compile(r"(?:\bnot\b|\bnever\b|n['\u2019]t|\bcannot\b)",
+                            re.IGNORECASE)
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
 #: captured because two shares are only comparable when they are shares of the

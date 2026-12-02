@@ -2968,3 +2968,54 @@ class TestTheRestatementGuardReadsTheAssertedSet:
         assert check_pair("Marketing takes 60% of the budget, and does not take 45% of "
                           "the budget.",
                           "Marketing takes 60% of the budget.") is None
+
+
+class TestACoordinatedNegationStillGoverns:
+    """Cycle-7 P0: a coordination was read as transferring the predicate.
+
+    `_quantity_is_asserted` returned "asserted" whenever `and`/`but` sat between the
+    negation and the number, so a second, coordinated NEGATION stopped governing its
+    own clause: *"Marketing does not, and will not, take 60 % of the budget."* was
+    asserted and wrote a NAND. The clause that reaches the number decides.
+    """
+
+    OTHER = "Sales takes 50% of the budget."
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    def test_the_coordinated_clauses_own_negation_suppresses(self) -> None:
+        assert check_pair("Marketing does not, and will not, take 60% of the budget.",
+                          self.OTHER) is None
+        assert check_pair("Marketing is not, and has never been, allocated 60% of the "
+                          "budget.", self.OTHER) is None
+        assert check_pair("The licence permits 20 seats.",
+                          "The roster does not, and will not, include 25 people.",
+                          constraints=[self.CAP]) is None
+
+    def test_a_coordination_that_states_the_number_still_fires(self) -> None:
+        """The direction the previous commit's guard was added for."""
+        assert check_pair("Marketing did not forecast this, and takes 60% of the "
+                          "budget.", self.OTHER) is not None
+
+
+class TestAPeriodIsNotAlwaysAClauseBreak:
+    """Cycle-7 P0: a decimal or an abbreviation was split as a sentence boundary.
+
+    Splitting on every `.` discarded the negation and resurrected the share as
+    asserted: *"Marketing is not allocated 40.5 % and 60 % of the budget."*,
+    *"Marketing isn't, e.g., allocated 60 % …"* and *"… isn't in the U.S. allocated
+    60 % …"* each wrote a NAND. A terminator breaks the clause only when whitespace and
+    a NEW sentence follow it.
+    """
+
+    OTHER = "Sales takes 50% of the budget."
+
+    def test_decimals_and_abbreviations_are_inside_the_clause(self) -> None:
+        for text in ("Marketing is not allocated 40.5 % and 60 % of the budget.",
+                     "Marketing isn't, e.g., allocated 60% of the budget.",
+                     "Marketing isn't in the U.S. allocated 60% of the budget."):
+            assert check_pair(text, self.OTHER) is None, text
+
+    def test_a_real_sentence_boundary_still_breaks_the_clause(self) -> None:
+        assert check_pair("The travel budget is not approved. Marketing takes 60% of "
+                          "the budget.", self.OTHER) is not None
