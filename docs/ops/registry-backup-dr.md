@@ -1105,8 +1105,12 @@ self-inconsistent (the count and the census are two independent round trips, so
 a re-baseline racing an import can write it), so its total is unknown too and a
 0-node sweep reports `previous_unreadable` — but a census holding **only**
 `EpMeta` / `GraphEventMeta` / `TeamMeta` is the chronic-empty legacy shape this
-PR rescues and stays silent; that exclusion is load-bearing. ⚠️ The corrupt `state.json` stays in place until an operator re-baselines
-(a fire never writes state), so the incident repeats by design.
+PR rescues and stays silent; that exclusion is load-bearing. ⚠️ **Only the 0-node
+arm** leaves a corrupt `state.json` in place (a fire never writes state), so an
+incident it files repeats by design until an operator re-baselines; on a
+**non-empty** graph the accepted sweep **overwrites** the corrupt object with a
+clean census, and nothing repeats — do not re-baseline there, the sweep already
+healed it.
 The sweep logs a WARNING naming the
 org/graph, both raw values **and the dropped labels**, so a coerced baseline is
 visible in the app log rather than looking like a clean acceptance — grep it
