@@ -869,17 +869,33 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ The STATE the bucket leaves, on the surface an operator actually reads: no
         # sibling pin grades this (`§4.4`'s READ row is the runbook, not the warning), and
         # striking "leaves the issue OPEN" left every pin green until this line existed.
-        assert "open" in text, (
-            "the pre-close arm stopped saying what state it leaves the ledger in — an "
-            f"operator cannot tell OPEN from CLOSED: {before[0]!r}")
+        # ⛔ THE CLAIM, NOT THE WORD (#14969 review round 23, P2). A bare
+        # `"open" in text` grades the PRESENCE of a state word, so it admits a claim of
+        # the OPPOSITE state: `leaves the issue NOT OPEN` kept all 13 pins green
+        # (measured), and only a word that lacks the substring (`CLOSED`) red it. This
+        # file already owns the polarity-aware reader for exactly this, and the AT and
+        # AFTER arms use it — the BEFORE arm was the one place it was not applied.
+        assert "open" in unnegated_state_terms(text), (
+            "the pre-close arm stopped saying what state it leaves the ledger in (or "
+            "asserts the INVERSE of it) — an operator cannot tell OPEN from CLOSED: "
+            f"{before[0]!r}")
         # ⛔ And the CAUSES by name: "a credential or tool fault" is the abstraction that
         # hides which knob to turn, and dropping the concrete pair stayed green too.
         assert "token" in text and "gh/jq" in text, (
             "the pre-close arm stopped naming the concrete causes no tick can clear "
             f"(no token, no `gh`/`jq`): {before[0]!r}")
-        retried = ("retried by the next green tick", "next green tick retries")
-        assert any(r in text for r in retried), (
-            f"the retryable half (a transient search fault) is no longer named: {text!r}")
+        # ⛔ ONE DEFINITION, AS THE MODULE COMMENT ABOVE PROMISES (#14969 review round
+        # 23, P1). `_RETRY_PROMISE`/`_promises_a_retry` are module level precisely so
+        # the AT, BEFORE and AFTER arms read ONE rule; this arm read a two-literal
+        # substring tuple instead, and a substring test cannot see polarity. Measured
+        # both ways on the live text: the plainly-correct reword `is retried ON the next
+        # green tick` FALSE-RED this pin (`1 failed, 12 passed`) — the failure class this
+        # file exists to prevent — while the INVERTED `is NOT retried by the next green
+        # tick` kept it green (`13 passed`). The shared predicate rejects the second
+        # (a negator governs the retry) and accepts the first.
+        assert _promises_a_retry(text), (
+            f"the retryable half (a transient search fault) is no longer named as "
+            f"retried, or is stated as NOT retried: {text!r}")
         # ⛔ The refused PATCH is NAMED, but on the NOT-retried side: a permissions
         # refusal repeats every tick and the substrate discards the HTTP status, so
         # "the next tick retries" would be the same false promise as the token case.
