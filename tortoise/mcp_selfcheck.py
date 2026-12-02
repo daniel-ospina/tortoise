@@ -490,8 +490,16 @@ def pi_agent_dir_unresolvable() -> str | None:
     `tortoise mcp-status` alone printed only the wrong one, so the DOWN had no in-band
     path to its own cause — the dead end this module's header says it exists to remove.
 
-    Returned as a sentence so `Verdict.detail`, `Verdict.fix` and
-    `harness_onboard.write_config` all read ONE declaration of it.
+    Returned as a sentence so EVERY surface that explains this reads ONE declaration
+    of the CAUSE: `Verdict.detail` (`no-loader`), `harness_onboard.write_config`'s
+    refusal, and `capture_install._refuse_if_pi_agent_dir_is_unresolvable` — the last
+    one added after a single `onboard` run printed two contradicting diagnoses (round
+    29, P2). ⛔ THE REMEDY IS NOT THIS SENTENCE AND MUST NOT BE ASSERTED TO BE: each
+    caller composes its own `fix=` / trailing clause, which is why a refused
+    `file://` value can be told "use a well-formed `file:///abs/path`" without this
+    declaration having to know about remedies at all. An earlier version of this
+    docstring claimed `Verdict.fix` read the declaration; it never did, and a reader
+    trusting that could delete the hand-written remedy believing it was duplicated.
     """
     if _pi_agent_dir_is_known():
         return None
