@@ -1448,10 +1448,18 @@ def _scope_tree(tree: ast.AST, source: str,
             _record(node.target, node.value, _binding_scope(scope))
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if alias.name in _VOCABULARY_NAMES and alias.asname:
-                    _record(ast.Name(id=alias.asname, ctx=ast.Store()),
-                            ast.Name(id=alias.name, ctx=ast.Load()),
-                            scope)
+                if alias.name in _VOCABULARY_NAMES:
+                    # ⛔ A plain `from … import TERMINAL_EXCLUDED_STATUSES` is NOT
+                    # recorded at all: the name IS the vocabulary, and
+                    # `_name_is_vocabulary` answers it from the literal spelling
+                    # when it is bound nowhere. Recording it (as an alias or as a
+                    # shadow) made the import shadow itself — MEASURED: the real
+                    # tree's population collapsed from 6 rows to 1. Only a RENAME
+                    # needs a binding.
+                    if alias.asname:
+                        _record(ast.Name(id=alias.asname, ctx=ast.Store()),
+                                ast.Name(id=alias.name, ctx=ast.Load()),
+                                scope)
                 elif alias.name != "*":
                     _record_shadow(
                         ast.Name(id=alias.asname or alias.name,
@@ -1562,9 +1570,34 @@ def _name_is_vocabulary(name: str, scope: _Scope,
     above; a name bound locally to something this resolver cannot see is NOT the
     vocabulary (never "assume alias" — that direction filled the register with
     rows nobody could justify).
+
+    ⛔ THE LITERAL SPELLING IS THE FALLBACK, NOT THE FIRST TEST (review round 2
+    of this fix, P2). Returning True on `name in _VOCABULARY_NAMES` before any
+    lookup made a PARAMETER or a local merely NAMED like the vocabulary count as
+    the vocabulary — MEASURED: `def decide(status, TERMINAL_EXCLUDED_STATUSES):
+    return status in TERMINAL_EXCLUDED_STATUSES` reported a membership, which
+    contradicts this file's own rule that a parameter is never the vocabulary and
+    is a false block with no honest escape. So the walk answers first, and the
+    spelling only decides when the name is bound NOWHERE (`_resolves_name`
+    returns None) — which is the ordinary `from … import TERMINAL_EXCLUDED_STATUSES`
+    case, since that import records no binding.
     """
-    if name in _VOCABULARY_NAMES:
-        return True
+    resolved = _resolves_name(name, scope, scopes, seen)
+    if resolved is not None:
+        return resolved
+    return name in _VOCABULARY_NAMES
+
+
+def _resolves_name(name: str, scope: _Scope,
+                   scopes: dict[int, _Scope],
+                   seen: tuple[int, ...]) -> bool | None:
+    """True/False for a bound name; None when it is bound in NO enclosing scope.
+
+    The three-way answer is what lets `_name_is_vocabulary` distinguish "bound to
+    something that is not the vocabulary" (False — the shadow wins) from "not
+    bound here at all" (None), where the literal spelling of the vocabulary is
+    the correct answer.
+    """
     module = scope.module()
     current: _Scope | None = scope
     while current is not None:
@@ -1591,20 +1624,26 @@ def _name_is_vocabulary(name: str, scope: _Scope,
             current = current.parent
             continue
         if block.get_type() == "module":
-            return _resolves_bound(current.bindings.get(name), current,
-                                   scopes, seen)
+            bound = current.bindings.get(name)
+            if bound is None:
+                return None
+            return _resolves_bound(bound, current, scopes, seen)
         if symbol.is_global():
-            return _resolves_bound(module.bindings.get(name), module,
-                                   scopes, seen)
+            bound = module.bindings.get(name)
+            if bound is None:
+                return None
+            return _resolves_bound(bound, module, scopes, seen)
         if symbol.is_free():
             current = current.parent
             continue
         # A binding of THIS block: its value if we recorded one, else a local
         # this resolver does not model (`for`/`with`/`except` target, a nested
         # `def`/`class` name, a `del`) — which is not the vocabulary.
-        return _resolves_bound(current.bindings.get(name), current, scopes,
-                              seen)
-    return False
+        bound = current.bindings.get(name)
+        if bound is None:
+            return False
+        return _resolves_bound(bound, current, scopes, seen)
+    return None
 
 
 def _resolves_bound(bound: ast.AST | None, scope: _Scope,
@@ -1648,7 +1687,7 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     through the interpreter's own `symtable`, so a parameter, a `for`/`with`
     target, a comprehension target, a class-body name used from a method, or a
     `global` rebind each resolve the way Python resolves them — see that
-    function's docstring for the two measured residuals.
+    function's docstring for the three measured residuals.
     """
     source = Path(path).read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -1661,7 +1700,25 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
                              ast.ClassDef)):
             stack.append(node.name)
             inner = scopes[id(node)]
-            for child in ast.iter_child_nodes(node):
+            # ⛔ Evaluated in the ENCLOSING scope, never in the body's — the same
+            # rule `_scope_tree` applies, and this arm must mirror it or the two
+            # disagree: MEASURED, a Compare in a decorator / default / annotation
+            # / base class was resolved against the def's own bindings and lost
+            # (review round 2 of this fix, P2).
+            enclosing: list[ast.AST] = [
+                *node.decorator_list,
+                *getattr(node, "type_params", ()),
+            ]
+            if isinstance(node, ast.ClassDef):
+                enclosing.extend(node.bases)
+                enclosing.extend(node.keywords)
+            else:
+                enclosing.append(node.args)
+                if node.returns is not None:
+                    enclosing.append(node.returns)
+            for child in enclosing:
+                _visit(child, scope)
+            for child in node.body:
                 _visit(child, inner)
             stack.pop()
             return
@@ -1677,13 +1734,22 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
             _visit(node.body, inner)
             return
         if type(node) in _COMPREHENSION_BLOCKS:
+            # ⛔ `ast.iter_child_nodes` over a comprehension yields the elt and the
+            # `ast.comprehension` nodes — NEVER the `iter` expression, so testing
+            # `child is node.generators[0].iter` is dead code that silently lost
+            # every Compare in a first iterable (MEASURED, review round 2, P1).
+            # Mirror `_scope_tree`'s generator loop instead.
             inner = scopes.get(id(node), scope)
-            for child in ast.iter_child_nodes(node):
-                if node.generators and child is node.generators[0].iter:
-                    # The first iterable runs in the ENCLOSING scope.
-                    _visit(child, scope)
-                else:
-                    _visit(child, inner)
+            for index, generator in enumerate(node.generators):
+                _visit(generator.iter, scope if index == 0 else inner)
+                _visit(generator.target, inner)
+                for condition in generator.ifs:
+                    _visit(condition, inner)
+            if isinstance(node, ast.DictComp):
+                _visit(node.key, inner)
+                _visit(node.value, inner)
+            else:
+                _visit(node.elt, inner)
             return
         if isinstance(node, ast.Compare):
             for op, comp in zip(node.ops, node.comparators, strict=True):
@@ -1958,6 +2024,39 @@ class TestNoModuleSpellsAVocabularyMembership:
                 "a form other than `Assign` must still resolve to the "
                 "vocabulary it was bound to")
 
+        # ⛔ A Compare in a comprehension's FIRST ITERABLE, and in a DEF-TIME
+        # position (default / decorator / annotation / base class): both run in
+        # the ENCLOSING scope. The first-cut arm tested
+        # `child is node.generators[0].iter` while iterating `iter_child_nodes`,
+        # which yields the `ast.comprehension` node — never the iter expression —
+        # so the branch was DEAD and every such Compare was lost (review round 2).
+        for label, source, fragment in (
+            ("comprehension first iterable",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "def decide(status):\n"
+             "    return any([x for TERMS in (status in TERMS,)])\n",
+             "status in TERMS"),
+            ("default argument (def-time, enclosing scope)",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "def handler(status, flag=('retracted' in TERMS)):\n"
+             "    TERMS = {'live'}\n"
+             "    return status in TERMS\n",
+             "'retracted' in TERMS"),
+            ("base class (def-time, enclosing scope)",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "def factory(value):\n"
+             "    return dict\n"
+             "class K(factory('retracted' in TERMS)):\n"
+             "    TERMS = {'live'}\n",
+             "'retracted' in TERMS"),
+        ):
+            shape = tmp_path / f"scratch_enclosing_{abs(hash(label))}.py"
+            shape.write_text(source, encoding="utf-8")
+            hits = _vocabulary_memberships(str(shape))
+            assert len(hits) == 1 and fragment in hits[0][2], (
+                f"a Compare in a {label} was lost — it evaluates in the "
+                f"ENCLOSING scope, not the def's own bindings; got {hits!r}")
+
         # ⛔ AND THE SHAPES A FIRST CUT OF THIS FIX REGRESSED OR STILL MISSED
         # (review round 1 of the fix: 1 P1 lockstep regression, 1 P1 unused
         # lambda scope, 3 P2 unmodelled expressions). Each is MEASURED here, so a
@@ -2139,6 +2238,11 @@ class TestNoModuleSpellsAVocabularyMembership:
              "\n"
              "def decide(status):\n"
              "    return status in T\n"),
+            ("parameter literally named like the vocabulary",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "\n"
+             "def decide(status, TERMINAL_EXCLUDED_STATUSES):\n"
+             "    return status in TERMINAL_EXCLUDED_STATUSES\n"),
             ("augassign that intersects the vocabulary",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as VOCAB\n"
              "T = set(VOCAB)\n"
