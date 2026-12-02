@@ -25,9 +25,21 @@ import { DEMAND_SURFACE_SETTINGS, DEMAND_SURFACE_WIZARD } from './demandCapture.
 // exactly this reason (its docstring lists it among the six targeted evasions), and
 // `stripComments` is the shared helper every sibling tripwire already uses.
 import { stripComments } from './testSupport.js'
+// The containment arm below walks the AST, not a text slice (#14960 finding 1):
+// `parseModule` / `jsxElementsNamed` are the same Babel parse
+// `@vitejs/plugin-react` already runs on main.jsx, and they answer "which node
+// ENCLOSES this element", which no string index can.
+import { enclosingDeclarationName, jsxElementsNamed, parseModule } from './wizardRenderedCopy.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
+// ⛔ EVERY MOUNT LITERAL below is matched against `mainCode`, never `src` — a
+// JSX comment quoting a mount satisfies a raw match, so a raw pin certifies a
+// tree with no card mounted at all (#14960). `src` is still what the
+// comment-POSITIONED slices read (`doneBranch` bounds itself on the `⛔ ARCHIVED`
+// marker, which is comment text) — the two spellings are deliberate, not a
+// half-conversion.
+const mainCode = stripComments(src)
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
@@ -135,7 +147,7 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
   // (#3513 §2 — the surface decides whether the manual-install recipe renders —
   // and, since #3514, which surface the demand record names). The dead block
   // renders its own inline subset and is not a spread site, so it carries none.
-  assert.equal((src.match(/<MemorySources/g) || []).length, 3,
+  assert.equal((mainCode.match(/<MemorySources/g) || []).length, 3,
     'Settings + wizard + the dead archived block')
 })
 
@@ -218,7 +230,7 @@ test('#3513: the bound is enforced and the expansion resets per open', () => {
 test('#3513: the grid order is a prop, never the array literal', () => {
   // the shared prop bundle carries the explicit order and BOTH mounts spread it
   assert.match(src, /order: DATA_SOURCES_ORDER,/, 'the prop bundle declares the order explicitly')
-  assert.match(src, /<MemorySources \{\.\.\.memorySourcesProps\} \/>/,
+  assert.match(mainCode, /<MemorySources \{\.\.\.memorySourcesProps\} \/>/,
     'Settings spreads the same bundle (same order)')
   // #3514: the surface a click came from rides the SAME bundle (Settings is the
   // default) and the wizard overrides it, so no mount can forget to say where
@@ -227,7 +239,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // so this arm only requires the bundle to carry the Settings surface.
   assert.match(src, /surface: DEMAND_SURFACE_SETTINGS,/,
     'the shared bundle carries the Settings surface')
-  assert.match(src, /<MemorySources[\s\S]{0,200}?surface=\{DEMAND_SURFACE_WIZARD\}/,
+  assert.match(mainCode, /<MemorySources[\s\S]{0,200}?surface=\{DEMAND_SURFACE_WIZARD\}/,
     'the wizard mount overrides it — the two mounts genuinely differ')
 
   // the order itself is the pinned ship order, declared once in the module
@@ -252,10 +264,12 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   assert.equal(DEMAND_SURFACE_WIZARD, 'wizard',
     'the wizard surface constant is the value the recipe gate compares')
   assert.match(src, /\bsurface: DEMAND_SURFACE_SETTINGS,/, 'the shared prop bundle is the Settings surface')
-  assert.match(src, /<MemorySources[\s\S]{0,200}?\bsurface=\{DEMAND_SURFACE_WIZARD\}/,
+  assert.match(mainCode, /<MemorySources[\s\S]{0,200}?\bsurface=\{DEMAND_SURFACE_WIZARD\}/,
     'the wizard mount overrides the surface — the one mount that must never carry the recipe')
-  // and MemorySources must FORWARD it to the row that renders the recipe
-  assert.match(src, /<HarnessStatusCard[^>]*\bsurface=\{surface\}/,
+  // and MemorySources must FORWARD it to the row that renders the recipe —
+  // over STRIPPED source, like the mount pins below: a JSX comment quoting the
+  // element must not satisfy a raw match (the same evasion, one pin up).
+  assert.match(mainCode, /<HarnessStatusCard[^>]*\bsurface=\{surface\}/,
     'the row must be told its surface, or the recipe gate cannot fire')
   // ── THE MOUNT-WIRING HALF (#14907 review, fresh context, mutation-proven) ──
   // `harnessDisclosureTripwire.test.js` was deleted with the attribution it
@@ -276,20 +290,35 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   //
   // ⛔ AND OVER STRIPPED SOURCE, for the reason the import at the top of this
   // file states: a JSX comment quoting the mount satisfies a raw match.
-  const code = stripComments(src)
-  assert.equal((code.match(/<HarnessStatusCard\b/g) || []).length, 1,
-    'exactly one mount — a second one would render a second, unpinned card')
-  assert.match(code, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
+  assert.match(mainCode, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
     'the mount must pass the LIVE state, or every row reads `off` with no action')
-  // …and it must be mounted INSIDE `MemorySources`, not merely somewhere in the
-  // file: the deleted tripwire's third arm, which this PR did not move either. A
-  // card rendered anywhere else is a second, unpinned list.
-  const msStart = code.indexOf('function MemorySources(props)')
-  assert.ok(msStart > -1, 'MemorySources(props) must still be declared in main.jsx')
-  const msEnd = code.indexOf('\ncreateRoot(document.getElementById(\'root\'))', msStart)
-  assert.ok(msEnd > msStart, 'the MemorySources body must end before the app mounts')
-  assert.ok(code.slice(msStart, msEnd).includes('<HarnessStatusCard state={state} surface={surface} />'),
-    'the card must be mounted INSIDE MemorySources — the one Settings/wizard source list')
+  // …and it must be mounted INSIDE `function MemorySources(props)`, not merely
+  // somewhere in the file: the deleted tripwire's third arm. A card rendered
+  // anywhere else is a second, unpinned list.
+  //
+  // ⛔ THIS ARM USED TO BOUND ITS SLICE AT THE `createRoot` LINE, AND THAT BOUND
+  // WAS THE BUG (#14960 review, fresh context, mutation-proven). `MemorySources`
+  // closes 70 lines BEFORE it, and two further top-level components
+  // (`GithubIndexStatus`, `DocsIndexStatus`) sit in between — so the slice tested
+  // "the literal occurs somewhere in the last 843 lines", while the message and
+  // the comment above both claimed containment. Moving the mount into
+  // `DocsIndexStatus` left every pin green with Settings → Memory sources
+  // rendering no card at all: a corpse certified by a different door.
+  //
+  // So the bound is the enclosing node's own END, taken from the AST. It is also
+  // spelling-proof, which the old `body.includes('<HarnessStatusCard state={state}
+  // surface={surface} />')` was not: a formatted rewrite (prettier wrapping the
+  // attributes, an added prop) reddened it with the wiring intact.
+  const mounts = jsxElementsNamed(parseModule(src), 'HarnessStatusCard')
+  assert.equal(mounts.length, 1,
+    'exactly one mount — a second one would render a second, unpinned card')
+  // The mount's TOP-LEVEL declaration: a mount inside a nested helper of
+  // `MemorySources` still belongs to it; a helper extracted to module scope (the
+  // `MemorySourcesCard` corpse) does not.
+  const owner = enclosingDeclarationName(mounts[0].ancestors)
+  assert.equal(owner, 'MemorySources',
+    'the card must be mounted INSIDE `function MemorySources(props)` — '
+    + `found in ${owner ? `\`${owner}\`` : 'no top-level declaration'}; a card in another component is a second, unpinned list`)
   // a mount that passes nothing falls back to 'wizard' (fail-closed): the
   // component default must not be 'settings', which would publish the manual
   // path from every undeclared mount — and, since #3514, would also attribute an

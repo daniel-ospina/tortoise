@@ -150,6 +150,69 @@ export function parseModule(source) {
 // Babel AST nodes carry `type`; `loc`/`start`/`end` do not.
 const isNode = (v) => v && typeof v === 'object' && typeof v.type === 'string'
 
+/**
+ * Every JSX ELEMENT named `tag` under `root`, each with the chain of nodes that
+ * ENCLOSE it (`ancestors`, root-first, `ancestors.at(-1)` being its parent).
+ *
+ * Exported because a CONTAINMENT pin needs an ancestor chain, and a text slice
+ * cannot give one: `indexOf('function X(props)')` to the next anchor of
+ * convenience over-reaches past `X`'s closing brace, so it claims "inside X"
+ * while testing "somewhere after X" (#14960 finding 1 — the bound ran to the
+ * `createRoot` call, 843 lines later and two components past the body).
+ *
+ * The selection is by TAG on an element, so it is insensitive to everything a
+ * text scan is sensitive to: attribute order, prettier wrapping, an added prop,
+ * a `{'X'}` spelling — and, decisively, a JSX COMMENT: a brace-delimited JSX
+ * comment holding the element's text parses to a `JSXEmptyExpression` inside a
+ * `JSXExpressionContainer`, never to a `JSXElement`, so comment text can never
+ * be counted as a mount.
+ */
+export function jsxElementsNamed(root, tag) {
+  const found = []
+  const path = []
+  const visit = (current) => {
+    if (Array.isArray(current)) { for (const child of current) visit(child); return }
+    if (!isNode(current)) return
+    if (current.type === 'JSXElement'
+      && current.openingElement.name.type === 'JSXIdentifier'
+      && current.openingElement.name.name === tag) {
+      found.push({ node: current, ancestors: [...path] })
+    }
+    path.push(current)
+    for (const key of Object.keys(current)) {
+      if (key === 'loc' || key === 'leadingComments' || key === 'trailingComments' || key === 'innerComments') continue
+      const value = current[key]
+      if (value && typeof value === 'object') visit(value)
+    }
+    path.pop()
+  }
+  visit(root)
+  return found
+}
+
+/**
+ * The NAME of the Program-level declaration enclosing a node with this ancestor
+ * chain (`jsxElementsNamed(…).ancestors`), or null when it is not inside one.
+ *
+ * This is the answer a CONTAINMENT pin needs: not "the literal occurs after the
+ * component's header" (a slice to any convenient later anchor over-reaches past
+ * the body, #14960 finding 1) but "the declaration that encloses this element IS
+ * the component". Both spellings main.jsx uses for a component — `function
+ * Name(props)` and `const Name = (props) => …` — resolve, so a benign refactor
+ * between them cannot redden a pin that is not about spelling; a node inside a
+ * NESTED helper still resolves to the enclosing top-level component, while a
+ * helper lifted to module scope resolves to itself (the corpse shape).
+ */
+export function enclosingDeclarationName(ancestors) {
+  const node = ancestors.find((n, i) => i > 0 && ancestors[i - 1].type === 'Program')
+  if (!node) return null
+  if (node.type === 'FunctionDeclaration') return node.id?.name ?? null
+  if (node.type === 'VariableDeclaration' && node.declarations.length === 1) {
+    return node.declarations[0].id?.name ?? null
+  }
+  return null
+}
+
 /** Visit every AST node reachable from `root`. */
 function walk(root, visit) {
   const stack = [root]
