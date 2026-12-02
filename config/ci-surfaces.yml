@@ -16918,6 +16918,13 @@ durations:
   # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
   # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
   # produces emits — the row's own tree then packed 791.1/791.2). ⛔ RE-STATED after this PR folded
+  # the WEIGHT, and that is above. ⛔ THE SECOND COPY OF THAT SENTENCE IS DELETED HERE (#14969
+  # review round 30, P2): this note carried the same shard-measurement claim twice, ~14 lines apart,
+  # with a different scope attached to each copy (the first says "not a claim about this head", the
+  # second said "measured both ways on this tree") — and because the duplicate was spliced in
+  # mid-sentence, the `tools/ci_timing.py --refresh-durations` line below had lost its subject.
+  # ONE claim, stated ONCE, which is this block's own rule (see the "second parseable shard-figure
+  # sentence" note above). ⛔ RE-STATED after this PR folded
   # `main` in — and NOT with figures, per the rule above: the partition this tree packs is the
   # `fast_shards` header clause's, and that clause is the single GRADED statement of it. What this
   # row's note claims is only that the row moves NO shard: MEASURED by deleting the row's weight while
