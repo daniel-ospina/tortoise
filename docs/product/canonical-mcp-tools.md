@@ -240,13 +240,14 @@ do not: a warning that names nothing serves a caller who does not exist. The **9
 > no entry and retired five doors forward in the same change, took it 40 → 39**, and then
 > **#11609 lane P11 gave the FOUR read/query containers the list envelope at the handler
 > (`_row_section_envelope`) and retired the nine doors that had been held for it, so it took it 39 → 30**,
-> and then **#11609 lane P12 ARCHIVED the last three doors one commit at a time** —
+> and then **#11609 lane P12 ARCHIVED the last two of the batch's three doors, one commit at a time** —
 > `tortoise_org_create` took it 30 → 29 and `tortoise_query` took it 29 → 28 — **which is the live
 > advertised count at this head** (`uv run python
-> tools/surface_manifest.py check` is the live count). An archive is the third movement shape and the
+> tools/surface_manifest.py check` is the live count). ⛔ The batch's THIRD door, `tortoise_ingest`,
+> is still LIVE: its precondition is #14919, and it is inside both 28 and 110 until that lands. An archive is the third movement shape and the
 > only one that moves the OTHER way for the population: a forwarded door leaves the advertised half
 > and arrives as a shim, so the served total holds, while an archived name (`archive/`, for a door
-> with no approved destination at all) leaves both halves, so served fell with it. Each of those last two moves retires doors by GROWING a container
+> with no approved destination at all) leaves both halves, so served fell with it. Each of the two CONFIDENCE-ARM moves above retires doors by GROWING a container
 > rather than by landing one: `tortoise_check_confidence` gained a `recompute=True` arm
 > (absorbing `tortoise_compute_confidence`) and a `recall=True` arm (absorbing
 > `tortoise_recall`), so the two doors' whole argument sets are parameters on a tool that was
@@ -503,13 +504,14 @@ name — so the composed surface is:
   ⛔ NOT `config/surface-order.yml`: that file is the ordering / keyword table (its header says
   the lint "must not be satisfiable by editing the rows it checks"), and its `baseline_counts`
   sum to the **advertised 28**, not the served 110, so it cannot total a served population;
-- **105 public SDK methods**, composed the same way, on a surface this wave does not touch:
+- **39 public SDK methods**, composed the same way, on a surface this wave does not touch:
   125 → 120 (#12901 wave 1) → 112 (#11609's READ/QUERY family A, #12951: six containers in,
   fourteen read methods re-privatised) → 111 (lane B: four retired, three delivered) → 110
   (batch 2: six approved in, seven retired out) → **94** (#12901 wave 2: sixteen control-plane
   doors closed, their bodies kept private) → **105** (#11609 P3: the eleven approved names with
-  no `def` implemented). The door-retirement wave retires MCP names only, so
-  it contributes no SDK term; the P3 term is +11 and moves the count UP, which is the one
+  no `def` implemented) → **39** (#12901's FINAL batch, PR #13899, which retired the remaining
+  sixty-six control-plane methods and landed the count this tree derives). The door-retirement wave retires MCP names only, so
+  it contributes no SDK term; the P3 term is +11 and moved the count UP, which is the one
   direction this list has otherwise never run.
 
 Every number here is MEASURED off the merged registry, not added by hand — `tools/bridge_table.py`,
@@ -657,8 +659,9 @@ inside `index_files`.
 
 ⛔ **`query` was ARCHIVED on 2026-12-01 (#11609 lane P12), so it is no longer a row.**
 The sentence above keeps naming it because the closure it describes is what routes the two
-retired pointers, and both still map (row 2 above, `list_knowledge`): they now name
-`search_knowledge`'s `mode="full_text"` / `mode="tag"` arms, the container that runs the
+retired pointers, and both still map: they name
+`search_knowledge`'s `mode="full_text"` / `mode="tag"` arms, whose `full_text` arm delegates to
+row 2's `list_knowledge`, and that container runs the
 same `_paginated_query` / `_query_points_by_tag` accessors. Archiving `query` removed a
 CONTAINER, not a capability.
 

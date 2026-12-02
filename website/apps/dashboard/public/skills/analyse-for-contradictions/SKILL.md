@@ -57,7 +57,7 @@ deliberate act through `how-to-use-tortoise`.
    - `tortoise_search_knowledge(mode="full_text", kind="decision")` — the committed
      decisions, when the claim touches a choice the graph has recorded as decided.
      ⚠️ **This read is bounded and newest-first** — one call returns at most `limit`
-     rows (100 by default) and does not tell you what it left behind, so on a graph
+     rows (20 by default) and does not tell you what it left behind, so on a graph
      holding more decisions than that it is a *subset*, not the committed-decision
      set. When the verdict turns on completeness, walk it: `offset=0&limit=100`,
      then `offset=100`, … until `hasMore` is `false`, and say which pages you

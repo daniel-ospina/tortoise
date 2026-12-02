@@ -105,6 +105,10 @@ _HB = "tortoise/hosted_backup.py"
 #: `#13854`'s vector-index-parity plan. Its reader table cites `hosted_backup.py:2732` for
 #: `_index_has_is_operator()`.
 _PLAN_4997 = "docs/plans/2026-09-25-4997-vector-index-parity.md"
+#: `#11609` lane P12's retention record for the ONE door the batch left live (`tortoise_ingest`).
+#: It carried THREE unpinned `file:line` cites and went stale by the commit that wrote it, which is
+#: why its rows carry pins now.
+_BLOCKERS = "docs/architecture/11609-STRUCTURAL-BLOCKERS.md"
 
 #: (document, cite token the document must still carry, target file, 1-based line, fragment at that line)
 _PINS: tuple[tuple[str, str, str, int, str], ...] = (
@@ -267,6 +271,18 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
      287, 'sdk._create_point("statement", "the shape census claim"'),
     (_CENSUS, "`probe_shape_bytes.py:196`", "docs/evidence/13083-capability-census/probe_shape_bytes.py",
      196, "MATCH (n) DETACH DELETE n"),
+    # --- docs/architecture/11609-STRUCTURAL-BLOCKERS.md — the `tortoise_ingest` retention record.
+    # ⛔ Added because that paragraph's pins were UNGUARDED: the `curate_graph.py:1760`/`:1087` pair
+    # was stale at the head that wrote it (the construction is `:1771`, `_live_call_tool` is
+    # `:1098`), and the `sdk.py:35847` cite beside them had already been re-pointed once by a review
+    # round WITHOUT a pin, so nothing would red on the next rotation — the exact class this file
+    # exists to catch. Re-derived BY CONTENT at this head.
+    (_BLOCKERS, "`tools/curate_graph.py:1771`", "tools/curate_graph.py", 1771,
+     "writer=C.IngestWriter(_live_call_tool),"),
+    (_BLOCKERS, "(`:1098` → `tortoise.mcp_client.call_tool`)", "tools/curate_graph.py", 1098,
+     "def _live_call_tool(name: str"),
+    (_BLOCKERS, "`TortoiseSDK.write_knowledge_batch`, `sdk.py:35884`", _SDK, 35884,
+     "def write_knowledge_batch(self, bundle: dict"),
 )
 
 
@@ -351,7 +367,10 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # `_EV` joins at the de-conflict (`#14943`): the D-1 filter's THIRD address lives in
     # `tortoise/entity_verdict.py:46`, the bullet the `docs/00_index.md` row sends a reader to, so the
     # document set widens by that source file rather than by a new `docs/` path.
-    assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997, _EV}
+    # `_BLOCKERS` joins in the P12 review round 2: its `tortoise_ingest` record carried three
+    # `file:line` cites with NO pin at all, and two were stale at the head that wrote them.
+    assert docs == {_SUBSTRATE, _M3_BRIEF, _CENSUS, _EVIDENCE, _INDEX, _PLAN_4997, _EV,
+                    _BLOCKERS}
     # 119 -> 21 at the test-bureaucracy cut: 101 of the 119 rows held at `origin/main`
     # `0fbfbb5b210c` pinned the deleted
     # `CAPABILITY-PLACEMENT-AUDIT.md` (counted BY DOCUMENT, which is why the number is larger than
@@ -382,8 +401,8 @@ def test_the_pinned_documents_are_the_ones_this_diff_shifted() -> None:
     # 28 -> 30 at the `#14943` de-conflict: `tortoise/entity_verdict.py` carries exactly TWO `sdk.py`
     # cites and BOTH were stale on `main` — the D-1 filter (`:46`) and the merge verb's survivor
     # rejection (`:109`) — with no row for either, so re-pointing them alone would have shipped green.
-    assert len(_PINS) == 30, (
-        f"_PINS carries {len(_PINS)} rows, not 30 — a re-pointed cite was added or dropped without "
+    assert len(_PINS) == 33, (
+        f"_PINS carries {len(_PINS)} rows, not 33 — a re-pointed cite was added or dropped without "
         "this count. Every re-point a branch writes must carry a content pin."
     )
 

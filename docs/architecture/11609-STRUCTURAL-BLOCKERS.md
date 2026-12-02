@@ -266,8 +266,8 @@ precondition cleared first:
 - **`tortoise_ingest`** — **STILL OPEN AT THIS HEAD, and #14919 is its record.** The MCP door
   has a LIVE product caller: `tortoise/curation.py`'s `IngestWriter`
   (`TOOL = "tortoise_ingest"`, `:1246`) is constructed once in the tree
-  (`tools/curate_graph.py:1760`) and writes through `_live_call_tool`
-  (`:1087` → `tortoise.mcp_client.call_tool`) to a **remote** hosted server. ⛔ The approved
+  (`tools/curate_graph.py:1771`) and writes through `_live_call_tool`
+  (`:1098` → `tortoise.mcp_client.call_tool`) to a **remote** hosted server. ⛔ The approved
   SDK row exists (`TortoiseSDK.write_knowledge_batch`, `sdk.py:35884`) and is SERVER-SIDE
   ONLY: it takes `bundle`/`granularity`/`promotion_policy` and runs inside the process that
   holds the DB handle, which is precisely why the MCP door exists — the door is how a caller

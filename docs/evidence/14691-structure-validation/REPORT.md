@@ -1276,9 +1276,11 @@ of the site they were written at.
 
 ⛔ **THE SITE MOVED A TENTH TIME, ON THE `origin/main` REBASE TO `41159f1c3f` — `63078-63173` (main's own
 head) → `63117-63213`, and for the first time the ENDS do NOT share the delta.** The start moves a
-further `+39`, and its cause is not in this file: archiving `tortoise_query` at #11609 lane P12 moved its
-`#13034` terminal-status predicate INTO `TortoiseSDK.search_knowledge`'s `tag=` arm (`+40/-1` at
-`:31211`-`:31288`), so every `sdk.py` address ABOVE `:31288` rotated together — `63078` → `63117`.
+further `+39`, and its cause is not in this file: archiving `tortoise_query` at #11609 lane P12 moved
+TWO of its predicates INTO `TortoiseSDK.search_knowledge`'s `tag=` arm — `#12500`'s
+confidence/order refusal (`+26` at `:31208`) and the `#13034` terminal-status predicate (`+14/-1`
+at `:31271`), `+40/-1` together (round 2 of this batch's review caught the earlier text
+single-sourcing all 40 lines to `#13034`) — so every `sdk.py` address ABOVE `:31288` rotated together — `63078` → `63117`.
 ⚠️ `main`'s own `63173` is the `return [{**dict(row[0]), "direction": row[1]}` line and the
 continuation `for row in r.result_set]` is `63174` there, so a `+39` applied to its `63173` would land
 one line ABOVE this tree's end. Re-derived at THIS tree, by content, never by offset:
@@ -1293,7 +1295,7 @@ of the site they were written at.
 
 ⛔ **THE SITE MOVED AN ELEVENTH TIME, ON THIS BRANCH'S REBASE ONTO `origin/main` `f0753381ca9` — `63117-63213`
 → `63246-63342`, a clean `+129`.** The tenth-move figures above are that head's record. Its cause is
-`#14943`, which added `+263` to `tortoise/sdk.py`, `+129` of it ABOVE this method, so the start, both
+`#14943`, which added `+196/-67` (net `+129`) to `tortoise/sdk.py`, `+129` of it ABOVE this method, so the start, both
 arms, the last body line and the next `def` all move together this time — `63117` → `63246`, the
 declared-orientation arm `63202` → `63331`, the reverse arm `63206` → `63335`, the last body line
 `63213` → `63342`, next `def` `63214` → `63343`. Re-derived at THIS tree by content, never by offset:

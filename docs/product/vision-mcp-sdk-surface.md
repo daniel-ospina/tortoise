@@ -129,7 +129,7 @@ the map and the registry disagree — a mismatch is a finding, not something to 
 | MCP target tools | **27** |
 
 **The four bucket rows sum to 110.** (The last row is the target *surface*, not a bucket —
-27 targets received those 110 absorbed tools many-to-one, so it is not part of the sum.)
+27 targets received those 109 absorbed tools many-to-one, so it is not part of the sum.)
 
 > ✅ **These bucket rows are the GENERATED split, not a hand cut.** They are read out of
 > `docs/product/bridge-table.md`'s headline by
