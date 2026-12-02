@@ -3689,8 +3689,21 @@ class TestProductRootMarkerContract:
         # (1) The marker grep precedes the first warn-and-skip arm. Comment
         # lines are dropped first: this step's own rationale quotes `exit 0`
         # and `grep -qF`, and a prose mention must not be mistaken for the arm.
+        #
+        # ⛔ A `\`-CONTINUATION LINE IS FORMATTING, and it is joined BEFORE every
+        # pin in this class reads the body — the same rule `poll_flat` states for
+        # the poll below. Without it, reflowing one of this step's 300–550
+        # character `::error::` strings reds a CORRECT step with a message that
+        # accuses the contract: measured, wrapping the hop-location echo redded
+        # as “the arm does not exit non-zero as its NEXT statement”, wrapping the
+        # `HOP=` probe redded as “the probe no longer targets
+        # tortoise.premiselabs.co/”, and wrapping the product-URL guard redded as
+        # “the guard is no longer `if [ "$TARGET_CODE" != "200" ]`”. A false red
+        # on a format-only edit is not harmless here: the cheapest way to clear
+        # it is to weaken the pin.
         code = "\n".join(
             ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
+        code = re.sub(r"[ \t]*\\\n[ \t]*", " ", code)
         grep_at = code.find("grep -qF")
         assert grep_at != -1, (
             "the `Host preflight` step has no `grep -qF` marker check")
@@ -4333,14 +4346,37 @@ class TestProductRootMarkerContract:
         initialiser), so the count is the pin.
         """
         code_lines = [
-            ln.strip() for ln in _deploy_preflight_body().splitlines()]
+            ln.strip() for ln in _deploy_preflight_body().splitlines()
+            if not ln.lstrip().startswith("#")]
         poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
         poll_lines = [ln.strip() for ln in poll_run.splitlines()
                       if not ln.lstrip().startswith("#")]
 
         def assignments(lines: list[str], name: str) -> list[str]:
-            """Every line that ASSIGNS `name` (never `NAMEPREFIX...`)."""
-            return [ln for ln in lines if re.match(rf"{name}=", ln)]
+            """Every line that WRITES `name`, under any bash spelling.
+
+            ⛔ NOT a `startswith(f"{name}=")` match. That first version was
+            spelling-dependent, and every one of these walked past it GREEN
+            (0 of 8 pins red): `declare -x HOP_CODE=301 HOP_LOC=…`, `export
+            C=… P="200"`, `eval 'C=…; P="200"'`, `printf -v HOP_CODE 301`,
+            `: "${TARGET_CODE:=200}"`, `readonly HOP_CODE=301`. Two of them were
+            driven against the real step bodies and CERTIFIED a false PASS: the
+            `declare -x` form exited 0 with `TORTISE_HOST_CHECK=1` over a
+            retired-direction host map and over a wrong-target 301, and the
+            `export`/`eval` forms made the poll print "deploy complete …
+            (attempt 1)" with `/docs` 200 + `/privacy` 404.
+
+            So detect a WRITE to the name, not a line that begins with it — the
+            rule `_coe_truthy` states for truthiness, for the same reason: an
+            unlisted spelling silently passes. `:-` / `:+` / `:?` are
+            deliberately NOT in the operator set: the step legitimately READS
+            `'${TARGET_CODE:-no answer}'`, and treating a read as a write would
+            false-red the committed file.
+            """
+            write = re.compile(rf"(?<![\w$]){name}(?::=|=)")
+            printf_v = re.compile(rf"printf\s+-v\s+{name}\b")
+            return [ln for ln in lines
+                    if write.search(ln) or printf_v.search(ln)]
 
         target = assignments(code_lines, "TARGET_CODE")
         assert len(target) == 2, (
