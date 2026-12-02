@@ -255,6 +255,16 @@ _CLAUSE_BREAK = re.compile(
 #: `but`/`so` did: each introduces a new assertion.
 #: ⛔ A RETRY PROMISE, AND THE TWO WAYS A CLAUSE LIES ABOUT ONE. Module level so the AT,
 #: BEFORE and AFTER arms all read ONE definition (#14969 review round 21).
+#: ⛔ THE ARM LABELS — ONE DEFINITION EACH (#14969 review round 24, P1). A selector is
+#: not a pin on the ARTICLE: `a failure BEFORE a close` and `the close whose RESPONSE did
+#: not confirm it` are grammar-only edits of the live text, and pinning `the`/`a` refused
+#: them while reporting the arm as unidentifiable (`_AFTER_LABEL` already carried the
+#: tolerance; these two were left behind). Module-level because each is used by more than
+#: one pin — `_AT_LABEL` is also the segment splitter.
+_BEFORE_LABEL = re.compile(
+    r"before\s+(?:(?:the|a|any)\s+clos\w*|it\s+clos\w*)", re.I)
+_AT_LABEL = re.compile(r"(?:a|the)\s+close\s+(?:whose|that\s+the)", re.I)
+
 _RETRY_PROMISE = re.compile(
     r"(?:next|following|subsequent|later|another)\s+(?:\w+\s+){0,2}"
     r"(?:tick|run|sweep|pass)|wait\s+(?:for|on)\s+the\s+next", re.I)
@@ -686,7 +696,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # CLOSED …)` passes every AT pin (measured). Negation-aware, so the correct
         # `no later tick writes the record` form stays green.
         _at_pre = _plain(after[0])[:_am.start()]
-        _at_segment = _at_pre.split("a close whose", 1)[1] if "a close whose" in _at_pre else ""
+        _at_hit = _AT_LABEL.search(_at_pre)
+        _at_segment = _at_pre[_at_hit.end():] if _at_hit else ""
         assert not _promises_a_retry(_at_segment), (
             "the AT-the-close arm promises a RETRY — the retry applies only when the close "
             f"did NOT land, and this arm is the unconfirmed one: {_at_segment!r}")
@@ -720,8 +731,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: graded only where its object is the note.
         absent = re.compile(
             r"\b(?:resolution\s+)?note\b[^.;]{0,60}?\b(?:never|not|no)\W+"
-            r"(?:been\s+)?(?:post|writ)\w*"
-            r"|(?:never|not|no)\W+(?:been\s+)?(?:post|writ)\w*\s+"
+            r"(?:been\s+)?(?:post|writ|sen[dt]|deliver)\w*"
+            r"|(?:never|not|no)\W+(?:been\s+)?(?:post|writ|sen[dt]|deliver)\w*\s+"
             r"(?:a\s+|the\s+)?(?:resolution\s+)?note\b"
             r"|\bno\s+(?:resolution\s+)?note\b|never\s+(?:made\s+it|posted)", re.I)
         present = re.compile(
@@ -729,7 +740,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             r"present|is\s+there|present)\b|\bnote\s+(?:exists?|present)\b|"
             r"\bthere\s+is\s+(?:a\s+)?note\b", re.I)
         no_write = re.compile(
-            r"write\s+nothing|do\s+n(?:o|')t\s+(?:post|add)|"
+            r"(?:write|post|add)\s+nothing|do\s+n(?:o|')t\s+(?:post|add|write)|"
             r"nothing\s+to\s+add|add\s+nothing", re.I)
         _by_hand = re.compile(r"by\s+hand|manual\w*|hand-?writ\w*", re.I)
         # ⛔ Emphasis is stripped before matching (module-level `_plain`): the runbook
@@ -853,7 +864,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # case-sensitive literal while the arm locator below is `re.I`, so a pure recase
         # of the live label refused all three warnings and reported `got 0` — the same
         # lie this file already records for the sibling arm. One pattern, both uses.
-        _BEFORE_LABEL = re.compile(r"before\s+the\s+close", re.I)
+        # (The arm labels are module-level `_BEFORE_LABEL`/`_AT_LABEL`, so this selector
+        # and the locator below cannot disagree — #14969 review round 24, P1.)
         before = [ln for ln in _streams(done).splitlines()
                   if ln.lstrip().startswith("::warning::") and _BEFORE_LABEL.search(_plain(ln))]
         assert len(before) == len(TITLES), (
@@ -867,7 +879,6 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # text made these pins depend on the ORDER of the three buckets, so a
         # content-identical reorder was refused (measured) — an ordering requirement no
         # comment declared. Each arm is located by its own label.
-        _AT_LABEL = re.compile(r"a\s+close\s+whose", re.I)
         _bm = _BEFORE_LABEL.search(low_all)
         _cm = _AT_LABEL.search(low_all)
         start = _bm.start() if _bm else -1
@@ -896,7 +907,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"{before[0]!r}")
         # ⛔ And the CAUSES by name: "a credential or tool fault" is the abstraction that
         # hides which knob to turn, and dropping the concrete pair stayed green too.
-        assert "token" in text and "gh/jq" in text, (
+        assert "token" in text and re.search(r"gh\s*(?:/|or|and)\s*jq", text), (
             "the pre-close arm stopped naming the concrete causes no tick can clear "
             f"(no token, no `gh`/`jq`): {before[0]!r}")
         # ⛔ ONE DEFINITION, AS THE MODULE COMMENT ABOVE PROMISES (#14969 review round
@@ -941,9 +952,14 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # warning's own voice uses (`… fail identically on EVERY tick`), which `_plain`
         # exists to tolerate, and it PASSES when the phrase survives only in a shell
         # comment, which is not the warning at all.
-        not_retried = ("every tick fails", "on every tick", "identically on every tick",
-                       "fails the same way")
-        assert any(n in text for n in not_retried), (
+        #: ⛔ A RELATION, NOT A PHRASE (#14969 review round 24, P2 — declared synonym
+        #: gap): `every tick fails those the same way` is one word order, so
+        #: `those fail identically on each tick` red. The relation is a FAILURE VERB and a
+        #: TICK, in either order.
+        not_retried = (r"fail\w*[^.;]{0,40}?(?:every|each|any)\s+tick",
+                       r"(?:every|each|any)\s+tick[^.;]{0,40}?fail\w*",
+                       r"fails?\s+the\s+same\s+way", r"identically[^.;]{0,20}fail\w*")
+        assert any(re.search(n, text) for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
         # ⛔ A REPAIR IS A FIX (#14969 review round 22, P1): `repair the credential … until
@@ -1018,9 +1034,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and the AFTER clause — so "unverified" was supplied by the AFTER arm's
         # "only its AUTHOR is unverified", and rewording this clause to "OPEN" stayed
         # green (both measured). Segment slicing cannot be cross-satisfied.
-        head = text.split("a close whose", 1)
-        assert len(head) == 2, (
+        _hit = _AT_LABEL.search(text)
+        assert _hit is not None, (
             f"the AT-the-close clause is no longer identifiable in the warning: {text!r}")
+        head = [text[:_hit.start()], text[_hit.end():]]
         # ⛔ THE DELIMITER IS THE WORDS, NOT THE PUNCTUATION (#14969 review round 21,
         # P1): the literal `", and a failure after"` refused a correct em-dash join of the
         # same two clauses, and the message blamed the artifact for a comma.
