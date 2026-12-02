@@ -488,6 +488,9 @@ class TestTheSecondReviewFindings:
             "bound": 100, "scope": ["currency"]}], "dev")
         assert errors and "refused" in errors[0], errors
         assert "value_normalizer" in errors[0], errors
+        # ⛔ and it still reads as an UNKNOWN SCOPE, the class `status` was refused
+        # with — a refused-with-reason scope must not read as a different failure.
+        assert "unknown scope" in errors[0], errors
 
     def test_an_identical_sentence_is_never_a_contradiction(self) -> None:
         """F4 — pre-fix, two rows carrying ONE sentence produced
@@ -546,3 +549,170 @@ class TestTheSecondReviewFindings:
             "a malformed pack must degrade the arithmetic leg, not lose the capture")
         assert any("declared business constraints" in w
                    for w in result.get("warnings", [])), result.get("warnings")
+
+
+# ── second review round: the leg's own fail-opens, pinned ─────────────────
+class TestSecondReviewRound:
+    """Each arm here reds on the defect the second fresh-context review measured.
+
+    Verified before fixing, and each assertion was run against the pre-fix code
+    where it failed for the stated reason.
+    """
+
+    def test_a_pair_found_in_two_scopes_writes_one_nand(self) -> None:
+        """NEW-1 — the dedupe kept ASSERTIONS, and `triage_pairs` re-enumerates pairs.
+
+        Measured on the pre-fix module: a plain 3-point batch with no constraints and
+        no model produced TWO NAND operator rows for ONE distinct pair and counted
+        `stats.pairs` 4 for 3 distinct pairs. The rows go to the write payload, so the
+        duplicate reached the writer and the receipt counted one contradiction twice.
+        `main` could not do this (question_scope partitions by exact entity set), so it
+        was a regression this PR introduced.
+        """
+        batch = _batch("The battery is replaceable.",
+                       "The battery is not replaceable.",
+                       entities=(("battery policy", "firmware"),
+                                 ("battery policy", "firmware")))
+        batch["points"].append({"content": "Firmware ships on Fridays.",
+                                "about_entities": ["battery policy"]})
+        ents = [{"name": "battery policy", "kind": ""},
+                {"name": "firmware", "kind": ""}]
+        scopes = nand_candidates(batch, ents, constraints=None)
+        verdicts, stats = triage_pairs(scopes, constraints=None)
+        ours = [v for v in verdicts if writes_nand(v)]
+        distinct = {frozenset((v["a"], v["b"])) for v in ours}
+        assert len(ours) == len(distinct), (
+            f"{len(ours)} NAND rows for {len(distinct)} distinct pairs — the same pair "
+            "is written more than once, and the rows go to the operator payload")
+        # …and no pair is COUNTED more than once either. Three distinct content pairs
+        # exist in this batch (battery×2 members of both scopes, plus firmware); the
+        # pre-fix module counted 4, because the battery pair was asked in both scopes.
+        expected = {frozenset((a["content"], b["content"]))
+                    for scope in scopes
+                    for i, a in enumerate(scope["assertions"])
+                    for b in scope["assertions"][i + 1:]}
+        assert stats["pairs"] == len(expected), (
+            f"stats.pairs={stats['pairs']} but only {len(expected)} distinct pairs "
+            "exist — a pair found by two generators is asked, and counted, once")
+        assert len(expected) == 3, expected
+
+    def test_a_declared_constraint_gates_on_its_declared_kind(self) -> None:
+        """NEW-2 — `spec.on` was never read: the rule applied to ANY pair carrying its unit.
+
+        Measured on the pre-fix module: a `sumBound` on `allocationTarget` with
+        `unit: pct` fired on *"we spend 30 % on marketing"* + *"growth was 71 % last
+        year"* and `writes_nand` let it land as a NAND — the fabricated-contradiction
+        class #14924 exists to remove, re-created by the seam that fixes it.
+        """
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        marketing = "We spend 30% on 2027 marketing."
+        growth = "Growth was 71% in 2027."
+        assert check_pair(marketing, growth, constraints=[allocation],
+                          subjects=["acme"]) is None, (
+            "neither statement is an `allocationTarget`; a declared rule must not "
+            "apply to a pair that is not about the kind it ranges over")
+        assert check_pair(marketing, growth, constraints=[allocation],
+                          subjects=["myapp:allocationTarget"]) is not None, (
+            "…and it MUST still fire when the pair IS about the declared kind")
+
+    def test_a_period_scope_applies_to_a_capacity_too(self) -> None:
+        """NEW-3 — the period guard lived in the `sumBound` branch only.
+
+        `validate_constraint_rows` accepts `scope` on any kind, so a pack declaring
+        "comparable only in the same period" on a capacity got Q1 compared against Q2
+        and a NAND written across them.
+        """
+        scoped = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"seat": "person"}, scope=("period",))
+        assert check_pair("The vendor licence is 20 seats in Q1 2027.",
+                          "Twenty-five people need access in Q2 2027.",
+                          constraints=[scoped]) is None, (
+            "two different quarters never compete — the declared period scope must be "
+            "honoured by every kind that accepts it")
+
+    def test_an_unknown_comparator_is_refused_for_a_capacity(self) -> None:
+        """NEW-6 — `comparator` was validated for `sumBound` only, and `capacity` reads it.
+
+        Measured on the pre-fix module: `comparator: banana` (and `>`, and `==`) passed
+        validation and silently meant `<`, turning a pair of EQUAL values from "no
+        verdict" into "verdict" — a malformed declaration changing the rule instead of
+        being a load error.
+        """
+        for bad in ("banana", ">", "=="):
+            errors = validate_constraint_rows([{
+                "id": "l", "type": "capacity", "on": "dev:licence", "bound": 20,
+                "unit": "seat", "comparator": bad}], "dev")
+            assert errors and "comparator" in errors[0], (
+                f"comparator {bad!r} must be a LOAD error on a capacity too — "
+                "otherwise it silently decides the comparison")
+
+    def test_the_scopes_are_closed_to_what_is_read(self) -> None:
+        """NEW-4 / F5 — a scope no evaluator consults is not a constraint.
+
+        `currency`'s branch was DEAD (its first two conjuncts made the third
+        impossible) and `extract_quantities` never produces a money quantity, so the
+        token had no domain at all. Both it and `status` are refused at load.
+        """
+        for scope in ("currency", "status"):
+            errors = validate_constraint_rows([{
+                "id": "x", "type": "sumBound", "on": "a:b", "bound": 100,
+                "unit": "pct", "scope": [scope]}], "dev")
+            assert errors and "unknown scope" in errors[0], scope
+
+    def test_a_packs_description_rides_the_decision_record(self) -> None:
+        """NEW-7 — the shipped template promises this; `as_record()` had no such key."""
+        described = ConstraintSpec(
+            id="licence-seats", kind="capacity", on="dev:licence", bound=20,
+            unit="seat", capacity_by_unit={"seat": "person"},
+            description="a seat licence admits one person")
+        verdict = check_pair("The vendor licence is 20 seats.",
+                             "Twenty-five people need access to the tool.",
+                             constraints=[described])
+        assert verdict is not None
+        assert verdict.as_record()["description"] == "a seat licence admits one person"
+
+
+class TestTheDeclaredGateReachesTheProductPath:
+    """Round-3 findings 1-2: the gate must be the PAIR's entities, in either spelling.
+
+    The first cut of the `on` gate took the enclosing scope's `subject` label — which
+    for generator 1 is the synthetic `constraint:<unit>` and for generator 3 is one
+    entity chosen alphabetically. Because a pair is now asked exactly ONCE (the
+    cross-scope dedupe), gating on that label silently suppressed TRUE declared rules:
+    measured `held` with 0 NAND rows for a pair both points state as an
+    `allocationTarget`. A fail-closed recall loss in exactly the direction #14924
+    exists to fix, hitting 100 % of generator-1 pairs by construction.
+    """
+
+    def test_a_true_declared_rule_fires_through_the_candidate_generators(self) -> None:
+        allocation = ConstraintSpec(
+            id="allocation-targets", kind="sumBound", on="myapp:allocationTarget",
+            bound=100, unit="pct", scope=("period",))
+        batch = _batch("Marketing gets 60% in 2027.",
+                       "Engineering gets 70% in 2027.",
+                       entities=(("allocationTarget", "mandate"),
+                                 ("allocationTarget", "mandate")))
+        ents = [{"name": "allocationTarget", "kind": ""}, {"name": "mandate", "kind": ""}]
+        verdicts, stats = triage_pairs(
+            nand_candidates(batch, ents, constraints=[allocation]),
+            constraints=[allocation])
+        written = [v for v in verdicts if writes_nand(v)]
+        assert len(written) == 1, (
+            "a pair BOTH points state as an `allocationTarget` must fire the declared "
+            f"rule through the generators; got {len(written)} NAND rows and "
+            f"constraint={stats['constraint']} (the scope key here is the synthetic "
+            "`constraint:pct`, so gating on it loses the rule)")
+        assert stats["constraint"] == 1
+
+    def test_a_camelcase_kind_matches_a_spaced_entity_name(self) -> None:
+        """Round-3 finding 2 — `allocationTarget` vs "allocation target", both ways."""
+        from tortoise.constraint_incompatibility import _on_matches
+
+        assert _on_matches("myapp:allocationTarget", ["allocation target"])
+        assert _on_matches("myapp:allocationTarget", ["allocationTarget"])
+        assert _on_matches("dev:licence", ["vendor licence"])
+        assert not _on_matches("myapp:allocationTarget", ["acme"]), (
+            "the gate must still refuse a pair that is not about the declared kind")

@@ -1384,7 +1384,14 @@ def _scopes_from_groups(groups: Mapping[Any, Sequence[dict]],
         for a in members:
             row = dict(a)
             row["answer"] = frozenset(row["tokens"] - subject_vocab - ANSWER_FILLER)
-            row.pop("names", None)
+            # ⛔ `names` is KEPT (#14978 review round 3, finding 1). It used to be
+            # popped here, so a broad generator's assertions carried no entity set at
+            # all and the only thing left to gate a declared constraint on was the
+            # group KEY — which for generator 1 is the synthetic `constraint:<unit>`
+            # and for generator 3 is a single entity picked alphabetically. With
+            # `_triage_one` gating on that label, a TRUE declared rule was silently
+            # suppressed (`held`, 0 NAND rows) for 100 % of generator-1 pairs. The
+            # pair's own shared `names` is the evidence; the key is only a grouping.
             built.append(row)
         built.sort(key=lambda a: (a["section"], a["index"]))
         scopes.append({
@@ -1399,30 +1406,22 @@ def _scopes_from_groups(groups: Mapping[Any, Sequence[dict]],
 
 def _constraint_units(content: str, declared_units: set[str],
                       quantities: Callable[[str], Sequence[Any]] | None = None) -> set[str]:
-    """The declared units this row's quantities may be pooled under.
+    """The declared units this row's quantities carry, for the candidate generator.
 
-    ``quantities`` is the caller's own extraction seam (the same defensive import
-    `nand_candidates` uses), passed in rather than re-imported so the two cannot
-    diverge on a tree where the import fails.
-
-    ⛔ A SHARE POOLS BY POOL, NOT BY `pct` (#14978 review F1). A percentage carries
-    `pct:<pool>`, and the declared `sumBound` requires a STATED pool that both sides
-    share — so grouping every bare percentage under `constraint:pct` manufactured
-    candidate pairs the arithmetic leg can only hold. Two stated shares of ONE pool
-    still group together; two shares of different pools no longer do.
+    ⛔ THE UNIT IS THE ANCHOR HERE, DELIBERATELY (#14978 review F1 vs NEW-2). The
+    generator groups CANDIDATES, and recalling too little is the failure this module
+    exists to avoid; whether the arithmetic may then FIRE is `_sum_term`'s decision,
+    which requires a stated pool OR a declaration naming the pair's own kind. An
+    earlier cut of this function narrowed the grouping to `pct:<pool>` and lost a
+    pair whose declaration named its kind — measured red on
+    `test_a_true_declared_rule_fires_through_the_candidate_generators`.
     """
     if quantities is None:
         return set()
     found: set[str] = set()
     for quantity in quantities(content):
         base = quantity.unit.split(":", 1)[0]
-        if base not in declared_units:
-            continue
-        if base == "pct":
-            if ":" not in quantity.unit:
-                continue
-            found.add(quantity.unit)
-        else:
+        if base in declared_units:
             found.add(base)
     return found
 
@@ -1623,6 +1622,10 @@ def triage_pairs(
                    "baseline_flags": 0, "baseline_misses": 0,
                    "pairs_truncated": 0, "cost_usd": 0.0}
     verdicts: list[dict] = []
+    # Content pairs already asked, across EVERY scope (#14978 review NEW-1).
+    asked: set[frozenset[str]] = set()
+    # Pairs counted as REACHED per scope, so `pairs_truncated` stays the true
+    # unexamined count even though a duplicate pair is no longer counted twice.
     for scope in scopes:
         assertions = list(scope.get("assertions") or ())
         # ⛔ THE TRUE UNEXAMINED COUNT (#14924 review F8). The counter used to add
@@ -1645,6 +1648,19 @@ def triage_pairs(
                 reached += 1
                 if a["section"] == b["section"] and a["index"] == b["index"]:
                     continue
+                # ⛔ DEDUPE ON THE PAIR, not on the scope's assertion list (#14978
+                # review NEW-1). `nand_candidates` removes already-seen ASSERTIONS
+                # from a scope, but this loop re-enumerates every pair among the ones
+                # kept — so a pair the earlier scope already asked came back as soon
+                # as a later scope kept both members for other pairs' sake. Measured
+                # on a plain 3-point batch with no constraints and no model: two NAND
+                # operator ROWS for one distinct pair, and `stats.pairs` 4 for 3.
+                # `main` could not do this (question_scope partitions by exact entity
+                # set), so it is a regression this PR introduced.
+                pair_key = frozenset((str(a["content"]), str(b["content"])))
+                if pair_key in asked:
+                    continue
+                asked.add(pair_key)
                 stats["pairs"] += 1
                 verdicts.append(_triage_one(
                     scope, a, b, decider=decider, escalate=escalate,
@@ -1777,9 +1793,24 @@ def _triage_one(
     except Exception:
         check_pair = None  # type: ignore[assignment]
     if check_pair is not None:
+        # ⛔ `subjects` makes the declaration's `on` gate the rule (#14978 review NEW-2),
+        # and it is THE PAIR'S OWN SHARED ENTITY SET — not the enclosing scope's
+        # `subject` label. Review round 3, finding 1: two of the three generators mint
+        # a subject that is not an entity at all (generator 1 uses the synthetic
+        # `constraint:<unit>`; generator 3 picks one entity alphabetically), and
+        # NEW-1's cross-scope dedupe means a pair is asked exactly ONCE, under
+        # whichever scope yielded it first — so gating on that label silently
+        # suppressed TRUE declared rules (measured: `held` with 0 NAND rows for a
+        # pair both points state as an `allocationTarget`, while the same pair with
+        # the licence entity alphabetically first fired). The assertions carry their
+        # own `names`, so the intersection is the pair's evidence rather than a
+        # label chosen for grouping.
+        pair_subjects = ((a.get("names") or frozenset())
+                         & (b.get("names") or frozenset()))
         constraint_verdict = check_pair(
             str(a.get("content") or ""), str(b.get("content") or ""),
-            constraints=constraints or ())
+            constraints=constraints or (),
+            subjects=pair_subjects or scope.get("subject") or ())
     if constraint_verdict is not None:
         record |= {
             "verdict": NLI_CONSTRAINT, "label": NLI_CONSTRAINT,

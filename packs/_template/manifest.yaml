@@ -260,16 +260,24 @@ ontology:
   #                       maps to (needs `bound`, `unit`, `capacityByUnit`)
   #   type: exclusive     instances of `on` cannot both hold
   #   type: singleOwner   exactly one holder (the `exclusive` case, arity one)
+  #                       ⛔ THESE TWO ARE ANSWERED, NOT YET ENFORCED IN CAPTURE
+  #                       (#14978 review NEW-5). They answer "can this kind hold one
+  #                       value?" via `declared_constraints.slot_cardinality`, whose
+  #                       only caller today is `evals/claim-relations` — the capture
+  #                       path does not consult it yet, so declaring one changes
+  #                       nothing in the pipeline until that wiring lands (#14924).
+  #                       `sumBound` and `capacity` ARE computed and gated.
   #
   # common keys:
   #   id            unique inside the namespace
   #   on            the kind the constraint ranges over (prefixed: myapp:thing)
-  #   scope         [period, currency] — what must MATCH before two statements are
-  #                 comparable at all. A period scope is what stops "60 % in Q1" and
-  #                 "70 % in Q2" from being added together. ⛔ Closed to what the
-  #                 engine READS: `status` is not accepted, because nothing computes
-  #                 it — a declared scope no evaluator consults is not a constraint
-  #                 (#14924 review F5).
+  #   scope         [period] — what must MATCH before two statements are comparable
+  #                 at all, on ANY kind. It is what stops "60 % in Q1" and "70 % in
+  #                 Q2" from being added together. ⛔ Closed to what the engine
+  #                 READS: `status` is not accepted (nothing computes it, review F5)
+  #                 and neither is `currency` (its branch was dead — see
+  #                 `declared_constraints._SCOPES`, review NEW-4). A declared scope no
+  #                 evaluator consults is not a constraint.
   #   description   one line; it rides the decision record when the rule fires
   #
   # Example:

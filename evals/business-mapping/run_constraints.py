@@ -17,12 +17,24 @@ mechanism resolves each statement's pool/group from `aliases`. Resolution is the
 production; here it is simulated so the eval runs offline, and resolution accuracy is printed so the
 simulation cannot silently carry the result.
 
-⛔ THIS HARNESS IS A PROTOTYPE AND ITS GRAMMAR IS A SUPERSET OF WHAT SHIPS (#14978 review F3/F6).
-The shipped engine (`tortoise/declared_constraints.py`) declares four kinds and ONE scope — `period`
-— because the others could not be computed: `currency` and `status` were accepted and never honoured,
-so they are REFUSED at load there. The `incompatible` kind below is likewise this eval's proposal.
-A figure from this harness is evidence about the grammar it prices, never about what the product
-enforces; `claim-relations/` is the suite that exercises the shipped legs.
+⛔ **AND THE ARITHMETIC IS SIMULATED TOO — this file imports NOTHING from `tortoise/`, so its numbers
+are NOT evidence about the shipped leg (#14924 review F6).** `bound_and_demand`, `apply_capacity`,
+`apply_sum_bound`, `scope_differs` and `capacity_units` below are a second implementation of what
+`tortoise/constraint_incompatibility.py` computes, with this file's own period/currency/status
+regexes. Two measured consequences, recorded rather than discovered later: it cannot red on a defect
+in the shipped arithmetic (that is how the inverted `capacityByUnit` direction survived — see
+review F4), and its `scope_differs` handles a `status` scope the product refuses at load. What this
+suite is good for is the BUSINESS MAPPING — the entities, the declared relations with direction and
+cardinality, and the labels' stated sources of truth — and that is what its numbers should be quoted
+for. `evals/claim-relations` is the suite that calls `check_pair` and therefore measures this code.
+Wiring leg 4 here to `check_pair` is recorded as remaining work on #14924, not claimed as done.
+
+⛔ **THE GRAMMAR THIS FILE PRICES IS A SUPERSET OF WHAT SHIPS (#14978 review F3/F6).** The shipped
+engine (`tortoise/declared_constraints.py`) declares four kinds and ONE honoured scope — `period` —
+because the others could not be computed: `currency` and `status` were accepted and never honoured,
+so they are REFUSED at load there. The `incompatible` kind below is likewise this eval's proposal,
+not a shipped kind. A figure from this harness is evidence about the grammar it prices, never about
+what the product enforces.
 """
 # ruff: noqa: UP031 — harness output is `%`-formatted on purpose; style only.
 from __future__ import annotations

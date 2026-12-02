@@ -19,6 +19,16 @@ pack's author would believe the engine is enforcing a rule it never checks. So
 :mod:`tortoise.constraint_incompatibility` computes, and anything else is a LOAD
 error naming what is missing.
 
+⚠️ **The two CARDINALITY kinds are the exception, and it is stated here rather than
+left to a reader's inference** (#14978 review NEW-5). `exclusive` and `singleOwner`
+are answered by :func:`slot_cardinality` — "can this kind hold one value?", decided
+once per kind instead of once per pair by a model — and that function's only caller
+at this head is `evals/claim-relations`. **The capture path does not consult it yet**,
+so a pack declaring either is validated and honoured by nothing in the product. They
+are kept in the vocabulary because refusing them would delete a designed feature;
+the wiring is tracked on #14924. `sumBound` and `capacity` are computed and gated;
+the cardinality half is not.
+
 Declaration (beside `relations:` under `ontology:`, because a constraint is a
 statement about the pack's own kinds):
 
@@ -31,7 +41,7 @@ ontology:
       bound: 100                        # sumBound: the ceiling
       unit: pct                         # sumBound: the unit the terms are in
       comparator: "<="                  # "<=" or "<"; 100 % is a ceiling, < is a limit
-      scope: [period]                   # period | currency: what must MATCH to compare
+      scope: [period]                   # what must MATCH to compare two statements
       description: >-
         Allocation targets across one mandate share one 100 % budget.
     - id: licence-seats
@@ -79,26 +89,23 @@ CONSTRAINT_KINDS: tuple[str, ...] = (
 _CARDINALITY_KINDS = ("exclusive", "singleOwner")
 
 _COMPARATORS = ("<=", "<")
-#: ⛔ CLOSED TO WHAT IS ACTUALLY READ (#14924 review F5). `status` used to be
+#: ⛔ CLOSED TO WHAT IS ACTUALLY READ (#14924 review F5, NEW-4). `status` used to be
 #: here and in the template's comment, validated and then never consulted by
-#: `constraint_incompatibility._declared_verdict` — which reads `period` and
-#: `currency` only. A pack declaring it passed validation and changed nothing
-#: observable, which is the "accepted but not implemented" hazard this module's own
-#: docstring says is worse than a refusal. It is refused at load until something
-#: computes it.
-#: ⛔ `currency` went the same way (#14978 review F3). Its guard was UNSATISFIABLE —
-#: `unit in units_a and unit in units_b and not (units_a & units_b)` can never be
-#: true, because the first two conjuncts make the intersection non-empty — so it read
-#: as a cross-currency veto and was none. It cannot be repaired into a real one
-#: either: money stays `value_normalizer`'s contract, this module extracts no
-#: currency-bearing quantity, so `units_a`/`units_b` are never currency sets. A scope
-#: nothing can honour is refused at load, exactly as `status` was, and
-#: `validate_constraint_rows` names the reason to the pack author.
+#: `constraint_incompatibility._declared_verdict` — a pack declaring it passed
+#: validation and changed nothing observable, which is the "accepted but not
+#: implemented" hazard this module's own docstring says is worse than a refusal.
+#: `currency` went the same way for a different reason: the branch that read it was
+#: DEAD (its `unit in units_a and unit in units_b` conjuncts made `not (units_a &
+#: units_b)` impossible) and `extract_quantities` never produces a money quantity at
+#: all, so a currency could not mismatch here. Both are refused at load until
+#: something computes them — and `currency` is refused with its REASON attached
+#: (`_REFUSED_SCOPES`) rather than as merely unknown, so the pack author learns why
+#: instead of guessing at a spelling.
 _SCOPES = ("period",)
 
 #: A scope a pack may plausibly reach for that the engine CANNOT honour, with the
 #: reason. Refused at load with the reason attached rather than reported as merely
-#: unknown, so the author learns why instead of guessing at a spelling.
+#: unknown.
 _REFUSED_SCOPES: dict[str, str] = {
     "currency": ("money quantities are `value_normalizer`'s contract and this module "
                  "extracts none, so no declared rule could ever compare two "
@@ -117,9 +124,14 @@ class ConstraintSpec:
 
     ⛔ A field the chosen kind cannot use stays ``None`` rather than taking a
     plausible default, so a reader never mistakes absence for a value. ``scope``
-    names what must MATCH before two statements are comparable at all (a period, a
-    currency) — it is the difference between "these conflict" and "these are about
-    different things", and the evaluation found five traps that turn on it.
+    names what must MATCH before two statements are comparable at all — the set is
+    :data:`_SCOPES`, which is ``("period",)``: it is the difference between "these
+    conflict" and "these are about different things", and the evaluation found five
+    traps that turn on it. ⚠️ ``currency`` is NOT accepted (#14978 review round 3,
+    finding 4): this docstring said "(a period, a currency)" while the module refuses
+    it, which a pack author copying the example would hit as a load error. It is
+    refused because the branch that read it was dead and this module never produces a
+    money quantity — ``value_model`` owns money.
     """
 
     id: str
@@ -183,6 +195,16 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
             continue
         if not str(row.get("on") or "").strip():
             errors.append(f"{where}: missing `on` (the kind the constraint ranges over)")
+        # ⛔ `comparator` is validated for EVERY kind that consumes it (#14978 review
+        # NEW-6). It used to be checked inside the `sumBound` branch alone while
+        # `_declared_verdict`'s capacity branch read it too — so `comparator: banana`
+        # (or `>`, or `==`) passed load and silently meant `<`, changing the verdict
+        # rule for a pair of EQUAL values from "no verdict" to "verdict". The module
+        # promises a malformed declaration is a LOAD error, not a silently disabled
+        # (or silently strengthened) rule.
+        comp = str(row.get("comparator") or "<=").strip()
+        if comp not in _COMPARATORS:
+            errors.append(f"{where}: comparator must be one of {list(_COMPARATORS)}")
         if kind == "sumBound":
             if row.get("bound") is None:
                 errors.append(f"{where}: `sumBound` needs `bound`")
@@ -190,9 +212,6 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
                 errors.extend(_bound_errors(row.get("bound"), where, "sumBound"))
             if not str(row.get("unit") or "").strip():
                 errors.append(f"{where}: `sumBound` needs `unit`")
-            comp = str(row.get("comparator") or "<=").strip()
-            if comp not in _COMPARATORS:
-                errors.append(f"{where}: comparator must be one of {list(_COMPARATORS)}")
         if kind == "capacity":
             if row.get("bound") is None:
                 errors.append(f"{where}: `capacity` needs `bound`")
@@ -209,9 +228,13 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
             for s in values:
                 name = str(s)
                 if name in _REFUSED_SCOPES:
+                    # ⛔ "unknown scope" is kept in the message on purpose: it is the
+                    # phrase the closed-set arm greps for (`status` was refused with
+                    # it), and a refused-with-a-reason scope must not read as a
+                    # DIFFERENT failure class to a caller or a test.
                     errors.append(
-                        f"{where}: scope {name!r} is refused — {_REFUSED_SCOPES[name]}. "
-                        f"The honoured scopes are {list(_SCOPES)}")
+                        f"{where}: unknown scope {[name]} — refused: "
+                        f"{_REFUSED_SCOPES[name]}. The honoured scopes are {list(_SCOPES)}")
                 elif name not in _SCOPES:
                     errors.append(f"{where}: unknown scope {[name]} — one of {list(_SCOPES)}")
     return errors

@@ -181,6 +181,11 @@ class ConstraintVerdict:
     bound: Fraction
     unit: str
     period: tuple[str, ...] = ()
+    #: The pack's own one-line justification. #14978 review NEW-7: the shipped
+    #: template tells a pack author this "rides the decision record when the rule
+    #: fires", and it did not — `as_record()` had no such key, so the audit's
+    #: class (d) reader lost the reason exactly where it is most useful.
+    description: str = ""
 
     def as_record(self) -> dict:
         return {
@@ -192,6 +197,7 @@ class ConstraintVerdict:
             "period": list(self.period),
             "terms": [{"value": str(q.value), "unit": q.unit, "verbatim": q.verbatim}
                       for q in self.terms],
+            "description": self.description,
         }
 
 
@@ -206,7 +212,7 @@ _DECIMAL_COMMA = re.compile(r"^\d+,\d{1,2}$")
 
 
 def _num(raw: str) -> Fraction | None:
-    """The exact number a token states, or ``None`` when it is ambiguous.
+    r"""The exact number a token states, or ``None`` when it is ambiguous.
 
     ⛔ A THOUSANDS SEPARATOR IS NOT A DECIMAL POINT (#14978 review F2). The first cut
     replaced every ``,`` with ``.``, so ``"1,234 people"`` read as **1.234 people** —
@@ -338,7 +344,8 @@ def _period_ok(a: str, b: str, *, aware: bool) -> tuple[bool, tuple[str, ...]]:
 
 def check_pair(a: str, b: str, *,
                constraints: Sequence[Any] | None = None,
-               kinds: Iterable[str] | None = None) -> ConstraintVerdict | None:
+               kinds: Iterable[str] | None = None,
+               subjects: Iterable[str] | None = None) -> ConstraintVerdict | None:
     """``ConstraintVerdict`` when the numbers make ``a`` and ``b`` impossible together.
 
     ``None`` means this leg cannot decide — and that is a RESULT, not a failure:
@@ -359,6 +366,12 @@ def check_pair(a: str, b: str, *,
     silently got every kind — the shape that reads as a working filter and is not
     one. A filtered-out verdict does not end the search: the next source is tried,
     and ``None`` still means "this leg cannot decide".
+
+    ``subjects`` is the pair's shared subject set (the entity names the caller
+    resolved). A DECLARED constraint is applied only when its ``on`` names one of
+    them — the declaration supplies the subject set, which is the whole point of
+    declaring rather than inferring (#14978 review NEW-2). ``None`` means "the caller
+    named these constraints deliberately" and applies them as given.
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return None
@@ -413,7 +426,7 @@ def check_pair(a: str, b: str, *,
 
     # ── 2. declared constraints ────────────────────────────────────────────
     for spec in constraints or ():
-        decider = _declared_verdict(spec, a, b, qa, qb)
+        decider = _declared_verdict(spec, a, b, qa, qb, subjects=subjects)
         if decider is None:
             continue
         if allowed is not None and decider.kind not in allowed:
@@ -422,37 +435,110 @@ def check_pair(a: str, b: str, *,
     return None
 
 
-def _sum_term(quantities: Sequence[Quantity], unit: str) -> Quantity | None:
+def _sum_term(quantities: Sequence[Quantity], unit: str, *,
+              require_pool: bool = True) -> Quantity | None:
     """The ONE quantity a side contributes to a ``sumBound`` in ``unit``.
 
-    ⛔ AMBIGUITY ABSTAINS, and a share without a pool is ambiguous (#14978 review
-    F1). Two quantities of the same unit on one side ("60% of the budget and 70% of
-    the budget") could be one claim's two terms or two different claims, and the
-    module cannot tell; a bare percentage names no pool, so it is not evidence about
-    any particular whole — the same rule the implicit leg applies at ``:345``.
+    ⛔ AMBIGUITY ABSTAINS (#14978 review F1). Two quantities of the same unit on one
+    side ("60% of the budget and 70% of the budget") could be one claim's two terms
+    or two different claims, and the module cannot tell.
+
+    ⛔ AND A BARE PERCENTAGE NAMES NO POOL, so on its own it is not evidence about
+    any particular whole — the rule the implicit leg applies. ``require_pool=False``
+    is the one case where the pool requirement is already met by something better
+    than wording: a declaration whose ``on`` NAMES THE PAIR's own kind supplies the
+    shared thing arithmetically, so two bare percentages of that declared kind are
+    shares of one whole BY THE PACK'S OWN STATEMENT. Without such a declaration
+    there is nothing to pool against, and the leg abstains.
     """
     found = [q for q in quantities if q.unit.split(":", 1)[0] == unit]
     if len(found) != 1:
         return None
     quantity = found[0]
-    if unit == "pct" and ":" not in quantity.unit:
+    if unit == "pct" and require_pool and ":" not in quantity.unit:
         return None
     return quantity
 
 
+def _kind_tokens(name: str) -> list[str]:
+    """A kind or entity name as comparable words, camelCase split out.
+
+    Manifest kinds are camelCase by convention (`on: myapp:allocationTarget`, the
+    shipped template's own worked example) while a graph entity is usually spelled
+    with spaces (`"allocation target"`). Folding both to lowercase tokens makes the
+    comparison reachable from either spelling — #14978 review round 3, NEW-2b, where
+    `_fold_pool("allocationTarget")` collapsed to the single token
+    `allocationtarget` and could never equal a spaced name, so the documented example
+    could not fire.
+    """
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(name or ""))
+    return [t for t in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if t]
+
+
+def _on_matches(on: str, subjects: Iterable[str] | None) -> bool:
+    """Whether a declaration's `on` (the KIND it ranges over) names a shared subject.
+
+    ⛔ #14978 review NEW-2 — THE FABRICATED-CONTRADICTION FIX. `_declared_verdict`
+    used to read `unit`, `bound`, `comparator` and `scope` and NEVER `spec.on`, so a
+    rule declaring `on: myapp:allocationTarget, unit: pct` fired on *"we spend 30 %
+    on marketing"* + *"growth was 71 % last year"* — two statements about nothing the
+    pack declared — and `writes_nand` let it land as a NAND. That is the exact class
+    this module exists to remove, re-created by the seam that fixes it: without the
+    declaration the same pair is `held`.
+
+    The declaration supplies the SUBJECT SET, as :mod:`tortoise.declared_constraints`
+    says it does. Matching is by WORD (`_kind_tokens`), so `"allocationTarget"`
+    matches `"allocation target"` and `"allocationTarget"`.
+
+    ``subjects=None`` keeps the caller's explicit choice — the eval names the
+    constraint per case, so it is not second-guessed here.
+    """
+    if subjects is None:
+        return True
+    wanted = _kind_tokens(str(on or "").rsplit(":", 1)[-1])
+    if not wanted:
+        return False
+    # ⛔ BOTH SPELLINGS, because the subject arrives already case-folded by
+    # `connection_dispatch._fold`, which lowercases WITHOUT splitting camelCase —
+    # so a kind `allocationTarget` reaches us as `allocationtarget` and the word
+    # comparison alone cannot see it (#14978 review round 3, finding 2). The
+    # collapsed form is compared as one token; the spaced form token by token.
+    collapsed = "".join(wanted)
+    for subject in subjects:
+        have = _kind_tokens(str(subject))
+        if have and (all(token in have for token in wanted) or collapsed in have):
+            return True
+    return False
+
+
 def _declared_verdict(spec: Any, a: str, b: str,
                       qa: Sequence[Quantity], qb: Sequence[Quantity],
+                      subjects: Iterable[str] | None = None,
                       ) -> ConstraintVerdict | None:
     """One declared constraint, applied to one pair. ``None`` = it does not decide.
 
     Each kind does exactly one thing, and the kinds are closed in
     :mod:`tortoise.declared_constraints` — this function is the OTHER half of that
-    contract: a kind the manifest accepts must be computed here, or it must be
-    refused at load. Nothing here reads a manifest.
+    contract: `sumBound` and `capacity` are computed here; the two CARDINALITY kinds
+    (`exclusive`, `singleOwner`) are answered by
+    :func:`tortoise.declared_constraints.slot_cardinality` and deliberately return
+    `None` from here, so a declared cardinality is not a fabricated value
+    contradiction. Nothing here reads a manifest.
     """
     kind = str(getattr(spec, "kind", ""))
     scope = tuple(getattr(spec, "scope", ()) or ())
     comparator = str(getattr(spec, "comparator", "<=") or "<=")
+    # The declared SUBJECT SET gates every kind (#14978 review NEW-2). Before this,
+    # a rule applied to any pair carrying its unit, whatever the pair was about.
+    # ⛔ `subjects is None` means the caller supplied NO identity evidence, and
+    # `_on_matches` answers True to that by contract — so the two are kept apart
+    # here: a MATCHED declaration supplies the pair's shared thing, while an absent
+    # one supplies nothing and the arithmetic has to find its own pool (#14978
+    # review F1 vs NEW-2, the reconciliation).
+    declared_subject = (subjects is not None
+                        and _on_matches(str(getattr(spec, "on", "")), subjects))
+    if not _on_matches(str(getattr(spec, "on", "")), subjects):
+        return None
 
     if kind == "sumBound":
         unit = getattr(spec, "unit", None)
@@ -469,11 +555,15 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # at `f4f76e7372`: *"Revenue grew 60%"* beside *"Costs fell 50%"* minted
         # `sumBound 60 + 50 = 110 pct`, a fabricated conflict reachable from the
         # product write path, while two shares of one stated pool never reached the
-        # declared rule at all. The scope note `currency` was removed with it: money
-        # is `value_normalizer`'s contract and this module extracts no
-        # currency-bearing quantity, so no quantity could ever carry one.
-        left = _sum_term(qa, unit)
-        right = _sum_term(qb, unit)
+        # declared rule at all.
+        # ⛔ `currency` is NOT a scope any more (#14978 review NEW-4/F3): the branch
+        # that used to live here was dead — it tested `unit in units_a and unit in
+        # units_b and not (units_a & units_b)`, whose first two conjuncts make the
+        # third impossible — and `extract_quantities` never produces a money quantity
+        # in the first place (value_model owns money), so the token had no domain.
+        # `declared_constraints.validate_constraint_rows` refuses it at load now.
+        left = _sum_term(qa, unit, require_pool=not declared_subject)
+        right = _sum_term(qb, unit, require_pool=not declared_subject)
         if left is None or right is None:
             return None
         if left.unit != right.unit:
@@ -491,11 +581,19 @@ def _declared_verdict(spec: Any, a: str, b: str,
                         f"{_fmt(total)} {unit}, and the bound is {op} "
                         f"{_fmt(ceiling)} {unit}"),
             terms=(left, right), bound=ceiling, unit=unit,
-            period=_period_ok(a, b, aware=True)[1])
+            period=_period_ok(a, b, aware=True)[1],
+            description=str(getattr(spec, "description", "") or ""))
 
     if kind == "capacity":
         unit = getattr(spec, "unit", None)
         if not unit:
+            return None
+        # ⛔ The PERIOD scope applies to every kind, not only `sumBound` (#14978
+        # review NEW-3). It was guarded in the sumBound branch alone while
+        # `validate_constraint_rows` accepts `scope` on any kind — so a pack
+        # declaring "these are comparable only in the same period" on a capacity got
+        # Q1 compared against Q2 and a NAND written across them.
+        if "period" in scope and not _period_ok(a, b, aware=True)[0]:
             return None
         mapped = dict(getattr(spec, "capacity_by_unit", {}) or {})
         # ⛔ KEY is the CAPACITY's unit, VALUE is the demand unit that counts against
@@ -541,7 +639,9 @@ def _declared_verdict(spec: Any, a: str, b: str,
             expression=(f"{_fmt(dem.value)} {dem.unit} of demand against a capacity of "
                         f"{_fmt(cap.value)} {cap.unit} — {_fmt(dem.value)} {op} "
                         f"{_fmt(cap.value)}"),
-            terms=(cap_q, dem_q), bound=cap.value, unit=unit)
+            terms=(cap_q, dem_q), bound=cap.value, unit=unit,
+            period=_period_ok(a, b, aware=True)[1],
+            description=str(getattr(spec, "description", "") or ""))
     return None
 
 
