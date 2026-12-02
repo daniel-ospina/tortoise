@@ -829,15 +829,25 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
             # (measured: `[{seq:9,eid:a},{seq:1,eid:a}]` vs `[{seq:1,eid:a},
             # {seq:2,eid:b}]` reads missing 0 / reordered 0 / extra 1, and no
             # `event_id`-keyed arm can see the absent `a@9`). It does NOT fire on the
-            # purge shape (one id, one row there), and a collapse can never produce a
-            # false `covered` — every such population is `short` by count anyway,
-            # which is why this is an annotation guard and not a verdict change.
+            # purge shape (one id, one row there); it only gates the ANNOTATION, never
+            # the verdict (see the next comment).
             or len(graph_by_id) != len(graph_rows)
-            # ⛔ `graph_max > record_max` IS IMPLIED once the population is pairable —
-            # if every graph row is present at its own `seq`, `record_max >=
-            # graph_max` — but it is kept as the second, independent statement of the
-            # same fact, because it is what the reading's first clause leans on and
-            # the collapse arm above is what makes that clause checkable.
+            # ⛔ WHY THE VERDICT IS SAFE even though a collapse is invisible to the
+            # `event_id` arms: the RECORD feed cannot collapse — `PRIMARY KEY (org_id,
+            # graph_id, event_id)` on `public.graph_event` — so a graph collapse forces
+            # `extra` non-empty and the verdict is `short` (measured on the round-4
+            # shape: `short` via `extra` and via `graph_max != record_max`, NOT via
+            # count). ⚠️ That reasoning is specific to the reachable data and NOT to
+            # `compare()`'s free-form `Sequence[Mapping]` domain, where a collapsed
+            # graph CAN certify `covered` (`[{a@1},{a@5}]` against `[{a@5},{a@5}]`) —
+            # which is the second reason this arm exists, and the reason this comment
+            # does not claim the domain is covered.
+            #
+            # `graph_max > record_max` is IMPLIED once the population is pairable (if
+            # every graph row is present at its own `seq`, `record_max >= graph_max`);
+            # it is kept because it states the same fact against the coordinate the
+            # reading's first clause is about, so the clause fails closed even if an
+            # `event_id`-keyed arm is ever narrowed.
             or (graph_max is not None and record_max is not None
                 and graph_max > record_max)
         )
@@ -850,23 +860,19 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
                 "a backfill would be the wrong response; (2) the read was OVER-"
                 "BROAD (a dropped tenant filter, a bypassing role), so it pulled in "
                 "another tenant's or another graph's rows. ⛔ The discriminator is "
-                "`seq` and it is only as sharp as the purge: `purge_overflow` "
-                "deletes ORDER BY `seq` ASC, so the oldest go first, and WHEN THIS "
-                "POPULATION IS THE WHOLE FEED every absent `seq` sits BELOW this "
-                f"verdict's `graph_min_seq` ({graph_min}) with NOTHING absent above "
-                "a surviving row. ⛔ ON A PAGE NEITHER STATEMENT HOLDS: "
-                "`graph_min_seq` is then the lowest `seq` in the GRAPH POPULATION "
-                "THIS VERDICT WAS HANDED, not the graph's surviving minimum, so pass "
-                "the whole feed (or `graph_total`, which is how a caller says it "
-                "did — the `covered` paragraph scopes the same way) before drawing "
-                "the purge conclusion at all. ⛔ "
-                "Compare against it — never against `record_span`'s `min_seq`, "
-                "which is the RECORD's: every extra row is IN the record, so that "
-                "comparison is false in exactly the purge case it would be asked "
-                "about (round-2 review, P2). `purge_expired` deletes on `ts`, and a "
-                "caller-supplied `ts` need not agree with `seq` order, so an "
-                "absent `seq` ABOVE `graph_min_seq` can still be a `ts` purge: "
-                "that is the WEAKER signal, never the tie-breaker.")
+                "`seq`, and it is only as sharp as the purge. `purge_overflow` "
+                "deletes the OLDEST (`ORDER BY seq ASC`), so an absence ABOVE this "
+                f"verdict's `graph_min_seq` ({graph_min}) is not something THAT path "
+                "produces — check your absences against that number first, and note "
+                "that on a PAGE it is the page's minimum rather than the feed's, so "
+                "read the whole feed (pass `graph_total`) before concluding "
+                "anything. ⛔ Compare against it — never against `record_span`'s "
+                "`min_seq`, which is the RECORD's: every extra row is IN the record, "
+                "so that comparison is false in exactly the purge case it would be "
+                "asked about (round-2 review, P2). `purge_expired` deletes on `ts`, "
+                "and a caller-supplied `ts` need not agree with `seq` order, so THAT "
+                "path CAN leave an absence above `graph_min_seq`: for it the `seq` "
+                "test is the weaker signal, never the tie-breaker.")
         return verdict
     verdict["verdict"] = COVERED
     return verdict

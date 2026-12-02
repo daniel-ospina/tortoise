@@ -1180,6 +1180,12 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     assert purged_prefix["graph_min_seq"] == 5, (
         "`graph_min_seq` was taken from the RECORD population (its minimum is 1): "
         f"{purged_prefix}")
+    # ⛔ THE NUMBER AN OPERATOR READS, not just the field (round-5 review, P3): an
+    # f-string edit that interpolated the RECORD's minimum would keep the field
+    # correct and hand an operator the wrong comparison.
+    assert "graph_min_seq` (5)" in purged_prefix["record_only_reading"], (
+        f"the reading interpolated some other minimum: "
+        f"{purged_prefix['record_only_reading']}")
 
 
 def test_an_empty_record_is_no_verdict_not_a_shortfall():
