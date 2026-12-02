@@ -22,10 +22,14 @@ body is never posted) against three shapes that matter:
 3. **A red reading still fails loudly**, because on that path the failing run IS
    the alert. The fix must not be reachable from it.
 
-⛔ The runner invokes `run:` as `bash -e {0}` (this step body itself carries only
-`set -u`), so the harness below runs `bash -e -c` on purpose: modelling it with
-`bash -c` would let a BARE failing call pass, which is the very mutant these
-pins exist to kill.
+⛔ The runner invokes `run:` as `bash --noprofile --norc -eo pipefail {0}` (this
+step body itself carries only `set -u`), so the harness below runs
+`bash -eo pipefail -c` on purpose: modelling it with `bash -c` would let a BARE
+failing call pass, which is the very mutant these pins exist to kill. `pipefail`
+is not decoration: neither arm has a pipeline TODAY, so nothing here depends on
+it, but a future edit that wrote `… | head` on the green arm would be graded by
+the runner and NOT by an `-e`-only harness — a false PASS in the one direction
+these pins exist to prevent.
 """
 from __future__ import annotations
 
@@ -71,12 +75,13 @@ def _script() -> str:
 
 
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
-    """Run the step the way the RUNNER does: `bash -e -c` (see module docstring)."""
+    """Run the step the way the RUNNER does: `bash -eo pipefail -c` (see module docstring)."""
     base = {k: v for k, v in os.environ.items()
             if not k.startswith(("GH_", "GITHUB_", "RC", "VERDICT"))}
     base["PATH"] = os.environ.get("PATH", "")
     merged = {**base, **env}
-    return subprocess.run(["bash", "-e", "-c", script], cwd=str(cwd), env=merged,
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", script],
+                          cwd=str(cwd), env=merged,
                           capture_output=True, text=True, timeout=120)
 
 
@@ -151,8 +156,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
     # warning-count pin reds AND the not-red pin reds at its warning assertion. ⛔ Not
     # the other two, and the earlier cut of this comment claimed they would: the
     # title-attempt pin stays green (the stub logs every call whatever `rc` is), and
-    # the evidence assertion is satisfied by `af_open_issue`'s own line whenever
-    # `af_resolve`'s is silenced — which is why that assertion now names BOTH lines.
+    # the evidence assertion was satisfied by `af_open_issue`'s own line whenever
+    # `af_resolve`'s was silenced — which is why an earlier cut made it name BOTH
+    # substrate lines. ⛔ THAT NAMING WAS ITSELF A PROSE PIN (#13192 review cycle 11):
+    # both literals live in `auto-file-issue.sh`, a file this change does not touch,
+    # so a harmless reword there redded this pin (MEASURED: renaming
+    # "ledger search failed" to "the ledger could not be searched" reds it and
+    # nothing else) — the same false-block-on-TRUE-prose class, one level down. The
+    # evidence is now pinned STRUCTURALLY, on this diff's own contract (the `[ledger]`
+    # marker plus the title), which reds the single-line-silenced mutant for the
+    # right reason and cannot be reddened by a reword in another file.
 
     def test_a_failed_ledger_search_does_not_red_a_green_sweep(self, tmp_path):
         """MEASURED 2026-12-02 (run 46805587529, 03:51Z, `RC: 0` / `VERDICT: AGREE`):
@@ -164,7 +177,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             ##[error]Process completed with exit code 1.
 
         MUTANT that reverts this pin: the three BARE `bash … resolve` calls under
-        the runner's `bash -e` — the shape #13192 records and this lane OBSERVED on
+        the runner's `bash -eo pipefail` — the shape #13192 records and this lane OBSERVED on
         runs 46719517881, 46724969035, 46736952639, 46741544690 and 46805587529 (a
         count is not quoted: the list is what was read, and it does not go stale)."""
         stub, _calls = _stub(tmp_path, 1)          # the ledger cannot be read
@@ -183,16 +196,25 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # "swallowed".
         assert "::warning::" in _streams(done) and "ledger" in _streams(done), (
             f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")
-        # …and the substrate's own reason must survive as evidence. ⛔ BOTH lines:
-        # `issue search failed` is `af_open_issue`'s, `ledger search failed` is
-        # `af_resolve`'s, and asserting only the first left the resolver's line
-        # UNPINNED (measured: silencing just that one stayed green, because the
-        # first line alone satisfied the assertion) — the class where an evidence
-        # claim is checked by a sibling's evidence.
-        for marker in ("issue search failed", "ledger search failed"):
-            assert marker in _streams(done), (
-                f"the substrate's `{marker}` diagnostic was dropped entirely — the "
-                f"log must keep the reason: {done.stderr!r}")
+        # …and the reason must survive as evidence — pinned on THIS diff's contract,
+        # not on the substrate's wording (#13192 review cycle 11). ⛔ NOT the literal
+        # "issue search failed"/"ledger search failed": both are strings in
+        # `.github/scripts/auto-file-issue.sh:156/:361`, a file this change does not
+        # touch, so a reword there reds this pin for no behavioural reason (MEASURED).
+        # What IS this diff's contract is the documented `[ledger]` marker and the
+        # title it failed on, so that is what is graded — per title, so a mutant that
+        # silences only `af_resolve`'s line still reds (the marker line for that title
+        # disappears), which is the sibling-evidence hole the prose pin was reaching
+        # for. MEASURED: dropping the `[ledger]` marker from both `case` arms reds this
+        # and nothing else — the strip alone leaves `::` off the line start, so the
+        # marker is the half that nothing else protects.
+        marked = [ln.lstrip() for ln in _streams(done).splitlines()
+                  if ln.lstrip().startswith("[ledger]")]
+        for title in TITLES:
+            assert any(title in ln for ln in marked), (
+                f"the ledger diagnostic for {title!r} never reached the log behind "
+                f"the documented `[ledger]` marker — an operator reading the run page "
+                f"has no reason for the unresolved title; marked={marked!r}")
         # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
         # `message = message.TrimStart()` BEFORE matching `::`, so a merely
         # INDENTED line still annotates. This models `lstrip`, which is why an
