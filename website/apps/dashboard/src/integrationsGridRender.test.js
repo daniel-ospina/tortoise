@@ -33,7 +33,9 @@ import { stripComments } from './testSupport.js'
 // `parseModule` / `jsxElementsNamed` are the same Babel parse
 // `@vitejs/plugin-react` already runs on main.jsx, and they answer "which node
 // ENCLOSES this element", which no string index can.
-import { enclosingDeclarationName, jsxElementsNamed, parseModule } from './wizardRenderedCopy.js'
+import {
+  enclosingDeclarationName, jsxElementsNamed, parseModule, staticClassName,
+} from './wizardRenderedCopy.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
@@ -44,24 +46,43 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // found them: the mounts in cycles 1-2, the sr-only region and the grid in
 // cycle 3, the logo branch, the Show-more gate, the dialog focus pair and the
 // fail-closed default in cycle 4, the dialog CONTRACT and the shared prop bundle
-// in cycle 5). EXCEPT the THREE raw readers named below, which need raw source
-// for a stated reason — if that number ever changes, change this sentence:
-//   * `doneBranch()` — its BOUND is the `⛔ ARCHIVED` marker, which IS comment
-//     text (stripping first would delete it). Its CONTENT is graded through
-//     `doneCode()` below, which IS stripped — the bound and the claim are two
-//     different things, and grading the content raw was a false pass (#14960
-//     cycle 6: a commented-out `← Back` left the whole suite green);
+// in cycle 5, and the done branch's element-behaviour literals — the last ones
+// still read from RAW source — in cycle 6). EXCEPT the ONE raw reader named
+// below, which needs raw source for a stated reason; if that number ever
+// changes, change this sentence:
 //   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
-//     fail-closed side there (a comment containing `of 4:` trips it);
-//   * `parseModule(src)` — that one is an AST, not a text match: a JSX comment
-//     parses to `JSXEmptyExpression`, never a `JSXElement`.
+//     fail-closed side there (a comment containing `of 4:` trips it).
+//
+// ⛔ AND `mainCode` IS STILL *TEXT*: `stripComments` copies STRING LITERALS
+// verbatim, so a top-level `const q = '<HarnessStatusCard state={state} />'` in
+// main.jsx satisfies the mount pins below. A comment cannot certify a corpse; a
+// quoted literal can. The executed covers are `captureRowsDom.test.jsx` (the
+// component with fabricated props) and the `dashboard-e2e` lane (the built
+// bundle) — this file is the fast STRUCTURAL backstop, not proof of presence.
 const mainCode = stripComments(src)
-// The grid's OPENING TAG: `<ul>` plus its two STATIC attributes. ONE regex,
-// used by the presence row and by `gridSlice()`'s start anchor, so a reflow can
-// never red one and green the other. Whitespace-tolerant on purpose: prettier
-// wrapping the attributes onto separate lines is a benign rewrite and used to
-// red `gridSlice()` with the grid intact (#14960 cycle 5).
-const GRID_OPEN = /<ul\b[^>]*\bclassName="integrations-grid"[^>]*\baria-label="Memory sources"/
+// ONE parse of the stripped source, shared by every AST pin below. `mainCode`,
+// not `src`: an AST over stripped source is comment-immune, and element
+// selection is string-literal-immune too (a `'<HarnessStatusCard … />'` string
+// parses to a `StringLiteral`, never to a `JSXElement`).
+let mainAstMemo
+const mainAst = () => (mainAstMemo ??= parseModule(mainCode))
+// The grid's `<ul>`, located by AST rather than by spelling. The `[^>]*` text
+// window this replaced cannot cross a `>` that appears inside a prop VALUE, so a
+// benign `onClick={() => {}}` added to the `<ul>` reddened three rows with the
+// grid intact (#14960 cycle 6 P2). Node selection is insensitive to attribute
+// order, prettier wrapping and an added prop — and it yields the element's exact
+// span, so `gridSlice()` and the presence row can never drift apart.
+function gridOpening() {
+  const grids = jsxElementsNamed(mainAst(), 'ul').filter(({ node }) => {
+    const opening = node.openingElement
+    return staticClassName(opening) === 'integrations-grid'
+      && opening.attributes.some((a) => a.type === 'JSXAttribute'
+        && a.name.name === 'aria-label' && a.value && a.value.value === 'Memory sources')
+  })
+  assert.equal(grids.length, 1,
+    'exactly one `<ul className="integrations-grid" aria-label="Memory sources">` — the grid is the list presentation')
+  return grids[0].node
+}
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
@@ -78,29 +99,42 @@ function dataSourcesBranch() {
   return mainCode.slice(start, end)
 }
 
-// The live `done` branch, BOUNDED at the ARCHIVED rollback marker. An
-// unbounded slice to EOF also contains the dead legacy render, which carries a
-// byte-identical `← Back` button — so a live-handler assertion evaluated over it
-// is satisfied by dead code and cannot fail on the regression it names (review
-// P2). Refuse a slice to EOF, the wizardConnectTripwire.test.js pattern.
+// The live `done` branch, BOUNDED on CODE. An unbounded slice to EOF also
+// contains the dead legacy render, which carries a byte-identical `← Back`
+// button — so a live-handler assertion evaluated over it is satisfied by dead
+// code and cannot fail on the regression it names (review P2). Refuse a slice to
+// EOF, the wizardConnectTripwire.test.js pattern.
+//
+// ⛔ The bound used to be the `⛔ ARCHIVED` marker, which IS comment text, so the
+// slice had to read RAW `src` — and every element-behaviour literal asserted
+// over it (`>← Back</button>`, `Back to sources`, `!githubConnected && (`) was
+// therefore comment-satisfiable: a JSX comment quoting the live Back button left
+// the whole suite green (#14960 cycle 6 P2). `{LEGACY_WIZARD_ARCHIVED &&
+// welcomeOriented && (` is the dead block's own CODE gate, immediately after the
+// live branch, so the slice still ends before the dead render — without reading
+// a comment.
 function doneBranch() {
-  const start = src.indexOf('{wizardStep === 4 && (')
+  const start = mainCode.indexOf('{wizardStep === 4 && (')
   assert.ok(start > -1, 'the done step (wizardStep === 4) must render')
-  const end = src.indexOf('⛔ ARCHIVED', start)
+  const end = mainCode.indexOf('{LEGACY_WIZARD_ARCHIVED && welcomeOriented && (', start)
   assert.ok(end > start,
-    'the ARCHIVED rollback marker must follow the live done branch — refusing a slice to EOF')
-  return src.slice(start, end)
+    'the LEGACY_WIZARD_ARCHIVED rollback gate must follow the live done branch — refusing a slice to EOF')
+  return mainCode.slice(start, end)
 }
 
-// ⛔ THE BOUND IS RAW, THE CONTENT IS NOT (#14960 cycle 6). `doneBranch`'s end
-// anchor IS the `⛔ ARCHIVED` comment, so stripping inside it would delete the
-// bound — but every assertion made over its CONTENT is a claim about an element
-// (the `← Back` button, the back-to-grid affordance), and a JSX comment quoting
-// that button satisfied the raw slice: measured, replacing the live button with
-// `{/* <button …>← Back</button> */}` left this file 16/16 and the whole static
-// suite 1206/1206 GREEN with no Back control rendered. So the content is graded
-// through this.
-const doneCode = () => stripComments(doneBranch())
+// The coming-soon dialog ELEMENT, sliced from the AST. `role="dialog"` occurs
+// SEVEN times in main.jsx, so a whole-file presence check stayed green when THIS
+// dialog alone lost `role`/`aria-modal` or had its Tab containment emptied —
+// only deleting all seven reddened. A span taken from the element's own node is
+// bounded on this dialog and spelling-proof at once.
+function dialogElement() {
+  const dialogs = jsxElementsNamed(mainAst(), 'div')
+    .filter(({ node }) => staticClassName(node.openingElement) === 'integration-modal')
+  assert.equal(dialogs.length, 1,
+    'exactly one `.integration-modal` element must carry the coming-soon dialog contract')
+  const { node } = dialogs[0]
+  return mainCode.slice(node.start, node.end)
+}
 
 test('#3513: the Data-sources step is index 3 and done is index 4', () => {
   assert.equal(WIZARD_STEPS.length, 5)
@@ -151,19 +185,24 @@ test('#3513: the done step Back handler lands on the grid (index 3), not connect
   const branch = doneBranch()
   // Non-vacuity: the dead ARCHIVED block below holds a byte-identical Back
   // button, so the slice must exclude it — otherwise this assertion passes on
-  // the archived copy alone and the live handler is unpinned (review P2).
-  assert.doesNotMatch(branch, /⛔ ARCHIVED/, 'the done slice must exclude the dead rollback render')
-  assert.match(doneCode(), /onClick=\{\(\) => setWizardStep\(3\)\}>← Back<\/button>/,
+  // the archived copy alone and the live handler is unpinned (review P2). The
+  // bound is the dead block's own code gate, so assert the slice really stops
+  // before that block's body rather than trusting the anchor.
+  assert.doesNotMatch(branch, /your graph is live and your decisions are being recorded/,
+    'the done slice must exclude the dead rollback render')
+  assert.doesNotMatch(branch, /LEGACY_WIZARD_ARCHIVED && welcomeOriented/,
+    'the done slice must stop at the ARCHIVED rollback gate')
+  assert.match(branch, /onClick=\{\(\) => setWizardStep\(3\)\}>← Back<\/button>/,
     'Back from done must land on the Data-sources step so the renumber cannot re-fire the advance')
-  assert.doesNotMatch(doneCode(), /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
+  assert.doesNotMatch(branch, /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
     'the done step must not Back into connect')
 })
 
 test('#3513: done names the incomplete GitHub setup and offers the grid again', () => {
-  const code = doneCode()
-  assert.match(code, /!githubConnected && \(/, 'the incomplete-setup variant is gated on the unconnected org')
-  assert.match(code, /GitHub was not connected/, 'it names what did not finish')
-  assert.match(code, /Back to sources/, 'and carries a back-to-grid affordance')
+  const branch = doneBranch()
+  assert.match(branch, /!githubConnected && \(/, 'the incomplete-setup variant is gated on the unconnected org')
+  assert.match(branch, /GitHub was not connected/, 'it names what did not finish')
+  assert.match(branch, /Back to sources/, 'and carries a back-to-grid affordance')
 })
 
 test('#3513: the sr-only announcement no longer hardcodes the step count', () => {
@@ -182,10 +221,11 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
 })
 
 test('#3513: MemorySources renders the tile grid as the single source-list presentation', () => {
-  // …and whitespace/prop-tolerant for the same reason: `<ul` + its two STATIC
-  // attributes, not one exact line, so a reflow or an added attribute is not a
-  // corpse (a reflowed `<ul>` reddened the same three rows a DELETED grid does).
-  assert.match(mainCode, GRID_OPEN, 'the grid is the list presentation')
+  // …and located by AST, not by spelling: `<ul` + its two STATIC attributes, so
+  // a reflow, an added prop (even one whose VALUE contains `>`) or a renamed
+  // class is judged on the element rather than on its formatting (#14960 cycles
+  // 5-6: a reflow reddened the same three rows a DELETED grid does).
+  assert.ok(gridOpening(), 'the grid is the list presentation')
   assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
@@ -204,13 +244,13 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
 function gridSlice(source) {
   // called with `mainCode`: both anchors are code, so a commented-out grid cannot
   // satisfy the slice (the cycle-3 finding — a JSX comment quoting the `<ul>`
-  // left three rows green). The start anchor is the SAME whitespace-tolerant
-  // regex as the presence row above: anchoring on the exact single-line spelling
-  // reddened both rows below under a prettier reflow with the grid intact
-  // (#14960 cycle 5, the "grades spelling" class).
-  const startMatch = GRID_OPEN.exec(source)
-  assert.ok(startMatch, 'the integrations grid must render')
-  const start = startMatch.index
+  // left three rows green). The start anchor is the grid element's own AST span,
+  // so a prettier reflow or an added prop cannot move it and cannot red the rows
+  // below with the grid intact (#14960 cycles 5-6, the "grades spelling" class).
+  // That span is an offset into `mainCode`, so refuse any other text rather than
+  // slicing at the wrong byte.
+  assert.ok(source === mainCode, 'gridSlice() slices `mainCode` — its start anchor is an AST span of that text')
+  const start = gridOpening().start
   // The panel that follows the grid bounds it. (#14907 moved the old
   // `integration-disclosure` anchor out of this component and onto the harness
   // step, above the grid, so it can no longer terminate the slice.)
@@ -238,32 +278,30 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
 })
 
 test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
-  // ⛔ `mainCode`: these three are ELEMENT-BEHAVIOUR literals (JSX attributes),
-  // and a JSX comment quoting the dialog satisfied the raw form while the tree
-  // rendered none of it (#14960 cycle 5).
-  // ⛔ PINNED TO THE ELEMENT (#14960 cycle 6): `main.jsx` renders SEVEN dialogs, so a
-  // file-wide `/role="dialog"/` was satisfied by any of the other six — deleting the
-  // integration modal's own attributes left this row green. The slice starts at its
-  // class and covers the opening tag.
-  const modalAt = mainCode.indexOf('className="integration-modal"')
-  assert.ok(modalAt > -1, 'the coming-soon dialog must still carry its class')
-  const modalTag = mainCode.slice(modalAt, mainCode.indexOf('>', modalAt) + 1)
-  assert.match(modalTag, /role="dialog"/, 'role=dialog')
-  assert.match(modalTag, /aria-modal="true"/, 'aria-modal')
-  assert.match(modalTag, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
+  // ⛔ `dialogElement()` — a slice of THIS dialog taken from its own AST node.
+  // These are ELEMENT-BEHAVIOUR literals, and `role="dialog"` occurs 7× in
+  // main.jsx, so a whole-file match over `mainCode` was satisfied by a SIBLING
+  // dialog: stripping `role`+`aria-modal` from the coming-soon dialog alone, or
+  // emptying its Tab containment, left all 16 rows green (#14960 cycle 6 P2).
+  const dialog = dialogElement()
+  assert.match(dialog, /role="dialog"/, 'role=dialog')
+  assert.match(dialog, /aria-modal="true"/, 'aria-modal')
+  assert.match(dialog, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
   // #8670: the handler now dispatches Tab (containment) AND Escape. The
   // Escape branch is unchanged in behaviour — closeComingSoon still runs on it —
   // and the `else if` keeps Tab from falling through to it.
-  assert.match(mainCode,
+  assert.match(dialog,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?else if \(e\.key === 'Escape'\) closeComingSoon\(\)/,
     'Escape closes')
   // #8670: and the card owes the APG containment pair — a modal that announces
   // itself as one must contain its tab sequence.
-  assert.match(mainCode,
+  assert.match(dialog,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
-  assert.match(mainCode, /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
+  assert.match(dialog, /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
     'initial focus moves into the dialog (Close autoFocuses, #3513)')
+  // The two transitions below (and the restore) live in `MemorySources`'
+  // EFFECTS, outside the dialog ELEMENT, so they are pinned over `mainCode`.
   // #3514 review P2: the recorded/failed controls do NOT get focus from
   // `autoFocus` — React fires that only on MOUNT, and the failed branch
   // reconciles the primary in place, so the prop never fired there. The
@@ -305,7 +343,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // so this arm only requires the bundle to carry the Settings surface.
   assert.match(mainCode, /surface: DEMAND_SURFACE_SETTINGS,/,
     'the shared bundle carries the Settings surface')
-  assert.match(mainCode, /<MemorySources[\s\S]{0,200}?surface=\{DEMAND_SURFACE_WIZARD\}/,
+  assert.match(mainCode, /<MemorySources(?:(?!\/>)[\s\S])*?surface=\{DEMAND_SURFACE_WIZARD\}/,
     'the wizard mount overrides it — the two mounts genuinely differ')
 
   // the order itself is the pinned ship order, declared once in the module
@@ -330,12 +368,17 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   assert.equal(DEMAND_SURFACE_WIZARD, 'wizard',
     'the wizard surface constant is the value the recipe gate compares')
   assert.match(mainCode, /\bsurface: DEMAND_SURFACE_SETTINGS,/, 'the shared prop bundle is the Settings surface')
-  assert.match(mainCode, /<MemorySources[\s\S]{0,200}?\bsurface=\{DEMAND_SURFACE_WIZARD\}/,
+  assert.match(mainCode, /<MemorySources(?:(?!\/>)[\s\S])*?\bsurface=\{DEMAND_SURFACE_WIZARD\}/,
     'the wizard mount overrides the surface — the one mount that must never carry the recipe')
   // and MemorySources must FORWARD it to the row that renders the recipe —
   // over STRIPPED source, like the mount pins below: a JSX comment quoting the
   // element must not satisfy a raw match (the same evasion, one pin up).
-  assert.match(mainCode, /<HarnessStatusCard[\s\S]{0,400}?\bsurface=\{surface\}/,
+  // ⛔ `(?:(?!\/>)[\s\S])*?`, not `[\s\S]{0,400}?`: a `[\s\S]` window can cross
+  // the mount's own `/>`, so ` <HarnessStatusCard surface={surface} /> `
+  // followed by `<div surface={surface} />` (a wrapper extraction) satisfied the
+  // pin with the prop OFF the card — the false PASS this row exists to close
+  // (#14960 cycle 6 P1). The negative lookahead refuses to leave the tag.
+  assert.match(mainCode, /<HarnessStatusCard(?:(?!\/>)[\s\S])*?\bsurface=\{surface\}/,
     'the row must be told its surface, or the recipe gate cannot fire')
   // ── THE MOUNT-WIRING HALF (#14907 review, fresh context, mutation-proven) ──
   // `harnessDisclosureTripwire.test.js` was deleted with the attribution it
@@ -355,8 +398,10 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // delete `state={state}` from `main.jsx`'s mount, then add a second mount.
   //
   // ⛔ AND OVER STRIPPED SOURCE, for the reason the import at the top of this
-  // file states: a JSX comment quoting the mount satisfies a raw match.
-  assert.match(mainCode, /<HarnessStatusCard[\s\S]{0,400}?\bstate=\{state\}/,
+  // file states: a JSX comment quoting the mount satisfies a raw match. The
+  // `(?:(?!\/>)[\s\S])*?` window cannot leave the element — see the `surface`
+  // pin above (#14960 cycle 6 P1).
+  assert.match(mainCode, /<HarnessStatusCard(?:(?!\/>)[\s\S])*?\bstate=\{state\}/,
     'the mount must pass the LIVE state, or every row reads `off` with no action')
   // …and it must be mounted INSIDE `function MemorySources(props)`, not merely
   // somewhere in the file: the deleted tripwire's third arm. A card rendered
@@ -375,7 +420,7 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   // spelling-proof, which the old `body.includes('<HarnessStatusCard state={state}
   // surface={surface} />')` was not: a formatted rewrite (prettier wrapping the
   // attributes, an added prop) reddened it with the wiring intact.
-  const mounts = jsxElementsNamed(parseModule(src), 'HarnessStatusCard')
+  const mounts = jsxElementsNamed(mainAst(), 'HarnessStatusCard')
   assert.equal(mounts.length, 1,
     'exactly one mount — a second one would render a second, unpinned card')
   // The mount's TOP-LEVEL declaration: a mount inside a nested helper of
