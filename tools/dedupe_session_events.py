@@ -1445,23 +1445,28 @@ def restore(root: Path, stamp: str) -> str | None:
         # member moved out, the indexed rows restore cleanly (rc 0), so the purge
         # is undoable by hand and the tool says how.
         #
-        # ⛔ THE DESTINATION IS PER-STAMP, not one shared directory. Member names
-        # are date-derived (`2026-11-30.jsonl.dropped.gz`), so a second stranding
-        # of the same day basename is the normal case, and a plain `mv` onto a
-        # shared directory OVERWRITES the member an earlier incident was told to
-        # preserve — while the sentence promises "the moved member keeps the bytes
-        # it holds". Measured: two substrates stranded the same day, remedy applied
-        # verbatim to each, and the second silently replaced the first (the
-        # stranded dir held ONE file, 129 B, no warning). A per-stamp directory
-        # also keeps provenance, which a flat pile does not.
+        # ⛔ THE DESTINATION IS PER-SUBSTRATE **AND** PER-STAMP, and BOTH keys are
+        # load-bearing. Member names are date-derived (`2026-11-30.jsonl.dropped.gz`),
+        # so the same day basename recurs — and the DEFAULT stamp is
+        # `datetime.now(UTC)` at SECOND resolution, so two different `--root`
+        # substrates swept in the same second produce the SAME stamp too. Keying on
+        # the stamp alone therefore re-creates the collision it was added to close,
+        # through the documented default rather than a mistyped flag: measured, two
+        # substrates swept with no `--stamp` both printed
+        # `~/session-events-stranded/20261202T195154Z`, and applying each remedy
+        # verbatim left ONE 129-byte file — the second silently replacing the first,
+        # no warning. `root.parent` is per-substrate by construction and sits
+        # OUTSIDE the substrate, so `--verify`/`measure` never see the vault and it
+        # stays green.
         return (f"{manifest_path}: {len(stranded)} quarantine member(s) are not "
                 f"named by any row, so they cannot be restored: "
                 f"{'; '.join(stranded[:3])}. "
                 f"Remedy (verified): move the unindexed member(s) OUT OF THE "
-                f"SUBSTRATE, INTO A PER-STAMP DIRECTORY — `mkdir -p "
-                f"~/session-events-stranded/{target.name} && mv "
-                f"<the path shown before \"has no manifest row\"> "
-                f"~/session-events-stranded/{target.name}/` — then re-run "
+                f"SUBSTRATE, INTO A PER-SUBSTRATE, PER-STAMP DIRECTORY — "
+                f"`mkdir -p {root.parent}/session-events-stranded/{target.name} "
+                f"&& mv <the path shown before \"has no manifest row\"> "
+                f"{root.parent}/session-events-stranded/{target.name}/` — then "
+                f"re-run "
                 f"`--restore {target.name}`; the rows that ARE indexed restore, "
                 f"and the moved member keeps the bytes it holds. "
                 f"⛔ Do NOT move it to {target.parent}/: a member sitting "
@@ -1866,8 +1871,7 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         #
         # ⛔ THE `else:` BRANCH OF `_walk_files` IS LOAD-BEARING, not defensive —
         # and it is NOT an `is_file()` filter (an earlier cut used one, and that is
-        # the regression the PREVIOUS commit fixed — not this one, which only
-        # touches comments). `--stamp` accepts any
+        # the regression 5fe65302 fixed). `--stamp` accepts any
         # `[A-Za-z0-9][A-Za-z0-9._-]*`, so a LEGAL stamp can itself end in
         # `.dropped.gz` — `apply --stamp 2026-11-30.jsonl.dropped.gz` then creates
         # `.dedupe/2026-11-30.jsonl.dropped.gz/` as a DIRECTORY. A name-only match

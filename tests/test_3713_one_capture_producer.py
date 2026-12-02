@@ -2872,9 +2872,22 @@ def test_the_stranded_refusal_names_the_verified_remedy(tmp_path, monkeypatch):
     # ⛔ The destination must be PER-STAMP. A shared directory makes the printed
     # `mv` overwrite the member a previous incident was told to preserve, because
     # member names are date-derived and therefore repeat (review cycle 18).
+    # BOTH keys: the stamp (so a second incident for the same day cannot collide)
+    # AND the substrate (the DEFAULT stamp is second-resolution, so two `--root`s
+    # swept in the same second share a stamp — measured, and that is the shape that
+    # silently replaced one substrate's preserved member with another's).
     assert "session-events-stranded/wedge" in problem, (
         f"the remedy steers two incidents at one directory, so the second "
         f"silently overwrites the first: {problem}")
+    # ⛔ ASSERT THE EXACT DESTINATION, not `str(root.parent) in problem` — that
+    # bare form is VACUOUS here: the message already quotes `manifest_path`
+    # (root/.dedupe/...), and `str(root.parent)` is a PREFIX of `str(root)`, so the
+    # assertion passed with the substrate key removed entirely (measured). The
+    # destination string is what has to be present.
+    expected_dest = f"{root.parent}/session-events-stranded/wedge"
+    assert expected_dest in problem, (
+        f"the remedy is not keyed on the SUBSTRATE ({expected_dest} absent), so "
+        f"two roots swept in the same second share a destination: {problem}")
 
 
 def test_reclaim_does_not_follow_symlinks_or_double_count_one_inode(
