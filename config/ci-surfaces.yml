@@ -103,6 +103,10 @@ version: 1
 # as this PR's delta would credit this PR's pool move to a row it did not add.
 # With `main`'s entries AND this lane's registration plus its `tier1` membership on the tree —
 # `main`'s `#14858` triple
+# ⛔ ONE OPENER, NOT TWO (#14969 review round 27, P2 — the `merge=union` fold inserted a
+# second `With …` beside the first and left the older one's object dangling): `With` below
+# is the only opener, and the `#14858` list it introduces follows it directly.
+# With `main`'s rows AND this PR's registrations on the tree — `main`'s `#14858` triple
 # (`tests/test_14858_hosted_teardown.py`, `tests/test_14858_org_teardown.py`,
 # `tests/test_14858_register_owner_delete.py`), its `tests/test_relation_orientation_14304.py`
 # (`core`, `#14790`), its `tests/test_key_revocation_cascade_8694.py`, its
@@ -16896,6 +16900,10 @@ durations:
   # round 28, P2). It said "on this tree", and it is not: the partition this head packs is stated
   # ONCE, above, in the `fast_shards` header clause — the authority for it, re-derived with
   # `--emit-push-matrix` and graded by
+  # round 28, P2; re-stated round 29, P2, which found this sentence SPLICED — two halves of the same
+  # note, duplicated in sequence). It said "on this tree", and it is not: the partition this head
+  # packs is stated ONCE, above, in the `fast_shards` header clause — which is the
+  # authority for the current partition, re-derived with `--emit-push-matrix`, and it is graded by
   # `test_the_fast_shards_header_block_states_the_measured_emission`. ⛔ NO replacement figures are
   # spelled HERE: a second parseable shard-figure sentence is a second claim, and the header block
   # records why this map's prose refuses to carry one (`_emission_block_claims` merges a repeat at
@@ -16903,6 +16911,20 @@ durations:
   # the WEIGHT, and that is above — plus that the row moves NO shard: MEASURED by deleting the row's
   # weight while keeping its registration, the partition is IDENTICAL (measured both ways on this
   # tree), so the `core` registration is what puts the file in the pool.
+  # the WEIGHT, and that is above. `tools/ci_timing.py --refresh-durations`
+  # default, adding this row moves no shard: `push_legs` packed the same partition ⛔ SUPERSEDED
+  # — with no figures quoted here, see the RE-STATED note below — with
+  # the row, with the row deleted but the registration kept, and is unchanged in both
+  # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
+  # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
+  # produces emits — the row's own tree then packed 791.1/791.2). ⛔ RE-STATED after this PR folded
+  # `main` in — and NOT with figures, per the rule above: the partition this tree packs is the
+  # `fast_shards` header clause's, and that clause is the single GRADED statement of it. What this
+  # row's note claims is only that the row moves NO shard: MEASURED by deleting the row's weight while
+  # keeping its registration, the partition is IDENTICAL, so the `core` registration is what puts it in
+  # the pool. The 791.1/791.2 figures are the pre-fold tree's reading, kept as history rather than
+  # rewritten (#14937 conflict resolution, P3: the fold
+  # re-derived the header block and left this contradicting figure 16k lines below it).
   # `tools/ci_timing.py --refresh-durations`
   # replaces it from the first push-to-main junit sweep that includes the file. What the weight
   # covers,
