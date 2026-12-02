@@ -189,8 +189,13 @@ sentences while the MCP does not verify, because instructing an agent to use a
 door that does not open is the silent fallback they exist to end.
 
 Useful flags: `--verify` (change nothing, print the verdict), `--dry-run` (show
-every planned write), `--scope user` (the harness's global catalog instead of the
-repo's), `--no-hooks`, `--no-instructions`.
+every planned write), `--scope` — `auto` (the default: the layer the loader that
+ACTUALLY RUNS reads unconditionally; on `pi` that is `~/.pi/agent/mcp.json` for the
+built-in and `.mcp.json` / `~/.pi/agent/.mcp.json` for the `mcp-client` extension),
+`project` (force the repo's own file, reviewable in a diff), or `user` (force the
+harness's global catalog). ⛔ A green `--scope user` install on a pi whose built-in
+loader is the one running wrote `~/.pi/agent/.mcp.json`, which nothing reads — that
+is #14904, and why `auto` exists. Also `--no-hooks`, `--no-instructions`.
 
 **When the MCP does not load, ask the product why — not a search engine:**
 

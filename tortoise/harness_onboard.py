@@ -145,7 +145,8 @@ BUILTIN_EAGER_EXPOSURE = "direct"
 TIER_FIELDS: tuple[str, ...] = ("lazy", "timeoutMs")
 
 
-def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
+def _layer_path(harness: str, rel: str, project_dir: Path, *,
+                walkup: bool = True) -> Path:
     """Where `rel` resolves for READ/WRITE purposes, the way `_config_path` does.
 
     ⛔ NOT `project_dir / rel`. Inside a git work tree the project layer is the
@@ -155,11 +156,21 @@ def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
     invocation, so the carry silently did not fire and the tier was dropped —
     measured: `write_config("claude", <repo>/tortoise)` wrote `<repo>/.mcp.json`
     with `lazy: None` and the pi tier returned to `('lazy', '~/.pi/agent/.mcp.json')`.
+
+    ⛔ `walkup` MUST MATCH THE LOADER BEING DESCRIBED (#14904 review round, P2).
+    `_config_path` writes with `walkup=primary.walkup_project is not False` — which
+    is **False** for pi's built-in, whose project layer is `<cwd>/<rel>` and nothing
+    else. With the default left in place here, a `--scope project` install run from
+    `<repo>/sub` WROTE `<repo>/sub/.pi/mcp.json` while this function answered
+    `<repo>/.pi/mcp.json`, so the caller's `==` never matched and the
+    "this layer needs TRUST" note — the one message that says a trust-gated write may
+    be ignored — was silently dropped in exactly the configuration the built-in's
+    no-walk-up rule makes likely.
     """
     candidate = mcp_selfcheck._resolve_layer(rel)
     if candidate.is_absolute():
         return candidate.resolve()
-    layer = mcp_selfcheck.write_layer(project_dir, rel)
+    layer = mcp_selfcheck.write_layer(project_dir, rel, walkup=walkup)
     if layer is not None:
         return layer.resolve()
     # ⛔ THE SAME ROOT `_config_path` FALLS BACK TO. Falling back to `project_dir`
@@ -168,7 +179,8 @@ def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
     # DRY RUN stayed silent where the real run refuses (measured: subdir + lazy
     # base + no project file → `refusals: []` dry, `inherited from
     # ~/.pi/agent/.mcp.json` real).
-    root = mcp_selfcheck._repo_root(Path(project_dir).resolve()) or Path(project_dir).resolve()
+    root = (mcp_selfcheck._repo_root(Path(project_dir).resolve())
+            or Path(project_dir).resolve()) if walkup else Path(project_dir).resolve()
     return (root / candidate).resolve()
 
 
@@ -215,6 +227,41 @@ def _layer_rank(harness: str, path: Path, project_dir: Path) -> int | None:
                 return index
         except OSError:            # a path we cannot resolve ranks nothing
             continue
+    return None
+
+
+def _other_active_declaration(harness: str, loaders, chosen: str | None,
+                             project_dir: Path) -> tuple[str, str] | None:
+    """`(loader, path)` where ANOTHER active loader also declares `tortoise`.
+
+    ⛔ TWO LIVE DECLARATIONS ARE TWO CONNECTIONS (#14904 review round, P2). The
+    installer writes ONE pair — the one belonging to the loader that actually runs —
+    precisely so the same server name is not connected twice and the agent does not
+    get a duplicate `mcp__tortoise__*` tool surface. But a box that had the
+    `mcp-client` extension installed AFTER the first install leaves the built-in's
+    user-layer declaration behind, and BOTH loaders then read a live entry while the
+    install reports only the new file. Measured, plain-pi box: `write_config("pi",
+    <repo>)` wrote `<home>/.pi/agent/mcp.json`; then the extension appeared and the
+    same call wrote `<repo>/.mcp.json`, `refusals: []`, actions naming only the new
+    loader — with `<home>/.pi/agent/mcp.json` still declaring `mcpServers.tortoise`.
+
+    Reported, never silently deleted: removing an entry from a loader's layer is a
+    user decision (that loader may be the ONLY one a different pi process uses), but
+    leaving it unmentioned is how the duplicate goes unnoticed.
+    """
+    for loader in loaders:
+        if loader.name == chosen:
+            continue
+        rels = (*loader.project, *loader.user)
+        try:
+            source, entry, _read, _status = mcp_selfcheck._read_entry_for_layers(
+                harness, Path(project_dir).resolve(), rels,
+                walkup=loader.walkup_project is not False,
+                merge_mode=loader.merge_mode)
+        except Exception:            # a layer we cannot read declares nothing
+            continue
+        if source and entry is not None:
+            return loader.name, source
     return None
 
 
@@ -812,6 +859,17 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
             f"extension), then re-run `tortoise onboard --harness {harness}`")
         return out
     loader_for_entry = loaders[0].name if loaders else None
+    stale = _other_active_declaration(harness, loaders, loader_for_entry,
+                                      project_dir)
+    if stale is not None:
+        out.actions.append(
+            f"ALSO DECLARED by {stale[0]} in {stale[1]} — both loaders read a live "
+            f"`{mcp_selfcheck.SERVER_NAME}` entry, so the agent gets TWO connections "
+            f"and a duplicate `mcp__{mcp_selfcheck.SERVER_NAME}__*` tool surface. "
+            f"Nothing was removed (that loader may be the one another process "
+            f"runs); delete the `{mcp_selfcheck.SERVER_NAME}` member of "
+            f"`mcpServers` in that file if this box should use only the loader "
+            f"written below")
     entry = bridge_entry(url=url, python=python, harness=harness,
                          loader=loader_for_entry)
     if harness in mcp_selfcheck._TOML_HARNESSES:
@@ -851,7 +909,9 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         _primary = _loaders[0]
         _gate = ""
         if _primary.trust_gated_project is True and any(
-                not rel.startswith("~") and _layer_path(harness, rel, project_dir)
+                not rel.startswith("~")
+                and _layer_path(harness, rel, project_dir,
+                                walkup=_primary.walkup_project is not False)
                 == path.resolve() for rel in _primary.project):
             _gate = (" — note: this is a PROJECT layer that " + _primary.name
                      + " reads only after the project is TRUSTED; `--scope user`"

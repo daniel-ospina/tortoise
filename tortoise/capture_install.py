@@ -1011,6 +1011,34 @@ def pi_home(home: Path) -> Path:
     return root
 
 
+def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
+    """Refuse the pi CAPTURE install when `PI_CODING_AGENT_DIR` is un-creditable.
+
+    ⛔ THE MCP HALF ALREADY REFUSES THESE SHAPES; the capture half must not green
+    them (#14904 review round, P2). `mcp_selfcheck._pi_agent_dir` answers
+    ``Path.home()/".pi"/"agent"`` when `_pi_agent_dir_is_known()` is False — a
+    shape pi resolves by ITS own rules (`~user`, a relative value, `file://`),
+    none of which this code reproduces — and `active_loaders` therefore credits NO
+    pi loader, so `tortoise onboard --harness pi` refuses the MCP write. Measured
+    before this guard, with `PI_CODING_AGENT_DIR='~weird'`: the MCP step refused
+    correctly while `install_capture("pi")` reported ``changed=True`` and wrote
+    ``tortoise-capture.ts`` / ``tortoise-volunteer.ts`` into the DEFAULT agent dir
+    — a seam pi does not load, reported as installed, beside a correct refusal.
+
+    A POPULATED error, never a traceback: `install_capture`'s catch-all turns this
+    into ``InstallResult.error`` and a non-zero exit.
+    """
+    from tortoise import mcp_selfcheck
+
+    if mcp_selfcheck._pi_agent_dir_is_known():
+        return
+    raise RuntimeError(
+        f"PI_CODING_AGENT_DIR={os.environ.get('PI_CODING_AGENT_DIR')!r} is a shape "
+        "pi resolves by its own rules and this installer cannot reproduce, so "
+        "NOTHING was written: the capture extension would land in a directory pi "
+        "never loads. Use an absolute path, `~`, or a `~/…` value.")
+
+
 def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
                          command: str, root: str | os.PathLike[str],
                          hooks_dir: str, flat: bool) -> dict:
@@ -3590,6 +3618,7 @@ def install_capture(
             return _install_failed(harness, e)
     else:
         try:
+            _refuse_if_pi_agent_dir_is_unresolvable()
             result = _install_pi(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run,

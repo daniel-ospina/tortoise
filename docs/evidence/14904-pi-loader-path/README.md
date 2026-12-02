@@ -115,14 +115,14 @@ and `tortoise mcp-status` greened the same config, because its live call probes 
 
 `tortoise/mcp_selfcheck.py`:
 
-* `Loader` (`:148`) — a loader's layers, its **project-trust gate** (`True` / `False` / `None` =
+* `Loader` (`:164`) — `grep -n '^class Loader' tortoise/mcp_selfcheck.py` — a loader's layers, its **project-trust gate** (`True` / `False` / `None` =
   not established), and its **tier field**.
-* `HARNESS_LOADERS` (`:195`) — pi has `mcp-client` and `pi-builtin`; the other four harnesses have one
+* `HARNESS_LOADERS` (`:231`) — `grep -n '^HARNESS_LOADERS' tortoise/mcp_selfcheck.py` — pi has `mcp-client` and `pi-builtin`; the other four harnesses have one
   loader each, with `trust_gated_project=None` where the harness's gate is **not established** (said,
   not assumed).
-* `active_loaders` (`:444`) — detection: the extension's directory (user or project root) and pi's
+* `active_loaders` (`:851`) — `grep -n '^def active_loaders' tortoise/mcp_selfcheck.py` — detection: the extension's directory (user or project root) and pi's
   `extensions` setting (`-mcp-client`, `-builtin:mcp`), so "installed but disabled" is its own answer.
-* `pi_project_trust` (`:361`) — the trust decision is **READ, not assumed**: pi records it in
+* `pi_project_trust` (`:514`) — `grep -n '^def pi_project_trust' tortoise/mcp_selfcheck.py` — the trust decision is **READ, not assumed**: pi records it in
   `~/.pi/agent/trust.json` (`docs/security.md` §"Project trust") with a nearest-ancestor lookup, and
   falls back to the global `defaultProjectTrust`. Proven trust means the project layer IS read (so the
   verdict resolves through it); proven denial and `"ask"`/absent stay ABSTENTIONS, with the denial
@@ -132,10 +132,10 @@ and `tortoise mcp-status` greened the same config, because its live call probes 
 
 `tortoise/harness_onboard.py`:
 
-* `_config_path` (`:471`) — `--scope auto` (`:520`) writes the layer the running loader reads
+* `_config_path` (`:484`) — `--scope auto` (`:534`), `grep -n 'def _config_path\|if scope == "auto"' tortoise/harness_onboard.py` writes the layer the running loader reads
   **unconditionally**: the project layer, except where that layer is KNOWN to be trust-gated, where the
   user layer is the one read on every session. Explicit `--scope project|user` is honoured exactly.
-* `bridge_entry` (`:392`) — the eager key is the **loader's**: `lazy: false` + `timeoutMs` for the
+* `bridge_entry` (`:404`) — `grep -n '^def bridge_entry' tortoise/harness_onboard.py` — the eager key is the **loader's**: `lazy: false` + `timeoutMs` for the
   extension; `exposure: "direct"` + `timeout: 60` (seconds) for the built-in.
 
 ---

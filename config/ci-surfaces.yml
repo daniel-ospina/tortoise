@@ -16823,10 +16823,13 @@ durations:
   # cannot carry a CI junit reading yet (the `durations` refresher samples push-to-main runs only),
   # and a hand-picked sub-default figure has already been measured re-packing the `fast_shards`
   # partition and moving the graded name sets (#13722 on #14504). Because it EQUALS the implicit
-  # default, adding it moves no shard: `--emit-push-matrix` emits the same
-  # `six at 790.9 s (a, d, f, i, k, l) / six at 791.0 s (b, c, e, g, h, j)` with and without it —
-  # measured both ways before this row landed. `tools/ci_timing.py --refresh-durations` replaces it
-  # from the first push-to-main junit sweep that includes the file. What the weight covers,
+  # default, adding this row moves no shard: `push_legs` packs `two at 791.2 s (b, c) / ten at
+  # 791.1 s` with the row, with the row deleted but the registration kept, and is unchanged in both
+  # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
+  # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
+  # produces emits — the row's own tree packs 791.1/791.2). `tools/ci_timing.py --refresh-durations`
+  # replaces it from the first push-to-main junit sweep that includes the file. What the weight
+  # covers,
   # hermetic (tmp dirs + `monkeypatch` HOME / `Path.home`, JSON reads, no DB, no graph, no docker,
   # no network, no model): loader DETECTION on a plain-pi box, a fleet box, a disabled-but-installed
   # extension and a built-in disabled by name; the install writing the built-in's USER layer with
@@ -16843,7 +16846,9 @@ durations:
   # ⛔ No local seconds figure
   # and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it
   # came from, and the count moves with every review round (`tools/ci_selection.py --integrity` is
-  # the authority).
+  # the authority). ⚠️ The `push_legs` figures quoted ABOVE are the pack, not a per-file reading:
+  # they are the partition this row's presence/absence leaves unchanged, which is what that
+  # sentence claims.
   test_14904_pi_loader_path.py: 2.0
   test_recall_neighborhood.py: 1.6
 # ── THE NON-GATING LANE (`on_demand:`) ──

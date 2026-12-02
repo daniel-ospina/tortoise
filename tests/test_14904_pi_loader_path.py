@@ -35,9 +35,17 @@ def _home_without_extension(tmp_path: Path, monkeypatch) -> Path:
     `sandbox_home` in `test_mcp_selfcheck` declares the extension because the tests
     there exercise ITS semantics; this is the OTHER box — the customer's — and it is
     the one #14904 is about.
+
+    ⛔ `PI_CODING_AGENT_DIR` IS CLEARED, not ignored: this module's whole subject is
+    that the variable MOVES every pi path, so an inherited value addresses a
+    directory the fixture never wrote. Measured before this line, on a box exporting
+    it: `45 failed, 21 passed` — a `core` suite that is registered as hermetic red on
+    correct code. The tests that EXERCISE the variable call `setenv` themselves,
+    which restores it on teardown.
     """
     home = tmp_path / "home-plain"
     (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     return home
@@ -49,6 +57,7 @@ def _home_with_extension(tmp_path: Path, monkeypatch) -> Path:
     ext = home / ".pi" / "agent" / "extensions" / "mcp-client"
     ext.mkdir(parents=True, exist_ok=True)
     (ext / "index.ts").write_text("// installed\n", encoding="utf-8")
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     return home
@@ -680,15 +689,30 @@ def test_a_project_override_of_enabled_false_names_the_PROJECT_layer(
 
 
 def test_a_value_pi_REJECTS_is_a_DOWN_not_a_green(project, tmp_path, monkeypatch):
-    """pi's validator DROPS the whole entry on a bad `enabled`/`timeout`.
+    """pi's validator DROPS the whole entry on ANY field it rejects — not two of them.
 
     ⛔ `enabled: "false"` / `0` / `"no"` and `timeout: 0` all classified
     `resolves-unprobed` — green-able with `--live` — while pi registers no server.
+
+    ⛔ AND SO DID EVERY RULE THE HAND-COPIED DOWN PATH OMITTED (review round: P1).
+    The path re-tested only `enabled`/`timeout` while `_entry_validation_error`
+    models nine; a typo in the EAGER field — `exposure: "direkt"` — made pi drop the
+    entry and register no server, while `mcp-status --live` printed `OK … 26 tools
+    registered` and exited 0. That is #14904's tool-less agent one field over, so the
+    table below is one bad value per modelled rule and the assertion is the STATUS,
+    not the presence of a DOWN path for two of them.
     """
     home = _home_without_extension(tmp_path, monkeypatch)
     (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
-    for field, bad in (("enabled", "false"), ("enabled", 0), ("enabled", "no"),
-                       ("timeout", 0), ("timeout", -5)):
+    cases = [
+        ("enabled", "false"), ("enabled", 0), ("enabled", "no"),
+        ("timeout", 0), ("timeout", -5), ("timeout", "30"),
+        ("exposure", "direkt"), ("exposure", 1),
+        ("toolExposure", {"x": "nope"}), ("toolExposure", "direct"),
+        ("description", 7), ("args", "nope"), ("cwd", 5),
+        ("env", {"A": 1}), ("type", "sse"),
+    ]
+    for field, bad in cases:
         entry = harness_onboard.bridge_entry(harness="pi", loader="pi-builtin")
         entry[field] = bad
         (home / ".pi" / "agent" / "mcp.json").write_text(
@@ -697,6 +721,31 @@ def test_a_value_pi_REJECTS_is_a_DOWN_not_a_green(project, tmp_path, monkeypatch
         assert verdict.status == mcp_selfcheck.ENTRY_INVALID, (
             f"pi drops the entry on `{field}: {bad!r}` — got {verdict.line()}")
         assert verdict.exit_code == 1 and not verdict.ok
+
+    # ⛔ A FEW SHAPES ARE DOWN BY AN EARLIER CLASS, and that is NOT a pass: the entry
+    # is classified as an HTTP/transport shape before the validator runs, so the class
+    # differs while the verdict is still DOWN at exit 1. Asserting ENTRY_INVALID for
+    # these would pin an ORDER the module never promised; asserting nothing would
+    # leave the green-able class uncovered.
+    for field, bad in (("url", "ftp://example.test/mcp"), ("url", "not-a-url")):
+        entry = harness_onboard.bridge_entry(harness="pi", loader="pi-builtin")
+        entry[field] = bad
+        (home / ".pi" / "agent" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.exit_code == 1 and not verdict.ok, (
+            f"pi cannot load `{field}: {bad!r}` — got {verdict.line()}")
+
+    # The same entry with a LEGAL eager value is NOT rejected — the arm grades the
+    # value, not the field's presence: `exposure` is exactly what this lane WRITES.
+    for good in ("direct", "deferred", "codemode", "hidden"):
+        entry = harness_onboard.bridge_entry(harness="pi", loader="pi-builtin")
+        entry["exposure"] = good
+        (home / ".pi" / "agent" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status != mcp_selfcheck.ENTRY_INVALID, (
+            f"`exposure: {good!r}` is legal — got {verdict.line()}")
 
 
 def test_settings_and_extensions_are_resolved_at_the_CWD(project, tmp_path, monkeypatch):
@@ -1447,13 +1496,22 @@ def test_the_CAPTURE_seam_follows_the_env_agent_dir(project, tmp_path, monkeypat
     agent = tmp_path / "custom-agent"
     agent.mkdir(parents=True)
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
-    rel = hook_install._pi_artifact_contract().root_relpath
-    assert (Path.home() / rel).resolve() == (agent / "extensions").resolve(), rel
+    # ⛔ GRADE THE PATH THE INSTALL USES, NOT THE CONSTRUCTOR (review round, P2).
+    # `_pi_artifact_contract()` answers the same value at import time, so a test that
+    # called only it stayed green while `artifact_root` — what `install_capture`,
+    # `detect_artifact_install` and `hooks status` actually read — kept returning the
+    # frozen default. The env is set AFTER the import here on purpose: that is the case
+    # the derivation has to survive.
+    assert hook_install.artifact_root("pi", Path.home()).resolve() == (
+        agent / "extensions").resolve(), hook_install.artifact_root("pi", Path.home())
 
     # UNSET → the default root, unchanged.
     monkeypatch.delenv("PI_CODING_AGENT_DIR")
-    assert (Path.home() / hook_install._pi_artifact_contract().root_relpath) == (
+    assert hook_install.artifact_root("pi", Path.home()) == (
         home / ".pi" / "agent" / "extensions")
+    assert hook_install.artifact_home(
+        "pi", hook_install.artifact_root("pi", Path.home())) == home, (
+        "`--dir` → home must round-trip (#5351) on the default shape")
 
 
 def test_hooks_status_survives_an_agent_dir_OUTSIDE_home(tmp_path, monkeypatch):
@@ -1529,3 +1587,83 @@ def test_a_TILDE_value_with_DOTDOT_is_collapsed_LEXICALLY_like_pi(
     for value, expected in (("~/./x", home / "x"), ("~/x/../y", home / "y")):
         monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
         assert mcp_selfcheck._pi_agent_dir() == expected, value
+
+
+def test_the_TRUST_note_survives_a_SUBDIRECTORY_install(project, tmp_path,
+                                                        monkeypatch):
+    """The trust warning must follow the loader's OWN walk, not the tiered one's.
+
+    ⛔ `_config_path` writes with `walkup=primary.walkup_project is not False`, which
+    is **False** for pi's built-in (`<cwd>/<rel>` and nothing else). `_layer_path`
+    left that default at True, so from `<repo>/sub` it answered `<repo>/.pi/mcp.json`
+    while the write landed at `<repo>/sub/.pi/mcp.json` — the `==` never matched, and
+    the ONE message that says a trust-gated write may be ignored was silently dropped
+    in exactly the configuration the built-in's no-walk-up rule makes likely.
+    """
+    _home_without_extension(tmp_path, monkeypatch)
+    sub = project / "sub"
+    sub.mkdir(parents=True, exist_ok=True)
+    result = harness_onboard.write_config("pi", sub, scope="project")
+    assert str(sub / ".pi" / "mcp.json") in result.wrote, (
+        result.wrote + result.actions + result.refusals)
+    assert not (project / ".pi" / "mcp.json").exists(), (
+        "the built-in joins the CWD; it must not walk up to the repo root")
+    assert "TRUST" in " ".join(result.actions), (
+        f"the trust-gated write must SAY so from a subdirectory: {result.actions}")
+
+
+def test_a_SECOND_active_loader_declaring_the_same_server_is_REPORTED(
+        project, tmp_path, monkeypatch):
+    """Installing the extension later leaves a live duplicate — it must be NAMED.
+
+    ⛔ Both loaders then read a `tortoise` entry, so the agent gets two connections and
+    a duplicate `mcp__tortoise__*` tool surface, while the install reported only the
+    new file (`refusals: []`, actions naming one loader). The entry is NOT removed —
+    that loader may be the one another pi process runs — but silence is what lets the
+    duplicate go unnoticed.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    first = harness_onboard.write_config("pi", project)
+    builtin_layer = home / ".pi" / "agent" / "mcp.json"
+    assert str(builtin_layer) in first.wrote, first.wrote
+    assert not any("ALSO DECLARED" in a for a in first.actions), first.actions
+
+    ext = home / ".pi" / "agent" / "extensions" / "mcp-client"
+    ext.mkdir(parents=True, exist_ok=True)
+    (ext / "index.ts").write_text("// installed\n", encoding="utf-8")
+
+    second = harness_onboard.write_config("pi", project)
+    declared = " ".join(a for a in second.actions if "ALSO DECLARED" in a)
+    assert declared, second.actions + second.refusals
+    assert str(builtin_layer) in declared, declared
+    assert "pi-builtin" in declared, declared
+    assert builtin_layer.exists(), (
+        "reporting is not deleting: the other loader's declaration is the user's")
+
+
+def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
+        project, tmp_path, monkeypatch):
+    """The capture half must not green the shapes the MCP half refuses.
+
+    ⛔ Measured with `PI_CODING_AGENT_DIR='~weird'`: `write_config` refused correctly
+    ("no MCP loader is enabled on this box") while `install_capture("pi")` reported
+    `changed=True` and wrote both extensions into the DEFAULT agent dir — a seam pi
+    never loads, reported as installed, beside a correct refusal.
+    """
+    from tortoise import capture_install
+
+    home = _home_without_extension(tmp_path, monkeypatch)
+    for value in ("~weird", "relative/dir", "file:///tmp/x"):
+        monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
+        result = capture_install.install_capture(
+            "pi", root=project, dry_run=True, introduce_read_seam=False)
+        assert not result.ok and result.error, (value, result)
+        assert "NOTHING was written" in result.error, result.error
+        assert not (home / ".pi" / "agent" / "extensions").exists(), (
+            f"{value}: nothing may be written where pi does not look")
+
+    # The shapes this module DOES reproduce still install.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/agentdir")
+    ok = capture_install.install_capture(
+        "pi", root=project, dry_run=True, introduce_read_seam=False)
+    assert ok.ok and not ok.error, ok.error

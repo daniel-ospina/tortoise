@@ -2077,9 +2077,24 @@ def _entry_rejected_by_its_loader(harness: str, project_dir: Path | None,
     `kind` is `"disabled"` for an explicit `enabled: false` — how pi records "keep
     this server, do not connect it" (`docs/mcp.md`; what `/mcp` writes when a user
     turns a server off) — or `"invalid"` for a value pi's own validator REJECTS and
-    DROPS the whole entry over (`dist/core/mcp-servers.js`: `enabled must be a
-    boolean`, `timeout must be a positive number of seconds`). Both mean the tools are
-    absent, which a green would contradict.
+    DROPS the whole entry over. Both mean the tools are absent, which a green would
+    contradict.
+
+    ⛔ `"invalid"` IS `_entry_validation_error`, NOT A HAND-COPIED SUBSET OF IT.
+    The first cut re-tested only the two rules its docstring happened to quote —
+    `enabled` boolean and `timeout` positive — while `_entry_validation_error` models
+    NINE (plus `exposure`, `toolExposure`, `description`, `headers`, `auth`, `sse`,
+    `url`, `args`, `cwd`, and "needs `command` or `url`"). Measured on a plain-pi box
+    with `"exposure": "direkt"` (one keystroke from `direct`, pi drops the WHOLE
+    entry and registers no server): `check(live=False)` → `resolves-unprobed`, the
+    `--live` default upgraded that to `OK …, 26 tools registered`, exit 0 — the exact
+    tool-less-agent false PASS of #14904, one field over. One model, one call, so a
+    rule added to the validator is graded here too instead of silently ungraded.
+
+    ⛔ IT IS SAFE TO APPLY pi's VALIDATOR HERE because `disable_field` is set ONLY on
+    pi's built-in loader — the loop below returns for every other loader before this
+    line — so `mcp-client`'s own schema (`lazy`/`timeoutMs`, no `exposure`) is never
+    graded against rules it does not implement.
 
     ⛔ THE KEY IS LOADER-SPECIFIC, which is why it is read from the loader's own model
     rather than asked of every harness: pi's built-in honours it, `mcp-client` honours
@@ -2106,15 +2121,13 @@ def _entry_rejected_by_its_loader(harness: str, project_dir: Path | None,
         value = entry.get(field)
         if value is False:
             return loader.name, where, "disabled", "enabled"
-        if field in entry and not isinstance(value, bool):
-            return (loader.name, where, "invalid",
-                    f"{field} must be a boolean (got {value!r})")
-        timeout = entry.get("timeout")
-        if timeout is not None and not (
-                isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
-                and timeout > 0):
-            return (loader.name, origin.get("timeout") or source, "invalid",
-                    f"timeout must be a positive number of seconds (got {timeout!r})")
+        error = _entry_validation_error(entry)
+        if error is not None:
+            # Attribute the offending field to the LAYER that declared it, using the
+            # validator's own leading token as the key (`auth.provider must be …` →
+            # `auth`; `legacy SSE transport is not supported` → no key, so `source`).
+            key = error.split(" ", 1)[0].split(".", 1)[0]
+            return (loader.name, origin.get(key) or source, "invalid", error)
     return None
 
 

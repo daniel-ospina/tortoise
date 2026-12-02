@@ -1042,6 +1042,15 @@ def artifact_root(harness: str, home: Path) -> Path | None:
     base = _artifact_env_base(contract, Path(home))
     if base is not None:
         return base / _artifact_relpath_under_env(contract)
+    # ⛔ pi's root relpath is ENV-DEPENDENT (`PI_CODING_AGENT_DIR`), and the frozen
+    # `ARTIFACT_CONTRACTS` entry was computed at import. Derive it here as well as in
+    # :func:`artifact_home`, so the two halves of the same invariant cannot disagree:
+    # with only `artifact_home` deriving, a `PI_CODING_AGENT_DIR` set AFTER the import
+    # gave `artifact_root(...) == <home>/.pi/agent/extensions` while the inverse read
+    # the env and returned the wrong base — a `--dir` round trip that #5351 exists to
+    # stop, reachable from any caller that resolves pi's path later than module load.
+    if harness == "pi":
+        return Path(home) / _pi_extensions_relpath()
     return Path(home) / contract.root_relpath
 
 
