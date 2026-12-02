@@ -1324,15 +1324,32 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
     # The no-stamp `--verify` never reads the field and passed the same shape, so
     # the two branches also disagreed about it.
     #
-    # `None`/absent is NOT a problem here: the row is read with `or []` by both
-    # consumers, and a row legitimately carries an empty list. Only a value that
-    # cannot be iterated as a list of strings is.
+    # `None`/absent/EMPTY is NOT benign when the same row says it dropped
+    # something (review P2, cycle 11 — the first cut of this comment got it
+    # backwards and asserted the opposite).  `plan` only drops a line whose
+    # `fingerprint is not None`, and `apply` only visits a plan with
+    # `touches` (`bool(self.drop)`), so a row this tool WRITES always carries
+    # `dropped >= 1` and a NON-EMPTY list.  Reading an empty/absent one as legal
+    # let `verify` iterate zero entries, count `checked == 0`, and certify the
+    # purge "all 0 dropped capture(s) still resolve" over a capture that resolves
+    # nowhere — the same false-PASS class this loader refuses for `files`, for a
+    # non-list `dropped_fingerprints`, and for an unparsable entry.  The
+    # quarantined bytes survive, but nothing tells the operator to restore them,
+    # which is the whole job of `--verify`.  A row with `dropped == 0` naming no
+    # fingerprints stays legitimate (nothing to name).
     for row in rows:
         dropped = row.get("dropped_fingerprints")
         if dropped is not None and not isinstance(dropped, list):
             problems.append(
                 f"{manifest_path}: a row's dropped_fingerprints is not a list "
                 f"(got {type(dropped).__name__})")
+            continue
+        claimed = row.get("dropped")
+        if not dropped and isinstance(claimed, int) and claimed > 0:
+            problems.append(
+                f"{manifest_path}: a row states dropped={claimed} but names no "
+                f"dropped_fingerprints, so `--verify` would examine ZERO "
+                f"captures and still certify the purge reversible")
     problems.extend(_unindexed_members(stamp_dir, rows))
     return rows, problems
 

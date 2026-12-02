@@ -1638,6 +1638,74 @@ def test_a_non_list_dropped_fingerprints_is_a_verdict_not_a_traceback(tmp_path):
     assert any("dropped_fingerprints" in p for p in problems), problems
 
 
+def test_a_row_that_states_dropped_but_names_none_is_not_certified_reversible(tmp_path):
+    """Review P2, cycle 11.  `_manifest_rows` declared an absent/`None`/EMPTY
+    `dropped_fingerprints` BENIGN, on the stated grounds that "a row legitimately
+    carries an empty list".  That premise is false: `plan` only drops a line whose
+    `fingerprint is not None` and `apply` only visits a plan with
+    `touches` (`bool(self.drop)`), so every row this tool WRITES has
+    `dropped >= 1` and a non-empty fingerprint list.  An empty one beside
+    `dropped: 1` is therefore damage — and `verify` counted only the entries it
+    could read, so it examined ZERO captures and certified the purge
+    "all 0 dropped capture(s) still resolve" over a capture that resolves
+    nowhere.  That is the false-PASS class this module refuses four times over
+    (rowless-but-bytes, non-list `files`, non-list `dropped_fingerprints`,
+    unparsable entries); the quarantined bytes are still on disk, but nothing
+    tells the operator to restore them, which is the whole job of `--verify`.
+
+    Mutation: drop the `not dropped` arm from `_manifest_rows` and this row
+    reports `ok=True` / rc 0 over the emptied field.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    kept_path = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="tf")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    row = manifest["files"][0]
+    assert row["dropped"] == 1, row
+    assert row["dropped_fingerprints"], row
+    # The index loses the names, and the kept copy goes away, so the capture the
+    # row says it dropped now resolves NOWHERE.
+    row["dropped_fingerprints"] = []
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    kept_path.unlink()
+
+    ok, message = dedupe.verify(root, "tf", today=TODAY)
+    assert not ok, (
+        "verify certified a purge reversible from an index that names no dropped "
+        f"capture at all: {message}")
+    assert "dropped_fingerprints" in message or "dropped" in message, message
+
+    rc = dedupe.main(["--root", str(root), "--verify", "--stamp", "tf",
+                      "--today", TODAY.isoformat()])
+    assert rc == dedupe.EXIT_VERIFY_FAILED, (
+        f"expected EXIT_VERIFY_FAILED (3), got {rc}")
+    # The no-stamp sweep must agree with the stamp branch about this shape.
+    problems = dedupe.quarantine_problems(root)
+    assert any("dropped" in p for p in problems), problems
+
+
+def test_a_row_that_states_dropped_but_names_none_absent_field(tmp_path):
+    """The `None`/absent arm of the same defect: a row whose
+    `dropped_fingerprints` key is GONE, beside `dropped: 1`, is damage too.
+    Deleting the key is the shape a half-written manifest takes.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="tf")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["files"][0]["dropped_fingerprints"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    ok, message = dedupe.verify(root, "tf", today=TODAY)
+    assert not ok, f"verify passed an index with no dropped names at all: {message}"
+
+
 def test_a_day_name_with_a_trailing_newline_is_refused(tmp_path):
     """Review P2, cycle 10.  `_DAY_FILE_RE` was anchored with `$`, which in Python
     also matches BEFORE a trailing newline, so the `restore` day-name guard
