@@ -2763,14 +2763,25 @@ def run_backup_sweep(
         graph_totals["org_error_count"] = org_errors
         # `attempted` counts GRAPHS while `errors` counts graph+org UNITS, so a
         # run with an org-level failure has two denominators and
-        # `errors / attempted` can read above 100% (measured shape: attempted
-        # 47, errors 68). Publish the org denominator beside the count so the
-        # ratio is recoverable from the object rather than from a code comment;
-        # conditional, so a clean run keeps the historical shape exactly.
+        # `errors / attempted` can read above 100%. ⚠️ NO persisted roll-up has
+        # ever carried that shape — say what was MEASURED, or this reads as
+        # production evidence it is not (#14996 review round 5): the persisted
+        # one carried `errors: 0` BESIDE 68 org failures, which is the defect.
+        # The 68 comes from the DRIVER's log line, not from `graph_totals`
+        # (measured, run 46300489223: `error=68 (graph_totals: attempted 47,
+        # backed_up 10)`), and the 47 graph units are fully accounted for
+        # (backed_up 10 + data_loss_candidate 27 + empty_skipped 9 +
+        # aborted_size_guard 1), so the post-fix summation WOULD publish
+        # `errors: 68` against `attempted: 47` — a derivation from two measured
+        # numbers, never an observed roll-up. Nothing here is published for the
+        # ratio (see the two bullets below); this comment is the only place it
+        # is stated, and it must not claim a reading it does not have.
         # ⛔ `orgs_enumerated`, NOT a "denominator": it counts EVERY enumerated
         # org, resolved ones included, and a resolved org's graphs are already
         # inside `attempted`. So `attempted + orgs_enumerated` OVER-counts the
-        # units attempted (measured shape: 47 + 115 = 162 against 47 + 68 = 115).
+        # units attempted (this run's own measured shape: 47 + 112 = 159 —
+        # `orgs_enumerated` is 112, the run's `last_team_count` — against
+        # 47 + 68 = 115, the two unit classes actually attempted).
         # The unit denominator is `attempted + org_error_count` — the sum of the
         # two unit classes actually attempted — and it is derivable, so nothing
         # here is published for the ratio. This field answers a different and
@@ -2785,9 +2796,16 @@ def run_backup_sweep(
     # (the mirror leg and a raised per-graph sweep are already logged, so those
     # causes survive elsewhere) — so losing it loses the cause at its only home.
     # Pinned by
-    # `test_org_scope_failures_never_displace_a_graph_cause_from_the_cap`: 24
-    # org entries + 1 graph failure persisted 20 org entries and no graph cause
-    # under result order; graph causes now sort first, so a graph failure can
+    # `test_org_scope_failures_never_displace_a_graph_cause_from_the_cap`, which
+    # composes 24 org failures + 1 graph failure and asserts the graph cause is
+    # INSIDE the real 20-slot cap (`len(persisted) == 20` is asserted, not
+    # implied). ⛔ The counterfactual — 24 org entries + 1 graph failure
+    # persisting 20 org entries and no graph cause UNDER RESULT ORDER — is NOT an
+    # assertion of that test, and must not be described as one (#14996 review
+    # round 5, item 3): the test asserts the FIXED order and never executes
+    # result order. That counterfactual was measured by REVERTING the ordering
+    # on a copy of the tree (mutation provenance), which is a different claim
+    # from a pinned one. Graph causes now sort first, so a graph failure can
     # never be displaced by org failures. The clean-run shape is untouched (both
     # lists empty).
     #
