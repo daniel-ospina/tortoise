@@ -3079,6 +3079,99 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheFifthReviewRound:
+    """#14978 round-29 review — every fix from the previous round, one step further out.
+
+    The pattern is now explicit enough to name: each round's fix was pinned on the shape
+    that had been measured, and each round's MINT lived one delimiter / one word / one
+    prefix away from it. These pins are written in the neighbouring shape deliberately."""
+
+    OTHER = "Sales takes 70% of the budget."
+
+    def test_a_denial_is_not_limited_to_six_words(self) -> None:
+        """P1 — the filler was a WORD COUNT, so ordinary prose read as an assertion.
+
+        *"Marketing is not permitted under the current policy to take 60 %"* is seven
+        filler words; the window admitted six, so the denial was invisible and the pair
+        wrote 130 %. The window is the clause segment now, which is what a cost bound
+        should be.
+        """
+        assert check_pair(
+            "Marketing is not permitted under the current policy to take 60% of the "
+            "budget.", self.OTHER) is None
+        # …and a coordinated SECOND predicate still fires.
+        assert check_pair("Marketing did not forecast this, and takes 60% of the budget.",
+                          self.OTHER) is not None
+
+    def test_a_semicolon_inside_an_aside_is_not_a_clause_break(self) -> None:
+        """P1 — `;` broke unconditionally, cutting a negation that sat OUTSIDE the aside."""
+        for spelling in (
+            "Marketing is not (under the current plan; subject to review) allocated 60% "
+            "of the budget.",
+            "Marketing is not [under the plan; subject to review] allocated 60% of the "
+            "budget.",
+            "Marketing is not, under the current plan, allocated 60% of the budget.",
+        ):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+        # a semicolon in OPEN clause text still splits (the pinned case)
+        assert check_pair(
+            "The travel budget is not approved; Marketing takes 60% of the budget.",
+            self.OTHER) is not None
+
+    def test_a_fiscal_prefix_does_not_defeat_a_year_span(self) -> None:
+        """P1 — `\b` cannot match between `Y` and `2`, so `FY2025-2026` named no span.
+
+        The SECOND year then survived as a bare `2026` and a two-year share was summed
+        with a one-year share — round 21's own defect, one prefix away.
+        """
+        other = "Sales takes 70% of the budget in 2026."
+        for spelling in ("Marketing takes 60% of the budget in FY2025-2026.",
+                         "Marketing takes 60% of the budget in CY2025-2026.",
+                         "Marketing takes 60% of the budget in 2025-2026."):
+            assert check_pair(spelling, other) is None, spelling
+
+    def test_a_count_cap_survives_a_semicolon(self) -> None:
+        """P1 — `;` cut the count's own cap, so a stated cap wrote a capacity NAND."""
+        assert check_pair("The licence is 20 seats.",
+                          "25 people need access; at most.",
+                          constraints=[CAPACITY]) is None
+        # a NEW clause's maximum still ends the search — it does not excuse the demand
+        for spelling in ("25 people need access; the plan allows a maximum of three "
+                         "tranches.",
+                         "25 people need access, the plan allows a maximum of three "
+                         "tranches.",
+                         "25 people need access, and the plan allows a maximum of three "
+                         "tranches."):
+            assert check_pair("The licence is 20 seats.", spelling,
+                              constraints=[CAPACITY]) is not None, spelling
+
+    def test_a_real_sentence_end_after_a_short_word_still_splits(self) -> None:
+        """P2 — the abbreviation rule silenced a real boundary one letter away.
+
+        *"…for Team. Sales takes 60 %"* abstained while *"…for the team. …"* fired. The
+        vocabulary decides first (`Prof.`, `Dept.`), and an UNLISTED short capitalised
+        token needs its right-hand context to be an abbreviation.
+        """
+        assert check_pair("Marketing is not approved for Team. Sales takes 60% of the "
+                          "budget.", self.OTHER) is not None
+        for abbrev in ("Prof. Smith", "Dept.", "No. 5"):
+            assert check_pair(f"Marketing is not, per {abbrev}, allocated 60% of the "
+                              f"budget.", self.OTHER) is None, abbrev
+
+    def test_a_contrasting_aside_does_not_negate_the_predicate(self) -> None:
+        """P2 — `(not sales)` contrasts WHO; it does not deny the share.
+
+        Preserving every `not` inside an aside silenced a real 130 %. A negation is kept
+        only where there is a verb (or pure negation spelling) to carry it.
+        """
+        assert check_pair("Marketing (not sales) takes 60% of the budget.",
+                          self.OTHER) is not None
+        for spelling in ("Marketing is (not) allocated 60% of the budget.",
+                         "Marketing is (no longer) allocated 60% of the budget.",
+                         "Marketing is (hasn't) allocated 60% of the budget."):
+            assert check_pair(spelling, self.OTHER) is None, spelling
+
+
 class TestTheFourthReviewRound:
     """#14978 round-28 review — the fixes above, each broken one step from its own pin.
 

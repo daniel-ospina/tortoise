@@ -199,6 +199,20 @@ _BOUND_BEFORE_SHARE = re.compile(
 
 #: Copulas/auxiliaries that introduce a PASSIVE verb ("is taken", "was allocated").
 _COPULAS = frozenset({"is", "are", "was", "were", "be", "been", "being", "gets", "get"})
+#: The modals/auxiliaries that make an aside a NEGATED PREDICATE rather than a bare
+#: `not <noun phrase>` contrast — read by `_strip_asides` (#14978 review round 29, P2).
+_MODALS = frozenset({"will", "would", "shall", "should", "can", "cannot", "must", "may",
+                     "might", "has", "have", "had", "do", "does", "did"})
+#: The words that carry no noun phrase when they follow a negation inside an aside
+#: (`no longer`, `not any more`) — read by `_strip_asides`.
+_NEGATION_FILLER = frozenset({"longer", "any", "more", "at", "all", "ever"})
+#: A contraction as `_WORD` may return it (`hasn't`, `isn’t`).
+_CONTRACTION = re.compile(r"\w+n['\u2019]t")
+#: Contraction stems: `_WORD` splits `hasn't` into `hasn` + `t`, so the stem is what a
+#: lexicon test sees — read by `_strip_asides`.
+_AUX_CONTRACTIONS = frozenset({"hasn", "isn", "aren", "wasn", "weren", "don", "doesn",
+                               "didn", "won", "wouldn", "couldn", "shouldn", "mustn",
+                               "ain", "needn", "shan"})
 
 
 def _asserted_quantities(text: str) -> list[Quantity]:
@@ -376,7 +390,25 @@ _ASIDE = re.compile(
 def _strip_asides(text: str) -> str:
     """Remove every parenthetical aside, KEEPING any negation the aside carried."""
     def _repl(match: re.Match[str]) -> str:
-        return " not " if _NEGATION_WORD.search(match.group(0)) else " "
+        body = match.group(0)
+        if _NEGATION_WORD.search(body) is None:
+            return " "
+        # ⛔ A BARE `not <NP>` IS A CONTRAST, NOT A NEGATION OF THE PREDICATE (#14978
+        # review round 29, P2): *"Marketing (not sales) takes 60 %"* ASSERTS the 60 % —
+        # the aside contrasts WHO — but preserving its `not` silenced a real conflict.
+        # The rule is the module's own lexicon: a preserved negation must have a VERB to
+        # negate (`allocated`, `is`, `has`, a modal); a bare noun phrase does not.
+        words = {w.lower() for w in _WORD.findall(body)}
+        # A verb to negate, a pure-negation spelling (`no longer`, `hasn't`) or a bare
+        # `(not)` all keep the negation; only a `not <noun phrase>` CONTRAST does not.
+        if words & (_ALLOCATION_VERBS | _COPULAS | _MODALS | _NEGATION_FILLER
+                    | _AUX_CONTRACTIONS):
+            return " not "
+        # `_WORD` may keep `hasn't` whole, so the contraction shape is tested too.
+        if any(_CONTRACTION.fullmatch(w) for w in words):
+            return " not "
+        remainder = {w for w in words if not _NEGATION_WORD.fullmatch(w)}
+        return " not " if not remainder else " "
 
     return _ASIDE.sub(_repl, text)
 
@@ -404,7 +436,14 @@ _NEGATION_BEFORE_SHARE = re.compile(
     r"(?!\s+longer\s+than\b)"
     r"(?!\s+question\s+(?:that|whether|but)\b)|(?<=\w)n['\u2019]t|\bcannot\b)"
     r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
-    r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
+    # ⛔ THE WINDOW IS THE CLAUSE SEGMENT, NOT A WORD COUNT (#14978 review round 29, P1).
+    # `{0,6}` was a COST bound that decided the ANSWER: *"Marketing is not permitted under
+    # the current policy to take 60 %"* — seven filler words — read as ASSERTED and wrote
+    # `60 + 70 = 130 %`, while the same denial with the aside comma-delimited abstained.
+    # The segment is already bounded by the clause boundary, so the filler is unbounded
+    # here and the cost is one pass over the segment; a coordinated SECOND predicate is
+    # still separated by `_COORDINATION`, which runs after this match.
+    r"(?:\W*\w[\w'\u2019\-]*)*\W*$")
 
 #: The terminator CANDIDATES of a clause boundary. Whether a candidate IS a boundary is
 #: decided by `_is_boundary`, because the answer depends on the TOKEN before it and a
@@ -429,36 +468,66 @@ _ABBREVIATIONS = frozenset({
 _ABBREV_MAX_CAPITALISED = 4
 
 
-def _is_boundary(text: str, match: re.Match[str]) -> bool:
+def _aside_depths(text: str) -> list[int]:
+    """How many bracket pairs enclose `position` (0 = plain clause text).
+
+    ⛔ A TERMINATOR INSIDE AN ASIDE IS NOT A CLAUSE BOUNDARY (#14978 review round 29,
+    P1). `;`/`:` used to break unconditionally, so *"Marketing is not (under the current
+    plan; subject to review) allocated 60 %"* split at the semicolon INSIDE the
+    parenthesis, discarded the negation outside it, and wrote `60 + 70 = 130 %` — one
+    character away from the pinned aside spelling. The scan is linear and runs once per
+    text (it is called from the memoised `_clause_segments` path via `_is_boundary`).
+    """
+    depths = [0] * (len(text) + 1)
+    depth = 0
+    for position, char in enumerate(text):
+        depths[position] = depth
+        if char in "([{":
+            depth += 1
+        elif char in ")]}" and depth:
+            depth -= 1
+    depths[len(text)] = depth
+    return depths
+
+
+def _is_boundary(text: str, match: re.Match[str], depths: list[int]) -> bool:
     """Whether the terminator at `match` really ends the clause it sits in."""
+    if depths[match.start()]:
+        return False
     if match.group(0) in (";", ":"):
         return True
-    # ⛔ AN ELLIPSIS IS ONE MARK, NOT THREE BOUNDARIES (#14978 review): the last dot of
-    # `...` is preceded by another, so the token before it is empty and the old rule read
-    # it as a boundary and minted *"Marketing does not ... take 60 %"*.
+    # An ELLIPSIS is one mark, not three boundaries: the last dot is preceded by another.
     if text[max(0, match.start() - 1):match.start()] in (".", "!", "?"):
         return False
-    # ⛔ THE TOKEN IMMEDIATELY BEFORE, and only a bounded slice of it (#14978 review):
-    # a `search(…, 0, pos)` returns the FIRST word of the prefix (the sentence's opening
-    # `The`), not the word the terminator follows, and a full-prefix slice per terminator
-    # is O(n^2) over a row. 48 characters is longer than any abbreviation this reads.
+    # The token immediately before, from a bounded window (a full-prefix slice per
+    # terminator is O(n^2) over a row; 48 characters is longer than any abbreviation).
     window = text[max(0, match.start() - 48):match.start()]
     token = _WORD_TOKEN_BEFORE.search(window)
     if token is None:
         return True
     word = token.group(0)
-    # A DECIMAL (`40.5`) is never a boundary, and neither is a dotted acronym (`U.S.`).
+    # A DOTTED token (`U.S.`, `e.g.`) is never a boundary.
     if "." in word:
         return False
     bare = word.strip(".")
-    lowered = bare.lower()
-    if lowered in _ABBREVIATIONS:
+    # ⛔ THE VOCABULARY DECIDES FIRST (#14978 review round 29, P1): `Prof. Smith`,
+    # `Dept.`, `Inc.`, `No. 5` are abbreviations whatever follows them.
+    if bare.lower() in _ABBREVIATIONS:
         return False
-    return not (bare[:1].isupper() and len(bare) <= _ABBREV_MAX_CAPITALISED)
+    # ⛔ AND AN UNLISTED SHORT CAPITALISED TOKEN NEEDS ITS RIGHT-HAND CONTEXT (#14978
+    # review round 29, P2). `for Team. Sales` IS a sentence end (the next word is
+    # capitalised), while `the team. sales` is not — the left token alone made a
+    # one-letter change flip the answer.
+    if bare[:1].isupper() and len(bare) <= _ABBREV_MAX_CAPITALISED:
+        following = _NEXT_WORD.match(text[match.end():].lstrip())
+        return following is not None and following.group(0)[:1].isupper()
+    return True
 
 
 #: The word (letters/dots only) immediately preceding a position.
 _WORD_TOKEN_BEFORE = re.compile(r"([A-Za-z][A-Za-z.]*)$")
+#: The first word AFTER a position, for the abbreviation right-context test.
+_NEXT_WORD = re.compile(r"([A-Za-z][A-Za-z.]*)")
 #: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
 #: this number (*"did not forecast this, and takes 60 %"*) — UNLESS the coordinated
 #: clause carries its OWN negation (*"does not, and will not, take 60 %"*), which
@@ -572,7 +641,11 @@ _PERIOD = re.compile(
 #: `{2025}` vs `{q1, 2025}`. Today `2025-2026` yields the single token `2025`, which
 #: INTERSECTS a plain `2025` and sums `60 + 70` across two different wholes.
 _YEAR_SPAN = re.compile(
-    r"\b(20\d\d|19\d\d)\s*(?:-|–|—|/|to)\s*(20\d\d|19\d\d|\d{2})\b",
+    # ⛔ `(?<!\d)` NOT `\b` (#14978 review round 29, P1): a fiscal prefix abuts the year,
+    # and a word boundary does not exist between `Y` and `2`, so `FY2025-2026` produced no
+    # span token at all — its SECOND year survived as a bare `2026` and a two-year share
+    # was summed with a one-year share (round 21's own defect, one prefix away).
+    r"(?<!\d)(20\d\d|19\d\d)\s*(?:-|–|—|/|to)\s*(20\d\d|19\d\d|\d{2})\b",
     re.IGNORECASE)
 
 #: Prose ordinals for the sub-year units, folded to the numeric token.
@@ -680,8 +753,9 @@ def _clause_segments(text: str) -> tuple[int, ...]:
     boundary and turns the per-quantity cost into a bounded slice inside ONE segment.
     """
     starts = [0]
+    depths = _aside_depths(text)
     for match in _TERMINATOR.finditer(text):
-        if _is_boundary(text, match):
+        if _is_boundary(text, match, depths):
             starts.append(match.end())
     return tuple(starts)
 
@@ -998,7 +1072,16 @@ _PERCENT_SPELLED = re.compile(r"%|\bper\s?cent\b", re.IGNORECASE)
 #: *"25 people need access, at most."* write a capacity NAND while the comma-less
 #: spelling abstained — the very spelling the branch's docstring says it exists for. A
 #: comma only ends the search when it opens a NEW CLAUSE.
-_CLAUSE_TERMINATOR = re.compile(r"[;.!?]|,\s*(?:and|but|while|although)\b")
+#: A comma only ends the search when it opens a NEW CLAUSE — or when what follows it is
+#: NOT this number's own bound phrase. ⛔ AND `;` IS NOT A TERMINATOR HERE (#14978 review
+#: round 29): *"25 people need access; at most."* wrote a capacity NAND while the comma
+#: spelling abstained, so the delimiter alone decided. The negative lookahead keeps
+#: *"…, at most"* (this number's phrase) and still cuts *"…, the plan allows a maximum of
+#: three tranches"* (another clause's bound, which must not excuse the demand).
+_COUNT_BOUND_AHEAD = (r"\s*(?:at\s+most|at\s+the\s+very|max(?:imum)?|or\s+so"
+                      r"|or\s+less|or\s+thereabouts)\b")
+_CLAUSE_TERMINATOR = re.compile(
+    rf"[.!?]|;(?!{_COUNT_BOUND_AHEAD})|,\s*(?:and|but|while|although)\b|,(?!{_COUNT_BOUND_AHEAD})")
 _BOUND_TRAILING = re.compile(
     # `at the very` is its own alternative because the greedy pool capture can cut it
     # BEFORE `most` (`"60% of the budget at the very"`), so requiring the full phrase
