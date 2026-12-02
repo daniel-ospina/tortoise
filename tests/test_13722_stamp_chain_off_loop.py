@@ -530,11 +530,20 @@ def _unresolved_submissions(
       the receiver's type inferred from a module-level assignment, which is the analysis
       this walk declines everywhere else, so the leg refuses instead. ⛔ AND A METHOD IS A
       DIRECT STATEMENT OF THE CLASS BODY (round-18 finding 2, P3, measured): a `def`
-      under `if`/`try` inside a class body, or a class attribute holding the callable
-      (`_stamp_chain = _build()`), REDs — the same conditional-binding boundary the
-      module-level leg declares out of scope below, refused for the same reason rather
-      than decided by guessing the branch, and pinned as RED by row (24) so widening it is
-      deliberate.
+      under `if`/`try` inside a class body REDs — the same conditional-binding boundary
+      the module-level leg declares out of scope below, refused for the same reason
+      rather than decided by guessing the branch, and pinned as RED by row (24) so
+      widening it is deliberate. ⛔ AND A CLASS ATTRIBUTE HOLDING THE CALLABLE IS A
+      DIFFERENT SHAPE, NOT THAT ONE (review finding, P2, measured):
+      `_stamp_chain = _build()` in a class body is an UNCONDITIONAL statement — there is
+      no branch to guess — and it resolves at run time, so it belongs to the over-block
+      family above (bases; `__init__`-assigned / `setattr` / `__getattr__` attributes):
+      the walk sees class-body METHODS, not arbitrary class-body bindings. It is pinned
+      RED by row (25), deliberately as its own row, because row (24) does NOT cover it —
+      measured in TWO states, named so the sentence is not read as one: with row (25)
+      excised, widening `methods_of_class` to collect class-body `Assign` targets left the
+      whole file green (128/128); at this head the same widening reds row (25) and nothing
+      else.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
@@ -669,9 +678,14 @@ def _unresolved_submissions(
             # ⛔ AN ANNOTATION WITHOUT A VALUE BINDS NOTHING (round-13 finding 1, P2,
             # measured): `x: T` performs no assignment (PEP 526 — `exec("x: T")` leaves an
             # EMPTY namespace), so counting it INVENTED a module-level binding, exactly the
-            # defect `split(".")[-1]` was one arm above. It reaches a full PASS through the
-            # `self`/`cls` leg, which reads `receiver.id in module_level`: an annotation-only
-            # `self` beside a class that DOES define the method resolved, over a `NameError`.
+            # defect `split(".")[-1]` was one arm above. It REACHED a full PASS through the
+            # `self`/`cls` leg WHILE that leg read `receiver.id in module_level` (the fallback
+            # round 18 removed — see the leg's own note below): an annotation-only `self`
+            # beside a class that DOES define the method resolved, over a `NameError`. ⛔ THAT
+            # ROUTE IS GONE, so do not read this as describing the present: with no enclosing
+            # class the leg now refuses, and the shape is still RED for that reason (measured
+            # `{8: 'self._stamp_chain'}`). What pins the annotation-only half today is row
+            # (22)'s bare-name leg (`name in module_level`), which is unaffected.
             for target in (
                 stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             ):
@@ -2760,6 +2774,29 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
         _check_stamp_chain_off_loop(
             conditional_method, ast.unparse(conditional_method),
             "conditional-method")
+
+    # (25) A CLASS ATTRIBUTE HOLDING THE CALLABLE IS ITS OWN SHAPE, AND ITS OWN PIN (review
+    #      finding, P2, measured). The resolver's round-18 paragraph originally bundled it with
+    #      row (24)'s conditional `def` and called both "pinned as RED by row (24)"; it was not.
+    #      Measured: widening `methods_of_class` to also collect class-body `Assign` targets —
+    #      the plausible incremental fix for this half — left the whole file GREEN (128/128)
+    #      with row (24) still red, i.e. that widening was SILENT, which is the one property a
+    #      pin exists to refuse. This row is the only one that reds on it. ⛔ AND IT IS AN
+    #      OVER-BLOCK, NOT A CORRECT RED: `_stamp_chain = _build()` is UNCONDITIONAL (no branch
+    #      to guess) and `Impl()._stamp_chain` resolves at run time, so this is the same family
+    #      as bases and `__init__`-assigned attributes — the walk sees class-body METHODS, not
+    #      arbitrary class-body bindings. Asserted on the RESOLVER alone, like rows (14)/(21):
+    #      the module has no `def _stamp_chain`, so the full checker would trip the earlier
+    #      "the stamp chain moved" arm and grade THAT arm's message instead of this one.
+    class_attribute_callable = _tree([
+        "class Impl:",
+        "    _stamp_chain = _build()",
+        "",
+        "    async def handler(self, point):",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        class_attribute_callable, {"_stamp_chain"}) == {5: "self._stamp_chain"}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
