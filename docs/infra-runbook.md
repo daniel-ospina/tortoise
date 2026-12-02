@@ -1905,16 +1905,21 @@ value and silently reverts a hand-set Fly value — after you had seen `AGREE`. 
 first, then the Pages value, then redeploy Pages.
 
 ⚠️ **A `[ledger]` warning on a GREEN reading is not a red.** When the run reads `RC: 0` / `AGREE` it
-resolves all three ledger titles; if GitHub's issue search is unavailable it cannot tell whether an
-alert issue is standing, so it **logs `[ledger] …` and warns instead of failing the run** — a failed
-search closes nothing, the issue (if any) stays OPEN, and the next green tick retries (#13192). Read
-the warning for the reason; **no re-run is needed** — the check on that arm is green either way. ⛔
-But the state IS left mis-stated for as long as the search stays unreadable: an alert issue standing
-from a fault that has since healed keeps claiming that fault, because no run can close it. The fix is
-to wait for the search to answer again (the next tick that can see the ledger closes it) — not to close
-the issue by hand, which would assert a resolution nobody observed. ⛔ The opposite arm is deliberate
-and is NOT covered by this: on a `MISMATCH` / `SPLIT` / `UNVERIFIABLE` reading a `file` that cannot
-search **fails the run**, and there the failing run IS the alert (never dismiss that red).
+resolves all three ledger titles, and a failure to do so **logs `[ledger] …` and warns instead of
+failing the run** (#13192). Read the warning for the reason, because what an operator must DO differs
+by which half failed — the warning names the state it left:
+
+| what the warning describes | the ledger is left | what to do |
+|---|---|---|
+| the ledger could not be READ (no token, `gh`/`jq` missing, the issue search answered an error or something unparseable) | **OPEN**, and nothing was claimed resolved | **nothing** — no re-run is needed; the next green tick that can see the ledger closes it. Do not close it by hand: that asserts a resolution nobody observed |
+| the close write was **REFUSED** by the API | **OPEN** (`it stays OPEN`) | as above — the next green tick retries |
+| the close's **RESPONSE did not confirm it** (`state != closed`) | **UNVERIFIED** — the PATCH may have landed | ⛔ **check the issue itself.** If it is closed, no later tick will ever write the resolution note (a later run sees no open match and reports "nothing to resolve"), so add the `Resolved` note by hand |
+| a failure **AFTER** the close (the resolution comment failed, or its author could not be verified — the PAT case) | **CLOSED**, with the **record missing** | ⛔ add the `Resolved` note by hand; waiting will not produce it |
+
+⛔ The check colour is green on that arm either way, so **the warning is the only signal** — never
+dismiss it just because the run passed. ⛔ The opposite arm is deliberate and is NOT covered by this:
+on a `MISMATCH` / `SPLIT` / `UNVERIFIABLE` reading a `file` that cannot search **fails the run**, and
+there the failing run IS the alert (never dismiss that red).
 
 ## 4.5 Local Development — Local Stays Local
 
