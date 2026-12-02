@@ -990,17 +990,39 @@ def _refuse_if_parent_unwritable(destination: Path) -> str | None:
     read-only MOUNT (`EROFS`), which `O_TMPFILE` does.
     """
     parent = destination.parent
+    # ⛔ `os.O_TMPFILE` IS LINUX-ONLY (review cycle 2, P2), and an unguarded
+    # attribute lookup is a CRASH, not a fallback: on darwin it raises
+    # `AttributeError` BEFORE `os.open` is called, so the `except OSError` below
+    # cannot see it, it escapes `main`'s handler tuple, and the interpreter leaves
+    # at exit **1** — this tool's `EXIT_REDUNDANT`, "a session was written twice".
+    # Measured on the head that introduced it (CPython on darwin has no
+    # `os.O_TMPFILE`): a stamp whose day file was removed reported a machine crash
+    # as a data finding, on the platforms this repo's main box actually runs.
+    tmpfile = getattr(os, "O_TMPFILE", 0)
+    if not tmpfile:
+        return _parent_unwritable_or_none(destination, parent)
     try:
-        fd = os.open(parent, os.O_TMPFILE | os.O_WRONLY, PRIVATE_FILE_MODE)
+        fd = os.open(parent, tmpfile | os.O_WRONLY, PRIVATE_FILE_MODE)
     except OSError as exc:
         if exc.errno in (errno.EOPNOTSUPP, errno.EINVAL):
-            if os.access(parent, os.W_OK | os.X_OK, effective_ids=True):
-                return None
-            return (f"cannot create {destination}: {parent} is not writable, so "
-                    f"a restore could not put this row's records back")
+            return _parent_unwritable_or_none(destination, parent)
         return (f"cannot create {destination}: {exc}")
     os.close(fd)
     return None
+
+
+def _parent_unwritable_or_none(destination: Path, parent: Path) -> str | None:
+    """The fallback the two "cannot answer" paths share: ask `os.access`.
+
+    Weaker than `O_TMPFILE` — it does not detect a read-only MOUNT (`EROFS`),
+    which `O_TMPFILE` does — but it is the answer the platform can give, and on
+    this head it agreed with real `O_CREAT` on both arms (`0500` refuse, `0700`
+    allow). Stated as a residual rather than passed silently.
+    """
+    if os.access(parent, os.W_OK | os.X_OK, effective_ids=True):
+        return None
+    return (f"cannot create {destination}: {parent} is not writable, so "
+            f"a restore could not put this row's records back")
 
 
 @contextlib.contextmanager

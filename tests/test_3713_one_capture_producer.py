@@ -3250,3 +3250,40 @@ def test_verify_refuses_a_stamp_whose_day_file_cannot_be_created(tmp_path):
     assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
     assert dedupe.main(["--root", str(root), "--restore", "S"]) == dedupe.EXIT_OK
     assert day.exists()
+
+
+def test_the_creation_probe_does_not_need_a_linux_only_constant(tmp_path, monkeypatch):
+    """Review cycle 2, P2 — `os.O_TMPFILE` is Linux-only, and an unguarded lookup
+    is a CRASH read as a data finding.
+
+    `O_TMPFILE` is not defined by CPython outside Linux (the docs list it as
+    Linux-3.11+ only). On darwin the attribute lookup raises `AttributeError`
+    BEFORE `os.open` runs, so the `except OSError` arm cannot catch it, it escapes
+    `main`'s handler tuple, and the interpreter exits **1** — this tool's
+    `EXIT_REDUNDANT`, "a session was written twice". Measured on the head that
+    introduced it: with `os.O_TMPFILE` absent, a stamp whose purged day file had
+    been removed produced a traceback and exit 1 on BOTH the writable and the
+    unwritable root, i.e. the answer was never computed at all.
+
+    Mutation: replace `getattr(os, "O_TMPFILE", 0)` with `os.O_TMPFILE` and this
+    test raises `AttributeError` instead of asserting the two verdicts.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="S")
+    assert target is not None and any(target.glob("*.dropped.gz"))
+    day.unlink()
+
+    monkeypatch.delattr(os, "O_TMPFILE", raising=False)
+    assert not hasattr(os, "O_TMPFILE"), "the simulation did not remove the constant"
+
+    # Writable parent: the platform-agnostic answer is "fine", not a crash.
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == dedupe.EXIT_OK
+    # Unwritable parent: the same refusal the O_TMPFILE arm gives, never exit 1.
+    root.chmod(0o500)
+    try:
+        assert dedupe.main(["--root", str(root), "--verify", "--stamp", "S"]) == (
+            dedupe.EXIT_VERIFY_FAILED)
+    finally:
+        root.chmod(0o700)
