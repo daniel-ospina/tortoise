@@ -843,11 +843,18 @@ def _state_object_exists(storage, org_id: str, graph_id: str) -> bool:
     download means PRESENT even when the bytes will not parse.
 
     ⚠️ Only the presence is probed here; the parse is :func:`_read_json`'s, so
-    the two can never disagree about WHICH keys form the baseline — this mirrors
-    :func:`read_graph_state`'s graph-then-org-legacy order.
+    the two can never disagree about WHICH keys form the baseline. That includes
+    the LEGACY FALLBACK, which :func:`read_graph_state` takes only for the
+    ``default`` graph: probing the org mirror for a custom graph would report
+    "present but unparsable" for a graph that simply has no baseline of its own
+    (the mirror is on disk for essentially every org, written by the default
+    graph), i.e. a permanent hourly warning on a CLEAN custom graph — the exact
+    noise this branch exists to avoid (#12136 review P2).
     """
-    for key in (_graph_state_key(org_id, graph_id),
-                f"{_TEAM_STATE_PREFIX}{org_id}/state.json"):
+    keys = [_graph_state_key(org_id, graph_id)]
+    if graph_id == "default":
+        keys.append(f"{_TEAM_STATE_PREFIX}{org_id}/state.json")
+    for key in keys:
         try:
             storage.download(key)
         except KeyError:

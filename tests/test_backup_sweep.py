@@ -1797,6 +1797,31 @@ def test_sweep_unparsable_state_object_is_reported(shared_proj, caplog):
             {"Point": 1}
 
 
+def test_state_object_exists_mirrors_the_baseline_read_order():
+    """#12136 (review P2): the presence probe must ask exactly what
+    `read_graph_state` reads.
+
+    `read_graph_state` falls back to the legacy ORG-level file only for the
+    `default` graph ("Custom graphs have no legacy file — empty dict"), and that
+    mirror is on disk for essentially every org (the default graph writes it). So
+    probing it for a custom graph makes a graph with NO baseline of its own look
+    "present but unparsable" — a permanent hourly warning on a clean graph, and a
+    false statement about what is wrong with it. The probe now mirrors the read.
+    """
+    from tortoise.backup_sweep import _write_json
+
+    store = MemoryStorage()
+    _write_json(store, "ops/teams/team_x/state.json",
+                {"node_count": 7, "label_counts": {"Point": 7}})
+    # The default graph legitimately reads that mirror, so its presence counts.
+    assert backup_sweep._state_object_exists(store, "team_x", "default") is True
+    # A custom graph does NOT, so the mirror must not make it look corrupt.
+    assert backup_sweep._state_object_exists(store, "team_x", "g_c1") is False
+    _write_json(store, _graph_state_key("team_x", "g_c1"), {"node_count": 3})
+    assert backup_sweep._state_object_exists(store, "team_x", "g_c1") is True
+    assert backup_sweep._state_object_exists(store, "team_absent", "default") is False
+
+
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
     """#12136 (2): a STAMPED baseline taken under a DIFFERENT content definition
     must not be read as data loss — and the reprieve is exactly ONE sweep.
