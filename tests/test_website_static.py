@@ -85,6 +85,8 @@ from pathlib import Path
 from typing import ClassVar, NamedTuple
 from urllib.parse import urljoin, urlsplit
 
+import yaml
+
 # `pytest` is deliberately not imported (#8066): this file's only use was the
 # `pytest.skip` that made the tortoise-decide gate green-while-blind.
 
@@ -3334,6 +3336,32 @@ def _deploy_preflight_body() -> str:
     return body
 
 
+def _deploy_preflight_step() -> dict:
+    """The `verify-legal` `Host preflight` step as a PARSED mapping.
+
+    `_deploy_preflight_body` is a text slice, and a slice can only see what is
+    written in one order: a `continue-on-error:` or `if:` written AFTER the
+    `run:` block is a SIBLING KEY of the same step — valid YAML, honoured by
+    Actions (this workflow already does it: the `env:` block at
+    `deploy-pages.yml:1028` sits after its step's `run:` at :1013) — and a
+    `split("run:", 1)[0]` cannot see it. Parsing removes placement from the
+    question, so a defuser cannot be hidden by where it is typed.
+    """
+    workflow = yaml.safe_load(DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(workflow, dict), (
+        ".github/workflows/deploy-pages.yml no longer parses as a YAML mapping")
+    for job in (workflow.get("jobs") or {}).values():
+        for step in (job or {}).get("steps") or []:
+            if str((step or {}).get("name", "")).startswith("Host preflight"):
+                assert isinstance(step, dict), (
+                    "the `Host preflight` step does not parse as a YAML mapping")
+                return step
+    raise AssertionError(
+        ".github/workflows/deploy-pages.yml has no `- name: Host preflight` "
+        "step — the post-deploy gate this contract pairs with moved or was "
+        "removed")
+
+
 def _root_element(html: str, where: str = "website/product.html") -> str:
     """The page's `<html ...>` open tag."""
     match = re.search(r"<html\b[^>]*>", html, re.I)
@@ -3637,33 +3665,73 @@ class TestProductRootMarkerContract:
 
         # (4) The step must not be DEFUSED at the CONFIG layer. Everything above
         # reads the shell: it proves that IF the step runs, a marker miss exits
-        # non-zero. A step-level `continue-on-error: true` or an `if:` narrower
-        # than the job's `always()` re-creates the same #8605 false PASS one
-        # layer up — the step fails without failing the job, or does not run at
-        # all, `TORTISE_HOST_CHECK=1` is never written, the tortoise-host half
-        # skips green, and no other leg fetches the product URL. Measured on a
-        # byte-identical copy of this step: `continue-on-error: true` → the
-        # whole static suite stayed green (257 passed); `if: false` → 257
-        # passed. A shell-level pin cannot see either.
-        header = body.split("run:", 1)[0]
-        assert "continue-on-error" not in header, (
-            "the `Host preflight` step carries `continue-on-error`, so its "
-            "`::error::`/`exit 1` arms no longer fail the job: a marker miss "
-            "warns past, TORTISE_HOST_CHECK=1 is never written, the "
-            "tortoise-host half skips green and nothing else fetches the "
-            "product URL — the #8605 false PASS, restored at the config layer.")
-        step_if = re.search(r"^\s+if:\s*(.+)$", header, re.M)
-        assert step_if is None or step_if.group(1).strip() in {
-            "always()", "${{ always() }}"}, (
+        # non-zero. A step-level `continue-on-error` (truthy) or an `if:`
+        # narrower than the job's `always()` re-creates the same #8605 false PASS
+        # one layer up — the step fails without failing the job, or does not run
+        # at all, `TORTISE_HOST_CHECK=1` is never written, the tortoise-host half
+        # skips green, and no other leg fetches the product URL.
+        #
+        # ⛔ Asserted on the PARSED step, not on the text slice. A slice that
+        # stops at the first `run:` can only see keys written BEFORE it, and a
+        # sibling key written AFTER the block is the same defuser: measured on
+        # the committed step, `continue-on-error: true` (or `if: false`) appended
+        # after the final `echo` left the whole static suite green (257 passed),
+        # while PyYAML read it as `continue-on-error: True` on THIS step. The
+        # placements before `run:` were caught; the ones after were not.
+        step = _deploy_preflight_step()
+        coe = step.get("continue-on-error")
+        assert coe in (None, False, "false", "${{ false }}") and not (
+            isinstance(coe, str) and coe.strip().lower() == "true"), (
+            "the `Host preflight` step carries `continue-on-error: "
+            f"{coe!r}`, so its `::error::`/`exit 1` arms no longer fail the "
+            "job: a marker miss warns past, TORTISE_HOST_CHECK=1 is never "
+            "written, the tortoise-host half skips green and nothing else "
+            "fetches the product URL — the #8605 false PASS, restored at the "
+            "config layer. (`continue-on-error: false` is inert and allowed.)")
+        # A trailing `# …` is a comment, not part of the expression.
+        raw_if = step.get("if")
+        step_if = None if raw_if is None else re.sub(
+            r"\s+#.*$", "", str(raw_if)).strip()
+        assert step_if in (None, "always()", "${{ always() }}"), (
             "the `Host preflight` step carries an `if:` narrower than "
-            f"`always()` ({step_if.group(1).strip() if step_if else ''!r}); a "
-            "condition that can skip the step switches off this deploy's own "
-            "product-page assertion — the #8605 false PASS.")
-        assert 'TORTISE_HOST_CHECK=1' in body, (
-            "the `Host preflight` step no longer exports TORTISE_HOST_CHECK=1. "
-            "The assertion above it could stay perfect while this line is "
-            "removed, and the tortoise-host half would then skip green — the "
+            f"`always()` ({step_if!r}); a condition that can skip the step "
+            "switches off this deploy's own product-page assertion — the "
+            "#8605 false PASS.")
+        # The export itself must be a LIVE line, not a mention: a substring test
+        # cannot tell `echo … >> "$GITHUB_ENV"` from the same line commented
+        # out or redirected to /dev/null, and either leaves TORTISE_HOST_CHECK
+        # unset while every assertion above stays perfect.
+        write_line = 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"'
+        assert any(ln.strip() == write_line for ln in code.splitlines()), (
+            "the `Host preflight` step no longer runs `" + write_line + "` as "
+            "a live (uncommented, undiverted) command. The assertions above it "
+            "could stay perfect while the export is commented out or sent to "
+            "/dev/null, and the tortoise-host half would then skip green — the "
             "same disarmed-preflight shape as #8605.")
+        # (5) EVERY `::error::` arm must EXIT NON-ZERO — not just the marker one.
+        # The step has four fail-closed arms (product URL not 200, marker miss,
+        # hop answers a wrong/3xx/4xx status, hop's 301 target wrong). Neutering
+        # the PRODUCT-URL arm alone is the same false PASS: the step announces an
+        # error, does not fail the job, `TORTISE_HOST_CHECK=1` is never written,
+        # and the deploy's own product page is asserted by nothing. Pinning only
+        # the marker arm left that one undetected (measured: `exit 1` → `exit 0`
+        # on the product-URL arm passed the whole pin).
+        arm_lines_code = code.splitlines()
+        error_at = [i for i, ln in enumerate(arm_lines_code) if "::error::" in ln]
+        assert error_at, (
+            "the `Host preflight` step emits no `::error::` at all — every "
+            "fail-closed arm was removed or downgraded")
+        for i in error_at:
+            assert any(
+                # `exit 1` alone, or a `case` arm's `exit 1 ;;`.
+                re.fullmatch(r"exit\s+1\s*(;;)?", arm_lines_code[j].strip())
+                for j in range(i, min(i + 3, len(arm_lines_code)))), (
+                "an `::error::` arm in the `Host preflight` step does not exit "
+                f"non-zero:\n{arm_lines_code[i]}\n"
+                "GitHub annotates the error and the step continues, so "
+                "TORTISE_HOST_CHECK=1 is never written, the tortoise-host half "
+                "skips green and nothing else fetches the product URL — the "
+                "#8605 false PASS on that arm.")
 
         # The hop probe still exists and still names the tortoise host, and the
         # target it is compared against is the URL whose body was fetched.
