@@ -176,11 +176,15 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
     # better carried by BEHAVIOUR, which the pins below do carry — MEASURED on a copy
     # by flipping `af_resolve`'s `__ERR__` arm from `return 1` to `return 0`: the
     # warning-count pin reds AND the not-red pin reds at its warning assertion. ⛔ Not
-    # the other two, and the earlier cut of this comment claimed they would: the
-    # title-attempt pin stays green (the stub logs every call whatever `rc` is), and
-    # the evidence assertion was satisfied by `af_open_issue`'s own line whenever
-    # `af_resolve`'s was silenced — which is why an earlier cut made it name BOTH
-    # substrate lines. ⛔ THAT NAMING WAS ITSELF A PROSE PIN (#13192 review cycle 11):
+    # the title-attempt pin, and the earlier cut of this comment claimed the evidence
+    # pin would not red either: it did not, because it was satisfied by
+    # `af_open_issue`'s own line whenever `af_resolve`'s was silenced — which is why an
+    # earlier cut made it name BOTH substrate lines. ⛔ NEITHER of those readings is
+    # still current, and the count is deliberately not restated: pins have been ADDED
+    # since (the AFTER/BEFORE/AT-the-close partition pins), so re-running the same
+    # `__ERR__` experiment now reds MORE than two rows. That is the point of the pins;
+    # a number here would be the stale-measurement class this repo keeps recording. The
+    # property is what matters: every row reds for a reason it names. ⛔ THAT NAMING WAS ITSELF A PROSE PIN (#13192 review cycle 11):
     # both literals live in `auto-file-issue.sh`, a file this change does not touch,
     # so a harmless reword there redded this pin (MEASURED: renaming
     # "ledger search failed" to "the ledger could not be searched" reds it and

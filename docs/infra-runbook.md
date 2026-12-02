@@ -1905,10 +1905,16 @@ value and silently reverts a hand-set Fly value — after you had seen `AGREE`. 
 first, then the Pages value, then redeploy Pages.
 
 ⚠️ **A `[ledger]` warning on a GREEN reading is not a red.** When the run reads `RC: 0` / `AGREE` it
-resolves all three ledger titles, and a failure to do so **logs `[ledger] …` and warns instead of
-failing the run** (#13192). Read the captured `[ledger]` line for the reason — that is the line that
-names WHICH failure occurred; the `::warning::` beside it only states the consequence (all three
-possible outcomes at once, because `af_resolve`'s exit code does not carry which one). What an
+resolves all three ledger titles, and a failure to do so **warns instead of failing the run**
+(#13192). Read the captured `[ledger]` lines for the reason — and read the RIGHT one: the line that
+names a **ledger RESOLVE** failure (`ledger search failed …`, `could not close …`, `could not
+comment …`) says WHICH failure occurred, and the `::warning::` beside it only states the consequence
+(all three possible outcomes at once, because `af_resolve`'s exit code does not carry which one).
+⛔ The OTHER `[ledger]` line on this path — `issue search failed … this failing run IS the alert` —
+is the substrate's FILING rationale (`auto-file-issue.sh:156`), re-emitted verbatim; on a green
+reading nothing was being filed and this run is NOT the alert. ⛔ And when the resolve could not
+even get a temp file there is **no `[ledger]` line at all**: the warning is self-describing
+(`could not create a temp file …`) and that is the whole signal. What an
 operator must DO differs by which half failed:
 
 | what the warning describes | the ledger is left | what to do |

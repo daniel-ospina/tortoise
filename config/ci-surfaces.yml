@@ -114,14 +114,16 @@ version: 1
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree.
 # ⛔ NO LIST OF PREVIOUS VALUES OF THE CLAUSE ABOVE IS KEPT HERE, and that is deliberate: its figures
 # move with every pool registration, so a list of them is a set of claims about trees that no longer
-# exist at this head — unverifiable by construction, and re-audited to no conclusion in review rounds
-# 3-8 of #14969. (Other paragraphs of this header do keep dated history; this one does not, and the
-# sentence is scoped to itself so it is not falsified by them.) What IS gradeable is the LIVE clause
-# above, and
+# exist at this head — re-derivable only from the commits that measured them
+# (`git show <sha>:config/ci-surfaces.yml`, which the span paragraph below does), never from THIS
+# tree, and re-audited to no conclusion in review rounds 3-8 of #14969. (Other paragraphs of this
+# header do keep dated history; this one does not, and the sentence is scoped to itself so it is not
+# falsified by them.) What IS gradeable is the LIVE clause above, and
 # `test_the_fast_shards_header_block_states_the_measured_emission` grades exactly that (the shard sets,
 # the `ceil(...)` minute, the two printed watchdog figures and the ratio).
-# The ONE historical fact that is kept is the movement THIS diff caused, because it is re-measurable on
-# this very tree: delete the `test_13192_consent_bookkeeping.py` row from `core` and the verb re-emits
+# The ONE historical fact about THIS clause that is kept is the movement THIS diff caused, because it
+# is re-measurable on this very tree: delete the `test_13192_consent_bookkeeping.py` row from `core`
+# and the verb re-emits
 # `six at 790.9 / six at 791.0`, the emission this branch's base (`6311c4056d`) carries — so this
 # registration is the LAST movement, which is the only ordering claim made here. A carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
