@@ -316,8 +316,10 @@ def _partly_failing_stub(tmp_path: Path) -> tuple[Path, Path]:
     Every other stub here drives all-fail or all-succeed, so `local errf line;
     rc=${rc:-0}` — which never RESETS the rc between titles — passed all ten pins
     (measured). It makes a SUCCESSFUL resolve warn `the '<title>' ledger could not be
-    resolved (exit 7)`: a false statement to the operator, emitted by the one signal a
-    green run produces, about a title that was in fact resolved.
+    resolved (exit 1)`: a false statement to the operator, emitted by the one signal a
+    green run produces, about a title that was in fact resolved. (`exit 1` is the
+    substrate's own `__ERR__` code, `auto-file-issue.sh:361-362`, and is what a sticky rc
+    actually reports — quoting the stub's own 7 would name an observable nothing emits.)
     """
     stub = tmp_path / "stub-mixed"
     stub.mkdir()
@@ -645,13 +647,22 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "the permissions-refused PATCH is no longer filed with the NON-retried "
             f"causes, so it reads as something to wait out: {text!r}")
         # ⛔ NO "never clear until" MEMBER. It was added for a wording the live text does
-        # not carry (`every tick fails` already satisfies this family on
-        # `consent-key-drift.yml:310`), and it ADMITS the INVERTED claim: "those never
-        # clear until the next green tick retries them" states the retry promise this
-        # pin exists to refuse, and passed (measured, 10 passed) where the family
-        # without it reds. A member that only ever widens is a bypass, not a synonym.
+        # not carry (`every tick fails` already satisfies this family), and it ADMITS the
+        # INVERTED claim: "those never clear until the next green tick retries them"
+        # states the retry promise this pin exists to refuse, and passed (measured, 10
+        # passed) where the family without it reds. A member that only ever widens is a
+        # bypass, not a synonym. ⛔ AND THE EVIDENCE IS ASSERTED BY CONTENT, NOT BY A LINE
+        # NUMBER (#14969 review round 14, P1): this used to cite
+        # `consent-key-drift.yml:310`, which was correct when written and stale one
+        # commit later — the round-9 diff added ten comment lines above it — and a stale
+        # pointer is a broken pin wherever it is offered as evidence. The claim is "the
+        # LIVE warning carries `every tick fails`", so that is what is asserted.
         not_retried = ("every tick fails", "on every tick", "identically on every tick",
                        "fails the same way")
+        assert any(n in _script() for n in not_retried), (
+            "no member of the non-retried family appears in the step SCRIPT — the claim "
+            "this comment makes is about the script, so it is asserted HERE, against any "
+            "accepted spelling, rather than cited by a line number that moves")
         assert any(n in text for n in not_retried), (
             "the credential/tool half is no longer named as NOT retried — a missing "
             f"token or gh/jq fails on every tick: {text!r}")
