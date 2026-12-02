@@ -509,9 +509,14 @@ def _unresolved_submissions(
       class and was ACCEPTED while the run raised at the submission's argument evaluation
       (full checker GREEN, run `AttributeError`). `_receiver_is_bound` now walks the
       function path from the class body to the submission and refuses each of those —
-      rows (27)/(28) pin the `@staticmethod` spelling and the nested rebinding — so the
-      binding is no longer an accepted fail-open. The ARITY of the callable still is; see
-      the unbound-class-function paragraph below. ⛔ TWO OVER-BLOCKS, BOTH
+      rows (27)/(28)/(29)/(30)/(31) pin the `@staticmethod` spelling, the nested rebinding,
+      a `self = …`/`for self in …` in the method body, a `match` capture and a
+      `global self` — so the binding is no longer an accepted fail-open. The forms that
+      COUNT as a binding are the ones `_own_bindings` collects (`Store`/`Del` names,
+      `import` aliases, `except … as`, `match` captures, `global`/`nonlocal`), and a
+      COMPREHENSION target is deliberately NOT one: it is its own scope, so collecting it
+      was a false RED (row (32)). The ARITY of the callable is still DECLARED, not analysed — see the
+      unbound-class-function paragraph below. ⛔ TWO OVER-BLOCKS, BOTH
       DELIBERATE (measured, round 16),
       and the boundary is the class's OWN BODY, not inheritance: (a) `class Impl(Base)`
       submitting `self._stamp_chain` REDs even though the MRO resolves it at run time,
@@ -761,25 +766,53 @@ def _unresolved_submissions(
         return names
 
     def _own_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-        """Names bound in THIS function's own scope — nested scopes excluded."""
+        """Names bound in THIS function's own scope — nested scopes and comprehensions out.
+
+        ⛔ THE COLLECTOR IS THE LIMIT OF WHAT `_receiver_is_bound` CAN SEE, so every form
+        Python gives a name is loaded here: `Store`/`Del` names, `import` aliases,
+        `except … as`, `match … as` (a `MatchAs`/`MatchStar`/`MatchMapping` capture is a
+        STRING, not a `Store` Name — round-21 finding, P2, measured: `case _ as self:`
+        re-bound the receiver while the arm stayed GREEN), and a `global`/`nonlocal`
+        declaration (it does not bind, but it moves the name OFF this scope's instance —
+        round-21 finding, P3, measured). ⛔ A COMPREHENSION IS ITS OWN SCOPE and its target
+        is NOT a binding here (round-21 finding, P3, measured: `[self for self in points]`
+        in a method left the method's `self` untouched, and collecting it was a false RED);
+        a walrus inside one DOES bind out here, so its target is collected anyway.
+        """
         found: set[str] = set()
 
-        def visit(node: ast.AST) -> None:
+        def visit(node: ast.AST, in_comprehension: bool = False) -> None:
             for child in ast.iter_child_nodes(node):
                 if isinstance(
                     child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
                 ):
                     found.add(child.name)  # a binding HERE; its body is another scope
                     continue
-                if isinstance(child, ast.Name) and isinstance(
-                    child.ctx, (ast.Store, ast.Del),
+                if isinstance(
+                    child,
+                    (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
                 ):
+                    visit(child, True)
+                    continue
+                if isinstance(child, ast.NamedExpr) and isinstance(
+                    child.target, ast.Name,
+                ):
+                    found.add(child.target.id)  # binds in the ENCLOSING function scope
+                elif isinstance(child, ast.Name) and isinstance(
+                    child.ctx, (ast.Store, ast.Del),
+                ) and not in_comprehension:
                     found.add(child.id)
                 elif isinstance(child, ast.alias):
                     found.add(child.asname or child.name.split(".")[0])
                 elif isinstance(child, ast.ExceptHandler) and child.name:
                     found.add(child.name)
-                visit(child)
+                elif isinstance(child, (ast.Global, ast.Nonlocal)):
+                    found.update(child.names)
+                elif isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
+                    found.add(child.name)
+                elif isinstance(child, ast.MatchMapping) and child.rest:
+                    found.add(child.rest)
+                visit(child, in_comprehension)
 
         visit(fn)
         return found
@@ -793,16 +826,32 @@ def _unresolved_submissions(
         int, tuple[list[str], set[str], bool]
     ] = {}
 
-    def _receiver_is_bound(path_ids: tuple[int, ...], receiver: str) -> bool:
-        fns = [f for f in path_ids if f in fn_info]
-        if not fns:
+    def _receiver_is_bound(
+        path_ids: tuple[int, ...], receiver: str, owner_class: int | None,
+    ) -> bool:
+        """Is `receiver` the INSTANCE of `owner_class` at this submission?
+
+        ⛔ THE METHOD IS THE FUNCTION DIRECTLY AFTER THE INNERMOST ENCLOSING CLASS, NOT THE
+        OUTERMOST FUNCTION ON THE PATH (round-21 finding, P2, measured as a false RED): a
+        class nested inside a factory function — `def make_impl(): class Impl: def
+        handler(self): …` — carries the factory FIRST on its path, and reading `fns[0]`
+        graded the FACTORY's first parameter, so an ordinary legal tree was refused with
+        "resolves to NO definition" (the defect row (8) exists to refuse). Only the
+        functions nested INSIDE the method are checked for a rebinding of the receiver.
+        """
+        if owner_class is None or owner_class not in path_ids:
             return False
-        params, body_only, is_static = fn_info[fns[0]]
+        after_class = path_ids[path_ids.index(owner_class) + 1:]
+        method_ids = [f for f in after_class if f in fn_info]
+        if not method_ids:
+            return False
+        method = method_ids[0]
+        params, body_only, is_static = fn_info[method]
         if is_static or not params or params[0] != receiver:
             return False
         if receiver in body_only:
             return False
-        for inner in fns[1:]:
+        for inner in method_ids[1:]:
             inner_params, inner_body, _ = fn_info[inner]
             if receiver in inner_params or receiver in inner_body:
                 return False
@@ -898,7 +947,8 @@ def _unresolved_submissions(
                             # leaves the receiver unbound and the submission raising at its
                             # own argument evaluation.
                             and _receiver_is_bound(
-                                submission_path.get(id(node), ()), receiver.id))
+                                submission_path.get(id(node), ()), receiver.id,
+                                owner_class))
             else:
                 # A receiver whose type is not statically known (`holder`, `sdk`): the
                 # module-wide set is all this walk has, and that is what keeps row (2) GREEN.
@@ -2988,15 +3038,19 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     #      GREEN before this row). A `@staticmethod` handler has no `self`, so spelling it is a
     #      `NameError` at the submission's argument evaluation however many classes define the
     #      method name — and the class-scoped leg, which decides on "the enclosing class
-    #      defines this method", had no way to see that. The reddening mutant is dropping the
-    #      `_receiver_is_bound` clause: this row goes `{}` and the raise stops firing.
+    #      defines this method", had no way to see that. ⛔ THE HANDLER DECLARES `self` ON
+    #      PURPOSE (round-21 finding, P2): the first cut took `handler(point)`, where the
+    #      PARAMETER clause already fires, so the `is_static` clause was pinned by nothing —
+    #      deleting it left the file at 128 passed while this shape measured `{}`. With
+    #      `handler(self, point)` the parameter is the receiver and only `@staticmethod` can
+    #      refuse, so deleting the `is_static` disjunct now reds this row (measured).
     static_handler_spells_self = _tree([
         "class Impl:",
         "    def _stamp_chain(self, point):",
         f"        {_STAMP_DOOR}(point)",
         "",
         "    @staticmethod",
-        "    async def handler(point):",
+        "    async def handler(self, point):",
         f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
     ])
     assert _unresolved_submissions(
@@ -3076,6 +3130,93 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(
         legal_loop_over_points, {"_stamp_chain"}) == {}
+
+    # (30) …INCLUDING A `match` CAPTURE, WHICH IS NOT A `Store` NAME (round-21 finding, P2,
+    #      measured GREEN before this row). `case _ as self:` re-binds the receiver in the
+    #      enclosing FUNCTION scope, so the submission reads that object while the pin said
+    #      the definition resolved. `ast.MatchAs.name` is a STRING — like
+    #      `ExceptHandler.name`, which the collector already special-cased — so an
+    #      `ast.Name(Store)` walk misses it. Deleting the `MatchAs`/`MatchStar`/`MatchMapping`
+    #      arm reds this row.
+    match_capture_rebinds_self = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, kind):",
+        "        match kind:",
+        "            case _ as self:",
+        f"                await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        match_capture_rebinds_self, {"_stamp_chain"}) == {8: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            match_capture_rebinds_self, ast.unparse(match_capture_rebinds_self),
+            "match-capture-rebinds-self")
+
+    # (31) …AND A `global self` MOVES THE NAME OFF THE INSTANCE WITHOUT BINDING IT (round-21
+    #      finding, P3, measured GREEN). Nothing is `Store`d, so the collector missed it;
+    #      the submission then reads the MODULE binding at run time. Deleting the
+    #      `Global`/`Nonlocal` arm reds this row.
+    global_rebinds_self = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self):",
+        "        async def helper():",
+        "            global self",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "        await helper()",
+    ])
+    assert _unresolved_submissions(
+        global_rebinds_self, {"_stamp_chain"}) == {8: "self._stamp_chain"}
+
+    # (32) …BUT A COMPREHENSION TARGET IS ITS OWN SCOPE AND MUST STAY GREEN (round-21
+    #      finding, P3, measured RED before this row): `[self for self in points]` leaves the
+    #      METHOD's `self` untouched, so collecting that target as a binding was a false RED
+    #      on ordinary legal code — the direction this file treats as a bug, not as caution.
+    comprehension_target = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "    async def handler(self, points):",
+        "        names = [self for self in points]",
+        f"        await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(comprehension_target, {"_stamp_chain"}) == {}
+
+    # (33) …AND THE METHOD IS THE FUNCTION AFTER THE CLASS, NOT THE OUTERMOST ON THE PATH
+    #      (round-21 finding, P2, measured as a FALSE RED before this row): a class nested in
+    #      a factory function carries the factory first, and reading `fns[0]` graded the
+    #      FACTORY's first parameter — so ordinary legal trees were refused with "resolves to
+    #      NO definition". Both nestings are legal code and both must stay GREEN; changing
+    #      the attribution back to `fns[0]` reds this row.
+    class_in_a_factory = _tree([
+        "def make_impl():",
+        "    class Impl:",
+        "        def _stamp_chain(self, point):",
+        f"            {_STAMP_DOOR}(point)",
+        "",
+        "        async def handler(self, point):",
+        f"            await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+        "    return Impl",
+    ])
+    assert _unresolved_submissions(class_in_a_factory, {"_stamp_chain"}) == {}
+
+    class_in_a_method = _tree([
+        "class Outer:",
+        "    async def h(self):",
+        "        class Impl:",
+        "            def _stamp_chain(self, point):",
+        f"                {_STAMP_DOOR}(point)",
+        "",
+        "            async def go(self, point):",
+        f"                await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _unresolved_submissions(class_in_a_method, {"_stamp_chain"}) == {}
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
