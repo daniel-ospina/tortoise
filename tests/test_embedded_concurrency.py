@@ -274,11 +274,12 @@ class _WriterProgress:
             #    verbatim; `startup_s=0` is tighter than the bug).
             raise ValueError(
                 f"startup_s={self.startup_s:g}s must exceed "
-                f"bound_s={self.bound_s:g}s — an allowance that is not looser "
-                "than the cadence bound is the #10045 defect, not a fix. Raise "
-                f"startup_s above the measured start-up cost (>= "
-                f"{_MIN_STARTUP_ALLOWANCE_S:g}s), or raise bound_s to the "
-                f"{_WRITER_PROGRESS_BOUND_S:g}s default")
+                f"bound_s={self.bound_s:g}s (and clear the "
+                f"{_MIN_STARTUP_ALLOWANCE_S:g}s start-up floor) — an allowance "
+                "that is not strictly looser than the cadence bound is the "
+                "#10045 defect restated, not a fix. Drop `startup_s=` instead "
+                f"if bound_s is at its {_WRITER_PROGRESS_BOUND_S:g}s default: "
+                "None already means that default's own allowance")
         if startup_s is not None and self.startup_s < _MIN_STARTUP_ALLOWANCE_S:
             # 3. A NOMINAL allowance. `startup_s > bound_s` is the sign of a
             #    fix, not proof of one: 1.0 s clears a 0.6 s cadence bound and is
@@ -768,12 +769,13 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # an allowance that is BOTH looser than its cadence bound AND at or above
     # `_MIN_STARTUP_ALLOWANCE_S`.
     #
-    # ⛔ THE RUNTIME HALF DOES NOT MAKE THIS ONE UN-EVADABLE. `__init__` enforces
-    # only the SIGN (`startup_s > bound_s`), because the magnitude it would have to
-    # compare against is this file's measured constant, not the helper's business.
-    # So the floor is STATIC-HALF-ONLY, and the ways round the static half are
-    # closed here rather than asserted away: an alias (below), a `**kwargs` spread
-    # (the keyword check), and a bound passed in an undeclared NAME (`allowable`).
+    # ⛔ THIS HALF IS ATTRIBUTION AND INVENTORY, NOT THE ONLY DEFENCE. `__init__`
+    # refuses a sub-floor allowance on EVERY construction path, so a site reached
+    # through `globals()`, `eval`, a wrapper or an alias still cannot re-arm #10045
+    # (round-7 review proved the static walk alone could not see one). What this
+    # walk adds is the LINE NUMBER — which site to fix — plus the inventory that
+    # notices a site leaving it. So a shape this walk cannot grade is refused for
+    # THAT reason, and never asserted away as if the walk were the guarantee.
     tree = ast.parse(Path(__file__).read_text())
     parents = {child: node for node in ast.walk(tree)
                for child in ast.iter_child_nodes(node)}
@@ -805,14 +807,27 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         "`getattr`, or reached as an attribute, so its call sites drop out of "
         "this pin's walk and go bounds-unchecked. Write a direct call")
 
-    # The only allowances a site may name. ⛔ `_TRIP_ALLOWANCE_S` is NOT in this
-    # set: it is 0.5 s, 10x below the measured start-up, and admitting it by name
-    # at ANY site made it a sanctioned way to re-arm #10045 (round-7 review: a
-    # non-trip site with `bound_s=0.4, startup_s=_TRIP_ALLOWANCE_S` stayed green).
-    # The trip arm does not need a sub-floor CALL-SITE allowance — it constructs
-    # legally and lowers `prog.startup_s` on the instance, which is the one place
-    # a sub-floor allowance is legitimate.
-    allowable = {"_FAKE_WRITER_STARTUP_S", "_MIN_STARTUP_ALLOWANCE_S"}
+    # ⛔ A BOUND IS GRADED BY ITS VALUE, NOT ITS SPELLING. An allow-list of names
+    # failed in BOTH directions at once (round-8 review, each verified): it
+    # admitted `_TRIP_ALLOWANCE_S` - a 0.5 s constant, i.e. #10045 re-armed -
+    # at any site that named it, and it refused `_WRITER_PROGRESS_BOUND_S` (40 s,
+    # the value the blessed `None` arm itself produces) with a message claiming the
+    # pin "cannot see how large" a module constant it had just parsed. Names
+    # RESOLVE against this module, so every spelling is graded by the same floor
+    # and the same strictly-looser arm as a literal.
+    def _bound_value(node):
+        """The number a bound expression denotes, or `None` if this pin cannot
+        resolve it (a LOCAL name, e.g. the `bound_s=bound` at the site that
+        reddened `test-carve-out (b)`, is invisible to a static walk)."""
+        if isinstance(node, ast.Constant):
+            value = node.value
+        elif isinstance(node, ast.Name) and node.id in globals():
+            value = globals()[node.id]
+        else:
+            return None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        return None
 
     def _wp_calls(scope):
         """Every `_WriterProgress(...)` call directly in a statement list."""
@@ -856,68 +871,77 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         if deliberate_refusal(call):
             exempt.append(call.lineno)
             continue
-        kw = {k.arg: k.value for k in call.keywords if k.arg}
-        assert len(kw) == len(call.keywords), (
+        bounds = {k.arg: k.value for k in call.keywords if k.arg}
+        assert len(bounds) == len(call.keywords), (
             f"line {call.lineno}: a `**kwargs` spread hides this call's bounds "
             "from the pin — write the keywords out")
-        assert "bound_s" in kw and "startup_s" in kw, (
-            f"line {call.lineno}: this `_WriterProgress` must name BOTH bounds; "
-            "one left to a default is a bound nobody can see — and if the "
+        assert len(call.args) <= 4, (
+            f"line {call.lineno}: `_WriterProgress` takes at most "
+            "`(proc, label, bound_s, startup_s)` — this call passes "
+            f"{len(call.args)} positional argument(s)")
+        for slot, slot_name in enumerate(("bound_s", "startup_s"), start=2):
+            if len(call.args) > slot:
+                # A POSITIONAL bound is as visible as a keyword one. Refusing it
+                # as "a bound left to a default" was a false block with an untrue
+                # reason (round-8 review, verified red) — grade it instead.
+                assert slot_name not in bounds, (
+                    f"line {call.lineno}: `{slot_name}` is passed TWICE "
+                    "(positionally and by keyword) — write the bounds one way")
+                bounds[slot_name] = call.args[slot]
+        assert "bound_s" in bounds and "startup_s" in bounds, (
+            f"line {call.lineno}: this `_WriterProgress` must supply BOTH bounds "
+            "(as keywords, or in the `(bound_s, startup_s)` positional slots): a "
+            "bound left to a default is a bound nobody can see, and if the "
             "first read falls back to the cadence bound that is the #10045 "
             "false red this seam removes")
-        cadence, allowance = kw["bound_s"], kw["startup_s"]
-        # The default, named OR spelled out. A literal equal to the constant is
-        # behaviourally the default, and refusing it would be a FALSE BLOCK whose
-        # message ("the child's start-up is charged to it again") would be untrue
-        # (round-6 review) — drift of the default is caught by the floor above.
-        at_default_bound = (
-            (isinstance(cadence, ast.Name)
-             and cadence.id == "_WRITER_PROGRESS_BOUND_S")
-            or (isinstance(cadence, ast.Constant)
-                and cadence.value == _WRITER_PROGRESS_BOUND_S))
+        cadence, allowance = bounds["bound_s"], bounds["startup_s"]
+        cadence_s = _bound_value(cadence)
+        # The default, named OR spelled out OR aliased to a resolvable constant.
+        # Drift of the default is caught by the floor below.
+        at_default_bound = cadence_s == _WRITER_PROGRESS_BOUND_S
         if isinstance(allowance, ast.Constant) and allowance.value is None:
             if not at_default_bound and isinstance(cadence, ast.Name):
-                # A NAME this pin cannot evaluate (e.g. an alias of the default,
+                # A name this pin cannot resolve (e.g. an alias of the default,
                 # which is legitimate but indistinguishable from a tight bound
                 # here). Say what it can actually know, rather than asserting a
                 # charge that a 40 s alias does not produce (round-7 review).
                 raise AssertionError(
-                    f"line {call.lineno}: this pin cannot evaluate "
-                    f"`{cadence.id}` to tell the 40 s default from a tight "
-                    "bound, so `startup_s=None` cannot be graded here — write "
+                    f"line {call.lineno}: this pin cannot resolve "
+                    f"`bound_s={cadence.id}` to a number, so it cannot tell the "
+                    f"{_WRITER_PROGRESS_BOUND_S:g}s default from a tight bound "
+                    "and `startup_s=None` cannot be graded here — write "
                     "`_WRITER_PROGRESS_BOUND_S` directly, or name `startup_s=`")
             assert at_default_bound, (
                 f"line {call.lineno}: `startup_s=None` keeps the single-bound "
-                "behaviour, which is only safe at the 40 s real-writer bound "
-                f"— it is {ast.unparse(cadence)} here, and at that cadence the "
-                "child's start-up is charged to it again")
-        elif isinstance(allowance, ast.Name):
-            assert allowance.id in allowable, (
-                f"line {call.lineno}: `startup_s={allowance.id}` is not one of "
-                f"{sorted(allowable)}, so this pin cannot see how large it is — "
-                "a name whose magnitude is invisible is the shape that let "
-                "`startup_s=1.0` through")
+                "behaviour, which is only safe at the "
+                f"{_WRITER_PROGRESS_BOUND_S:g}s real-writer bound — it is "
+                f"{ast.unparse(cadence)} here, and at that cadence the child's "
+                "start-up is charged to it again")
         else:
-            assert (isinstance(allowance, ast.Constant)
-                    and isinstance(allowance.value, (int, float))), (
-                f"line {call.lineno}: `startup_s={ast.unparse(allowance)}` is "
-                "neither `None`, a constant, nor one of the declared allowance "
-                "names — the pin cannot grade it")
-        if (isinstance(allowance, ast.Constant)
-                and isinstance(allowance.value, (int, float))):
-            assert allowance.value >= _MIN_STARTUP_ALLOWANCE_S, (
-                f"line {call.lineno}: startup_s={allowance.value:g}s is under "
+            allowance_s = _bound_value(allowance)
+            assert allowance_s is not None, (
+                f"line {call.lineno}: `startup_s={ast.unparse(allowance)}` does "
+                "not resolve to a module-level number, so this pin cannot grade "
+                "its magnitude — write a literal, or one of the module constants "
+                f"({_FAKE_WRITER_STARTUP_S:g}s, {_MIN_STARTUP_ALLOWANCE_S:g}s, "
+                f"{_WRITER_PROGRESS_BOUND_S:g}s)")
+            assert allowance_s >= _MIN_STARTUP_ALLOWANCE_S, (
+                f"line {call.lineno}: startup_s={allowance_s:g}s is under "
                 f"the {_MIN_STARTUP_ALLOWANCE_S:g}s floor (3x the "
                 f"{_MEASURED_WORST_STARTUP_S:g}s start-up measured here), so on "
                 "a loaded host the first read trips it — that is the #10045 "
                 "false red re-armed at a larger number")
-            if isinstance(cadence, ast.Constant) and isinstance(
-                    cadence.value, (int, float)):
-                assert allowance.value > cadence.value, (
-                    f"line {call.lineno}: startup_s={allowance.value:g}s is not "
-                    f"looser than bound_s={cadence.value:g}s — an allowance "
-                    "that is not looser than the cadence bound IS the #10045 "
-                    "defect")
+            if cadence_s is not None:
+                assert allowance_s > cadence_s, (
+                    f"line {call.lineno}: startup_s={allowance_s:g}s must exceed "
+                    f"bound_s={cadence_s:g}s — the seam refuses equality for "
+                    "the same reason: an allowance that is not strictly looser "
+                    "than the cadence bound is the #10045 defect restated. At "
+                    "the default bound, write `startup_s=None` instead")
+            # A cadence held in a LOCAL name cannot be resolved by a static walk
+            # (the site that reddened `test-carve-out (b)` passes `bound_s=bound`),
+            # so the floor above is what carries this pin there — and the seam
+            # enforces the strict pair at run time on every path regardless.
         sites.append(call.lineno)
     # EXACT, not a floor: 8 pinned sites (the other 2 constructions are the
     # deliberate negatives). A `>= 6` threshold let the walk lose a QUARTER of its
