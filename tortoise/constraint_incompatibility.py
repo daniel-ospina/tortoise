@@ -240,13 +240,20 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
         return True
     # The LAST clause segment only: a negation in a previous clause or sentence governs
     # its own predicate, not this number (#14978 review cycle 6, P0).
-    pre = _CLAUSE_BREAK.split(haystack[:index].lower())[-1]
+    # ⛔ THE SPLIT RUNS BEFORE THE LOWERCASE (#14978 review, P2). `_CLAUSE_BREAK` used to be
+    # `[.;:!?]`, so EVERY period was a boundary — an ellipsis and an abbreviation truncated
+    # the window and the negation was lost: *"Marketing does not ... take 60 %"* and
+    # *"Marketing does not, i.e. never, take 60 %"* each minted `60 + 70 = 130 %`, while the
+    # same sentences without the punctuation abstained. A boundary is now punctuation
+    # followed by whitespace and then a sentence-OPENER, which needs the case the old order
+    # had already destroyed.
+    pre = _CLAUSE_BREAK.split(haystack[:index])[-1].lower()
     # ⛔ `not fewer/less than` IS A FLOOR, NOT A NEGATION (#14978 review cycle 5, P1).
     # `_LOWER_BOUND` deliberately KEEPS that spelling ("for a lower bound the total is at
     # least the sum … the answer must FIRE"), and this filter then discarded it, so
     # `no fewer than 60 %` fired while `not fewer than 60 %` went silent. The bound is
     # read before the negation, exactly as `_imprecise` reads it.
-    if re.search(r"\b(?:no|not)\s+(?:less|fewer)\s+than\s*$", pre):
+    if re.search(r"\b(?:no|not|never)\s+(?:less|fewer)\s+than\s*$", pre):
         return True
     matched = _NEGATION_BEFORE_SHARE.search(pre)
     if matched is None:
@@ -319,7 +326,12 @@ _NEGATION_BEFORE_SHARE = re.compile(
     # every word processor and CMS produces, and reading only the ASCII one left the
     # commonest spelling of the shape summed (`isn\u2019t allocated 60 %` + 70 % -> 130 %).
     # ⛔ `not only` / `not surprisingly` / `not unexpectedly` negate nothing.
-    r"(?:\bnot\b|(?<=\w)n['\u2019]t|\bcannot\b)"
+    # ⛔ `never` AND `neither` ARE NEGATIONS (#14978 review, P2): the vocabulary was
+    # `not`/`n't`/`cannot` only, so *"Marketing NEVER takes 60 % of the budget."* beside a
+    # 70 % share minted `130 %`, and *"Neither marketing nor sales takes 60 % of the
+    # budget."* did the same. Both are ordinary business English and both are one fact
+    # stated as absent.
+    r"(?:\bnot\b|(?<=\w)n['\u2019]t|\bcannot\b|\bnever\b|\bneither\b)"
     r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
     r"(?:\W*\w[\w'\u2019\-]*){0,6}\W*$")
 
@@ -328,10 +340,30 @@ _NEGATION_BEFORE_SHARE = re.compile(
 #: the six-word window with `\W*` filler reached across `.`/`;`, and *"The travel budget
 #: is not approved. Marketing takes 60 % of the budget."* stopped conflicting —
 #: measured, a regression against the parent head, on the share AND capacity surfaces).
-_CLAUSE_BREAK = re.compile(r"[.;:!?]")
+#: ⛔ A PERIOD IS NOT A BOUNDARY ON ITS OWN (#14978 review, P2): `[.;:!?]` split an ELLIPSIS
+#: (`does not ... take 60 %`) and an ABBREVIATION (`does not, i.e. never, take 60 %`) inside
+#: the clause, dropped the `not` with the truncated prefix, and minted `60 + 70 = 130 %` on
+#: both. A sentence boundary is punctuation + whitespace + a sentence-opener, which is why
+#: this pattern is applied BEFORE the text is lowercased.
+_CLAUSE_BREAK = re.compile(r"(?<=[.!?])\s+(?=[\"'(A-Z0-9]|$)|;|:")
 #: A coordinated clause introduces a SECOND predicate, so the `not` no longer governs
 #: this number (*"did not forecast this, and takes 60 %"*).
-_COORDINATION = re.compile(r"\b(?:and|but|however|although|while)\b", re.IGNORECASE)
+#: ⛔ `however` IS NOT A SECOND PREDICATE (#14978 review, P1). It sat in this set, so
+#: *"Marketing does not, however, take 60 % of the budget."* was read as ASSERTED and summed
+#: with a 70 % share into `130 % of one budget` — a fabricated contradiction, through
+#: `question_scope` -> `triage_pairs` -> `writes_nand`, on the commonest spelling of a
+#: concessive adverb. The other four members stay, because they DO join clauses.
+#: ⛔ AND THE CONNECTIVE MUST INTRODUCE A NEW PREDICATE (#14978 review, P1): the coordinated
+#: span may share the negation's AUXILIARY (*"does not and will not take 60 %"*, *"is not,
+#: and has never been, allocated 60 %"*, *"do not, but should, allocate 60 %"*) — those are
+#: one predicate with one negation, so the lookahead refuses a connective followed by an
+#: auxiliary and the shape abstains, while *"did not forecast this, and takes 60 %"* still
+#: fires. Doctrine: where the two readings cannot be separated, silence beats a minted NAND.
+_COORDINATION = re.compile(
+    r"\b(?:and|but|although|while)\b"
+    r"(?!\s+(?:will|would|shall|should|can|cannot|must|may|might|is|are|was|were|be|been"
+    r"|being|has|have|had|do|does|did|not)\b)",
+    re.IGNORECASE)
 
 #: A percentage that is stated as a share of a named pool. The pool noun is
 #: captured because two shares are only comparable when they are shares of the
@@ -712,10 +744,39 @@ _RANGE_UNIT = r"(?:%|percent|per\s?cent|people|person|seats?|slots?|hours?|days?
 #: the failure direction if a pathological spelling ever exceeded it is an unrefused
 #: range end (a minted sum), which is why the window is generous rather than tight.
 _RANGE_LOOKBEHIND = 96
+#: ⛔ THE WINDOW COUNTS CONTENT, NOT CHARACTERS (#14978 review, P2). A raw 96-character
+#: slice let PADDING push a range's own `between 10 people … and` out of the window:
+#: 76 spaces (or tabs, or newlines — a column-padded table dump, a wrapped captured span)
+#: re-opened round 19's P1 and both ends were summed, `35 person against a capacity of 20
+#: seat`. So the slice is taken RAW-but-generous and WHITESPACE-COLLAPSED before the
+#: pattern sees it, which makes the window insensitive to padding up to
+#: `_RANGE_LOOKBEHIND_RAW` characters. Beyond that it is a declared limit, pinned: a
+#: captured span with more than ~1 KB of pure whitespace between a range's two ends is not
+#: a range this leg can prove.
+_RANGE_LOOKBEHIND_RAW = 1024
 #: How far AFTER a quantity its own modifier phrase is looked for (#14978 review, P2).
 #: Bounded for the same reason as `_RANGE_LOOKBEHIND`: the tail was sliced and scanned in
-#: full per quantity, which made the walk quadratic in the row length.
+#: full per quantity, which made the walk quadratic in the row length. Collapsed and raw
+#: for the same reason as above — padding must not eat the modifier's window.
 _TAIL_LOOKAHEAD = 256
+_TAIL_LOOKAHEAD_RAW = 1024
+#: A run of whitespace, collapsed before either window is matched (#14978 review, P2).
+_WHITESPACE_RUN = re.compile(r"\s+")
+
+
+def _content_window(text: str, start: int, end: int, *, keep: int) -> str:
+    """`text[start:end]` with whitespace collapsed, cut to its last `keep` characters.
+
+    ⛔ PADDING IS NOT CONTENT (#14978 review, P2). Both windows below were sized against
+    the LONGEST SPELLING their pattern admits, but a raw slice spends its budget on the
+    whitespace between the words: 76 spaces between *"between 10 people"* and *"and 25
+    people"* pushed the range's own head out of a 96-character look-behind, both ends were
+    summed, and a real range became a fabricated capacity NAND. Collapsing first means the
+    budget is spent on the words the pattern actually reads.
+    """
+    if end <= start:
+        return ""
+    return _WHITESPACE_RUN.sub(" ", text[start:end])[-keep:]
 _RANGE_DIGITS = r"\d[\d.,]{0,40}"
 _RANGE_BEFORE = re.compile(
     rf"(?:{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s*(?:-|–|—|to)\s*|"
@@ -824,8 +885,9 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     percentage at its own point (`"60.5% …"` → `"60"`), so the postfix cap stayed
     invisible for every decimal share.
     """
-    if _RANGE_BEFORE.search(
-            text[max(0, match.start() - _RANGE_LOOKBEHIND):match.start()]):
+    if _RANGE_BEFORE.search(_content_window(
+            text, max(0, match.start() - _RANGE_LOOKBEHIND_RAW), match.start(),
+            keep=_RANGE_LOOKBEHIND)):
         return True
     # ⛔ EVERY WINDOW IS BOUNDED, AND THE TAIL IS SLICED ONCE (#14978 review, P2). The
     # three lookaheads below each ran over `text[match.end():]` — a copy of the WHOLE
@@ -835,7 +897,9 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # patterns admit (`at the very least` / `at most for the first year`), so no cap, floor
     # or range-end spelling loses its window; a modifier further away than 256 characters
     # is not part of this share's phrase, which is the rule the rounds above settled.
-    tail = text[match.end():match.end() + _TAIL_LOOKAHEAD].lstrip(" \t,;")
+    tail = _content_window(
+        text, match.end(), min(len(text), match.end() + _TAIL_LOOKAHEAD_RAW),
+        keep=_TAIL_LOOKAHEAD).lstrip(" \t,;")
     if _RANGE_AFTER.match(tail):
         return True
     if _is_cap_window(match.group(0)):
@@ -850,7 +914,6 @@ def _imprecise(text: str, match: re.Match[str]) -> bool:
     # least 130 %, certain — was SILENCE, while the comma-less spelling fired. One
     # spelling, two outcomes, and the survivor was the one the cap path's own comment
     # says must be handled.
-    tail = text[match.end():match.end() + _TAIL_LOOKAHEAD].lstrip(" \t,;")
     if _FLOOR_TRAILING.search(tail):
         return False
     if _TRUNCATED_VERY.search(match.group(0)):
