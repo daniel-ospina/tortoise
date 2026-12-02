@@ -10,7 +10,11 @@
 #      DIRECT R2 freshness (per-team,
 #      POOLED into ONE subject-less POOL_STALE incident naming the N stale
 #      tenants — #4994: one systemic fault is one issue, not one per tenant;
-#      per-tenant STALE stays watcher-owned)
+#      per-tenant STALE stays watcher-owned). #14981: the accounting is scoped
+#      to the DR-COVERED pool (the sweep's eligible set, read from `per_team:
+#      not_eligible`) — every prefix is still measured and logged, but a pool
+#      the sweep will never write again is not a DR failure. Fail-open: no
+#      eligibility label ⇒ assert the WHOLE pool, as before.
 #   2. GET /status (classify: connect-fail → APP_DOWN; app-503/429 → up)
 #   3. kill-switch check — a DISABLED sweep is NOT automatically intentional:
 #      config_error → SWEEP_CONFIG_ERROR; storage_error → R2_UNLISTABLE (#3147:
@@ -1070,6 +1074,26 @@ R2_TEAM_COUNT=0     # team prefixes present under backups/
 # the driver — which has no per-org probe — would strand open forever.
 STALE_TEAM_COUNT=0  # measured stale (> STALE_MIN) default archives this run
 STALE_TEAMS=""     # the same teams, one `- <org> — <age>m` line each
+# #14981: the freshness accounting is scoped to the DR-COVERED pool, and this
+# is the evidence for it. The sweep only ever archives orgs the eligibility
+# gate selects (`enumerate_eligible_orgs`: tier != 'free' AND backup_enabled —
+# #655/#3658), so a `backups/<org>/` prefix that outlives an org's eligibility
+# is never written again: its archive ages for ever BY DESIGN. Counting those
+# as DR failures made the pool permanently unfresh — measured 2026-12-02, 77
+# declared stale against 28 eligible orgs in the same run, so the incident
+# could never reach a `POOL_MEASURED_FRESH` reading and `resolve_global`'s
+# recovery window was INERT (never able to fire, while appearing to protect
+# the pool). Same defect class as #3658, one leg over: there it was
+# NEVER_BACKED_UP over the whole org census, here it is POOL_STALE.
+#
+# The population is read from /status `per_team`, whose `not_eligible` label
+# IS that gate (#3658 made the watcher classify the non-eligible tail instead
+# of alerting on it). Nothing is inferred: no label ⇒ no scoping. That is the
+# fail-open-toward-alerting direction #3658 chose — an unconfirmed eligibility
+# read measures the WHOLE pool, which can only over-alert, never silence.
+NOT_ELIGIBLE_IDS="" # newline-delimited org ids outside the sweep's eligible set
+SCOPED_OUT_COUNT=0   # pools measured but NOT asserted (not DR-covered, #14981)
+
 # #2796 (review P1): `aws --output text` renders a LIST as ONE tab-separated
 # line, so a bare `while read` measured only the LAST team. Split on tabs first
 # (process substitution keeps the current shell, so the counters propagate).
@@ -1079,6 +1103,81 @@ STALE_TEAMS=""     # the same teams, one `- <org> — <age>m` line each
 # fresh. R2_LIST_OK stays 1 only when the top-level AND every per-team listing
 # succeeded (the whole pool is genuinely measured).
 R2_LIST_OK=0
+
+# org_in_scope <org_id>: 0 when the org is a DR target (or the scope is
+# unknown), 1 when /status declared it outside the sweep's eligible set. A
+# `case` on a delimited string, not `grep`: this runs once per R2 prefix and
+# must not depend on the caller's PATH (`set -e` would kill the run on the
+# usual `grep -q` … `|| true` miss-shape too).
+org_in_scope() { # <org_id>
+  [ -n "$NOT_ELIGIBLE_IDS" ] || return 0
+  case $'\n'"$NOT_ELIGIBLE_IDS"$'\n' in
+    *$'\n'"$1"$'\n'*) return 1 ;;
+  esac
+  return 0
+}
+
+# ── 0a-scope. WHICH POOL the direct leg asserts freshness over (#14981) ─────
+# Best-effort and deliberately non-fatal: this probe decides a POPULATION, not
+# an outcome, so a failure here must never cost the run (the same rule as the
+# AWS-CLI install step in the workflow). An empty/failed read leaves the scope
+# UNKNOWN and the leg measures every prefix, exactly as before #14981.
+#
+# Why a second GET even though section 1 fetches /status: section 1 runs AFTER
+# this leg and its APP_DOWN arm `finish`es, so the direct leg's whole point —
+# "the only signal that covers an app-down crash-loop" — requires this leg to
+# complete before any app verdict is taken. Reordering the two would file no
+# POOL_STALE at all on an app-down run, which is the one run it exists for.
+# The payload is also NOT reused by section 1: an app that died between the two
+# reads must still file APP_DOWN, and a cached body would hide exactly that.
+SCOPE_TRUSTED=0
+SCOPE_REASON=""
+if [ "$SIMULATE_APP_DOWN" = "true" ]; then
+  SCOPE_REASON="simulate_app_down"
+else
+  SCOPE_STATUS="$(curl -sS -m 20 -H "Authorization: Bearer $KEY" \
+    "${API}/v1/internal/backups/status" 2>/dev/null || true)"
+  if [ -z "$SCOPE_STATUS" ]; then
+    SCOPE_REASON="/status unreadable this run"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e '(.per_team|type)=="object"' >/dev/null 2>&1; then
+    SCOPE_REASON="no per_team object in /status"
+  elif ! printf '%s' "$SCOPE_STATUS" | jq -e --argjson max "$DRIVER_DOWN_MIN" \
+      '(.watcher.running == true) and ((.watcher.age_minutes|type) == "number")
+       and (.watcher.age_minutes <= $max)' >/dev/null 2>&1; then
+    # #14981 review P1: /status serves `per_team` from the watcher's LAST poll
+    # with no liveness check (hosted_api.py:51897/51985), so a dead thread keeps
+    # republishing a frozen classification for ever — and a frozen
+    # `not_eligible` would silently UN-ASSERT a paying org on the one leg that
+    # is supposed to survive an app fault. Trust the labels only when the
+    # producer is demonstrably alive AND recent; otherwise fail open.
+    SCOPE_REASON="watcher not demonstrably live (running/age_minutes) — its classification may be a frozen snapshot"
+  else
+    SCOPE_TRUSTED=1
+    # Review P2: these KEYS are app-supplied, and the set is newline-delimited.
+    # A key carrying a newline would fabricate TWO ids — one of which can be a
+    # real team — and silently un-assert it. The shape filter therefore has to
+    # run in jq, on the WHOLE key, BEFORE anything is joined into lines: a shell
+    # filter downstream is too late, because the split has already happened
+    # (`evil\nteamA` yields the perfectly-shaped id `teamA`). Same rule the
+    # top-level listing applies to its own prefixes ("skipping unexpected team
+    # prefix"), applied to the one data path that trusts app-supplied strings.
+    NOT_ELIGIBLE_IDS="$(printf '%s' "$SCOPE_STATUS" | jq -r \
+      'if (.per_team|type)=="object" then (.per_team|to_entries[]
+         |select(.value=="not_eligible")
+         |.key|select(test("^[A-Za-z0-9_-]+$"))) else empty end' \
+      2>/dev/null || true)"
+  fi
+fi
+if [ "$SCOPE_TRUSTED" = "1" ]; then
+  if [ -n "$NOT_ELIGIBLE_IDS" ]; then
+    log "eligibility scope: CONFIRMED — $(printf '%s\n' "$NOT_ELIGIBLE_IDS" | wc -l | tr -d ' ') org(s) outside the sweep's eligible set; measured, not asserted (not DR-covered)"
+  else
+    log "eligibility scope: CONFIRMED — 0 org(s) outside the sweep's eligible set (the whole pool is a DR target)"
+  fi
+else
+  log "eligibility scope: UNKNOWN (${SCOPE_REASON}) — asserting freshness over the WHOLE pool (fail-open toward alerting)"
+fi
+
 # Bucket-scoped probe (head-bucket) — R2's S3 API does not reliably support
 # the account-level ListBuckets call from an object-scoped access key.
 if [ "$AWS_CLI_MISSING" = "1" ]; then
@@ -1145,6 +1244,16 @@ if [ "$R2_OK" = "1" ]; then
           ;;
       esac
       R2_TEAM_COUNT=$((R2_TEAM_COUNT + 1))
+      # #14981: is this prefix a DR target? Still MEASURED either way (the age
+      # is real evidence and an operator may need it), just not ASSERTED when
+      # the sweep does not serve the org. Skipping the measurement instead
+      # would also skip the listing calls, which is what keeps R2_LIST_OK
+      # honest on a genuine storage fault.
+      org_scoped=1
+      if ! org_in_scope "$org_id"; then
+        org_scoped=0
+        SCOPED_OUT_COUNT=$((SCOPED_OUT_COUNT + 1))
+      fi
       # #2375: DEFAULT-graph freshness ONLY — nested default segment
       # (backups/{org_id}/default/) + legacy flat (pre-#2313 default dumps;
       # flat keys start with the dump year "2xxx" so the 2-prefix never
@@ -1244,36 +1353,51 @@ if [ "$R2_OK" = "1" ]; then
           # the filed body (`UNPARSEABLE_TEAMS`, below). Same value, other
           # channel — an unredacted secret shape here is the leak 78q exists to
           # prevent, so scrub and bound BOTH channels or the fix is half a fix.
-          log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — treating pool as stale"
-          POOL_STALE=1
-          # #10234 review P2 (round 4): this is the ONLY pool-stale cause with no
-          # healthy reading. The other two are ambiguous — "team prefix present
-          # but no default archive" is exactly what a team whose DEFAULT graph is
-          # legitimately empty looks like while a CUSTOM graph archives (the
-          # driver's own `no_teams|no_work` arm resolves SWEEP_NO_COVERAGE on that
-          # reading, and #2375 keeps this leg DEFAULT-only). Gate on THIS flag, not
-          # on the pooled POOL_STALE, or a healthy custom-only team would red every
-          # timeout run forever.
-          POOL_UNPARSEABLE=1
-          # #4994: the pooled incident names its tenants. Record this one too, or
-          # an operator holding the incident cannot tell which LastModified to fix
-          # without the 90-day run log.
-          UNPARSEABLE_COUNT=$(( ${UNPARSEABLE_COUNT:-0} + 1 ))
-          UNPARSEABLE_TEAMS="${UNPARSEABLE_TEAMS}- ${org_id} — newest archive timestamp '$(redact_truncate "$newest" 80)' could not be parsed
+          # #14981: still LOGGED for an out-of-scope prefix (a corrupt stamp is a
+          # real defect an operator may want) but it does not red a pool the
+          # sweep never serves.
+          if [ "$org_scoped" = "1" ]; then
+            log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — treating pool as stale"
+            POOL_STALE=1
+            # #10234 review P2 (round 4): this is the ONLY pool-stale cause with no
+            # healthy reading. The other two are ambiguous — "team prefix present
+            # but no default archive" is exactly what a team whose DEFAULT graph is
+            # legitimately empty looks like while a CUSTOM graph archives (the
+            # driver's own `no_teams|no_work` arm resolves SWEEP_NO_COVERAGE on that
+            # reading, and #2375 keeps this leg DEFAULT-only). Gate on THIS flag,
+            # not on the pooled POOL_STALE, or a healthy custom-only team would red
+            # every timeout run forever.
+            POOL_UNPARSEABLE=1
+            # #4994: the pooled incident names its tenants. Record this one too,
+            # or an operator holding the incident cannot tell which LastModified
+            # to fix without the 90-day run log.
+            UNPARSEABLE_COUNT=$(( ${UNPARSEABLE_COUNT:-0} + 1 ))
+            UNPARSEABLE_TEAMS="${UNPARSEABLE_TEAMS}- ${org_id} — newest archive timestamp '$(redact_truncate "$newest" 80)' could not be parsed
 "
+          else
+            log "team ${org_id}: unparseable archive timestamp '$(redact_truncate "$newest" 80)' — outside the sweep's eligible set (not DR-covered), not asserted"
+          fi
         else
           age_min=$(( ($(date +%s) - newest_ts) / 60 ))
           if [ "$age_min" -gt "$STALE_MIN" ]; then
-            # #4994: ACCUMULATE, never file per tenant — the pooled incident is
-            # written once after the loop, naming every stale team. The tenants
-            # are also recorded in the log so a run's evidence survives even
-            # when the pooled create fails.
-            log "team ${org_id}: newest archive ${age_min}m old — pool stale (direct leg)"
-            STALE_TEAM_COUNT=$((STALE_TEAM_COUNT + 1))
-            STALE_TEAMS="${STALE_TEAMS}- ${org_id} — newest archive ${age_min}m old
+            if [ "$org_scoped" = "1" ]; then
+              # #4994: ACCUMULATE, never file per tenant — the pooled incident is
+              # written once after the loop, naming every stale team. The tenants
+              # are also recorded in the log so a run's evidence survives even
+              # when the pooled create fails.
+              log "team ${org_id}: newest archive ${age_min}m old — pool stale (direct leg)"
+              STALE_TEAM_COUNT=$((STALE_TEAM_COUNT + 1))
+              STALE_TEAMS="${STALE_TEAMS}- ${org_id} — newest archive ${age_min}m old
 "
+            else
+              # #14981: the age is REAL and stays in the log (an operator may
+              # need it), but the sweep will never write this org again, so it is
+              # not a DR failure. Counting it made the pool permanently unfresh
+              # and the recovery window unreachable.
+              log "team ${org_id}: newest archive ${age_min}m old — outside the sweep's eligible set (not DR-covered), not counted"
+            fi
           fi
-          if [ "$age_min" -gt "$DRIVER_DOWN_MIN" ]; then
+          if [ "$age_min" -gt "$DRIVER_DOWN_MIN" ] && [ "$org_scoped" = "1" ]; then
             POOL_STALE=1
           fi
         fi
@@ -1284,8 +1408,14 @@ if [ "$R2_OK" = "1" ]; then
           # disabled sweep must not read this as a fresh pool (#2796 review
           # R5). Only reachable when the listings ANSWERED (an empty prefix is
           # a measurement, not a failure — #3659).
-          log "team ${org_id}: team prefix present but no default archive — treating pool as stale"
-          POOL_STALE=1
+          # #14981: an out-of-scope prefix with no dump is the residue of an org
+          # that left the eligible set — it is measured and logged, not asserted.
+          if [ "$org_scoped" = "1" ]; then
+            log "team ${org_id}: team prefix present but no default archive — treating pool as stale"
+            POOL_STALE=1
+          else
+            log "team ${org_id}: prefix present but no default archive — outside the sweep's eligible set (not DR-covered), not counted"
+          fi
         else
           # An absence we could not confirm is NOT an absence (unknown != no
           # archive): a failed listing call leaves this org unmeasured, and
@@ -1345,6 +1475,19 @@ POOL_MEASURED_FRESH=0
 if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ] && [ "$STALE_TEAM_COUNT" = "0" ] && [ "$POOL_STALE" = "0" ]; then
   POOL_MEASURED_FRESH=1
 fi
+# #14981: name the population, not just the verdict. "the pool is fresh" over a
+# pool that is two thirds out of scope reads as a contradiction in the log
+# unless the scope is stated on the same line as the counts.
+# Review P3: and NEVER print the counts as a measurement when the pool was not
+# measured — an all-zero line from a skipped leg is the "unknown reads as empty"
+# shape R2_LIST_OK exists to prevent.
+if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ]; then
+  log "pool: ${R2_TEAM_COUNT} prefix(es) measured, ${SCOPED_OUT_COUNT} outside the sweep's eligible set (not DR-covered, not asserted), ${STALE_TEAM_COUNT} asserted stale (> ${STALE_MIN}m)"
+elif [ "$R2_OK" = "1" ]; then
+  log "pool: PARTIAL (R2_LIST_OK=0) — ${R2_TEAM_COUNT} prefix(es) reached, ${SCOPED_OUT_COUNT} outside the sweep's eligible set, ${STALE_TEAM_COUNT} asserted stale; pool freshness UNKNOWN"
+else
+  log "pool: NOT MEASURED (R2_OK=0) — freshness UNKNOWN, which is not an empty pool"
+fi
 
 # #10234 review P2 (round 4): the pooled incident must also cover an UNPARSEABLE
 # archive timestamp. That cause carries no stale-archive COUNT (STALE_TEAM_COUNT
@@ -1362,10 +1505,19 @@ if [ "$STALE_TEAM_COUNT" != "0" ] || [ "${POOL_UNPARSEABLE:-0}" = "1" ]; then
 "
   fi
   POOL_LIST_NOTE=""
+  # #14981: the count above is the DR-COVERED population. Say that in the body,
+  # or the next reader compares it with the R2 prefix count and concludes the
+  # leg silently stopped measuring.
+  if [ "${SCOPED_OUT_COUNT:-0}" -gt 0 ]; then
+    POOL_LIST_NOTE="
+ℹ️ Scoped to the DR-covered population: ${SCOPED_OUT_COUNT} more team prefix(es) hold archives but are OUTSIDE the sweep's eligible set (\`per_team: not_eligible\` — the sweep's eligibility gate does not include them), so the sweep will never write them again and their age is not a DR failure (#14981). They were measured and are logged, not asserted."
+  fi
   if [ "$R2_LIST_OK" != "1" ]; then
     # The tenants below WERE measured; the pool as a whole was not. Say so in
     # the body rather than letting a partial measurement read as the full pool.
-    POOL_LIST_NOTE="
+    # APPEND: assigning here discarded the #14981 scope note on exactly the runs
+    # where the asserted count is most likely to be misread (review P3).
+    POOL_LIST_NOTE="${POOL_LIST_NOTE}
 ⚠️ The pool listing did NOT complete this run (R2_LIST_OK=0), so this is what WAS measured, not the whole pool (see the R2_UNLISTABLE incident for the storage fault)."
   fi
   POOL_AGE_CAVEAT=""
@@ -1393,7 +1545,7 @@ elif [ "$POOL_MEASURED_FRESH" = "1" ]; then
   # #3146: the generic gate inside `resolve_global` counts this healthy reading
   # and closes only once the declared window of CONSECUTIVE measured-fresh runs
   # is reached.
-  resolve_global POOL_STALE "Resolved — the direct-R2 leg measured the WHOLE pool fresh on $(recovery_streak_for POOL_STALE) consecutive runs (a team's archive must not recover on one reading)."
+  resolve_global POOL_STALE "Resolved — the direct-R2 leg measured the WHOLE DR-covered pool fresh (every team prefix inside the sweep's eligible set) on $(recovery_streak_for POOL_STALE) consecutive runs (a team's archive must not recover on one reading)."
 else
   # Measured but NOT fresh (a team with no archive at all, or a pool the
   # listings could not measure). There is no recovery evidence here, so the
