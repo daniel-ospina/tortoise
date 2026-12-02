@@ -31,25 +31,35 @@
 // "Exported so callers can parse once and share the AST"), so the plugin set
 // cannot drift between them.
 //
-// ⛔ THIS IS THE PACKAGE'S THIRD STRIPPER, AND IT IS DELIBERATELY NOT THE SHARED
-// ONE (#14907 review round 6). `testSupport.js::stripComments` is the helper a
-// reader reaches for first — exported there, imported by 21 modules under `src/`,
-// and named by `jsxSourceProbe.js:26-27` as "the SHARED quote-aware comment-stripped
-// source". Do NOT swap this module for it, and do not read this file as a vote
-// against it: `stripComments` REMOVES comment text, so its output is SHORTER than
-// its input and no byte offset survives the strip. That is fatal for exactly the
+// ⛔ THIS IS DELIBERATELY NOT THE PACKAGE'S SHARED STRIPPER (#14907 review round 6).
+// `testSupport.js::stripComments` is the helper a reader reaches for first —
+// exported there, imported by 21 modules under `src/`, and named by
+// `jsxSourceProbe.js:26-27` as "the SHARED quote-aware comment-stripped source".
+// Do NOT swap this module for it, and do not read this file as a vote against
+// it: `stripComments` REMOVES comment text, so its output is SHORTER than its
+// input and no byte offset survives the strip. That is fatal for exactly the
 // callers here, which locate an anchor in the raw text and slice the stripped
 // text (or the reverse) — the offset is the whole contract. It also returns the
-// source unchanged when there are no comments, where this module throws. So the
-// split is a property, not an accident, and #3102 owns unifying all THREE
-// strippers (this one, `testSupport.js::stripComments`, and
-// `wizardArchived.test.js::stripCommentsExact`). That third one is the NEAREST
-// sibling — parser ranges, blanked rather than deleted, throws on an empty list —
-// and it differs in exactly one respect that a unification must decide: it keeps
-// the newlines inside a range (`/[^\n]/g`), so its output keeps the file's LINE
-// structure, while this module blanks the whole range and its line count
-// collapses. Both are length-preserving; only the BYTE OFFSETS are this module's
-// contract, so a caller that slices by line wants the other one.
+// source unchanged when there are no comments, where this module throws.
+//
+// The NEAREST sibling is `wizardArchived.test.js::stripCommentsExact` — parser
+// ranges, blanked rather than deleted, asserts an empty list — and it differs in
+// the one respect a unification must decide: it keeps the newlines inside a range
+// (`/[^\n]/g`), so its output keeps the file's LINE structure, while this module
+// blanks the whole range and its line count collapses. Both are length-preserving;
+// only the BYTE OFFSETS are this module's contract, so a caller that slices by
+// line wants that one.
+//
+// ⛔ AND LENGTH-PRESERVATION IS NOT A PROPERTY OF "A PARSER-RANGE STRIPPER":
+// `securityHeaders.test.js::withoutRanges` also walks the parser's comment ranges
+// but replaces each with a SINGLE space, so its output is shorter and no offset
+// survives. A unification has to check the property, not the mechanism.
+//
+// ⛔ #3102 IS NOT THIS MODULE'S TICKET: it is titled "Unify the FOUR dashboard
+// comment-strippers", its table is about the quote-aware/naive/regex helpers, and
+// it names neither this module, nor `stripCommentsExact`, nor `withoutRanges`.
+// Unifying these parser-range strippers is unfiled — do not read #3102 as
+// covering it.
 import { parseModule } from './wizardRenderedCopy.js'
 
 /**

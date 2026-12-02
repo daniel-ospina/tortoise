@@ -337,13 +337,14 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // ⛔ THE VISIBLE CONTRACT HAD NO TEST OF ITS OWN (#14907 review round 3 P2,
   // closed here): the announced half got one, and the label was pinned only
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
-  // announcement (`:401` "the flash must still be up", `:325` "the label
+  // announcement (`:402` "the flash must still be up", `:325` "the label
   // reverted"). Both are LABEL assertions inside tests whose SUBJECT is the
   // announcement: what was missing is a test whose subject is the visible
   // control (the button's `aria-label` is deliberately constant, so this label is
   // a sighted user's ONLY feedback — hence a pin of its own, below).
   // Mutations, both measured: delete `setLabel(shown)` in `copy` → the label
-  // never flashes and this reds on the first assertion; delete
+  // never flashes and this reds on the outcome-is-visible assertion below (NOT
+  // on the resting-label precondition above it — that one still passes); delete
   // `setLabel(CAPTURE_COPY_LABEL)` from the revert timer → the label holds the
   // outcome for ever and this reds on the last.
   vi.useFakeTimers()
