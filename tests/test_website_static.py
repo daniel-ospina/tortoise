@@ -4471,11 +4471,20 @@ class TestProductRootMarkerContract:
             f"`SERVED_DATE=$(curl …` assignment (found {len(fetch)}: {fetch}). "
             "More than one is a second answer deciding whether the comparison "
             "runs at all.")
-        bound = re.search(r"--max-time[= ](\d+)", fetch[0])
-        assert bound and 0 < int(bound.group(1)) <= 60, (
+        # COUNT the occurrences, do not just find one: curl's LAST occurrence
+        # wins, so `--max-time 20 --max-time 0` reads healthy under
+        # `re.search` while the timeout is actually off (measured: the pin was
+        # GREEN, and `curl -s --max-time 1 --max-time 0 <non-routable>` ran the
+        # full outer timeout where `--max-time 1` alone returned in 1.1 s). One
+        # occurrence, in range, is the whole claim.
+        bounds = re.findall(r"--max-time[= ](\d+)", fetch[0])
+        assert len(bounds) == 1 and 0 < int(bounds[0]) <= 60, (
             "the served-date `curl` has no usable `--max-time` bound: "
-            f"{fetch[0]!r}. It needs one in (0, 60] seconds — absent, "
-            "`--max-time=0` (which DISABLES the timeout) and a value past the "
+            f"{fetch[0]!r} (found {len(bounds)}: {bounds}). It needs exactly one "
+            "in (0, 60] seconds — absent, a duplicate (curl's LAST "
+            "occurrence wins, so `--max-time 20 --max-time 0` disables it "
+            "while reading healthy), `--max-time=0` (which DISABLES the "
+            "timeout) and a value past the "
             "360-minute job timeout are all unbounded in the sense that "
             "matters. Without a bound a stalled transfer holds the post-merge "
             "`verify-legal` job open until GitHub's 360-minute job default; "
