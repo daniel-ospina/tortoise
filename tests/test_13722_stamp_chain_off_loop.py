@@ -558,17 +558,29 @@ def _unresolved_submissions(
       whole file green (128/128); at this head the same widening reds row (25) and nothing
       else. ⛔ AND AN UNBOUND CLASS FUNCTION IS ACCEPTED MODULE-WIDE (round-18 finding, P3,
       measured): `Holder._stamp_chain`, where `_stamp_chain` is an INSTANCE method,
-      resolves here while the call hands it ONE argument, so the worker raises `TypeError`
-      and the chain runs nowhere — the same harm this arm exists to refuse, and the arm's
-      own message invites the spelling. Deciding it needs the method's ARITY (a `self`/`cls`
-      first parameter means the function must arrive BOUND), which this leg does not analyse,
+      resolves here — and the pool does not supply the arguments that would make it
+      work. ⛔ THE ARITY IS THE CALLER'S, NOT THE POOL'S (review finding, P2, measured):
+      `_run_off_loop(executor, fn, /, *args, **kwargs)` takes arguments as OPTIONAL
+      extras, and the SHIPPED submission passes none
+      (`await _run_off_loop(_CAPTURE_EXECUTOR, _stamp_chain)` at `hosted_api.py:25277`,
+      against `def _stamp_chain() -> None:` at `:25112`). So an unbound instance method
+      raises `TypeError` missing `self` AND its parameter; hand the same spelling one
+      extra argument and it binds that argument to `self` and raises `TypeError` for the
+      next parameter. Either way the chain runs nowhere — the same harm this arm exists to
+      refuse, and the arm's own message invites the spelling. Deciding it needs the call's
+      ARGUMENTS and the method's arity and binding form, which this leg does not analyse,
       so it is DECLARED rather than guessed. ⛔ AND IT IS NOT ONLY THE MODULE-WIDE LEG
       (round-19, measured): the class-scoped leg accepts the same gap — a `@classmethod`
       handler submitting `cls._stamp_chain` where `_stamp_chain` is an INSTANCE method
-      resolves `{}` here, while at run time `cls._stamp_chain` is the plain function and the
-      pool calls it with ONE argument (`TypeError`), so the chain runs nowhere. Row (26)'s
-      `cls` fixture puts `@classmethod` on BOTH sides and therefore never exercises it;
-      `Holder._stamp_chain` with `@staticmethod` is the legal spelling and stays GREEN.
+      resolves `{}` here, while at run time `cls._stamp_chain` is the plain function and
+      the call binds its first argument to `self`, so it raises `TypeError` and the chain
+      runs nowhere. Row (26)'s `cls` fixture puts `@classmethod` on BOTH sides and
+      therefore never exercises it. ⛔ AND THE `@staticmethod` ESCAPE IS NARROWER THAN IT
+      LOOKS (review finding, P2, measured): `Holder._stamp_chain` under `@staticmethod`
+      with NO PARAMETERS stays GREEN and is legal; a static method that declares one —
+      `@staticmethod def sm(point)` — is ALSO reported GREEN here and still raises
+      `TypeError` (missing `point`), which is this same declared limit one spelling over,
+      not an exempt spelling.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
       in place once the module body has FINISHED, so line order cannot matter
