@@ -607,9 +607,16 @@ token-like is redacted too — a 26-char hex `org_id` (matched by the generic
 `(got 'AbCdEfGh')` rule), or a word that merely ends in a credential suffix
 (`hockey:`) — so triage keys on the preserved `graph_id` rather
 than the redacted `org_id` where one exists. An ORG-scoped entry (#12136) has no
-`graph_id` to key on, so its `org_id` can be redacted out of the public body
-entirely: triage it from `results` in the same run body (or the app log), never
-from the published `org_id`. `redact_truncate()` redacts *before*
+`graph_id` to key on, and its `org_id` can be redacted out of the public body
+entirely — so the published incident may not name the org at all, and the
+identity is not recoverable from the harness-side body: `results`
+is NOT in the persisted roll-up, and the only published copy of the sweep
+*response* is a 300-character redacted truncation, far short of it. Triage starts
+from what the body does say — `graph_totals.org_errors` / `errors` (orgs failed)
+and the `scope: "org"` entry count — and the identity is read on the APP side:
+from the sweep response's `results`, or the app log for the one shape that logs
+(a raised per-org sweep; the busy-lock and resolution-failure arms log nothing).
+Never from the published `org_id`. `redact_truncate()` redacts *before*
 truncating so a secret is never cut into a sub-threshold fragment. Known
 residuals (regex-inherent, both bounded): a secret with no recognisable prefix
 split by raw whitespace into fragments each under 20 characters, and a value
