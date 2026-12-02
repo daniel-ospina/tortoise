@@ -3419,6 +3419,92 @@ def _deploy_preflight_step() -> dict:
     return _deploy_step("Host preflight")
 
 
+def _follows_redirects(tokens: list[str]) -> bool:
+    """Does this curl argv follow redirects, in ANY spelling curl accepts?
+
+    `-L`, the fused `-<letters>L<letters>` (`-sL`), `--location`, and
+    `--location-trusted` — the last is `--location` plus forwarding the auth
+    headers to whatever host the redirect names (`curl --help all`: "Like
+    --location, and send auth to other hosts").
+
+    ⛔ Grading ONLY the first three spellings left the pin GREEN (measured):
+    adding `--location-trusted` to the `Poll deploy completion` `C` probe and to
+    the `Host preflight` `HOP` probe left all 10 pins in
+    `TestProductRootMarkerContract` passing, while adding `-L` redded. On `HOP`
+    that green is the #8605 false PASS: curl lands on the fixture's 301 target
+    and reports `200`, the `200|5??` warn arm fires, the step exits 0, and
+    `TORTISE_HOST_CHECK=1` is never written — the tortoise half then skips green
+    while the step claims the host was verified.
+    """
+    return any(
+        tok.startswith("--location")
+        or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
+        for tok in tokens)
+
+
+def _curl_time_bounds(line: str) -> list[str]:
+    """The `--max-time`/`-m` VALUES curl actually reads from one curl line.
+
+    Grade the SHELL-EFFECTIVE bound, not a literal token. Three spellings
+    defeated the earlier versions of this pin, each with a SINGLE one-line edit
+    and the pin still GREEN (measured):
+      - `--max-time 20 --max-time 0` — curl's LAST occurrence wins, so
+        `re.search` (which grades the first) read healthy while the timeout was
+        off;
+      - `--max-time 20 -m 0` — `-m` IS `--max-time`, and the short form was not
+        counted at all (`curl -s --max-time 1 -m 0` against a never-answering
+        socket was still running at 4 s, where `--max-time 1` alone returned in
+        1.0 s);
+      - the flag deleted, `--max-time 20` surviving in a trailing `#` comment or
+        inside the single-quoted `grep -oP` pattern — a literal curl never
+        reads, counted as the bound (curl unbounded, pin GREEN).
+    So: drop quoted spans and a trailing comment the shell never passes to curl,
+    then count BOTH spellings and require exactly one, in range.
+
+    `--max-time` REQUIRES its separator (curl rejects `--max-time20`); `-m0` is
+    valid, so the short form's is optional. The separator class is
+    `[=\\s]+`/`[=\\s]*`, NOT `[= ]`: `-m  0` and `-m<TAB>0` are the same
+    duplicate as `-m 0` to curl (measured: `--max-time 1 -m  0` ran 4005 ms
+    against a blackholed socket where `--max-time 1` returned in 1021 ms), and a
+    one-space class was also false-REDDING a cosmetic `-m  20`.
+
+    A quoted span is CONCATENATED, not dropped, when it abuts a word: the shell
+    turns `-m"0"` into `-m0`, so the span's CONTENT is what curl reads
+    (measured: pin GREEN while `--max-time 1 -m"0"` ran 4006 ms). A
+    whitespace-delimited span is its own argument and is blanked, which is what
+    keeps the quoted `grep -oP '…'` pattern out of the count.
+    """
+    def _unwrap(match: re.Match[str]) -> str:
+        start, end = match.start(), match.end()
+        prev = line[start - 1] if start else " "
+        nxt = line[end] if end < len(line) else " "
+        if prev.isspace() and nxt.isspace():
+            inner = match.group(0)[1:-1]
+            # A QUOTED NUMBER is a cosmetic spelling of the same argument:
+            # `set -- --max-time "20" url` expands exactly like
+            # `--max-time 20 url`. Blanking it red-flagged a correct line (the
+            # class this pin was already fixed once for, on the separator side:
+            # a one-space class false-REDDED `-m  20`). Anything that is not a
+            # bare number stays blanked, which is what keeps the quoted
+            # `grep -oP '…'` pattern out of the count.
+            return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
+        return match.group(0)[1:-1]
+
+    argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, line)
+    argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
+    # Capture the whole VALUE token, not just a leading run of digits, then
+    # require it to be a plain number. `(\d+)` on its own reads a value that the
+    # shell has not finished resolving as absent: `-m$'0'` arrives at curl as the
+    # single word `-m0` (measured `rc=124` at 6005 ms against a blackholed
+    # socket, where `--max-time 1` returned in 1027 ms) but the capture saw `20`
+    # from the earlier `--max-time 20` and stopped, leaving the pin GREEN. A
+    # `$`-led or otherwise non-numeric token now reds instead of disappearing,
+    # and `|`/`)` are excluded so a cosmetic `20 | grep` stays a bound rather
+    # than becoming part of it. Decimals are allowed — `--max-time 20.5` is a
+    # real bound.
+    return re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)([^\s|)]*)", argv)
+
+
 def _verify_legal_job() -> dict:
     """The `verify-legal` JOB as a parsed mapping.
 
@@ -3980,14 +4066,13 @@ class TestProductRootMarkerContract:
             "the `HOP=` probe no longer targets `tortoise.premiselabs.co/` "
             f"(found {hop_probe.strip()!r}), so the 301 fixture this step "
             "certifies is no longer what it reads")
-        # `-L` as its own token AND the fused `-sL` form: curl accepts both, and
-        # the fused spelling is the one a hand-edit produces.
-        follows = any(
-            tok in ("-L", "--location")
-            or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
-            for tok in hop_probe.split())
-        assert not follows, (
-            "the tortoise-host probe follows redirects (`-L`/`--location`). "
+        # `-L` as its own token, the fused `-sL` form, AND `--location-trusted`:
+        # curl accepts all of them, and `_follows_redirects` is the ONE place the
+        # spellings are listed (a second copy here is how the `--location-trusted`
+        # form stayed green — see that function's docstring).
+        assert not _follows_redirects(hop_probe.split()), (
+            "the tortoise-host probe follows redirects "
+            "(`-L`/`--location`/`--location-trusted`). "
             "curl then lands on the fixture's 301 target and reports `200`, the "
             "`200|5??` warn arm fires, the step exits 0 and "
             "`TORTISE_HOST_CHECK=1` is never written — the tortoise half then "
@@ -4320,7 +4405,11 @@ class TestProductRootMarkerContract:
         # Each is one line in the guarded file, none touches a message or an
         # `exit`, and each restores the #8605 false PASS — the same argument as
         # every pin above, so they are pinned the same way: by the literal.
-        attempts = re.search(r"^\s*MAX_ATTEMPTS=(\d+)\s*$", poll_code, re.M)
+        # A trailing `# …` is a COMMENT, not part of the literal (same rule as
+        # every other pin in this class): grading the raw text redded a
+        # comment-only edit with a message about the literal being gone
+        # (measured), which tells the next author to weaken the pin.
+        attempts = re.search(r"^\s*MAX_ATTEMPTS=(\d+)\s*(?:#.*)?$", poll_code, re.M)
         assert attempts and int(attempts.group(1)) > 0, (
             "the `Poll deploy completion` step's `MAX_ATTEMPTS` is not a positive "
             f"integer literal (found {attempts.group(1) if attempts else None!r})."
@@ -4648,63 +4737,10 @@ class TestProductRootMarkerContract:
             f"`SERVED_DATE=$(curl …` assignment (found {len(fetch)}: {fetch}). "
             "More than one is a second answer deciding whether the comparison "
             "runs at all.")
-        # Grade the SHELL-EFFECTIVE bound, not a literal token.
-        #
-        # Three spellings defeated the earlier versions of this pin, each with a
-        # SINGLE one-line edit and the pin still GREEN (measured):
-        #   - `--max-time 20 --max-time 0` — curl's LAST occurrence wins, so
-        #     `re.search` (which grades the first) read healthy while the
-        #     timeout was off;
-        #   - `--max-time 20 -m 0` — `-m` IS `--max-time`, and the short form was
-        #     not counted at all (`curl -s --max-time 1 -m 0` against a
-        #     never-answering socket was still running at 4 s, where
-        #     `--max-time 1` alone returned in 1.0 s);
-        #   - the flag deleted, `--max-time 20` surviving in a trailing `#`
-        #     comment or inside the single-quoted `grep -oP` pattern — a literal
-        #     curl never reads, counted as the bound (curl unbounded, pin GREEN).
-        # So: drop quoted spans and a trailing comment the shell never passes to
-        # curl, then count BOTH spellings and require exactly one, in range.
-        # `--max-time` REQUIRES its separator (curl rejects `--max-time20`);
-        # `-m0` is valid, so the short form's is optional. The separator class is
-        # `[=\s]+`/`[=\s]*`, NOT `[= ]`: `-m  0` and `-m<TAB>0` are the same
-        # duplicate as `-m 0` to curl (measured: `--max-time 1 -m  0` ran 4005 ms
-        # against a blackholed socket where `--max-time 1` returned in 1021 ms),
-        # and a one-space class was also false-REDDING a cosmetic `-m  20`.
-        #
-        # A quoted span is CONCATENATED, not dropped, when it abuts a word: the
-        # shell turns `-m"0"` into `-m0`, so the span's CONTENT is what curl
-        # reads (measured: pin GREEN while `--max-time 1 -m"0"` ran 4006 ms).
-        # A whitespace-delimited span is its own argument and is blanked, which
-        # is what keeps the quoted `grep -oP '…'` pattern out of the count.
-        def _unwrap(match: re.Match[str]) -> str:
-            start, end = match.start(), match.end()
-            prev = fetch[0][start - 1] if start else " "
-            nxt = fetch[0][end] if end < len(fetch[0]) else " "
-            if prev.isspace() and nxt.isspace():
-                inner = match.group(0)[1:-1]
-                # A QUOTED NUMBER is a cosmetic spelling of the same argument:
-                # `set -- --max-time "20" url` expands exactly like
-                # `--max-time 20 url`. Blanking it red-flagged a correct line
-                # (the class this pin was already fixed once for, on the
-                # separator side: a one-space class false-REDDED `-m  20`).
-                # Anything that is not a bare number stays blanked, which is
-                # what keeps the quoted `grep -oP '…'` pattern out of the count.
-                return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
-            return match.group(0)[1:-1]
-
-        argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, fetch[0])
-        argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
-        # Capture the whole VALUE token, not just a leading run of digits, then
-        # require it to be a plain number. `(\d+)` on its own reads a value that
-        # the shell has not finished resolving as absent: `-m$'0'` arrives at
-        # curl as the single word `-m0` (measured `rc=124` at 6005 ms against a
-        # blackholed socket, where `--max-time 1` returned in 1027 ms) but the
-        # capture saw `20` from the earlier `--max-time 20` and stopped, leaving
-        # the pin GREEN. A `$`-led or otherwise non-numeric token now reds instead
-        # of disappearing, and `|`/`)` are excluded so a cosmetic `20 | grep`
-        # stays a bound rather than becoming part of it. Decimals are allowed —
-        # `--max-time 20.5` is a real bound.
-        bounds = re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)([^\s|)]*)", argv)
+        # The bound is graded by `_curl_time_bounds` — the ONE implementation,
+        # shared with the probe pins below so the two cannot drift apart (its
+        # docstring carries the measured defeats it refuses).
+        bounds = _curl_time_bounds(fetch[0])
         at_most = (
             float(bounds[0])
             if len(bounds) == 1 and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0])
@@ -4792,46 +4828,82 @@ class TestProductRootMarkerContract:
                 f"the {where} `{name}` probe is not exactly one curl "
                 f"assignment: {probes}")
             probe = probes[0]
-            assert not any(
-                tok in ("-L", "--location")
-                or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
-                for tok in probe.split()), (
+            assert not _follows_redirects(probe.split()), (
                 f"the {where} `{name}` probe follows redirects "
-                f"(`-L`/`--location`): {probe!r}. curl then reports the "
+                f"(`-L`/`--location`/`--location-trusted`): {probe!r}. curl then "
+                "reports the "
                 "redirect TARGET's status instead of the fixture's own, so a "
                 "status this step decides on is read from somewhere else: in "
                 "the poll the success condition can never match and a CORRECT "
                 "deploy reds after exhausting the attempts, and on the "
                 "product-URL probe it passes for a URL that does not answer 200 "
                 "at all.")
-            assert "--max-time" in probe, (
-                f"the {where} `{name}` probe carries no `--max-time`: {probe!r}. "
-                "The step's own comment says `--max-time` bounds the WAIT so a "
-                "blackholed connect cannot hold the loop, and the poll step runs "
-                "in a `cancel-in-progress: false` concurrency group with no "
+            bounds = _curl_time_bounds(probe)
+            at_most = (
+                float(bounds[0])
+                if len(bounds) == 1
+                and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0]) else None)
+            assert at_most is not None and 0 < at_most <= 60, (
+                f"the {where} `{name}` probe has no usable time bound: "
+                f"{probe!r} (found {len(bounds)}: {bounds}). The step's own "
+                "comment says `--max-time` bounds the WAIT so a blackholed "
+                "connect cannot hold the loop, and the poll step runs in a "
+                "`cancel-in-progress: false` concurrency group with no "
                 "`timeout-minutes` anywhere in the workflow — one stalled "
                 "transfer then holds the post-merge `verify-legal` job until "
-                "GitHub's 360-minute default.")
+                "GitHub's 360-minute default. The BOUND is graded, not the "
+                "token: `--max-time 0` DISABLES it and `--max-time 9999` "
+                "outlives the job (both measured GREEN on a `\"--max-time\" in "
+                "line` pin), and `-m` is the same flag in its short spelling.")
 
-        for literal, why in (
-                ("MAX_ATTEMPTS=20",
+        def _carries(literal: str, lines: list[str]) -> bool:
+            """Does some line carry `literal` as WHOLE tokens?
+
+            A raw substring match accepts a SUPERSET as the same budget:
+            `sleep 30` → `sleep 300` reads GREEN on `literal in ln` (measured),
+            and a tenfold longer wait is not the budget the comment promises
+            either. `;` is folded to a separator so `for attempt in 1 2 3; do`
+            still carries the tokens `1 2 3`.
+            """
+            want = literal.replace(";", " ").split()
+            for ln in lines:
+                have = ln.replace(";", " ").split()
+                for i in range(len(have) - len(want) + 1):
+                    if have[i:i + len(want)] == want:
+                        return True
+            return False
+
+        for literals, why in (
+                (("for i in $(seq 1 $MAX_ATTEMPTS); do",),
+                 "the poll's attempt loop. Pinning `MAX_ATTEMPTS=20` alone left "
+                 "the LOOP free, and narrowing it is a false PASS rather than a "
+                 "false RED: `for i in 1; do` means `$i` can never reach "
+                 "`$MAX_ATTEMPTS`, so the exhaustion arm never fires and the "
+                 "step exits 0 with no `::error::` after one attempt (measured: "
+                 "404 everywhere, exit 0, no annotation, all 10 pins green)"),
+                (("MAX_ATTEMPTS=20",),
                  "the poll's attempt budget. A `1`/`2` budget checks one or two "
                  "instants and reds a deploy that is still propagating, while "
                  "the step comment still promises ~10 minutes"),
-                ("sleep 30",
+                (("sleep 30",),
                  "the poll's inter-attempt wait. A shorter sleep turns the "
                  "documented ~10-minute budget into seconds"),
-                ("for attempt in 1 2 3",
+                (("for attempt in 1 2 3", "for attempt in {1..3}"),
                  "the preflight's 3 bounded attempts. One attempt reds a correct "
-                 "deploy on a single blip — the class this PR removes"),
-                ("sleep 5",
+                 "deploy on a single blip — the class this PR removes. "
+                 "`{1..3}` is the same three attempts in a different spelling, "
+                 "so it is accepted rather than redded"),
+                (("sleep 5",),
                  "the preflight's inter-attempt wait, whose comment promises "
                  "'3 attempts, 5s'")):
-            assert any(literal in ln for ln in pre_lines + poll_lines), (
-                f"the retry loops no longer carry `{literal}` — {why}. The pins "
-                "above grade reachability only, so the wait can be narrowed to a "
-                "single instant with every one of them green (measured: 8 "
-                "passed with this literal changed).")
+            assert any(_carries(lit, pre_lines + poll_lines) for lit in literals), (
+                f"the retry loops no longer carry `{literals[0]}` — {why}. The "
+                "pins above grade reachability only, so the wait can be narrowed "
+                "to a single instant with every one of them green (measured: 8 "
+                "passed with this literal changed). Lines are compared as WHOLE "
+                "tokens after joining continuations and stripping a trailing "
+                "`# …`, so a comment or a re-spacing of the same loop is not a "
+                "budget change, and `sleep 300` is not `sleep 30`.")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
