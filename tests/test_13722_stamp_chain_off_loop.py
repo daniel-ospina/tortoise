@@ -456,21 +456,24 @@ def _unresolved_submissions(
       attribute. A class that inherits the method from another module is therefore
       ungradable here and REDs — the conservative direction `#14535` sanctions, and
       it is friction on a pin, never a silent pass;
-    * a bare `ast.Name` resolves only to a name bound OUTSIDE a class body — a
-      `def`, an import, or an assignment. A bare name bound by a method ALONE is a
-      `NameError` at run time, so accepting it would re-open the same hole one
-      spelling over.
+    * a bare `ast.Name` resolves only if the name is bound where the submission
+      EVALUATES it: at MODULE level (a `def`, an import, an assignment), or by a
+      `def` in the SAME lexical scope. ⛔ "Bound somewhere in the file" is not a
+      resolver (review finding 1, P2, measured): a `def` nested inside ANOTHER
+      method is inside a class body, and a `def` in a CLASS body binds only in that
+      class's namespace — neither resolves a bare name used elsewhere, so both are
+      `NameError` at the submission site and both RED here.
 
     ⛔ THE POPULATION IS THE OWNERS, NOT EVERY CAPTURE-POOL SUBMISSION IN THE
     MODULE (measured on `hosted_api.py` when this arm was first written): the
-    module hands FOUR other callables to `_CAPTURE_EXECUTOR`
-    (`_write_session_and_turns`, `sdk._create_event`,
-    `sdk._materialize_session_source`, `build_master_list`) and two of them are
-    ATTRIBUTE submissions whose owners are not in this pin's population at all. A
-    module-wide rule therefore reported four unreachable callables that are none of
-    this pin's business — a gate reding about a seam it does not grade. Scoping to
-    `owners` (the functions a stamp call lives in) keeps the claim and the
-    measurement the same population.
+    module hands other callables to `_CAPTURE_EXECUTOR` (`_write_capture_phase`,
+    `_write_session_and_turns`, `sdk._create_event`,
+    `sdk._materialize_session_source`, `_link_off_loop`, `build_master_list`,
+    `_enrichment_read`) and two of them are ATTRIBUTE submissions whose owners are
+    not in this pin's population at all. A module-wide rule therefore reported
+    unreachable callables that are none of this pin's business — a gate reding
+    about a seam it does not grade. Scoping to `owners` (the functions a stamp
+    call lives in) keeps the claim and the measurement the same population.
 
     An unresolved spelling REDs rather than being ignored, and deliberately not
     dropped the way an unstamped pool send is dropped in
@@ -488,32 +491,65 @@ def _unresolved_submissions(
     class_attrs = {
         node.name for node in ast.walk(tree) if id(node) in class_methods
     }
-    bound_outside_a_class = {
-        node.name
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and id(node) not in class_methods
-    }
-    bound_outside_a_class |= {
-        (node.asname or node.name.split(".")[-1])
-        for node in ast.walk(tree)
-        if isinstance(node, ast.alias)
-    }
-    bound_outside_a_class |= {
-        node.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-    }
+
+    # ── the bare-name namespace, resolved LEXICALLY (review finding 1, P2) ────────────────
+    # ONE pass, because the rule needs every def's SCOPE PATH and a per-def walk would be
+    # O(nodes x defs) on `hosted_api.py`. `submission_scopes` is filled for the submission
+    # nodes we are about to grade; `def_scopes` holds each def's PARENT scope, which is what
+    # "is this name visible at the submission site" asks.
+    module_level: set[str] = set()
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            module_level.add(stmt.name)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            module_level.update(
+                alias.asname or alias.name.split(".")[-1] for alias in stmt.names)
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            for target in (
+                stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            ):
+                if isinstance(target, ast.Name):
+                    module_level.add(target.id)
+
+    wanted = {id(node) for node in _submitted_names(tree)}
+    submission_scopes: dict[int, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+    def_scopes: dict[str, set[tuple[tuple[str, ...], tuple[str, ...]]]] = {}
+
+    def walk(node: ast.AST, funcs: tuple[str, ...],
+             classes: tuple[str, ...]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if id(child) in wanted:
+                    submission_scopes[id(child)] = (funcs, classes)
+                def_scopes.setdefault(child.name, set()).add((funcs, classes))
+                walk(child, (*funcs, child.name), classes)
+            elif isinstance(child, ast.ClassDef):
+                if id(child) in wanted:
+                    submission_scopes[id(child)] = (funcs, classes)
+                walk(child, funcs, (*classes, child.name))
+            else:
+                if id(child) in wanted:
+                    submission_scopes[id(child)] = (funcs, classes)
+                walk(child, funcs, classes)
+
+    walk(tree, (), ())
+
     unresolved: dict[int, str] = {}
     for node in _submitted_names(tree):
         name = _callable_name(node)
         if name is None or name not in owners:
-            # pragma: no cover — `_submitted_names` filters the first case out, and
-            # every `name` here is an owner by construction of the third.
+            # ⛔ NOT DEAD, AND NOT A "CANNOT HAPPEN" (review finding 2, P3): the shipped
+            # module submits NON-OWNER callables through this same spelling
+            # (`_write_capture_phase`, `_link_off_loop`, `_enrichment_read`), so this
+            # `continue` EXECUTES on `hosted_api.py` — that is the population scoping the
+            # paragraph above states, not an unreachable branch.
             continue
-        resolvable = class_attrs if isinstance(node, ast.Attribute) \
-            else bound_outside_a_class
-        if name not in resolvable:
+        if isinstance(node, ast.Attribute):
+            resolves = name in class_attrs
+        else:
+            resolves = name in module_level or submission_scopes.get(
+                id(node)) in def_scopes.get(name, set())
+        if not resolves:
             unresolved[node.lineno] = ast.unparse(node)
     return unresolved
 
@@ -2073,6 +2109,44 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     with pytest.raises(AssertionError, match="resolves to NO definition"):
         _check_stamp_chain_off_loop(
             method_only, ast.unparse(method_only), "bare-method-only")
+
+    # (4) THE SAME HOLE ONE NESTING LEVEL IN (review finding 1, P2 — this fixture was GREEN
+    #     before the lexical rule). A `def` nested inside ANOTHER METHOD is textually inside a
+    #     class body, so it binds in that method's local scope and nowhere else: a bare name at
+    #     module scope is still a `NameError`. A rule that answers "is the spelling bound
+    #     somewhere in the file" accepts it; a resolver does not.
+    nested_in_a_method = _tree([
+        "class Holder:",
+        "    def m(self):",
+        "        def _stamp_chain(point):",
+        f"            {_STAMP_DOOR}(point)",
+        "",
+        "async def handler():",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        nested_in_a_method, {"_stamp_chain"}) == {7: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            nested_in_a_method, ast.unparse(nested_in_a_method),
+            "bare-nested-in-a-method")
+
+    # (5) AND THE LEXICAL RULE IS NOT "MODULE LEVEL ONLY": the SHIPPED shape — a `def` nested
+    #     in the same function that submits it — must stay GREEN, because that is exactly how
+    #     `hosted_api.py` writes it. Without this row, "only module-level defs resolve" would
+    #     pass rows (1)-(4) and red the real module.
+    nested_in_the_submitter = _tree([
+        "async def handler(point):",
+        "    def _stamp_chain(p):",
+        f"        {_STAMP_DOOR}(p)",
+        "",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        nested_in_the_submitter, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(
+        nested_in_the_submitter, ast.unparse(nested_in_the_submitter),
+        "bare-nested-in-the-submitter")
 
 
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
