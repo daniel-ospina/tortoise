@@ -1051,13 +1051,15 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     assert never_starts.poll() is not None, (
         "the never-started writer was left alive to orphan")
 
-    # The runtime invariant that makes the static pin un-evadable: an allowance
-    # that is NOT looser than the cadence bound is the defect restated, so it is
-    # refused at construction — including `startup_s=0` and `startup_s=bound`,
-    # which a presence-only source check would bless. Constructed through NAMES
-    # on purpose: the static half of the pin can only compare LITERALS, so this
-    # arm proves the layer that must hold for the shapes it cannot see (a bound
-    # in a variable, an alias, a wrapper). The static pin still reds on the
+    # The runtime invariant that makes the SEAM un-evadable (the static walk
+    # alone is not — see the site pin above): an allowance that is NOT looser
+    # than the cadence bound is the defect restated, so it is refused at
+    # construction — and again on the FIRST READ, because `startup_s` is a plain
+    # attribute a site can lower after a legal construction. Constructed through
+    # LOCAL names on purpose: a MODULE-level name IS graded by value (this file
+    # resolves it, `_bound_value`), but a LOCAL one is not resolvable by a static
+    # walk, so this arm proves the layer that must hold for the shapes it cannot
+    # see (a local, an alias, a wrapper). The static pin still reds on the
     # literal spelling, which is why the negative case is not written as one.
     dead = _fake_writer(lines=0, gap=0.0)
     equal = 0.5
