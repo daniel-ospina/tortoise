@@ -1011,8 +1011,12 @@ incidents read 6.2 / 12.5 / 12.5 / 7.1% overall, yet each carries a
 `floor=10 (any drop)` breach — read the breach, not the headline percentage.
 ⚠️ `overall_drop_pct` is **`null`** (not `0`) when the baseline's `node_count`
 was unreadable and had to be coerced: there is no prior total to divide by, and a
-`0` there would read as "no drop" when the file is simply corrupt. The
-`label_breaches` entry is still the finding. An audited onboarding repair is attributed **before** any of this (#8660): a `OnboardingStep` drop a completed #3912 repair accounts for is **explained** — no incident, the archive kept, the baseline advanced — so it never reaches this judgement.
+`0` there would read as "no drop" when the file is simply corrupt. The same
+sweep sets **`previous: null`** and **`previous_unreadable: true`** on the
+detail, for the same reason — a coerced `previous: 0` beside `now: 1` reads as
+GROWTH FROM EMPTY inside a data-loss candidate. Read `previous_unreadable` as
+"the prior total is UNKNOWN, re-baseline to establish one", never as a measured
+drop. The `label_breaches` entry is still the finding. An audited onboarding repair is attributed **before** any of this (#8660): a `OnboardingStep` drop a completed #3912 repair accounts for is **explained** — no incident, the archive kept, the baseline advanced — so it never reaches this judgement.
 (The overall trigger carries `drop_pct` and
 no `label_breaches` key, so the field to read follows the trigger.)
 ✅ **The label-wide bookkeeping labels are migrated** (#12136): a breach on
@@ -1063,15 +1067,18 @@ earlier revision of #12136). What remains is a **one-sweep blind spot on the
 dropped entries only, not a repair**: a dropped label is not compared that sweep,
 and an accepted sweep re-stamps the post-drop census, so that label's drop is
 neither accused nor kept (the #14956 class).
-⛔ **The unreadable prior COUNT is not a blind spot at all** (review round 2):
-a present-but-unusable `node_count` is reported as `DATA_LOSS_CANDIDATE` with
+⛔ **The unreadable or unparsable prior TOTAL is not a blind spot at all**
+(review round 2): a present-but-unusable `node_count`, **or a `state.json` that
+exists but does not parse**, is reported as `DATA_LOSS_CANDIDATE` with
 `previous_unreadable: true`, `previous: null` and `drop_pct: null` whenever the
 graph comes up **empty**, instead of being skipped as `steady-0`. `empty_skipped`
-returns before the state write, so reading a corrupt count as steady-0 would skip
+returns before the state write, so reading either shape as steady-0 would skip
 the graph silently on **every** later sweep — a total wipe that files nothing,
 forever, and is invisible to `graph_error_streaks` because `empty_skipped` is not
 `error`. **Absent** is still silent (a new org with no baseline): only a value
-that is PRESENT and unreadable is a possible loss.
+that is PRESENT and unreadable — a bad field or a bad object — is a possible
+loss. ⚠️ The corrupt `state.json` stays in place until an operator re-baselines
+(a fire never writes state), so the incident repeats by design.
 The sweep logs a WARNING naming the
 org/graph, both raw values **and the dropped labels**, so a coerced baseline is
 visible in the app log rather than looking like a clean acceptance — grep it

@@ -1422,8 +1422,23 @@ def _backup_graph(
     unusable_fields = (
         node_count_unreadable
         or ("label_counts" in prior and not census_usable))
-    if not unusable_fields and not prior and _state_object_exists(
-            storage, org_id, graph_id):
+    # ⛔ THE UNPARSABLE SHAPE IS A THIRD CONDITION, AND IT IS THE ONE THAT LOOKS
+    # LIKE "ABSENT" (#12136 review round 3). `_read_json` collapses a truncated
+    # /partial `state.json` (and a non-dict top level) to `{}`, exactly as it
+    # does for a graph with no baseline — so `node_count_unreadable` above is
+    # False for it (the key is absent, not unusable) and the empty branch below
+    # would read a total wipe as `steady-0`, forever: neither this path nor
+    # `empty_skipped` writes state, so the corrupt object is never replaced.
+    # Hoisted into ONE flag so the warning and the empty arm cannot diverge, and
+    # kept behind the same short-circuit so a healthy prior costs no extra
+    # storage read.
+    state_object_unparsable = bool(
+        not unusable_fields and not prior
+        and _state_object_exists(storage, org_id, graph_id))
+    # The prior TOTAL is unknown if either unreadable shape applies. Report it as
+    # unknown (never a fabricated `0`) wherever the total is used.
+    prior_total_unknown = node_count_unreadable or state_object_unparsable
+    if state_object_unparsable:
         # ⛔ PRESENT BUT UNPARSABLE is the OTHER corruption shape, and the
         # field-level gate above cannot see it: `_read_json` returns `{}` for a
         # truncated/partial `state.json` and for a non-dict top level, exactly as
@@ -1433,9 +1448,11 @@ def _backup_graph(
         logger.warning(
             "baseline state for %s/%s is not readable (the state object exists "
             "but does not parse as a JSON object) — coerced to no baseline; the "
-            "baseline guards do not compare on THIS sweep, and the accepted "
-            "sweep overwrites it with a clean census, so a drop landing in this "
-            "sweep is NOT accused", org_id, graph_id)
+            "baseline guards do not compare on THIS sweep, and an ACCEPTED "
+            "(non-empty) sweep overwrites it with a clean census, so a drop "
+            "landing in this sweep is NOT accused. An unparsable baseline on a "
+            "0-node sweep is reported as DATA_LOSS_CANDIDATE, never skipped as "
+            "steady-0", org_id, graph_id)
     elif unusable_fields:
         # ⚠️ LOUD, because the coercion is a one-sweep BLIND SPOT, not a repair:
         # with `prev_label_counts` dropped the per-label guard does not run at
@@ -1568,13 +1585,13 @@ def _backup_graph(
         # it either. A total wipe of a graph whose baseline cannot be read is
         # exactly the finding this guard exists for: report it, and say plainly
         # that the prior total is UNKNOWN rather than fabricating a `0`/`100%`.
-        if prev_node_count > 0 or node_count_unreadable:
+        if prev_node_count > 0 or prior_total_unknown:
             transition: dict[str, Any] = {
                 "previous": prev_node_count if node_count_usable else None,
                 "now": 0,
                 "drop_pct": 100 if node_count_usable else None,
             }
-            if node_count_unreadable:
+            if prior_total_unknown:
                 transition["previous_unreadable"] = True
             # A >0 → 0 transition is the #101-empty class: incident, not signal.
             incidents.append(
@@ -1690,7 +1707,14 @@ def _backup_graph(
                 # to the per-graph isolation as `status: error` with the finding
                 # lost — which is why every expression here must stay non-raising.
                 detail: dict[str, Any] = {
-                    "previous": prev_node_count,
+                    # ⛔ The prior TOTAL is UNKNOWN when the baseline's count
+                    # could not be read, so it must not be reported as the
+                    # coerced `0` (#12136 review round 3) — `previous: 0` beside
+                    # `now: 1` reads as GROWTH FROM EMPTY, the opposite of the
+                    # finding, and the sibling empty-branch arm already reports
+                    # `null` for the identical input. The per-label breach is
+                    # still the finding; only the total is unknown.
+                    "previous": prev_node_count if node_count_usable else None,
                     "now": node_count,
                     # `None`, not a raise, when the prior count is unusable: the
                     # per-label finding is still a finding (#12136 review P2).
@@ -1700,6 +1724,8 @@ def _backup_graph(
                     ),
                     "label_breaches": unexplained,
                 }
+                if prior_total_unknown:
+                    detail["previous_unreadable"] = True
                 if explained_breaches:
                     # Additive attribution only: part of the drop WAS a stamped
                     # repair, so the triager does not re-derive it as loss. The
