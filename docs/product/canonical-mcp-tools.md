@@ -662,9 +662,8 @@ The sentence above keeps naming it because the closure it describes is what rout
 retired pointers, and both still map: they name
 `search_knowledge`'s `mode="full_text"` / `mode="tag"` arms — the `full_text` arm delegates to
 row 2's `list_knowledge` (which runs `_paginated_query`), while the `tag` arm runs
-`_query_points_by_tag`, the same two accessors the
-same `_paginated_query` / `_query_points_by_tag` accessors. Archiving `query` removed a
-CONTAINER, not a capability.
+`_query_points_by_tag` — the same two accessors the archived door bound to. Archiving
+`query` removed a CONTAINER, not a capability.
 
 Two names that appear in earlier drafts of this list — `index_source` and
 `manage_confidence` — were **proposed container names that never shipped**. Neither has
