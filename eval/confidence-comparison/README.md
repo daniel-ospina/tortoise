@@ -32,7 +32,7 @@ A scenario with no stated derivation is **not counted**, and the eval fails if o
 | `analytic-beta-moment` | a `Beta(A,1)` baseline has `F(x) = x**A`, so `P = B(a_c+A, b_c)/B(a_c, b_c)` — exact for ANY candidate, including the endpoint-singular ones that cap a Gauss rule |
 | `normal-approximation` | large `alpha+beta`, so `P ≈ Phi(z)` with the belief's own mean and variance |
 | `independent-quadrature` | scipy's adaptive `quad` with the candidate kernel as an explicit weight |
-| `double-exponential` | tanh-sinh quadrature — a different rule family, stable to `~1e-12` under `h`-halving (measured deltas `3.0e-13` and `6.0e-13`) and within `1.33e-13` of an exact rational, shares no nodes or subdivision logic with the system under test |
+| `double-exponential` | tanh-sinh quadrature — a different rule family, stable to `~7e-13` under `h`-halving (measured deltas `3.4e-13` and `6.8e-13`), shares no nodes or subdivision logic with the system under test; its accuracy against an exact rational (`1.33e-13`) is asserted by the `reference-calibration-de` row |
 | `brute-force-2d` | independent `dblquad` of the coupled joint |
 | `metamorphic-identity` | a relation that must hold whatever the value is |
 | `documented-contract` | a non-numeric claim, labelled as one: a non-Beta pair must raise rather than be scored, a cap below the distinct-grid floor must raise rather than quietly answer `None` for every pair, and a refusal must name its REAL cause |

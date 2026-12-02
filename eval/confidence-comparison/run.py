@@ -406,6 +406,31 @@ def _ident_independent_unusable_cause() -> tuple[float, float, float]:
     return 0.0, 1.0, 0.0
 
 
+def _ident_top_resolution_rule() -> tuple[float, float, float]:
+    """A saturated plateau at `1.0` is REFUSED unless the other orientation confirms a zero.
+
+    ⛔ This is the class the PR exists for, found in the PR: the resolution rule was applied
+    only at the BOTTOM of the range, and a plateau at exactly `1.0` moves by ZERO, so it
+    satisfies the convergence test trivially. With the other orientation unusable there was no
+    cross-check, and the module returned a confident wrong number:
+
+        P((0.05,0.5), Beta(1, 3e6))  -> 0.9999999999999999
+        closed form 1 - B(a,b+B)/B(a,b) -> 0.567442593472091      (error 4.3e-01)
+        leader_credible(..., 0.90)   -> True   where the truth is False
+
+    The 968-pair grid cannot see it: its baselines are `Beta(A,1)`, the mirror family whose
+    plateau lands near `0` and is therefore caught. Asserts BOTH directions by identity, so a
+    guard that refuses everything (including legitimate certainties) reddens it too.
+    """
+    held = 0.0
+    saturated = probability_of_superiority((0.05, 0.5), (1.0, 3e6))
+    held += 1.0 if saturated is None else 0.0
+    held += 1.0 if leader_credible((0.05, 0.5), (1.0, 3e6)) is None else 0.0
+    legitimate = probability_of_superiority((200.0, 1.0), (1.0, 200.0))
+    held += 1.0 if legitimate is not None and abs(legitimate - 1.0) <= 1e-9 else 0.0
+    return held, 3.0, 0.0
+
+
 def _ident_noise_floor_cause() -> tuple[float, float, float]:
     """The noise-floor refusal NAMES its own cause, and a looser ``tol`` answers the pair.
 
@@ -783,6 +808,31 @@ SCENARIOS: list[Scenario] = [
         note="both beliefs are near-normal at alpha+beta=5000, so P ~ Phi(z) with z = (mu_c-mu_a)/sqrt(sd_c^2+sd_a^2) — no quadrature anywhere in the derivation.",
         tol=1e-3,
     ),
+    # ── the resolution rule is TWO-SIDED: a saturated plateau is not a certainty ──
+    Scenario(
+        name="top-resolution-rule-refuses-a-saturated-plateau",
+        candidate=(0.05, 0.5),
+        baseline=(1.0, 3e6),
+        expected=None,
+        derivation="analytic-beta-moment",
+        note=(
+            "\u26d4 A `1.0` PLATEAU MOVES BY ZERO, so it satisfies the convergence test trivially — "
+            "and the module's resolution rule was applied only at the BOTTOM of the range, so with "
+            "the other orientation unusable this returned a confident wrong number: "
+            "P((0.05,0.5) > Beta(1,3e6)) read 0.9999999999999999 against the exact closed form "
+            "1 - B(a,b+B)/B(a,b) = 0.567442593472091 (error 4.3e-01), and `leader_credible` answered "
+            "True where the truth is False. The independent derivation is exact for ANY candidate "
+            "against a `Beta(1,B)` baseline, whose CDF is 1-(1-x)**B. The row also asserts the OTHER "
+            "direction — (200,1) against (1,200) must still answer 1.0, because its complement "
+            "resolves to a CONFIRMED zero — so a guard that refuses every certainty reddens it too. "
+            "The 968-pair grid cannot see this class: its baselines are Beta(A,1), the mirror "
+            "family whose plateau lands near 0."
+        ),
+        identity=_ident_top_resolution_rule,
+        tol=0.0,
+        label_check=False,
+        bug_class_catcher=True,
+    ),
     # ── metamorphic anchors (no reference value needed) ──────────────────────
     Scenario(
         name="complement-identity",
@@ -1093,8 +1143,8 @@ SCENARIOS: list[Scenario] = [
         note=(
             "`roots_jacobi` stops returning finite nodes for this pair well below the "
             "512-node cap, so a naive implementation silently averages NaNs. Reference: "
-            "tanh-sinh, whose h-halving deltas measure 3.0e-13 and 6.0e-13 here (so it is stable to "
-            "~1e-12, NOT 1e-13) and which lands 1.33e-13 from the exact rational. Refusal is an "
+            "tanh-sinh, whose h-halving deltas measure 3.4e-13 and 6.8e-13 here (so it is stable to "
+            "~7e-13, NOT the 1e-13 this note used to claim). Refusal is an "
             "allowed outcome; a WRONG number is not."
         ),
         tol=1e-7,
@@ -1616,6 +1666,11 @@ def _evaluate(scenario: Scenario) -> tuple[bool, float | None, float | None, str
         # 0.848484 was a quadrature calibration figure, so a SUT change could redden a
         # CALIBRATION row while the failure printed an unrelated identity. `None` says
         # "no derived value", which is what an identity row has.
+        # ⛔ A helper that returns `None` (a refused estimate) must REDDEN the row, not kill the
+        # suite: `abs(None - x)` raised `TypeError` mid-run, so the eval died with no summary and
+        # no scenario named — measured by mutating `_coupled_one` to return `None` for every pair.
+        if left is None or right is None:
+            return False, None, None, f"identity: a side returned None ({(left, right)!r})"
         return abs(left - right) <= tol, left, None, f"identity: {left:.12f} vs {right:.12f}"
     observed = _observed(scenario)
     if observed is None:

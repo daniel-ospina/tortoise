@@ -201,11 +201,12 @@ MAX_INNER = 1024
 #: GRID's floating-point noise floor rather than an unresolved integrand — the estimates all
 #: agree to this band while their step-to-step difference stays above `tol`. Measured on
 #: `candidate=(0.05,0.5)` against `Beta(1,1)`, whose `n=8` estimate is already exact to
-#: `2e-15` (truth `0.0909090909090909`): at `DEFAULT_TOL` the estimates drift
-#: `1.5e-11 -> 9.4e-11 -> 5.4e-9`, so no step ever passes, and the module refused a pair it
-#: had already answered correctly; at `tol=1e-10` the same call returns
-#: `0.09090909092`. Measuring the SPREAD across orders is what separates this cause from a
-#: genuinely unresolved integrand, whose estimates do not agree with each other at all.
+#: `2e-15` (truth `0.0909090909090909`): at `DEFAULT_TOL` the consecutive-n differences
+#: read `1.5e-13  1.8e-12  1.6e-11  9.4e-11  1.2e-11  5.4e-9` (measured, in that order and
+#: NOT monotone), so no step ever passes, and the module refused a pair it had already
+#: answered correctly; at `tol=1e-10` the same call returns `0.09090909092`. Measuring the
+#: SPREAD across orders is what separates this cause from a genuinely unresolved
+#: integrand, whose estimates do not agree with each other at all.
 NOISE_FLOOR_BAND = 1e-7
 
 
@@ -411,12 +412,26 @@ def _estimate(
         # Both are consistent; average them, which cancels their residual errors.
         return 0.5 * (direct + (1.0 - complement)), "both orientations"
     if direct is not None:
-        # ``_refine`` returns a value ONLY when ``abs(current) > tol`` (else ``None``), so the
-        # resolution rule is already applied on this path and re-testing it here was DEAD
-        # CODE — instrumented over every eval pair plus a 187-pair grid at three tolerances,
-        # the branch below was taken ZERO times, and replacing it with a plain return changed
-        # no output anywhere. The LIVE resolution tests are ``_refine``'s own and the
-        # complement branch underneath.
+        # ⛔ THE RESOLUTION RULE IS TWO-SIDED, and this path needs its TOP end. `_refine`
+        # refuses a converged value at or below `tol`, but a plateau at exactly `1.0` moves by
+        # ZERO, so it satisfies the convergence test trivially — and when the OTHER
+        # orientation is unusable there is no cross-check at all. Measured, this returned a
+        # confident wrong number: `(0.05,0.5)` against `Beta(1, 3e6)` answers
+        # `0.9999999999999999` where the closed form `1 - B(a,b+B)/B(a,b)` gives `0.567443`,
+        # an error of `4.3e-01` that also flips `leader_credible` True. The 968-pair grid
+        # cannot see it (its baselines are `Beta(A,1)`, the mirror family whose plateau lands
+        # near 0 and is therefore caught).
+        # A value at the top is only credible when the other orientation CONFIRMED a zero
+        # complement — a "resolution" cause, which is a measured zero, not an absence.
+        # Measured as preserved: `(200,1)` against `(1,200)` still answers `1.0` (its
+        # complement cause IS "resolution"), and `(1500,1)` against `(2,3)` still answers
+        # `0.9999999929313823` (it is `7e-9` from the top, outside `tol`).
+        if direct >= 1.0 - tol and why_complement != "resolution":
+            return None, (
+                f"candidate-weighted only, at the TOP resolution limit (n={n_direct}) — the "
+                "estimate saturated at 1.0 and the other orientation gave no confirming "
+                "complement, so a saturated plateau cannot be told from a certainty"
+            )
         return direct, f"candidate-weighted only (n={n_direct})"
     if complement is not None:
         # ⛔ The resolution test must apply to the value RETURNED, not only to the
