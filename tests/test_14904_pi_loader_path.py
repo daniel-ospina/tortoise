@@ -1778,3 +1778,112 @@ def test_the_CAPTURE_seam_REFUSES_an_agent_dir_pi_resolves_differently(
         "pi", root=project, home=home, dry_run=False, introduce_read_seam=False)
     assert explicit.ok and not explicit.error, explicit.error
     assert (tmp_path / "abs-agent" / "extensions" / "tortoise-capture.ts").exists()
+
+
+def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
+        project, tmp_path, monkeypatch):
+    """`oauth` is validated by pi and was NOT modelled, so a typo greened the install.
+
+    ⛔ THE MEASURED FALSE PASS (round 4, P1): with
+    `{"url": …, "oauth": {"callbackPort": "8080"}}` in `~/.pi/agent/mcp.json`,
+    `_entry_validation_error` answered `None` and `check(live=False)` answered
+    `resolves-unprobed` ("carries a credential"), which the `--live` default — the one
+    `mcp-status` uses — upgraded to `OK … tools registered`. pi refuses that entry
+    (`oauth.callbackPort must be a port number`, `dist/core/mcp-servers.js`) and never
+    calls `servers.set`, so the agent had no tools at all. #14904's class, one pi rule
+    over.
+
+    Every value below is a rule `validateOAuth` enforces; the LEGAL ones beside them are
+    what stops this arm from becoming a false block on a working OAuth config.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent").mkdir(parents=True, exist_ok=True)
+    base = {"url": "https://api.example.test/mcp/",
+            "headers": {"Authorization": "Bearer tok_14607"}}
+
+    rejected = [
+        {"oauth": "yes"},
+        {"oauth": {"clientId": 7}},
+        {"oauth": {"clientSecret": 7}},
+        {"oauth": {"scope": 7}},
+        {"oauth": {"clientName": "   "}},
+        {"oauth": {"callbackPort": "8080"}},
+        {"oauth": {"callbackPort": 0}},
+        {"oauth": {"callbackPort": 70000}},
+        {"oauth": {"callbackUrl": "https://example.test/cb"}},
+        {"oauth": {"callbackUrl": "http://localhost:8080/cb?x=1"}},
+        {"oauth": {"callbackUrl": "http://localhost:8080/cb#frag"}},
+        {"oauth": {"callbackUrl": "http://localhost:9000/cb", "callbackPort": 8080}},
+        {"oauth": {"clientRegistration": "x"}},
+        {"oauth": {"clientRegistration": "cimd", "clientId": "abc"}},
+        {"oauth": {"clientRegistration": "cimd", "clientName": "abc"}},
+        {"oauth": {"clientRegistration": "cimd",
+                   "callbackUrl": "http://localhost:8080/other"}},
+        {"oauth": {"authServerMetadataUrl": "http://example.test/m"}},
+        {"oauth": {"authServerMetadataUrl": "not-a-url"}},
+    ]
+    for extra in rejected:
+        entry = {**base, **extra}
+        (home / ".pi" / "agent" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status == mcp_selfcheck.ENTRY_INVALID, (
+            f"pi drops the entry on {extra!r} — got {verdict.line()}")
+        assert verdict.exit_code == 1 and not verdict.ok
+
+    legal = [
+        {},
+        {"oauth": {"callbackPort": 8080, "clientId": "abc", "scope": "read"}},
+        {"oauth": {"callbackUrl": "http://127.0.0.1:9000/callback"}},
+        {"oauth": {"clientRegistration": "dcr"}},
+        {"oauth": {"clientRegistration": "cimd",
+                   "callbackUrl": "http://localhost:8080/callback"}},
+        {"oauth": {"authServerMetadataUrl": "https://example.test/m"}},
+        {"oauth": {"authServerMetadataUrl": "http://localhost/m"}},
+    ]
+    for extra in legal:
+        entry = {**base, **extra}
+        (home / ".pi" / "agent" / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"tortoise": entry}}), encoding="utf-8")
+        verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+        assert verdict.status != mcp_selfcheck.ENTRY_INVALID, (
+            f"pi ACCEPTS {extra!r} — this is a false block: {verdict.line()}")
+
+
+def test_the_no_loader_DOWN_names_the_AGENT_DIR_when_that_is_the_cause(
+        project, tmp_path, monkeypatch):
+    """One cause must not print two contradicting diagnoses in one run.
+
+    ⛔ MEASURED before this fix: an un-creditable `PI_CODING_AGENT_DIR` empties
+    `active_loaders`, so `_classify` answered `no-loader` with the remedy "enable pi's
+    MCP support … install the `mcp-client` extension" — a remedy the user had already
+    satisfied, on a box where the built-in IS enabled (`active_loaders` returns
+    `["pi-builtin"]` the moment the variable is unset). The capture half printed the
+    true cause in the same run, and `tortoise mcp-status` alone printed only the wrong
+    one, so the DOWN had no in-band path to its own cause.
+    """
+    _home_without_extension(tmp_path, monkeypatch)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~weird")
+
+    verdict = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert verdict.status == mcp_selfcheck.NO_LOADER, verdict.line()
+    assert "PI_CODING_AGENT_DIR" in verdict.detail, verdict.detail
+    assert "~weird" in verdict.detail, verdict.detail
+    assert "install the `mcp-client`" not in verdict.fix, (
+        f"the remedy must address the REAL cause, not a loader that is already "
+        f"enabled: {verdict.fix}")
+    assert "absolute path" in verdict.fix, verdict.fix
+
+    # …and `onboard` refuses with the SAME cause, not the loader sentence.
+    refusal = harness_onboard.write_config("pi", project).refusals
+    assert refusal and "PI_CODING_AGENT_DIR" in refusal[0], refusal
+    assert "no MCP loader is enabled" not in refusal[0], refusal
+
+    # The genuinely-all-disabled case keeps its own wording.
+    monkeypatch.delenv("PI_CODING_AGENT_DIR")
+    settings = tmp_path / "home-plain" / ".pi" / "agent" / "settings.json"
+    settings.write_text(json.dumps({"extensions": ["-builtin:mcp"]}),
+                        encoding="utf-8")
+    disabled = mcp_selfcheck.check("pi", project_dir=project, live=False)
+    assert disabled.status == mcp_selfcheck.NO_LOADER, disabled.line()
+    assert "no MCP loader is enabled" in disabled.detail, disabled.detail

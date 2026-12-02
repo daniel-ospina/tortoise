@@ -874,6 +874,20 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         # ⛔ NOTHING WOULD READ THE FILE. Writing one anyway is the exact defect
         # this class exists for: a written, diffed, verified file that no loader
         # consults. The fix names the LOADER, because that is what is missing.
+        # ⛔ THE CAUSE IS NOT ALWAYS "no loader is enabled" (round 4, P2). An
+        # un-creditable `PI_CODING_AGENT_DIR` also empties `active_loaders`, and the
+        # old text then told the user to enable the built-in they already had while
+        # this same command's capture half printed the true cause — two contradicting
+        # diagnoses in one run. Ask the one declaration of it.
+        unresolvable = (mcp_selfcheck.pi_agent_dir_unresolvable()
+                        if harness == "pi" else None)
+        if unresolvable is not None:
+            out.refusals.append(
+                f"{harness}: {unresolvable}. No config file would be read, so "
+                f"NOTHING was written — set `PI_CODING_AGENT_DIR` to an absolute "
+                f"path, `~`, or a `~/…` value (or unset it), then re-run "
+                f"`tortoise onboard --harness {harness}`")
+            return out
         out.refusals.append(
             f"{harness}: no MCP loader is enabled on this box, so NO config file "
             f"would be read — nothing written. Enable it first (for pi: keep the "
@@ -899,7 +913,10 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         if stale is None:
             return
         tail = {
-            "wrote": "written below",
+            # ⛔ "ABOVE", NOT "below" (round 4, P2): this action is emitted LAST, and
+            # the `loader:` line that names the loader is appended earlier in the list,
+            # so "the loader written below" pointed at a block that never names it.
+            "wrote": "named on the `loader:` line above",
             "planned": "already on disk (this run changed nothing)",
             "dry": "this run WOULD write (planned; nothing was written)",
         }[mode]

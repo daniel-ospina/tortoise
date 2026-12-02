@@ -45,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -383,6 +384,32 @@ def _pi_agent_dir_is_known() -> bool:
     if env == "~" or env.startswith("~/"):
         return True
     return Path(env).is_absolute() and not env.startswith("file:")
+
+
+def pi_agent_dir_unresolvable() -> str | None:
+    """The `PI_CODING_AGENT_DIR` refusal, or `None` when this module can resolve it.
+
+    ⛔ ONE CAUSE, TWO DIFFERENT DIAGNOSES (round 4, P2). `active_loaders` credits no pi
+    loader for these shapes, and the `no-loader` class then said "enable the built-in, or
+    install the `mcp-client` extension" — a remedy the user had ALREADY satisfied, on a
+    box where the built-in IS enabled (`active_loaders` returns `["pi-builtin"]` the
+    moment the variable is unset). `tortoise onboard` printed that wrong sentence from
+    the MCP half and the true one from the capture half in the same run, and
+    `tortoise mcp-status` alone printed only the wrong one, so the DOWN had no in-band
+    path to its own cause — the dead end this module's header says it exists to remove.
+
+    Returned as a sentence so `Verdict.detail`, `Verdict.fix` and
+    `harness_onboard.write_config` all read ONE declaration of it.
+    """
+    if _pi_agent_dir_is_known():
+        return None
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    return (
+        f"PI_CODING_AGENT_DIR={env!r} is a shape pi resolves by its own rules "
+        f"(a `~user` is left literal and resolved against the process cwd, and a "
+        f"relative value or `file://` has no home to anchor) — this verifier cannot "
+        f"reproduce any of them, so it credits NO pi loader and cannot say which "
+        f"file pi reads")
 
 
 def _resolve_layer(rel: str) -> Path:
@@ -1220,10 +1247,19 @@ def _entry_validation_error(entry: dict) -> str | None:
 
     The rules below are copied from `dist/core/mcp-servers.js::validateMcpServerConfig`
     (exposure vocabulary and its one alias, `enabled` boolean, `timeout` positive, `sse`
-    rejected, the `url`/`command` transport branches and their field types, and "needs
-    either `command` or `url`"). Anything not modelled here is treated as VALID — a
-    false block on a working config is the worse error, and the unresolvable cases are
-    recorded on #14939 rather than guessed at.
+    rejected, the `url`/`command` transport branches and their field types, the whole
+    `validateOAuth` block, and "needs either `command` or `url`").
+
+    ⛔ THIS PARAGRAPH USED TO PROMISE COVERAGE IT DID NOT HAVE (round 4, P1): it said
+    the unmodelled cases "are recorded on #14939", and #14939 carries seven other items
+    — the validator gap is not among them. `oauth` was the gap that mattered: see
+    `_oauth_error` below, where its absence was a measured false PASS.
+
+    ⛔ WHAT IS STILL NOT MODELLED, stated rather than promised: a PROJECT-scope entry
+    carrying `auth` is rejected by `dist/extensions/mcp/config.js` (a project file may
+    not declare a credential provider) and this verifier does not grade that. Same
+    false-PASS direction as the `oauth` gap; recorded here so the next reader does not
+    have to rediscover it.
     """
     exposures = ("codemode", "deferred", "direct", "hidden")
     aliases = {"codemode-deferred": "codemode"}
@@ -1235,6 +1271,85 @@ def _entry_validation_error(entry: dict) -> str | None:
     def _string_record(value: object) -> bool:
         return isinstance(value, dict) and all(
             isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
+    def _url_parts(value: object):
+        """`urlsplit` for an absolute http(s) URL, else `None` — pi's `URL.canParse`."""
+        if not isinstance(value, str):
+            return None
+        try:
+            parts = urllib.parse.urlsplit(value)
+        except ValueError:
+            return None
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            return None
+        return parts
+
+    def _loopback_redirect(value: object) -> bool:
+        """pi's `isLoopbackRedirectUri`: http, a loopback host, no query, no fragment."""
+        parts = _url_parts(value)
+        return (parts is not None and parts.scheme == "http"
+                and parts.hostname in ("localhost", "127.0.0.1", "::1")
+                and not parts.query and not parts.fragment)
+
+    def _oauth_error(value: object) -> str | None:
+        """Mirror pi's `validateOAuth` (`dist/core/mcp-servers.js`).
+
+        ⛔ THIS ARM WAS MISSING AND IT WAS A FALSE PASS, not a cosmetic gap (round 4,
+        P1). pi validates `oauth` on the url/streamable-http branch and DROPS the whole
+        entry on a string error, exactly as it does for the other nine rules. Measured
+        at the previous head, with `{"url": …, "oauth": {"callbackPort": "8080"}}` in
+        `~/.pi/agent/mcp.json`: `_entry_validation_error` answered `None`,
+        `check(live=False)` answered `resolves-unprobed` ("carries a credential"), and
+        the `--live` default upgraded that to `OK … tools registered` — while pi
+        refused the entry with `oauth.callbackPort must be a port number` and never
+        called `servers.set`. That is #14904's tool-less agent, one pi rule over.
+        """
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            return "oauth must be an object"
+        for key in ("clientId", "clientSecret", "scope"):
+            if key in value and not isinstance(value[key], str):
+                return f"oauth.{key} must be a string"
+        if "clientName" in value and not (
+                isinstance(value["clientName"], str) and value["clientName"].strip()):
+            return "oauth.clientName must be a non-empty string"
+        port = value.get("callbackPort")
+        if port is not None and (
+                not isinstance(port, int) or isinstance(port, bool)
+                or not 1 <= port <= 65535):
+            return "oauth.callbackPort must be a port number"
+        callback = value.get("callbackUrl")
+        if callback is not None:
+            if not _loopback_redirect(callback):
+                return ("oauth.callbackUrl must be an http URI on localhost, "
+                        "127.0.0.1, or [::1] without query or fragment")
+            callback_port = urllib.parse.urlsplit(callback).port
+            if callback_port and port is not None and callback_port != port:
+                return "oauth.callbackUrl and oauth.callbackPort name different ports"
+        registration = value.get("clientRegistration")
+        if registration is not None and registration != "dcr":
+            if registration != "cimd":
+                return 'oauth.clientRegistration must be "dcr" or "cimd"'
+            if "clientId" in value or "clientName" in value:
+                return ('oauth.clientRegistration "cimd" cannot be combined with '
+                        'oauth.clientId or oauth.clientName')
+            if isinstance(callback, str) and _loopback_redirect(callback):
+                parts = urllib.parse.urlsplit(callback)
+                if parts.hostname == "::1" or parts.path != "/callback":
+                    return ('oauth.clientRegistration "cimd" requires oauth.callbackUrl '
+                            'on localhost or 127.0.0.1 with path /callback')
+        metadata = value.get("authServerMetadataUrl")
+        if metadata is not None:
+            parts = _url_parts(metadata)
+            if parts is None or not (
+                    parts.scheme == "https"
+                    or (parts.scheme == "http" and parts.hostname in (
+                        "localhost", "127.0.0.1", "::1"))):
+                return ("oauth.authServerMetadataUrl must be an https URL, or http on "
+                        "localhost, 127.0.0.1, or [::1]")
+        return None
 
     kind = entry.get("type")
     if "exposure" in entry and not _exposure(entry["exposure"]):
@@ -1261,6 +1376,9 @@ def _entry_validation_error(entry: dict) -> str | None:
             return "url must be an http or https URL"
         if "headers" in entry and not _string_record(entry["headers"]):
             return "headers must map names to strings"
+        oauth = _oauth_error(entry.get("oauth"))
+        if oauth is not None:
+            return oauth
         if "auth" in entry:
             auth = entry["auth"]
             if not isinstance(auth, dict) or not isinstance(auth.get("provider"), str) \
@@ -2231,6 +2349,22 @@ def _classify(harness: str, *, project_dir: Path | None = None
             # one changes nothing: NO enabled loader reads ANY layer, so the entry
             # would be written into a vacuum. This is the one miss whose fix is
             # about the LOADER, and it says so.
+            #
+            # ⛔ EXCEPT WHEN THE LOADER IS ENABLED AND THE AGENT DIR IS THE PROBLEM
+            # (round 4, P2): naming "enable the built-in" to a user who already has it
+            # enabled is a fix that cannot be executed, and the DOWN then has no
+            # in-band path to its own cause. The env refusal is asked FIRST, from the
+            # one declaration the capture half also reads.
+            unresolvable = pi_agent_dir_unresolvable() if harness == "pi" else None
+            if unresolvable is not None:
+                return Verdict(
+                    status=NO_LOADER,
+                    detail=(f"{unresolvable}. No pi config layer can be named, so no "
+                            f"loader can be credited"),
+                    fix=("re-run with `PI_CODING_AGENT_DIR` set to an absolute path, "
+                         "`~`, or a `~/…` value (or unset it), then re-run "
+                         f"`tortoise onboard --harness {harness}`"),
+                    configs_read=read)
             return Verdict(
                 status=NO_LOADER,
                 detail=(f"no MCP loader is enabled for {harness} on this box, so "
