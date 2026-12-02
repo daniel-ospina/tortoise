@@ -76,8 +76,10 @@ import math
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
+import textwrap
 import zlib
 from html import unescape
 from html.parser import HTMLParser
@@ -18946,3 +18948,230 @@ class TestCssDesktopReachAndSpecificity:
                 f"`{mutant}` applies at 1440x900 but the reach reader did not "
                 "see `.pricing-card .btn { margin-top: 0 }`, so the CTA rows "
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
+
+
+class TestTheDeployGateStepsAreDrivenNotJustRead:
+    """Grade the two step bodies' EFFECT, not the text a pin can read.
+
+    ⛔ WHY THIS CLASS EXISTS (measured, review round 6 of PR #14999). Everything
+    in `TestProductRootMarkerContract` grades TEXT: a line's opening keyword, its
+    indent, whether a window of lines contains a statement. The shell grades
+    something else — statements and process lifetime — and the gap is not
+    theoretical. Each of these kept every text pin GREEN over a `Poll deploy
+    completion` / `Host preflight` body that no longer enforced anything
+    (`pytest -k "ProductRootMarker or preflight"` = 10 passed, whole file 260
+    passed), and each was DRIVEN to show the effect:
+
+      * `true; exit 0` (or `{ :; exit 0; }`, `false || exit 0`) as the poll
+        loop's first statement — the pin matched `^exit\\b`, the line starts with
+        `true` — driven: rc=0, ZERO probes, no `::error::`;
+      * `exit 0` written ONE SPACE deeper than the compare — the pin treated
+        indent as meaning, the shell does not — driven: a wrong-target 301
+        (`https://evil.example/tortoise`) accepted, rc=0, no `::error::`, and
+        `TORTISE_HOST_CHECK=1` never written;
+      * `trap 'exit 0' EXIT` — the body runs IN FULL (probes, messages,
+        `::error::` and all) and only the process status flips — driven: rc=0
+        with 60 probes and an `::error::` in the log;
+      * `exec /bin/true` — driven: rc=0, 0 probes, not one assertion reached;
+      * `exit 0` immediately after the success branch's `fi` — outside the pin's
+        window — driven: rc=0 after 3 probes, the exhaustion guard dead code.
+
+    No enumeration of spellings closes that set: every round of this PR has added
+    one more and the next round found another (the durable form is filed as
+    #14995). What DOES close it is the property this class asserts — run the real
+    `run:` body and check what the PROCESS did. A defusal of any spelling flips
+    one of: the exit status, the number of probes issued, or whether
+    `TORTISE_HOST_CHECK=1` reached `$GITHUB_ENV`.
+
+    The stubs are the bound, and they are named here so the class cannot be read
+    as more than it is: `curl` answers from a table keyed by URL and honours
+    `-o`/`-w` exactly as these two bodies use them (a URL absent from the table
+    is a harness ERROR, exit 99, never a plausible status), and `sleep` returns
+    immediately so 20 attempts cost nothing. What is NOT modelled: TLS, real
+    redirect chains, `--max-time` expiry, and any curl flag these bodies do not
+    pass. The bodies are run under `bash -e`, which is the shell the job's own
+    logs record (`/usr/bin/bash -e {0}`).
+    """
+
+    CURL_STUB = """#!/usr/bin/env bash
+    # Answer from $STUB_FILE (`<url> <code> <location|->`) and log every probe.
+    # An unstubbed URL is a HARNESS error: a step that starts fetching somewhere
+    # else must not be graded green by a stub that guessed.
+    args=("$@")
+    fmt=""; out=""; i=0
+    while [ "$i" -lt "${#args[@]}" ]; do
+      case "${args[$i]}" in
+        -w) i=$((i + 1)); fmt="${args[$i]}" ;;
+        -o) i=$((i + 1)); out="${args[$i]}" ;;
+      esac
+      i=$((i + 1))
+    done
+    url="${args[$((${#args[@]} - 1))]}"
+    printf '%s\\n' "$url" >> "$PROBE_LOG"
+    code=""; loc=""
+    while read -r u c l; do
+      if [ "$u" = "$url" ]; then code="$c"; loc="$l"; fi
+    done < "$STUB_FILE"
+    if [ -z "$code" ]; then
+      echo "harness-error: unstubbed url $url" >&2
+      exit 99
+    fi
+    if [ -n "$out" ] && [ "$out" != "/dev/null" ] && [ "$loc" = "-" ]; then
+      printf '<html><body data-page="product">stub</body></html>' > "$out"
+    fi
+    case "$fmt" in
+      *redirect_url*)
+        if [ "$loc" = "-" ]; then printf '%s ' "$code"; else printf '%s %s' "$code" "$loc"; fi ;;
+      *) printf '%s' "$code" ;;
+    esac
+    """
+
+    def _run_step(
+        self,
+        run_body: str,
+        contract: dict[str, tuple[str, str]],
+        tmp_path: Path,
+    ) -> tuple[int, str, str, list[str]]:
+        """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes)."""
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        curl = bin_dir / "curl"
+        curl.write_text(textwrap.dedent(self.CURL_STUB))
+        curl.chmod(0o755)
+        # A real `sleep 30` x 19 would make this test a 10-minute one.
+        sleep_stub = bin_dir / "sleep"
+        sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+        sleep_stub.chmod(0o755)
+
+        stub_file = tmp_path / "stub.txt"
+        stub_file.write_text(
+            "".join(f"{url} {code} {loc}\n" for url, (code, loc) in contract.items()))
+        probe_log = tmp_path / "probes.txt"
+        probe_log.write_text("")
+        env_file = tmp_path / "github_env.txt"
+        env_file.write_text("")
+
+        script = tmp_path / "step.sh"
+        script.write_text(run_body)
+        environ = dict(os.environ)
+        environ.update(PATH=f"{bin_dir}{os.pathsep}{environ.get('PATH', '')}",
+                       STUB_FILE=str(stub_file), PROBE_LOG=str(probe_log),
+                       GITHUB_ENV=str(env_file), RUNNER_TEMP=str(tmp_path))
+        done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
+            ["bash", "-e", str(script)], capture_output=True, text=True,
+            env=environ, timeout=120, check=False)
+        probes = [ln for ln in probe_log.read_text().splitlines() if ln]
+        return (done.returncode, done.stdout + done.stderr,
+                env_file.read_text(), probes)
+
+    # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
+    PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+        "https://premiselabs.co/tortoise": ("200", "-"),
+        "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
+    }
+    POLL_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+        "https://premiselabs.co/docs": ("301", "https://premiselabs.co/tortoise/docs"),
+        "https://premiselabs.co/privacy": ("200", "-"),
+        "https://tortoise.premiselabs.co/privacy": ("301", "https://premiselabs.co/privacy"),
+    }
+
+    def test_the_preflight_enables_the_tortoise_half_only_on_a_healthy_map(
+        self, tmp_path: Path,
+    ) -> None:
+        """Healthy: rc=0 AND the export written. Wrong target: rc!=0, no export."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        assert "TORTISE_HOST_CHECK=1" in body, (
+            "the `Host preflight` step no longer writes TORTISE_HOST_CHECK — "
+            "this driver has lost its subject")
+
+        rc, out, env_text, probes = self._run_step(body, self.PREFLIGHT_CONTRACT, tmp_path / "ok")
+        assert (rc, "TORTISE_HOST_CHECK=1" in env_text) == (0, True), (
+            "driving the committed `Host preflight` body against a HEALTHY host "
+            f"map did not enable the tortoise half (rc={rc}, "
+            f"export={'TORTISE_HOST_CHECK=1' in env_text}, out={out[-400:]!r}). "
+            "Those five tests then SKIP green, so the host map is graded by "
+            "nothing — the #8605 false PASS this step exists to retire.")
+        assert probes, "the driven preflight issued no probe at all"
+
+        wrong = dict(self.PREFLIGHT_CONTRACT)
+        wrong["https://tortoise.premiselabs.co/"] = ("301", "https://evil.example/tortoise")
+        (tmp_path / "wrong").mkdir()
+        rc, out, env_text, _ = self._run_step(body, wrong, tmp_path / "wrong")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a 301 onto the "
+            "WRONG target exited 0 — the step's only deduction (the "
+            f"`$HOP_LOC` compare) did not fire: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "the wrong-target 301 still enabled the tortoise half, so a host map "
+            "landing anywhere at all passes")
+
+    def test_the_preflight_warns_and_skips_on_a_stale_map(self, tmp_path: Path) -> None:
+        """#677: a stale subdomain must never red the job — and must not enable."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        stale = dict(self.PREFLIGHT_CONTRACT)
+        stale["https://tortoise.premiselabs.co/"] = ("200", "-")
+        (tmp_path / "stale").mkdir()
+        rc, out, env_text, _ = self._run_step(body, stale, tmp_path / "stale")
+        assert rc == 0, (
+            "driving the committed `Host preflight` body against a STALE map "
+            f"(a 200 from the retired site) red the job (rc={rc}) — #677 rules "
+            f"that a stale subdomain must not: out={out[-400:]!r}")
+        assert "::warning::" in out, (
+            "the stale map did not produce the `::warning::` #677 requires, so "
+            f"the skip is silent: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "a STALE map enabled the tortoise half — the tests then run against "
+            "whatever the retired site serves")
+
+    def test_the_preflight_reds_on_a_missing_marker(self, tmp_path: Path) -> None:
+        """A 200 with no product marker is a deploy that shipped no product page."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        markerless = dict(self.PREFLIGHT_CONTRACT)
+        markerless["https://premiselabs.co/tortoise"] = ("404", "-")
+        (tmp_path / "missing").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body, markerless, tmp_path / "missing")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a product URL "
+            f"that answers 404 exited 0: out={out[-400:]!r} — a deploy without "
+            "its product page would report green")
+        assert "TORTISE_HOST_CHECK=1" not in env_text
+
+    def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
+        self, tmp_path: Path,
+    ) -> None:
+        """The poll's two verdicts, from the process: break on success, rc=1 at exhaustion."""
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        assert "MAX_ATTEMPTS" in body, (
+            "the `Poll deploy completion` step no longer carries MAX_ATTEMPTS — "
+            "this driver has lost its subject")
+
+        (tmp_path / "healthy").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, self.POLL_CONTRACT, tmp_path / "healthy")
+        assert rc == 0 and "deploy complete" in out, (
+            "driving the committed poll against a HEALTHY deploy did not report "
+            f"completion (rc={rc}, out={out[-400:]!r}) — a correct deploy would "
+            "red the job")
+        assert len(probes) == 3 * 1, (
+            f"the healthy poll issued {len(probes)} probes; a first-attempt "
+            "success issues three (the `/docs`, `/privacy` and tortoise probes) "
+            "and then BREAKS. More means it kept polling a live deploy; fewer "
+            "means it certified without looking.")
+
+        unsatisfiable = dict(self.POLL_CONTRACT)
+        unsatisfiable["https://premiselabs.co/docs"] = ("200", "-")
+        (tmp_path / "dead").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, unsatisfiable, tmp_path / "dead")
+        assert rc != 0, (
+            "driving the committed poll against a host contract that NEVER "
+            f"resolves exited 0: out={out[-400:]!r} — the step certified a "
+            "deploy it never confirmed (an inert fail-closed guard)")
+        assert "::error::" in out, (
+            f"the exhausted poll said nothing: out={out[-400:]!r}")
+        assert len(probes) == 3 * 20, (
+            f"the exhausted poll issued {len(probes)} probes, not 3 x 20 = 60: "
+            "the retry budget or the loop changed, and a shorter budget reds a "
+            "deploy that is still propagating while the comment promises ~10 min")
