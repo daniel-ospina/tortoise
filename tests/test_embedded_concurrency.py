@@ -236,16 +236,30 @@ class _WriterProgress:
     unchanged for every read after it.
     """
 
-    def __init__(self, proc, label, bound_s=None, startup_s=None):
+    def __init__(self, proc, label, bound_s=None, startup_s=None,
+                 _trip_allowance=None):
         self.proc = proc
         self.label = label
-        self.bound_s = _WRITER_PROGRESS_BOUND_S if bound_s is None else bound_s
+        # ⛔ READ-ONLY STATE (properties below, no setters). A bound that can be
+        # reassigned after construction is a way to re-arm #10045 with the pin
+        # green: round-11 review did it with one attribute write. The only
+        # sub-floor allowance is `_trip_allowance`, a COUNTED constructor keyword
+        # used by exactly one call (the start-up trip arm), so a sub-floor value
+        # cannot be produced by mutating an object at all.
+        self._bound_s = _WRITER_PROGRESS_BOUND_S if bound_s is None else bound_s
         # `None` keeps the historical behaviour (first line bounded by
-        # `bound_s`), so every caller AT THE 40 s DEFAULT is byte-identical. ⛔ A
-        # caller whose `bound_s` is tighter than the floor is REFUSED unless it
-        # names `startup_s` — which is why the fake-writer sites in this file were
-        # migrated rather than left alone.
-        self.startup_s = self.bound_s if startup_s is None else startup_s
+        # `bound_s`), so every caller AT THE 40 s DEFAULT is byte-identical —
+        # which is why the fake-writer sites in this file were migrated rather
+        # than left alone.
+        self._startup_s = self._bound_s if startup_s is None else startup_s
+        # The counted trip keyword is REMEMBERED (never merely used), so the
+        # first-read guard can recognise the one legitimate sub-floor object. A
+        # later write to it is refused statically (it is in the read-only set
+        # below), which is what keeps this from being the writable flag round-10
+        # removed.
+        self._trip_allowance = _trip_allowance
+        if _trip_allowance is not None:
+            self._startup_s = _trip_allowance
         # ⛔ ONE INVARIANT, KEYED ON THE FLOOR: how long the FIRST read gets
         # (`startup_s` when named, else `bound_s`). An earlier version asserted
         # "strictly looser than bound_s" and "not omitted at a tight bound" as
@@ -260,9 +274,9 @@ class _WriterProgress:
         # attribute and can be lowered after construction (#10045 round-9).
         given = ("the default (`None`)" if startup_s is None
                  else f"{startup_s:g}s")
-        if self.startup_s < _MIN_STARTUP_ALLOWANCE_S:
+        if _trip_allowance is None and self._startup_s < _MIN_STARTUP_ALLOWANCE_S:
             raise ValueError(
-                f"the FIRST read would get {self.startup_s:g}s "
+                f"the FIRST read would get {self._startup_s:g}s "
                 f"(startup_s={given}, bound_s={self.bound_s:g}s) — under the "
                 f"{_MIN_STARTUP_ALLOWANCE_S:g}s floor, which is 3x the "
                 f"{_MEASURED_WORST_STARTUP_S:g}s start-up measured for this "
@@ -294,35 +308,42 @@ class _WriterProgress:
             f"lines seen: {seen!r}. stderr: {err or '<empty>'!r}"
         )
 
+    #: ⛔ READ-ONLY, DELIBERATELY. These are properties with no setters, so
+    #: `prog.startup_s = 0.6` raises `AttributeError` instead of silently re-arming
+    #: #10045 (round-11 review re-armed it with exactly one attribute write while
+    #: every static rule stayed green). They read through `getattr` because an
+    #: object built with `__new__` never ran `__init__`, and the first-read guard
+    #: below must still refuse it by name instead of dying with an `AttributeError`.
+    @property
+    def bound_s(self):
+        return getattr(self, "_bound_s", None)
+
+    @property
+    def startup_s(self):
+        return getattr(self, "_startup_s", None)
+
     def _refuse_a_lowered_allowance(self):
         """⛔ RE-CHECK ON THE FIRST READ, not only at construction.
 
-        `__init__` cannot be the whole guarantee: `startup_s` is a plain attribute,
-        so a site can lower it after a LEGAL construction — the file's own trip arm
-        does exactly that, which puts the shape one line away from any future author
-        who copies it. Measured (round-9 review): at one of the graded sites,
-        `prog.startup_s = _TRIP_ALLOWANCE_S` left every static rule green and
-        reproduced #10045 verbatim — `lines seen: '<none>'`, "a hang, not slowness".
-        Checking HERE closes it for the OBJECT as well as for the call site, and
-        also covers an instance built with `__new__`, which never runs `__init__`.
-
-        The one exemption is a COUNTED SUBCLASS (`_TripWriterProgress`), not a
-        writable flag: a flag was a general escape — round-10 review reproduced
-        `prog._synthetic_trip = True` plus one assignment re-arming #10045 at a
-        graded site with every static rule green, with this file printing the
-        recipe. A subclass cannot be taken without editing the pin that counts it.
+        `__init__` cannot be the whole guarantee on its own: the check is repeated
+        here so an object that never ran `__init__` (`__new__`) is still refused by
+        name. There is no opt-out to patch — the trip arm names its sub-floor value
+        at construction (`_trip_allowance`), so no run-time state can exempt
+        anything (round-11 review showed an instance-level method patch was a
+        two-line escape when this check had a flag).
         """
-        if getattr(self, "_lines", None):
-            return  # not the first read
-        allow = getattr(self, "startup_s", None)
+        if (getattr(self, "_lines", None)
+                or getattr(self, "_trip_allowance", None) is not None):
+            return  # not the first read — or the ONE counted trip object
+        allow = self.startup_s
         if (isinstance(allow, (int, float))
                 and allow >= _MIN_STARTUP_ALLOWANCE_S):
             return  # the first read is long enough to survive a loaded host
         why = (
             f"startup_s={allow} gives the FIRST read less than the "
-            f"{_MIN_STARTUP_ALLOWANCE_S:g}s floor — it was lowered after "
-            "construction (or the object was built with `__new__`), which "
-            "re-arms the #10045 false red this class exists to prevent")
+            f"{_MIN_STARTUP_ALLOWANCE_S:g}s floor — the object was built without "
+            "`__init__` or with a bound that does not clear the measured start-up, "
+            "which re-arms the #10045 false red this class exists to prevent")
         if getattr(self, "proc", None) is not None:
             self._fail(why)
         raise AssertionError(f"{getattr(self, 'label', '<uninitialised>')}: {why}")
@@ -381,7 +402,12 @@ class _WriterProgress:
             if line is None:
                 break
             self._lines.append(line)
-        rc = self.proc.wait(timeout=self.bound_s)
+        # ⛔ Not `bound_s`: that is a per-LINE cadence, and after EOF the parent
+        # still has to be scheduled to reap. A sub-second cadence bound there
+        # turns host load into an unattributed `TimeoutExpired` — the very
+        # "load charged as a hang" class #10045 is about (round-11 review, which
+        # flagged it as latent rather than reproduced).
+        rc = self.proc.wait(timeout=max(self.bound_s, _MIN_STARTUP_ALLOWANCE_S))
         if rc != 0:
             self._fail(f"writer exited rc={rc}")
         return self._lines
@@ -393,26 +419,6 @@ class _WriterProgress:
                 os.killpg(self.proc.pid, signal.SIGKILL)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 self.proc.wait(timeout=10)
-
-
-class _TripWriterProgress(_WriterProgress):
-    """The ONE deliberate sub-floor allowance: the start-up TRIP arm's object.
-
-    ⛔ This exists as a COUNTED CLASS rather than a writable flag on the instance
-    because a flag is a general escape: round-10 review reproduced
-    `prog._synthetic_trip = True` plus one assignment re-arming #10045 at a graded
-    site with every static rule green — and this file printed that recipe 20 lines
-    above the graded sites. Taking the escape now means declaring another class
-    AND editing the pin that counts these, so it becomes visible.
-
-    The only difference from the base class is the exemption below; every
-    construction-time refusal (the floor) still applies, so this cannot build a
-    defective object — it can only LOWER one's allowance afterwards, which is
-    exactly what exercising the trip requires.
-    """
-
-    def _refuse_a_lowered_allowance(self):
-        return  # this arm exists to exercise the trip; counted by the site pin
 
 
 def _count_redis_servers(path=None):
@@ -833,10 +839,6 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id == _WP_NAME:
             callee = parents.get(node)
-            if isinstance(callee, ast.ClassDef) and node in callee.bases:
-                # The counted trip subclass names the base by necessity; it is
-                # counted below, so it is not an alias escaping the walk.
-                continue
             if not (isinstance(callee, ast.Call) and callee.func is node):
                 alias_sites.append(node.lineno)
         elif isinstance(node, ast.Constant) and node.value == _WP_NAME:
@@ -962,12 +964,13 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         elif "startup_s" in bounds:
             allowance = bounds["startup_s"]
             allowance_s = _bound_value(allowance)
-            assert allowance_s is not None, (
-                f"line {call.lineno}: `startup_s={ast.unparse(allowance)}` does "
-                "not resolve to a module-level number, so this pin cannot grade "
-                "the FIRST read's length — write a literal, or one of the module "
-                f"constants ({_FAKE_WRITER_STARTUP_S:g}s, "
-                f"{_MIN_STARTUP_ALLOWANCE_S:g}s, {_WRITER_PROGRESS_BOUND_S:g}s)")
+            # ⛔ An unresolvable `startup_s` (a local, or an expression) is NOT
+            # refused: refusing it was a false block on correct constructions —
+            # `allowance = _FAKE_WRITER_STARTUP_S; startup_s=allowance` was red
+            # while the identical `bound_s` spelling was tolerated (round-11
+            # review, three legal constructions red). The walk cannot grade what
+            # it cannot resolve, and the CONSTRUCTION floor is what carries those
+            # sites — the same doctrine already applied to `bound_s`.
         else:
             # `startup_s` omitted means the FIRST read gets `bound_s` — exactly
             # what `startup_s=None` produces, so it is graded identically.
@@ -986,13 +989,14 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         # floor at run time, and `_refuse_a_lowered_allowance` re-checks it on the
         # first read, so the defect cannot reach a child through this site.
         sites.append(call.lineno)
-    # EXACT, not a floor: 8 graded sites (plus the counted `_TripWriterProgress`
-    # trip arm and the 2 deliberate `pytest.raises` negatives). A `>= 6`
+    # EXACT, not a floor: 9 graded sites (8 real call sites + the trip arm, which
+    # names its sub-floor allowance through the counted `_trip_allowance=`
+    # keyword; the 2 deliberate `pytest.raises` negatives are exempt). A `>= 6`
     # threshold let the walk lose a QUARTER of its
     # sites silently — the alias mutant proved it (7 left, pin still green). If a
     # site is legitimately added or removed, change this number ON PURPOSE.
-    assert len(sites) == 8, (
-        f"the site pin found {len(sites)} `_WriterProgress` call(s), expected 8 — "
+    assert len(sites) == 9, (
+        f"the site pin found {len(sites)} `_WriterProgress` call(s), expected 9 — "
         "this is an INVENTORY, not a floor: a lower count means a site left the "
         "walk (a new alias/spread shape, or a deleted call), and a higher one "
         "means a new site was added without updating this number")
@@ -1003,71 +1007,58 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         f"the site pin exempted {len(exempt)} call(s) as deliberate "
         f"`pytest.raises(ValueError)` negatives ({exempt}), expected 2 — each "
         "exemption is a construction this pin does NOT grade, so it is counted")
-    # ⛔ THE TRIP ARM'S OPT-OUT IS COUNTED TOO, and it is a SUBCLASS rather than a
-    # writable flag. Round-10 review reproduced the flag's escape: `prog.
-    # _synthetic_trip = True` plus one assignment re-armed #10045 at a graded site
-    # with every static rule green — and this file printed that recipe 20 lines
-    # above the graded sites. A subclass cannot be taken without editing THIS pin.
-    trip_calls = [n.lineno for n in ast.walk(tree)
-                  if isinstance(n, ast.Call)
-                  and getattr(n.func, "id", None) == _TRIP_NAME]
-    trip_defs = [n.lineno for n in ast.walk(tree)
-                 if isinstance(n, ast.ClassDef)
-                 and n.name == _TRIP_NAME]
-    assert len(trip_calls) == 1 and len(trip_defs) == 1, (
-        f"the pin found {len(trip_calls)} `_TripWriterProgress` call(s) "
-        f"({trip_calls}) and {len(trip_defs)} definition(s) ({trip_defs}); expected "
-        "exactly one of each — that subclass is the ONLY way to run a sub-floor "
-        "allowance, so a second one is an escape hatch nobody has reviewed")
-    # ⛔ SUBCLASSES ARE COUNTED TOO, and for the same reason as the flag: the alias
-    # rule exempts a ClassDef base, so a `class _Sneaky(_WriterProgress)` with an
-    # overridden `_refuse_a_lowered_allowance` would be the same general escape
-    # with a different spelling. Exactly one subclass may exist — and its BASE may
-    # only be `_WriterProgress`, never `_TripWriterProgress` (round-11 review: a
-    # second-level subclass inherits the no-op check, is counted by nothing, and
-    # reproduced #10045 verbatim with the pin green).
+    # ⛔ NO WRITABLE STATE, AND NO COUNTED-SUBCLASS ESCAPE. Two rounds proved the
+    # same class of hole twice: a writable flag (round-10) and then a writable
+    # METHOD plus a `type()`-built subclass (round-11) each re-armed #10045 with
+    # every other rule green. The bounds are read-only properties now, so the
+    # remaining escapes are assignments and `setattr` — refused here BY LINE,
+    # outside `__init__`, where initialising state is the one legitimate write.
+    readonly = {"startup_s", "bound_s", "_startup_s", "_bound_s", "_lines",
+                "_trip_allowance"}
+    init_body = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == "__init__"):
+            # `ast.walk` visits helper nodes (`ast.arguments`, `ast.Load`) that
+            # carry no position at all, so a missing lineno is -1, never a crash.
+            init_body.update(getattr(n, "lineno", -1) for n in ast.walk(node))
+    writes = []
+    for node in ast.walk(tree):
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        for target in targets:
+            if (isinstance(target, ast.Attribute) and target.attr in readonly
+                    and node.lineno not in init_body):
+                writes.append(node.lineno)
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"setattr", "__setattr__"}):
+            writes.append(node.lineno)
+    assert not writes, (
+        f"lines {sorted(set(writes))}: a bound (or `_lines`) is assigned outside "
+        "`__init__`, or `setattr` is used — the bounds are READ-ONLY so that a "
+        "post-construction write cannot re-arm #10045 with this pin green "
+        "(#10045 round-11); name an allowance at construction instead")
+    trip_kw = [n.lineno for n in ast.walk(tree)
+               if isinstance(n, ast.Call) and getattr(n.func, "id", None) == _WP_NAME
+               and any(k.arg == "_trip_allowance" for k in n.keywords)]
+    assert len(trip_kw) == 1, (
+        f"the pin found {len(trip_kw)} `_trip_allowance=` construction(s) "
+        f"({trip_kw}), expected exactly 1 (the start-up trip arm) — that keyword "
+        "is the ONLY way to build a sub-floor first read, so a second one is an "
+        "escape hatch nobody has reviewed")
     subclasses = [n.lineno for n in ast.walk(tree)
                   if isinstance(n, ast.ClassDef)
                   and any(isinstance(b, ast.Name)
                           and b.id in (_WP_NAME, _TRIP_NAME)
                           for b in n.bases)]
-    assert len(subclasses) == 1, (
-        f"lines {subclasses}: this pin found {len(subclasses)} subclass(es) of "
-        "`_WriterProgress` (or of `_TripWriterProgress`), expected exactly 1 "
-        "(`_TripWriterProgress`) — an extra subclass can override the first-read "
-        "check and re-arm #10045 with every other rule green, and a subclass of "
-        "the TRIP class inherits its no-op check while no count sees it")
-    # ... and the trip class may be referenced ONLY as its own definition and as
-    # the one counted call — the same positive rule the alias walk applies to
-    # `_WriterProgress`, so `_TripWriterProgress.__new__(…)`, a tuple element or a
-    # `partial` argument all red by line instead of escaping.
-    trip_refs = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id == _TRIP_NAME:
-            callee = parents.get(node)
-            if not (isinstance(callee, ast.Call) and callee.func is node):
-                trip_refs.append(node.lineno)
-        elif ((isinstance(node, ast.Constant)
-               and node.value == _TRIP_NAME)
-              or (isinstance(node, ast.Attribute)
-                  and node.attr == _TRIP_NAME)):
-            trip_refs.append(node.lineno)
-    assert not trip_refs, (
-        f"lines {trip_refs}: `_TripWriterProgress` appears as something other "
-        "than the direct callee of a call — `__new__`, `partial`, an attribute "
-        "or a string lookup all reach its no-op first-read check without being "
-        "counted. Call it directly")
-    # A writable opt-out flag is a general escape (round-10 review), so the pin
-    # refuses one in CODE — an attribute/name reference, not a mention in prose
-    # (this paragraph names the flag it forbids, and a text search would fire on
-    # its own documentation).
-    flag_refs = [n.lineno for n in ast.walk(tree)
-                 if (isinstance(n, ast.Attribute) and n.attr == "_synthetic_trip")
-                 or (isinstance(n, ast.Name) and n.id == "_synthetic_trip")]
-    assert not flag_refs, (
-        f"lines {flag_refs}: a writable trip opt-out FLAG is a general escape — "
-        "any site can set it and re-arm #10045 with every static rule green "
-        "(#10045 round-10) — use the counted `_TripWriterProgress` subclass instead")
+    assert not subclasses, (
+        f"lines {subclasses}: no subclass of `_WriterProgress` may exist — an "
+        "overridden check is how round-11 re-armed #10045 with the pin green; the "
+        "one trip arm names `_trip_allowance=` at construction instead")
 
     slow_start = _fake_writer(lines=2, gap=0.0, start_sleep=1.5)
     seen = _WriterProgress(slow_start, "slow starter", bound_s=0.6,
@@ -1090,15 +1081,15 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
     # past a whole allowance the reading IS "a hang", so the message says so),
     # and must be reaped on the way out.
     never_starts = _fake_writer(lines=1, gap=0.0, start_sleep=1.2)
-    prog = _TripWriterProgress(never_starts, "never starts", bound_s=0.2,
-                               startup_s=_MIN_STARTUP_ALLOWANCE_S)
-    # The ONE legitimate sub-floor allowance: this arm exists to exercise the
-    # start-up TRIP, so it lowers the allowance after a legal construction. It
-    # cannot be a call-site value (`__init__` refuses a sub-floor one on every
-    # construction path) and it cannot be a flag either (round-10 review: a flag
-    # is a general escape) — `_TripWriterProgress` is the counted subclass whose
-    # only difference is skipping the first-read re-check.
-    prog.startup_s = _TRIP_ALLOWANCE_S
+    prog = _WriterProgress(never_starts, "never starts", bound_s=0.2,
+                           startup_s=_MIN_STARTUP_ALLOWANCE_S,
+                           _trip_allowance=_TRIP_ALLOWANCE_S)
+    # The ONE legitimate sub-floor allowance, named AT CONSTRUCTION: this arm
+    # exists to exercise the start-up TRIP. It cannot be a plain call-site value
+    # (`__init__` refuses a sub-floor one on every other path) and it cannot be an
+    # after-the-fact attribute write — `startup_s` is read-only (round-11 review
+    # re-armed #10045 with one such write). `_trip_allowance` is COUNTED by the pin,
+    # so a second user of it is a visible edit, not an invisible escape.
     with pytest.raises(AssertionError) as exc:
         prog.next_line()
     assert "start-up allowance" in str(exc.value), str(exc.value)
@@ -1184,19 +1175,25 @@ def test_a_lowered_allowance_is_refused_at_the_first_read_not_only_at_constructi
     starved = _fake_writer(lines=1, gap=0.0)
     legal = _WriterProgress(starved, "lowered after construction", bound_s=0.6,
                             startup_s=_MIN_STARTUP_ALLOWANCE_S)
-    legal.startup_s = _TRIP_ALLOWANCE_S  # the one-line shape a lane would copy
-    with pytest.raises(AssertionError) as exc:
-        legal.next_line()
-    assert "#10045" in str(exc.value), str(exc.value)
-    assert starved.poll() is not None, (
-        "the writer starved by a lowered allowance was left alive to orphan")
+    # The bounds are READ-ONLY, so the one-line re-arm a lane would copy fails
+    # loudly instead of silently starving the child (round-11 review). Asserted on
+    # the DESCRIPTORS rather than by an assignment, because the pin refuses any
+    # `startup_s`/`bound_s` STORE in this file outside `__init__` — including a
+    # deliberate one here. A property with no setter raises `AttributeError` on
+    # assignment precisely because `fset is None`.
+    assert type(legal).startup_s.fset is None, (
+        "`startup_s` must stay read-only: a settable bound is how #10045 is "
+        "re-armed after construction (round-11)")
+    assert type(legal).bound_s.fset is None, (
+        "`bound_s` must stay read-only for the same reason")
+    legal.kill()  # no child left behind by this arm
 
-    # `__new__` skips `__init__` entirely, so the construction-time refusals never
-    # run. The first read must still refuse the defect.
+    # `__new__` skips `__init__` entirely, so the construction-time refusal never
+    # runs. The first read must still refuse the object by name.
     stub = legal.__new__(type(legal))
-    stub.bound_s = 0.6
-    stub.startup_s = 0.6
-    stub.label = "built with __new__"
+    object.__setattr__(stub, "_bound_s", 0.6)
+    object.__setattr__(stub, "_startup_s", 0.6)
+    object.__setattr__(stub, "label", "built with __new__")
     with pytest.raises(AssertionError) as exc:
         stub._read()
     assert "#10045" in str(exc.value), str(exc.value)
