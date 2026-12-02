@@ -537,15 +537,22 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(n in at for n in named), (
             "the AT-the-close response is no longer named as UNVERIFIED/UNCONFIRMED — "
             f"folded back, a landed close reads as 'still waiting': {at!r}")
-        assert "open" not in at, (
-            f"the AT-the-close state is described as OPEN/close-unconfirmed again: {at!r}")
+        # ⛔ Rejected only where OPEN is asserted AS the state: a warning that keeps
+        # UNVERIFIED and adds the true sub-case ("if it did not land the issue is still
+        # OPEN and the next tick retries") is CORRECT — §4.4's own row says the same —
+        # so a bare "open" match false-reds a right artifact (measured).
+        folded = ("leaves the state open", "state is open", "state still open",
+                  "leaves it open", "it stays open", "stays open")
+        assert not any(f in at for f in folded), (
+            f"the AT-the-close state is described as OPEN again: {at!r}")
         # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
         # MEANING (alternatives), because a synonym reword must not red a true pin —
         # `no later tick writes the record` → `no subsequent tick …` did (measured).
-        lost = ("no later tick writes the record", "no subsequent tick writes the record",
-                "never writes the record", "nobody ever writes the record",
-                "no later tick ever writes")
-        assert any(l in at for l in lost), (
+        # ⛔ STRUCTURAL, not a list of spellings: the claim is "no future run writes this
+        # record", and a passive reword ("the record will never be written by a later
+        # tick") carries it while matching no literal — measured as a false red.
+        assert any(neg in at for neg in ("no later", "no subsequent", "nobody", "never")) \
+            and "writ" in at, (
             "the AT-the-close clause stopped saying the record is never written by a "
             f"later tick — the reason an operator must check the issue itself: {at!r}")
 
@@ -655,6 +662,14 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
+        # ⛔ THE GREEN-RUN CONTRACT ON THIS ARM TOO: a `::error::` emitted anywhere on the
+        # pass-through branch makes the RUN an error while the step exits 0 — the phantom
+        # red this PR exists to remove — and the scoped assertions below (which look only
+        # at lines containing "matched"/"look-alike") cannot see it. Measured: an
+        # `echo "::error::…"` beside the `'::warning::'*)` arm kept all ten pins green.
+        assert not _reddening_annotations(done), (
+            "the substrate pass-through arm emitted an ERROR annotation on a GREEN "
+            f"reading: {_streams(done)!r}")
         passthrough = [ln for ln in _streams(done).splitlines()
                        if "matched" in ln and "look-alike" in ln]
         assert passthrough, (
