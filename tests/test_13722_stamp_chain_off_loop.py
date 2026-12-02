@@ -556,8 +556,8 @@ def _unresolved_submissions(
             # "no row can red it" because it reasoned about a module-level SUBMISSION (whose
             # `await` does not parse); the expressible shape is a submission inside a
             # function, which row (20) uses. All three arms of this leg are reddened now:
-            # `def`/`async def` by (19), imports by (14), assignments by (18), `class` by
-            # (20).
+            # `def`/`async def` by (19), `from … import` by (14) and the dotted plain
+            # `import` by (21), assignments by (18), `class` by (20).
             module_level.add(stmt.name)
         elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
             # ⛔ `.add` in a loop, NOT `set.update(…)`: the SDK privatisation sweep
@@ -566,8 +566,16 @@ def _unresolved_submissions(
             # raises it and reds the `surface-guard` job. The receiver here is a `set`,
             # so the sweep's reading is a false positive, but the ratchet is the gate and
             # "do not add one" is satisfied by not spelling it that way.
+            # ⛔ A PLAIN DOTTED `import` BINDS ITS ROOT ONLY (round-12 finding 2, P2,
+            # measured with `symtable` on this host): `import pkg._stamp_chain` puts `pkg`
+            # in the module namespace and NOTHING ELSE — `_stamp_chain` is not a name, so a
+            # bare-name submission of it is a `NameError` inside the worker. Taking the
+            # LAST component (`split(".")[-1]`) invented that binding, which is this PR's
+            # own fail-open shape one leg over: the NAME matched and the definition was
+            # never bound. `from a.b import c` is different and already right — it binds
+            # `c` (with no dot in `alias.name`), so it falls out of the same expression.
             for alias in stmt.names:
-                module_level.add(alias.asname or alias.name.split(".")[-1])
+                module_level.add(alias.asname or alias.name.split(".")[0])
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             for target in (
                 stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
@@ -2510,6 +2518,35 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(
         module_def_after_the_submitter, {"_stamp_chain"}) == {}
+
+    # (21) A PLAIN DOTTED `import` BINDS ITS ROOT, NOT ITS LAST COMPONENT (round-12
+    #      finding 2, P2, fail-open — measured with `symtable` on this host:
+    #      `import pkg._stamp_chain` → module symbols `['pkg']`). The arm added the last
+    #      component, so a bare-name submission of `_stamp_chain` resolved GREEN while the
+    #      name is not bound at all. Taking the ROOT (`split(".")[0]`) turns this row RED;
+    #      row (14) still keeps `from somewhere import …` GREEN, and the `asname` case is
+    #      unchanged because the alias name is the binding in both spellings.
+    #      ⛔ ASSERTED ON THE RESOLVER ALONE, like row (14): a module with NO definition of
+    #      the name trips the earlier "the stamp chain moved" arm instead, so the full
+    #      checker's message here would grade that arm rather than this one.
+    dotted_plain_import = _tree([
+        "import somewhere._stamp_chain",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(
+        dotted_plain_import, {"_stamp_chain"}) == {4: "_stamp_chain"}
+
+    # …and the `asname` spelling of the SAME import is a real binding, so the row is about
+    # the root rule and not about dotted imports as a class.
+    dotted_import_aliased = _tree([
+        "import somewhere._stamp_chain as _stamp_chain",
+        "",
+        "async def handler(point):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(dotted_import_aliased, {"_stamp_chain"}) == {}
 
     # (20) …AND SO IS A MODULE-LEVEL `class` (round-10 P3-1's stated reason was that no row
     #      could red the `ClassDef` arm; it is expressible — the submission lives in a
