@@ -97,7 +97,7 @@ green verdict. When its dedupe search cannot be read (a transient
 `gh api search/issues` failure, measured at ~1 tick in 8 on 2026-12-01/02) the
 incident stays **OPEN** and the next green run retries, so the step warns,
 
-```
+```text
 ::warning::the adjudication ledger could not be resolved (exit N) — the sweep
 itself is GREEN; a failed search closes nothing (the issue stays OPEN), and a
 failure AFTER a close leaves it CLOSED (no resolution note, or a note whose
