@@ -1465,10 +1465,9 @@ def test_hooks_status_survives_an_agent_dir_OUTSIDE_home(tmp_path, monkeypatch):
     """
     from tortoise import hook_install
 
-    home = _home_without_extension(tmp_path, monkeypatch)
+    _home_without_extension(tmp_path, monkeypatch)
     outside = tmp_path / "outside-agent"
     outside.mkdir()
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(outside))
-    relpath = hook_install._pi_artifact_contract().root_relpath
     root = outside / "extensions"
     assert hook_install.artifact_home("pi", root) == Path(root.anchor)
