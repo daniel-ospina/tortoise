@@ -38,13 +38,14 @@ import { enclosingDeclarationName, jsxElementsNamed, parseModule } from './wizar
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // ⛔ EVERY MOUNT AND ELEMENT-BEHAVIOUR LITERAL below is matched against
-// `mainCode`, never `src` — a JSX comment quoting a mount, a `<ul>` or an `<img>`
-// satisfies a raw match, so a raw pin certifies a tree with no such node in it
-// (#14960; converted one class at a time as reviews found them: the mounts in
-// cycles 1-2, the sr-only region and the grid in cycle 3, the logo branch, the
-// Show-more gate, the dialog autoFocus pair and the fail-closed default in
-// cycle 4). EXACTLY THREE raw readers survive, and they are named rather than
-// left to be rediscovered:
+// `mainCode`, never raw `src` — a JSX comment quoting a mount, a `<ul>`, an
+// `<img>` or a dialog attribute satisfies a raw match, so a raw pin certifies a
+// tree with no such node in it (#14960; converted one class at a time as reviews
+// found them: the mounts in cycles 1-2, the sr-only region and the grid in
+// cycle 3, the logo branch, the Show-more gate, the dialog focus pair and the
+// fail-closed default in cycle 4, the dialog CONTRACT and the shared prop bundle
+// in cycle 5). EXCEPT the THREE raw readers named below, which need raw source
+// for a stated reason — if that number ever changes, change this sentence:
 //   * `doneBranch()` — it bounds itself on the `⛔ ARCHIVED` marker, which IS
 //     comment text; stripping first would delete the bound;
 //   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
@@ -52,6 +53,12 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 //   * `parseModule(src)` — that one is an AST, not a text match: a JSX comment
 //     parses to `JSXEmptyExpression`, never a `JSXElement`.
 const mainCode = stripComments(src)
+// The grid's OPENING TAG: `<ul>` plus its two STATIC attributes. ONE regex,
+// used by the presence row and by `gridSlice()`'s start anchor, so a reflow can
+// never red one and green the other. Whitespace-tolerant on purpose: prettier
+// wrapping the attributes onto separate lines is a benign rewrite and used to
+// red `gridSlice()` with the grid intact (#14960 cycle 5).
+const GRID_OPEN = /<ul\s+className="integrations-grid"[^>]*\baria-label="Memory sources"/
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
@@ -162,9 +169,7 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
   // …and whitespace/prop-tolerant for the same reason: `<ul` + its two STATIC
   // attributes, not one exact line, so a reflow or an added attribute is not a
   // corpse (a reflowed `<ul>` reddened the same three rows a DELETED grid does).
-  assert.match(mainCode,
-    /<ul\s+className="integrations-grid"[^>]*\baria-label="Memory sources"/,
-    'the grid is the list presentation')
+  assert.match(mainCode, GRID_OPEN, 'the grid is the list presentation')
   assert.match(mainCode, /\{gridTiles\.map\(\(t\) => \{/, 'it maps the ordered tiles')
   // the SAME component is mounted at all three sites (the two live mounts plus
   // the dead ARCHIVED block); the LIVE mounts declare which surface they are
@@ -183,9 +188,13 @@ test('#3513: MemorySources renders the tile grid as the single source-list prese
 function gridSlice(source) {
   // called with `mainCode`: both anchors are code, so a commented-out grid cannot
   // satisfy the slice (the cycle-3 finding — a JSX comment quoting the `<ul>`
-  // left three rows green).
-  const start = source.indexOf('<ul className="integrations-grid"')
-  assert.ok(start > -1, 'the integrations grid must render')
+  // left three rows green). The start anchor is the SAME whitespace-tolerant
+  // regex as the presence row above: anchoring on the exact single-line spelling
+  // reddened both rows below under a prettier reflow with the grid intact
+  // (#14960 cycle 5, the "grades spelling" class).
+  const startMatch = GRID_OPEN.exec(source)
+  assert.ok(startMatch, 'the integrations grid must render')
+  const start = startMatch.index
   // The panel that follows the grid bounds it. (#14907 moved the old
   // `integration-disclosure` anchor out of this component and onto the harness
   // step, above the grid, so it can no longer terminate the slice.)
@@ -213,18 +222,21 @@ test('#3513: a coming-soon tile is full contrast with a badge and opens the dema
 })
 
 test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
-  assert.match(src, /role="dialog"/, 'role=dialog')
-  assert.match(src, /aria-modal="true"/, 'aria-modal')
-  assert.match(src, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
+  // ⛔ `mainCode`: these three are ELEMENT-BEHAVIOUR literals (JSX attributes),
+  // and a JSX comment quoting the dialog satisfied the raw form while the tree
+  // rendered none of it (#14960 cycle 5).
+  assert.match(mainCode, /role="dialog"/, 'role=dialog')
+  assert.match(mainCode, /aria-modal="true"/, 'aria-modal')
+  assert.match(mainCode, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
   // #8670: the handler now dispatches Tab (containment) AND Escape. The
   // Escape branch is unchanged in behaviour — closeComingSoon still runs on it —
   // and the `else if` keeps Tab from falling through to it.
-  assert.match(src,
+  assert.match(mainCode,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?else if \(e\.key === 'Escape'\) closeComingSoon\(\)/,
     'Escape closes')
   // #8670: and the card owes the APG containment pair — a modal that announces
   // itself as one must contain its tab sequence.
-  assert.match(src,
+  assert.match(mainCode,
     /onKeyDown=\{\(e\) => \{[\s\S]{0,700}?if \(e\.key === 'Tab'\) \{ if \(containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)\) e\.preventDefault\(\) \}/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
   assert.match(mainCode, /autoFocus\s*\n\s*ref=\{comingSoonCloseRef\}/,
@@ -235,11 +247,11 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // transition MOVES focus, and the runtime property (document.activeElement
   // while the POST is in flight) is asserted in the browser lane
   // (tests/e2e/test_dashboard_onboarding.py).
-  assert.match(src, /comingSoonStatus === DEMAND_RECORDED\) comingSoonDismissRef\.current\?\.focus\(\)/,
+  assert.match(mainCode, /comingSoonStatus === DEMAND_RECORDED\) comingSoonDismissRef\.current\?\.focus\(\)/,
     'the recorded transition moves focus to Dismiss')
-  assert.match(src, /comingSoonStatus === DEMAND_FAILED\) comingSoonRetryRef\.current\?\.focus\(\)/,
+  assert.match(mainCode, /comingSoonStatus === DEMAND_FAILED\) comingSoonRetryRef\.current\?\.focus\(\)/,
     'the failed transition moves focus to Retry')
-  assert.match(src, /requestAnimationFrame\(\(\) => restoreFocus\(comingSoonRestoreRef\)\)/,
+  assert.match(mainCode, /requestAnimationFrame\(\(\) => restoreFocus\(comingSoonRestoreRef\)\)/,
     'closing returns focus to the invoking tile (dialogFocus.js)')
 })
 
@@ -256,7 +268,11 @@ test('#3513: the bound is enforced and the expansion resets per open', () => {
 
 test('#3513: the grid order is a prop, never the array literal', () => {
   // the shared prop bundle carries the explicit order and BOTH mounts spread it
-  assert.match(src, /order: DATA_SOURCES_ORDER,/, 'the prop bundle declares the order explicitly')
+  // ⛔ `mainCode` (cycle 5): both bundle keys are CODE, and a `//`-commented key
+  // satisfied the raw form — measured: `// order: DATA_SOURCES_ORDER,` left the
+  // full static suite 1206/0 (the row claiming the bundle declares it stayed
+  // green with the key gone).
+  assert.match(mainCode, /order: DATA_SOURCES_ORDER,/, 'the prop bundle declares the order explicitly')
   assert.match(mainCode, /<MemorySources \{\.\.\.memorySourcesProps\} \/>/,
     'Settings spreads the same bundle (same order)')
   // #3514: the surface a click came from rides the SAME bundle (Settings is the
@@ -264,7 +280,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // its click came from — and a third mount cannot appear without one. #3513 §2
   // pins the same wiring for the recipe gate; the dedicated test below owns it,
   // so this arm only requires the bundle to carry the Settings surface.
-  assert.match(src, /surface: DEMAND_SURFACE_SETTINGS,/,
+  assert.match(mainCode, /surface: DEMAND_SURFACE_SETTINGS,/,
     'the shared bundle carries the Settings surface')
   assert.match(mainCode, /<MemorySources[\s\S]{0,200}?surface=\{DEMAND_SURFACE_WIZARD\}/,
     'the wizard mount overrides it — the two mounts genuinely differ')
@@ -290,13 +306,13 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
     'the Settings surface constant is the value the recipe gate compares')
   assert.equal(DEMAND_SURFACE_WIZARD, 'wizard',
     'the wizard surface constant is the value the recipe gate compares')
-  assert.match(src, /\bsurface: DEMAND_SURFACE_SETTINGS,/, 'the shared prop bundle is the Settings surface')
+  assert.match(mainCode, /\bsurface: DEMAND_SURFACE_SETTINGS,/, 'the shared prop bundle is the Settings surface')
   assert.match(mainCode, /<MemorySources[\s\S]{0,200}?\bsurface=\{DEMAND_SURFACE_WIZARD\}/,
     'the wizard mount overrides the surface — the one mount that must never carry the recipe')
   // and MemorySources must FORWARD it to the row that renders the recipe —
   // over STRIPPED source, like the mount pins below: a JSX comment quoting the
   // element must not satisfy a raw match (the same evasion, one pin up).
-  assert.match(mainCode, /<HarnessStatusCard[^>]*\bsurface=\{surface\}/,
+  assert.match(mainCode, /<HarnessStatusCard[\s\S]{0,400}?\bsurface=\{surface\}/,
     'the row must be told its surface, or the recipe gate cannot fire')
   // ── THE MOUNT-WIRING HALF (#14907 review, fresh context, mutation-proven) ──
   // `harnessDisclosureTripwire.test.js` was deleted with the attribution it
@@ -317,7 +333,7 @@ test('#3513 §2: the surface prop is explicit at BOTH live mounts (the recipe ga
   //
   // ⛔ AND OVER STRIPPED SOURCE, for the reason the import at the top of this
   // file states: a JSX comment quoting the mount satisfies a raw match.
-  assert.match(mainCode, /<HarnessStatusCard[^>]*\bstate=\{state\}/,
+  assert.match(mainCode, /<HarnessStatusCard[\s\S]{0,400}?\bstate=\{state\}/,
     'the mount must pass the LIVE state, or every row reads `off` with no action')
   // …and it must be mounted INSIDE `function MemorySources(props)`, not merely
   // somewhere in the file: the deleted tripwire's third arm. A card rendered
@@ -404,15 +420,20 @@ test('#14918: the ARCHIVED rollback mount keeps its recording controls — it mu
   // block-4 switch (that is the live harness page), so "recording is decided on
   // the harness step" is not true for it: it is a full page, not the guided
   // data-sources step, and must declare the full (Settings) presentation.
-  const ARCHIVED_MOUNT = '<MemorySources\n                        state={onboarding}'
-  // ⛔ `mainCode`, not `src`: a commented-out copy of this mount satisfies a raw
+  // Anchored on the ELEMENT, not on an indentation-sensitive spelling: the mount
+  // must be a `<MemorySources …>` whose OWN attribute list carries
+  // `state={onboarding}`. The lookahead refuses to cross a `/>`, so this can
+  // never match from an adjacent mount and over-reach; and an added spread or a
+  // prettier reflow before `state` is a benign rewrite, not a corpse (#14960
+  // cycle 5 — the old newline+24-spaces literal reddened with the wiring intact).
+  // ⛔ `mainCode`, not `src`: a commented-out copy of this mount satisfied a raw
   // index (`{/* <MemorySources state={onboarding} … /> */}` left this row GREEN —
   // #14960 cycle 2), which is the same corpse one pin down.
-  const start = mainCode.indexOf(ARCHIVED_MOUNT)
-  assert.ok(start > -1,
+  const archived = /<MemorySources(?:(?!\/>)[\s\S])*?\bstate=\{onboarding\}[\s\S]*?\/>/.exec(mainCode)
+  assert.ok(archived,
     'the archived rollback MemorySources mount moved — re-derive this slice (it is the ONE '
     + 'mount that passes `state={onboarding}` rather than `{...memorySourcesProps}`)')
-  const mount = mainCode.slice(start, mainCode.indexOf('/>', start) + 2)
+  const mount = archived[0]
   assert.match(mount, /onToggleSessions=\{toggleSessionRecording\}/,
     'precondition: this is the mount that exposes a sessions toggle')
   assert.match(mount, /surface=\{DEMAND_SURFACE_SETTINGS\}/,
