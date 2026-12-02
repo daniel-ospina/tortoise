@@ -750,3 +750,385 @@ class TestThePresencePinCannotBeSatisfiedByAComment:
         assert _terminal_vocabulary_refs(source), (
             "the `live.`-qualified spelling must be seen too — it is the other "
             "way a module reaches the vocabulary")
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 6. #13450 round 2 — the converted arms, and the ONE decision the two write
+#    surfaces share
+#
+# Each arm below is a currency answer #13450's census measured as WORD-ONLY in
+# `tortoise/sdk.py`. They are pinned BEHAVIOURALLY (a row, a read, the answer it
+# produces) rather than by source spelling, because the spelling census is the
+# second line of defence — `tests/test_13034_currency_rule_reads_position.py`
+# owns that half, including the vocabulary-membership arm that now sees the
+# `status in TERMINAL_EXCLUDED_STATUSES` shape at all.
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def _endpoint_row(sdk, pid: str) -> dict:
+    """A SYNTHETIC endpoint row carrying the two position markers.
+
+    ⛔ It is NOT the dict production's `_fetch_endpoint_info` builds — that probe
+    projects `status`/`outdated` and neither position column, which is exactly
+    why `_endpoint_is_terminal` stays word-only (the decision at its site) and
+    why the production end-to-end arm is `tests/test_ingest_event_endpoint.py`.
+    This row is what makes the LOCKSTEP property testable today: it hands the
+    prediction both markers, so widening the prediction alone reds here.
+    """
+    status, outdated, is_closed, slot = _q(
+        sdk,
+        "MATCH (n:Point {id:$id}) RETURN n.status, "
+        "coalesce(n.outdated, false), coalesce(n.isClosed, false), "
+        "n.pipelineSlot",
+        {"id": pid},
+    )[0]
+    return {"status": status, "outdated": outdated,
+            "isClosed": is_closed, "pipelineSlot": slot}
+
+
+@_needs_db
+class TestThePredictionAndTheDoorAnswerOneQuestion:
+    """The pair that must move TOGETHER, driven over one fixture per axis.
+
+    ``_endpoint_is_terminal`` is ingest Phase-1's PREDICTION of
+    ``create_direct_edge``'s statement. If either half moves alone the machine
+    answers two ways: widen the prediction only and Phase 1 refuses bundles step
+    3 accepts; widen the primitive only and Phase 1 accepts a bundle that then
+    aborts MID-WRITE, with the earlier items already committed. #13450 records
+    the decision (both stay word-only, see the site comments); this class is
+    what makes a future drift a FAILING TEST rather than a silent asymmetry.
+    """
+
+    @pytest.mark.parametrize("shape,statement,expected_refusal", [
+        ("live", None, False),
+        ("status-word", "SET n.status = 'superseded'", True),
+        ("outdated", "SET n.outdated = true", True),
+        ("isClosed", "SET n.isClosed = true", False),
+        ("pipelineSlot", "SET n.pipelineSlot = 'terminal'", False),
+    ])
+    def test_the_prediction_and_the_door_answer_one_question(
+            self, shape, statement, expected_refusal):
+        from tortoise.sdk import _endpoint_is_terminal
+
+        sdk = _fresh_sdk()
+        try:
+            src = sdk._create_point(
+                "statement", f"one-q-{shape}-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            if statement is not None:
+                _q(sdk, f"MATCH (n:Point {{id:$id}}) {statement}", {"id": src})
+            tgt = sdk._create_point(
+                "statement", f"one-qt-{shape}-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            predicted = _endpoint_is_terminal(_endpoint_row(sdk, src))
+            refused = False
+            try:
+                sdk._create_direct_edge("IMPL", src, tgt)
+            except ValueError as exc:
+                assert "is terminal" in str(exc), str(exc)
+                refused = True
+            # The DECISION, stated per axis: the word axis refuses, the position
+            # axis is knowingly accepted (a closed ENTITY keeps receiving
+            # evidence links; EP already strips it on the read).
+            assert refused is expected_refusal, (
+                f"{shape}: the door answered {refused}, the decision says "
+                f"{expected_refusal}")
+            assert predicted is refused, (
+                f"{shape}: ingest Phase 1 predicts {predicted} but the primitive "
+                f"answered {refused} — the two halves of ONE question disagree, "
+                f"which is the mid-write abort the pair exists to prevent")
+        finally:
+            sdk.close()
+
+
+@_needs_db
+class TestTheConvertedReadArms:
+    """The three arms that now read BOTH axes (they were word-only)."""
+
+    def test_prune_reports_a_position_ended_endpoint_as_stale_by_axis(self):
+        """``_review_prune``'s stale set read the word only, so a CLOSED endpoint
+        was not stale — while the same scan's variance leg (shared predicate)
+        had already dropped it. Two arms, one scan, two answers."""
+        sdk = _fresh_sdk()
+        try:
+            closed = sdk._create_point(
+                "statement", f"pr-closed-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.isClosed = true",
+               {"id": closed})
+            other = sdk._create_point(
+                "statement", f"pr-other-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            # The door KNOWINGLY writes this edge (the decision above), which is
+            # what makes the prune report the only signal a caller gets.
+            sdk._create_direct_edge("IMPL", closed, other)
+            # An incoming NAND on the same closed endpoint: the "challenged"
+            # arm must NOT also flag it (it is stale, and #2490's gate-
+            # consistency note forbids surfacing one claim as both).
+            attacker = sdk._create_point(
+                "statement", f"pr-att-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            sdk._create_operator("NAND", attacker, [closed],
+                                 direction="unidirectional")
+
+            entries = sdk._review_prune(scope=None, variance_threshold=0.2,
+                                        prune_limit=50)
+            stale = [e for e in entries
+                     if e["issue"] == "stale"
+                     and closed in (e["from"], e["to"])]
+            assert stale, (
+                "a position-axis-ended endpoint was not reported stale; "
+                f"entries touching it: "
+                f"{[e for e in entries if closed in (e['from'], e['to'])]}")
+            detail = [e for e in stale if e["detail"].get("stale_endpoint") == closed]
+            assert detail, stale
+            assert detail[0]["detail"]["status"] == "live(isClosed)", (
+                "the diagnostic must NAME the axis that ended the record — the "
+                f"status word alone says it is current: {detail[0]['detail']}")
+            # ⛔ AND THE ACTION, which was left ungraded: `prune` here tells a
+            # caller to delete an edge the DOOR knowingly wrote and extraction
+            # re-links on the next ingest (the decision recorded on
+            # `_create_direct_edge`). Only the WORD axis is a claim's
+            # retirement, where `prune` is the right recommendation.
+            assert detail[0]["suggested_action"] == "review", (
+                "a position-axis-ended endpoint was recommended for pruning, "
+                "contradicting the door's recorded decision — the edge is "
+                f"legitimate and EP-inert, review only: {detail[0]}")
+            # The WORD-axis counter-case, written RAW because the door REFUSES
+            # it by design (that refusal is the other half of the same
+            # decision): a retracted endpoint keeps `prune`.
+            retired = sdk._create_point(
+                "statement", f"pr-retired-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.status = 'retracted'",
+               {"id": retired})
+            other2 = sdk._create_point(
+                "statement", f"pr-other2-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (a:Point {id:$a}), (b:Point {id:$b}) "
+                    "MERGE (a)-[:IMPL]->(b)", {"a": retired, "b": other2})
+            retired_entries = [
+                e for e in sdk._review_prune(scope=None, variance_threshold=0.2,
+                                             prune_limit=50)
+                if e["issue"] == "stale"
+                and e["detail"].get("stale_endpoint") == retired]
+            assert retired_entries, (
+                "a word-axis-ended endpoint was not reported stale")
+            assert retired_entries[0]["suggested_action"] == "prune", (
+                "the WORD axis is a claim's retirement — the recommendation "
+                f"must stay `prune`: {retired_entries[0]}")
+            contested = [e for e in entries
+                         if e["issue"] == "contested"
+                         and e["detail"].get("contested_endpoint") == closed]
+            assert not contested, (
+                "a stale (position-axis-ended) endpoint was ALSO flagged "
+                f"contested: {contested}")
+        finally:
+            sdk.close()
+
+    def test_a_born_closed_point_carries_no_ep_dirty_stamp(self):
+        """``_create_point``'s born-terminal exception read ``status`` only, and
+        its comment claimed that was the whole surface. It is not: ``isClosed``
+        and ``pipelineSlot`` ride the props passthrough, so a born-CLOSED point
+        got an ``ep_dirty`` stamp it can never shed (the #2422 ghost class the
+        same comment says must not exist)."""
+        sdk = _fresh_sdk()
+        try:
+            cases = {
+                "isClosed": {"isClosed": True},
+                "pipelineSlot": {"pipelineSlot": TERMINAL_STAGE_SLOT},
+                "status": {"status": "superseded"},
+            }
+            for shape, props in cases.items():
+                pid = sdk._create_point(
+                    "statement", f"born-{shape}-{uuid.uuid4().hex[:6]}",
+                    **props)["id"]
+                dirty = _q(
+                    sdk, "MATCH (n:Point {id:$id}) RETURN n.ep_dirty",
+                    {"id": pid})[0][0]
+                assert not dirty, (
+                    f"a point born ended on the {shape} axis was stamped "
+                    f"ep_dirty={dirty!r} — a NEVER-clearable dirty root "
+                    "(#2422): it can never enter an EP affected set, so the "
+                    "sweep can never clear the flag")
+            live = sdk._create_point(
+                "statement", f"born-live-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            assert _q(sdk, "MATCH (n:Point {id:$id}) RETURN n.ep_dirty",
+                      {"id": live})[0][0] is True, (
+                "the control must still be stamped — an exception that swallows "
+                "every point leaves live work unpriced")
+        finally:
+            sdk.close()
+
+    def test_retracting_a_closed_point_answers_already_terminal(self):
+        """The documented CONTRACT on the ordinary path — not the witness's pin.
+
+        ⛔ This arm is NOT discriminating on its own: `retract_point`'s CAS already
+        refuses a position-axis-ended row (the shared predicate carries the axis
+        since #13034), so the trailing `ValueError` fires whether the WITNESS
+        behind an empty CAS reads one axis or two. It is kept as the contract
+        assertion (a closed Point must answer `already terminal`, never a silent
+        no-op); the witness itself is pinned structurally by
+        `test_the_retract_witness_projects_and_reads_both_axes` below.
+        """
+        sdk = _fresh_sdk()
+        try:
+            pid = sdk._create_point(
+                "statement", f"retract-closed-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.isClosed = true",
+               {"id": pid})
+            with pytest.raises(ValueError, match="already terminal"):
+                sdk._retract_point(pid)
+        finally:
+            sdk.close()
+
+
+def test_the_retract_witness_projects_and_reads_both_axes():
+    """The witness's empty-CAS answer, structurally (#13450).
+
+    Its raise is only reachable behind a graph-replaced abort, so a behavioural
+    test cannot discriminate a word-only witness from a two-axis one: the trailing
+    ``ValueError`` fires on the plain path either way. This asserts what the
+    CODE does — the query projects both position markers, and the answer comes
+    from ``live.ending_axes`` — so a revert to
+    ``status in TERMINAL_EXCLUDED_STATUSES or outdated`` reds here.
+    """
+    source = (Path(__file__).resolve().parent.parent
+              / "tortoise" / "sdk.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    witness = [n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == "_retract_witness"]
+    assert len(witness) == 1, (
+        f"expected exactly one `_retract_witness`, found {len(witness)} — "
+        "re-point this pin rather than trusting source order")
+    body = witness[0]
+    queries = [n.value for n in ast.walk(body)
+               if isinstance(n, ast.Constant) and isinstance(n.value, str)
+               and "MATCH" in n.value]
+    assert queries, "the witness issues no read — this pin's subject moved"
+    joined = "".join(queries)
+    for marker in ("isClosed", "pipelineSlot"):
+        assert marker in joined, (
+            f"the witness's read does not project {marker}: {joined!r}")
+    calls = [n for n in ast.walk(body)
+             if isinstance(n, ast.Call)
+             and getattr(n.func, "id", None) == "ending_axes"]
+    assert calls, (
+        "the witness answers currency itself instead of asking the ONE "
+        "declaration (`live.ending_axes`)")
+    assert "TERMINAL_EXCLUDED_STATUSES" not in ast.unparse(body), (
+        "the witness still spells the terminal vocabulary — it must ask the "
+        "shared rule, not re-test one axis")
+
+
+@_needs_db
+def test_a_position_ended_dirty_row_is_not_hydrated():
+    """The STAMP and its READ are one pair, and only the stamp had a pin (#13450).
+
+    `_hydrate_dirty_roots` loads every `ep_dirty` row a WORD-only filter keeps. A
+    position-axis-ended row that carries the flag — every graph written before
+    this change holds them, and `_mark_dirty` used to stamp them — is then
+    re-adopted into `_dirty_roots` on every fresh SDK and can never be swept (it
+    never enters an EP affected set), which pins `_auto_dream_mode()` to 'local'
+    for that instance's life. This is the read half of the `_mark_dirty`
+    conversion, and it is pinned HERE rather than in the census because the old
+    spelling bound the vocabulary through a Cypher PARAMETER, which no AST census
+    can see.
+    """
+    sdk = _fresh_sdk()
+    try:
+        ended = sdk._create_point(
+            "statement", f"hydrate-closed-{uuid.uuid4().hex[:6]}",
+            status="live")["id"]
+        live = sdk._create_point(
+            "statement", f"hydrate-live-{uuid.uuid4().hex[:6]}",
+            status="live")["id"]
+        # Stamp BOTH by hand: the pre-change shapes are what a legacy graph
+        # holds, so the fixture writes the flag directly rather than relying on
+        # the (now fixed) stamping path.
+        _q(sdk, "MATCH (n:Point {id:$id}) SET n.isClosed = true, "
+                "n.ep_dirty = true, n.ep_dirty_at = 0", {"id": ended})
+        _q(sdk, "MATCH (n:Point {id:$id}) SET n.ep_dirty = true, "
+                "n.ep_dirty_at = 0", {"id": live})
+        sdk.close()
+
+        fresh = _fresh_sdk()
+        try:
+            loaded = fresh._hydrate_dirty_roots()
+            assert ended not in loaded, (
+                "a position-axis-ended row was re-adopted into `_dirty_roots` — "
+                "it can never be swept, so the mirror is pinned for the life of "
+                "this instance (#2422)")
+            assert live in loaded, (
+                "the CONTROL was not hydrated — a filter that keeps nothing "
+                "leaves genuine dirty work unpriced")
+        finally:
+            fresh.close()
+    finally:
+        sdk.close()
+
+
+@_needs_db
+class TestAGapCandidateReadsBothAxes:
+    """`_recall_gaps`' population scan filtered on the lifecycle WORD alone.
+
+    #13450's census widening (`ast.BoolOp` — `(n.get('status') or '') in
+    excluded_set`) found this row AFTER the S0/S1/S2 conversions, because the
+    comparator is a boolean expression rather than a bare name. `_query` returns
+    `properties(n)`, so the position markers were already in hand: a claim the
+    POSITION axis ended was served as a live GAP candidate, which is the same
+    defect this issue fixed in the other consumers.
+    """
+
+    def test_a_position_ended_claim_is_not_a_gap_candidate(self):
+        sdk = _fresh_sdk()
+        try:
+            live = sdk._create_point(
+                "statement", f"gap-live-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            via_marker = sdk._create_point(
+                "statement", f"gap-closed-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            via_slot = sdk._create_point(
+                "statement", f"gap-slot-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.isClosed = true",
+               {"id": via_marker})
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.pipelineSlot = $slot",
+               {"id": via_slot, "slot": TERMINAL_STAGE_SLOT})
+            legacy = sdk._create_point(
+                "statement", f"gap-outdated-{uuid.uuid4().hex[:6]}",
+                status="live")["id"]
+            _q(sdk, "MATCH (n:Point {id:$id}) SET n.outdated = true",
+               {"id": legacy})
+
+            # ⛔ A PASS-THROUGH RANKER isolates the POOL FILTER under test from
+            # the ranking CRITERIA: `_recall_gaps` drops rows whose computed
+            # load/support miss `min_load`/`max_support`, and a fresh claim with
+            # no edges misses them — so the live CONTROL would be absent for a
+            # reason that has nothing to do with the axis, and the test would
+            # pass without the filter being read at all.
+            class _PassThrough:
+                def rerank(self, claims):
+                    return [dict(claim, gaps_ranking={"load": 1, "support": 0})
+                            for claim in claims]
+
+            found = {row["id"] for row in sdk._recall_gaps(
+                kind="statement", limit=500, gaps_ranker=_PassThrough())}
+            assert via_marker not in found, (
+                "a claim ended by `isClosed` was served as a GAP candidate — "
+                "the population scan answered from the status WORD alone")
+            assert via_slot not in found, (
+                "a claim ended by a stage in the terminal slot was served as a "
+                "GAP candidate — the position axis is not read here")
+            assert legacy not in found, (
+                "a claim carrying the legacy `outdated` flag was served as a "
+                "GAP candidate — `is_terminal_status` reads that arm too, and "
+                "this row used to answer from the status word alone")
+            assert live in found, (
+                "the live CONTROL was not a gap candidate — a filter that keeps "
+                "nothing proves nothing about the axis")
+        finally:
+            sdk.close()

@@ -1,14 +1,17 @@
 """#2001 (W5) graph-held OnboardingState — docker-lane integration tests.
 
 TestCheckpoint: the checkpoint endpoint contract — created/no-op signals,
-unknown-step 422, team-named rejection, set-once fork/compact, server-owned
+unknown-step 422, team-named rejection, set-once `compact` with a `fork` that is
+changeable while setup is open unless the org INHERITED it (`compact`), and
+final once complete (#14907 stage 6), server-owned
 status 403, last-decide-attempt LWW, member-progress auth/shape/merge,
 two-ops and extra-forbid 400s, self/build journey completion, restart-pending
 both directions, cross-org isolation.
 
 TestForkUnsureAt (#2407): the "not sure yet — decide later" contract — the
-unsure record persists a server-stamped fork_unsure_at WITHOUT consuming the
-set-once fork; a later explicit pick is a fresh fork write (never a 409);
+unsure record persists a server-stamped fork_unsure_at and, while setup is
+open, SUPERSEDES an existing answer (fork is cleared; #14907 stage 6); a later
+explicit pick is a fresh fork write (never a 409);
 completion NEVER auto-closes an unsure org as 'self'.
 
 Runs in the docker lane (TORTOISE_DB_URI) — the graph writes land on the
@@ -95,7 +98,15 @@ class TestCheckpoint:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_fork_set_once_contract(self):
+    def test_fork_changeable_while_setup_is_open(self):
+        """#14907 stage 6 — **OVERRIDES** the old set-once fork contract.
+
+        Owner decision 2026-11-30: a permanent answer is too costly for a
+        question that changes ONE checklist item. So while the Organization's
+        setup is unfinished (`status = active`) a DIFFERENT value is accepted,
+        the same value is still an idempotent 200, and the new value is
+        persisted and echoed. Mutation: restore `ELSE 'conflict'` in
+        `write_fork`'s CASE — r3 becomes a 409 and this reds."""
         tc, _org_id = _registered_client()
         try:
             r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
@@ -104,9 +115,95 @@ class TestCheckpoint:
             r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
             assert r2.status_code == 200  # same-value replay
             r3 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
-            assert r3.status_code == 409  # changed → conflict
+            assert r3.status_code == 200  # changed while setup is open → accepted
+            assert r3.json()["onboarding"]["fork"] == "build", (
+                "the new answer must be PERSISTED, not merely accepted")
+            # …and back again: the toggle is not one-way.
+            r4 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r4.status_code == 200
+            assert r4.json()["onboarding"]["fork"] == "self"
         finally:
             tc.__exit__(None, None, None)
+
+    def test_fork_is_final_once_setup_is_complete(self):
+        """The other half of #14907 stage 6: a COMPLETE Organization keeps its
+        answer (the card disables the options and this is the server's side of
+        that claim). Mutation: drop the `status <> 'complete'` guard from
+        `write_fork` — a finished org could re-steer its checklist."""
+        tc, org_id = _registered_client()
+        try:
+            r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r1.status_code == 200
+            # Complete the Organization the way the server does (the
+            # server-owned, monotonic status write) — never by asserting a
+            # completion from the client.
+            proj = _make_sdk(namespace=org_id)._get_proj()
+            onboarding_state.write_status(
+                proj, org_id, onboarding_state.STATUS_COMPLETE)
+            r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
+            assert r2.status_code == 409
+            assert r2.json()["detail"]["message"] == "fork_already_set"
+        finally:
+            tc.__exit__(None, None, None)
+
+    def test_a_change_that_satisfies_the_new_fork_completes_in_the_same_call(self):
+        """#14907 stage 6, the sharp edge, stated in the code's own terms:
+        `_GATE_BUILD` ⊆ `_GATE_SELF`, so an ACTIVE Organization can already hold
+        every step the other fork needs. Changing the answer then makes the
+        checkpoint's post-write gate eval flip it to `complete` IN THE SAME
+        REQUEST — which is correct (the org really has satisfied the fork it just
+        chose) and is why the dashboard must not treat a change as
+        consequence-free copy.
+
+        Mutation: drop the `status <> 'complete'` arm from `write_fork` and the
+        second call 409s; drop the compact guard and this still passes (the org
+        is not compact) — the compact arm has its own test below."""
+        tc, _org_id = _registered_client()
+        try:
+            # the two acts the BUILD gate is made of — and they are also two of
+            # the four the SELF gate needs (which additionally needs
+            # decide-completed, so the org is still ACTIVE here).
+            for step in ("harness-connected", "first-points-filed"):
+                assert tc.post("/v1/onboarding/state/checkpoint",
+                               json={"step": step}).status_code in (200, 403)
+            r1 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r1.status_code == 200
+            assert r1.json()["onboarding"]["onboarding_complete"] is False, (
+                "the self gate still needs decide-completed")
+            r2 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
+            assert r2.status_code == 200, r2.text
+            assert r2.json()["onboarding"]["fork"] == "build"
+            assert r2.json()["onboarding"]["onboarding_complete"] is True, (
+                "the change satisfied the new fork's gate — the post-write eval "
+                "completes it")
+            # …and from that moment the answer is final.
+            r3 = tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
+            assert r3.status_code == 409
+            assert r3.json()["detail"]["message"] == "fork_already_set"
+        finally:
+            tc.__exit__(None, None, None)
+
+    def test_a_compact_org_never_has_its_inherited_fork_overwritten(self):
+        """A compact Organization INHERITED its fork at creation and is never
+        asked the card (#2005 ind.4), so a stray write must not re-answer it.
+        Mutation: drop `AND NOT coalesce(n.compact, false)` from `write_fork`'s
+        CASEs — the inherited value is silently replaced."""
+        import uuid
+
+        org_id = f"cmp{uuid.uuid4().hex[:10]}"
+        proj = _make_sdk(namespace=org_id)._get_proj()
+        # Create the node with compact ALREADY true — `write_compact` is
+        # first-write-wins, so writing it onto an eager-initialised
+        # (compact=false) node is a no-op conflict, and the test would then be
+        # exercising a NON-compact org while claiming otherwise.
+        onboarding_state.ensure_onboarding_state_node(proj, org_id, compact=True)
+        assert onboarding_state.read_onboarding_node(proj, org_id)["compact"] is True
+        assert onboarding_state.write_fork(proj, org_id, "self") == "set"
+        assert onboarding_state.write_fork(proj, org_id, "build") == "conflict"
+        node = onboarding_state.read_onboarding_node(proj, org_id)
+        assert node.get("fork") == "self", "the inherited answer survives"
+        # `status` is irrelevant to this arm — it is still active here
+        assert node.get("status") == onboarding_state.STATUS_ACTIVE
 
     def test_compact_set_once_contract(self):
         """compact is computed eagerly (prior memberships); a checkpoint
@@ -396,13 +493,15 @@ class TestCheckpoint:
 class TestForkUnsureAt:
     """#2407 "not sure yet — decide later" (Data Model 1) endpoint contract.
 
-    Pins: the unsure record persists a server-stamped fork_unsure_at WITHOUT
-    consuming the set-once fork (fork stays None → the fork card keeps asking);
+    Pins: the unsure record persists a server-stamped fork_unsure_at and, while
+    the Organization's setup is OPEN, SUPERSEDES an existing answer (the fork is
+    cleared in the same write — #14907 stage 6 makes the answer
+    `CHANGEABLE_WHILE_OPEN`, so "not sure after all" is a legitimate change);
     a later explicit self/build pick is a fresh fork write (200, never a 409);
     completion NEVER auto-closes an unsure org as 'self' (the full self
     checklist leaves it active until the fork is answered); repeat unsure
-    picks re-stamp (200); an unsure record after a fork is a 409 (never
-    asked / already answered).
+    picks re-stamp (200); a COMPLETE or COMPACT org cannot defer at all (409 —
+    its answer is final / it was never asked).
     """
 
     def test_unsure_records_signal_fork_stays_unset(self):
@@ -412,7 +511,7 @@ class TestForkUnsureAt:
                         json={"fork_unsure_at": True})
             assert r.status_code == 200, r.text
             body = r.json()["onboarding"]
-            assert body["fork"] is None  # set-once fork NOT consumed
+            assert body["fork"] is None  # the deferral stores no fork value
             at = body["fork_unsure_at"]
             assert isinstance(at, str) and "T" in at  # server-stamped ISO
             node = _read_node(org_id)
@@ -438,7 +537,7 @@ class TestForkUnsureAt:
 
     def test_later_explicit_fork_no_409_and_clears_marker(self):
         """Indicator-4 pin: an unsure org answers the fork LATER — the pick is
-        a fresh set-once write (200, never a 409) and clears the marker."""
+        a fresh fork write (200, never a 409) and clears the marker."""
         tc, _org_id = _registered_client()
         try:
             r0 = tc.post("/v1/onboarding/state/checkpoint",
@@ -474,6 +573,37 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
+    def test_a_complete_organization_cannot_defer_and_the_refusal_says_why(self):
+        """The class docstring's "a COMPLETE or COMPACT org cannot defer at all
+        (409 — its answer is final / it was never asked)" had NO test, which is
+        how the refusal kept the wrong message: the endpoint answered
+        ``fork_already_set`` on an arm where ``fork`` is still NULL (a
+        grandfathered Organization completed with no answer), so an agent read
+        "a fork is already set" about a value that does not exist.
+
+        Mutation: restore ``detail={"message": "fork_already_set"}`` on the
+        ``fork_unsure_at`` arm → the message assertion below reds.
+        """
+        tc, org_id = _registered_client()
+        try:
+            proj = _make_sdk(namespace=org_id)._get_proj()
+            onboarding_state.write_status(
+                proj, org_id, onboarding_state.STATUS_COMPLETE)
+            # the arm is reachable precisely because the fork is NULL
+            node = _read_node(org_id)
+            assert node.get("fork") is None, "the fork must be unset for this pin"
+            r = tc.post("/v1/onboarding/state/checkpoint",
+                        json={"fork_unsure_at": True})
+            assert r.status_code == 409, r.text
+            assert r.json()["detail"]["message"] == "answer_final", (
+                "a complete Organization's answer is FINAL — a fork is not set")
+            # and nothing was recorded: the marker needs an open question
+            after = _read_node(org_id)
+            assert not after.get("fork_unsure_at"), (
+                "a refused deferral must not stamp the marker")
+        finally:
+            tc.__exit__(None, None, None)
+
     def test_unsure_false_422(self):
         """fork_unsure_at is a MARKER op — only true is meaningful; a false
         body is a client error (422), never a silent no-op."""
@@ -494,21 +624,34 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_unsure_after_fork_set_is_conflict_409(self):
-        """An unsure record after the org already answered is contradictory
-        (the fork card no longer renders) → 409 fork_already_set."""
+    def test_unsure_after_fork_set_is_accepted_and_clears_the_answer(self):
+        """#14907 stage 6 — **OVERRIDES** the old contradiction: the spec says
+        "'Not sure yet — decide later' stays clickable (it is designed to be
+        re-answerable; today it locks)", so on an OPEN org a deferral after a
+        real answer is a legitimate change back to "not decided" (200), and it
+        clears the answer (#2407's invariant: the marker is meaningful only
+        while `fork` IS NULL).
+
+        Mutation: restore the `WHEN n.fork IS NULL` guard → this 409s and the
+        spec's sentence becomes false."""
         tc, _org_id = _registered_client()
         try:
             tc.post("/v1/onboarding/state/checkpoint", json={"fork": "build"})
             r = tc.post("/v1/onboarding/state/checkpoint",
                         json={"fork_unsure_at": True})
-            assert r.status_code == 409
+            assert r.status_code == 200, r.text
+            body = r.json()["onboarding"]
+            assert body.get("fork") is None, "the deferral supersedes the answer"
+            assert body.get("fork_unsure_at"), "the deferral is stamped"
         finally:
             tc.__exit__(None, None, None)
 
-    def test_fork_set_once_still_applies_after_unsure(self):
-        """Set-once semantics resume once a fork lands: a changed fork after
-        an unsure-then-self sequence is still a 409."""
+    def test_fork_stays_changeable_after_a_deferral(self):
+        """#14907 stage 6 replaces the old set-once-after-unsure pin: after an
+        unsure-then-self sequence the Organization is still OPEN, so a changed
+        fork is accepted (200) rather than refused. The deferral marker is
+        still cleared the moment a real answer consumes the question (#2407).
+        """
         tc, _org_id = _registered_client()
         try:
             tc.post("/v1/onboarding/state/checkpoint",
@@ -516,7 +659,9 @@ class TestForkUnsureAt:
             tc.post("/v1/onboarding/state/checkpoint", json={"fork": "self"})
             r = tc.post("/v1/onboarding/state/checkpoint",
                         json={"fork": "build"})
-            assert r.status_code == 409
+            assert r.status_code == 200
+            assert r.json()["onboarding"]["fork"] == "build"
+            assert r.json()["onboarding"].get("fork_unsure_at") is None
         finally:
             tc.__exit__(None, None, None)
 
@@ -571,10 +716,19 @@ class TestForkUnsureAt:
         finally:
             tc.__exit__(None, None, None)
 
-    def test_writer_conflict_on_compact_and_fork_set(self):
-        """Graph-level writer contract: 'conflict' when the org is compact
-        (never asked the fork card) or already forked; 'recorded' otherwise;
-        the marker never lands on a forked/compact node."""
+    def test_writer_conflict_on_compact_and_complete_but_not_on_a_forked_open_org(self):
+        """Graph-level writer contract after #14907 stage 6: 'conflict' when the
+        org is compact (never asked the fork card) or COMPLETE (its answer is
+        final); 'recorded' otherwise — including on an open org that already
+        answered, because the spec makes "Not sure yet — decide later"
+        re-answerable ("it is designed to be re-answerable; today it locks"),
+        and the deferral then CLEARS the answer (#2407's invariant: the marker
+        is meaningful only while `fork` IS NULL).
+
+        Mutations: restore the old `WHEN n.fork IS NULL` guard → the forked-open
+        case 409s again (the spec's own sentence becomes false); drop the
+        `status <> 'complete'` guard → a complete org's answer is wiped by a
+        deferral."""
         import uuid
 
         from tortoise.hosted_api import _make_sdk as _ms
@@ -586,12 +740,25 @@ class TestForkUnsureAt:
             gc, tc, "2026-01-01T00:00:00+00:00") == "conflict"
         assert onboarding_state.read_onboarding_node(gc, tc).get(
             "fork_unsure_at") is None
-        # forked org → conflict
+        # COMPLETE org → conflict, and its answer survives
+        td = f"fu-done-{uuid.uuid4().hex[:8]}"
+        gd = _ms(namespace=td)._get_proj()
+        onboarding_state.write_fork(gd, td, "self")
+        onboarding_state.write_status(gd, td, onboarding_state.STATUS_COMPLETE)
+        assert onboarding_state.write_fork_unsure_at(
+            gd, td, "2026-01-01T00:00:00+00:00") == "conflict"
+        node = onboarding_state.read_onboarding_node(gd, td)
+        assert node.get("fork") == "self", "a final answer is not cleared"
+        assert node.get("fork_unsure_at") is None
+        # forked OPEN org → recorded, and the answer is CLEARED
         tf = f"fu-forked-{uuid.uuid4().hex[:8]}"
         gf = _ms(namespace=tf)._get_proj()
         onboarding_state.write_fork(gf, tf, "self")
         assert onboarding_state.write_fork_unsure_at(
-            gf, tf, "2026-01-01T00:00:00+00:00") == "conflict"
+            gf, tf, "2026-01-01T00:00:00+00:00") == "recorded"
+        node = onboarding_state.read_onboarding_node(gf, tf)
+        assert node.get("fork") is None, "the deferral supersedes the answer"
+        assert node.get("fork_unsure_at") == "2026-01-01T00:00:00+00:00"
         # fresh org → recorded
         tr = f"fu-fresh-{uuid.uuid4().hex[:8]}"
         gr = _ms(namespace=tr)._get_proj()

@@ -395,8 +395,9 @@ class TestDecide:
             "decide-completed"}
         # #2007: this is the node-ABSENT path — no init and no seed ran, so the
         # step writes are what create the node. It must still be born
-        # fork='self' (the create-on-write seam would otherwise leave `fork`
-        # unset, permanently, since `fork` is set-once).
+        # fork='self' (the create-on-write seam and the create-only init
+        # fragment would otherwise leave `fork` unset until an explicit
+        # `write_fork`, which only a caller can send).
         assert state["fork"] == "self"
 
 

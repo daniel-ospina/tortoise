@@ -553,9 +553,11 @@ class TestTheCompletionSignalMovedWithTheDoor:
 
         seen: dict = {}
 
-        def _gate(fn, resource="points", abuse_weight=None):
+        def _gate(fn, resource="points", abuse_weight=None,
+                  truth_carried=False):
             seen["resource"] = resource
             seen["abuse_weight"] = abuse_weight
+            seen["truth_carried"] = truth_carried
             return lambda *a, **k: {"node": {"id": "p1"}, "nudges": []}
 
         class _SDK:
@@ -572,6 +574,13 @@ class TestTheCompletionSignalMovedWithTheDoor:
         assert seen.get("abuse_weight") is mcp_server._container_abuse_weight, (
             f"the container did not hand R1 a weight to record: {seen} — "
             "`record_point_create` stops firing for point creation here")
+        # #13829: the SAME call site now also declares `truth_carried`, per arm.
+        # A double that accepts only the keywords it expects makes the door's new
+        # keyword a TypeError rather than a silent difference — which is what
+        # `tests/test_embed_metering.py` records alongside its own doubles.
+        assert seen.get("truth_carried") is mcp_server._container_truth_carried, (
+            f"the container did not declare `truth_carried` per arm: {seen} — an "
+            "over-cap derived cache refuses this write at the door again (#13829)")
 
     def test_a_failed_write_never_observes(self, observed):
         calls, install = observed

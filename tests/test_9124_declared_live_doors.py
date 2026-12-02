@@ -4952,6 +4952,7 @@ _PROVEN_READS: set[tuple[str, str]] = {
     # predicate exists to stop, so the CODE is not the thing to change here;
     # the systemic resolver work is #9387, and this row shrinks when it lands.
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_evidence"),
+    ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"),
     # #14284 follow-up (a main red measured on `2f38053601`): `_endpoint_kind_map`'s
     # ONLY handle reach, one batched query per label. The label is interpolated
     # from `self._ENDPOINT_KIND_LABELS` (`f"MATCH (n:{label}) WHERE n.id IN $ids
@@ -5011,6 +5012,20 @@ _PROVEN_READ_STATEMENTS: dict[tuple[str, str], tuple[str, ...]] = {
     ("tortoise/sdk.py", "TortoiseSDK._hydrate_evidence"): ("query",),
     # one `g.query`, resolving to `MATCH (n:{label}) WHERE n.id IN $ids … RETURN …`
     ("tortoise/sdk.py", "TortoiseSDK._endpoint_kind_map"): ("query",),
+    # #13450: `_hydrate_dirty_roots`' ONLY handle reach — the graph-persisted dirty-root
+    # hydration read. It used to be a LITERAL statement with a bound `$terminal` parameter,
+    # so the resolver flattened it and the census proved the read without a register entry;
+    # #13450 replaced that parameter with the shared `live._terminal_excluded('n.status')`
+    # call interpolated into the f-string, which `_text` cannot unfold, so the census's
+    # over-report polarity now counts it as a write. By hand it is a READ: `MATCH (n:Point)
+    # WHERE n.ep_dirty = true AND n.id IS NOT NULL AND <terminal predicate> RETURN n.id` —
+    # no SET/CREATE/MERGE/DELETE/REMOVE, no write procedure, and the function appends no
+    # record; what it fills is the SDK's IN-MEMORY `_dirty_roots` set. ⛔ NOT an
+    # `_UNRESOLVED` row, for the reason the `_hydrate_evidence` entry above gives: that
+    # inventory satisfies the census test but NOT the flip gate. Flattening the predicate
+    # back into a literal is the #2901 defect class the shared predicate exists to stop, so
+    # the CODE is not the thing to change here; the systemic resolver work is #9387.
+    ("tortoise/sdk.py", "TortoiseSDK._hydrate_dirty_roots"): ("query",),
 }
 
 
