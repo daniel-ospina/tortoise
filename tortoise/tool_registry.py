@@ -440,9 +440,9 @@ _ENTRY_DECLARATIONS: list[ToolDefinition] = [
     ToolDefinition(
         name="tortoise_query_points_by_tag",
         id="surface.query_points_by_tag",
-        description="DEPRECATED (Epic #888) — thin alias for "
-                    "tortoise_search_knowledge(mode='tag', tag=). "
-                    "Returns the raw tag result set (incl. tombstones). It takes no "
+        description="DEPRECATED (Epic #888) — the raw-tag equivalent of "
+                    "tortoise_search_knowledge(mode='tag', tag=, include_retracted=True): raw tag "
+                    "rows incl. tombstones, NO terminal-status filter (unlike mode='tag'). It takes no "
                     "offset/page, so a truncated answer cannot be walked — keep that in mind "
                     "above 10000 tagged rows, where it truncates. "
                     "Kept for one release; will be removed in the next release — migrate now.",
