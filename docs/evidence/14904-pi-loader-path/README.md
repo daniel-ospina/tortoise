@@ -257,13 +257,30 @@ So detection is deliberately coarse, in the ONE direction that cannot green:
   `["-builtin:mcp","+builtin:mcp"]` is ENABLED in a project and DISABLED in the global file. One
   function for both was wrong in both directions.
 * an extension is credited only when pi would actually LOAD it — and any condition this module cannot
-  evaluate faithfully makes it UNDECIDED, which is never credited: an extensions root carrying any
-  `.gitignore`/`.ignore`/`.fdignore` rule at all (pi's `ignore` semantics exclude `**/mcp-client`, which
-  `fnmatch` does not), an auto-scanned FILE that is not a `.ts`/`.js` module, a `pi.extensions` value that
+  evaluate faithfully makes it UNDECIDED, which is never credited: an extensions root carrying a
+  `.gitignore`/`.ignore`/`.fdignore` rule that COULD hide this extension (pi's `ignore` semantics
+  exclude `**/mcp-client`, which `fnmatch` does not). ⛔ THE RULE IS ABOUT THE CANDIDATE, NOT THE FILE
+  (#14933 round 14, P1): asking "does this root carry any rule at all" answered UNDECIDED for
+  agent-infra#2841's `*.test.ts`/`*.spec.ts` mitigation, and on the fleet box — where that file lives
+  in `~/.pi/agent/extensions/` — `active_loaders('pi')` then answered `('pi-builtin',)` **while the
+  session was running `mcp-client`'s own `mcp_load` tools**. The installer wrote the built-in's user
+  layer beside the extension's still-live `.mcp.json`: two live declarations, produced by the guard
+  meant to prevent them, and invisible to `_other_active_declaration` because that only walks
+  CREDITED loaders. Any construct whose ignore semantics this does not reproduce — `/`-anchored, `**`,
+  brace alternation, backslash escapes — is still UNDECIDED; a rule that cannot name `mcp-client`,
+  `mcp-client.ts`, `mcp-client/index.ts` or `mcp-client/index.js` decides nothing. Then: an
+  auto-scanned FILE that is not a `.ts`/`.js` module, a `pi.extensions` value that
   is not an ARRAY of strings, and a settings entry that is not absolute or `~`-rooted (pi resolves it
-  against its own `baseDir`), a `+`/`-` builtin token whose subject is not byte-identical to
-  `builtin:<name>` (pi normalises a leading `./`, and any other spelling of the same resource is
-  undecided — `-./builtin:mcp` disabled it there and credited it here). And: a directory needs an entry file
+  against its own `baseDir`), a `+`/`-` builtin token whose subject is not one pi's matcher tests
+  — `basename('builtin:<name>')`, which is the whole string, `../builtin:<name>` for the project
+  list (pi's `matchesAnyPattern` tests `relative(baseDir, filePath)`, and `path.relative` resolves the
+  relative `to` against the process cwd), and, for the GLOBAL list whose `baseDir` is the agent dir,
+  no computable subject at all, so any token that steps out of its base directory is UNDECIDED —
+  pi normalises a leading `./`, and any other spelling of the same resource is
+  undecided — `-./builtin:mcp` disabled it there and credited it here, and so did `!../**`,
+  `!../*` and `!../builtin:mcp` until round 14 (#14933 review, P2: measured with pi's own
+  `minimatch` and the four `package-manager.js` functions copied verbatim — each of those
+  leaves pi DISABLED for `builtin:mcp`). And: a directory needs an entry file
   (`index.ts`/`index.js`, or a `package.json` whose `pi.extensions` resolves); a LOADABLE extensions
   ROOT shadows every subdirectory (pi resolves the directory first and returns early), so a nested
   `mcp-client/` is not credited while `<agentDir>/extensions/index.ts` exists; and a settings entry

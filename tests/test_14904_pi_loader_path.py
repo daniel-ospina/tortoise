@@ -52,11 +52,22 @@ def _home_without_extension(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _home_with_extension(tmp_path: Path, monkeypatch) -> Path:
-    """A fleet box: both loaders enabled, which is the shape measured on cmux."""
+    """A fleet box: both loaders enabled, which is the shape measured on cmux.
+
+    ⛔ THE FLEET'S OWN `extensions/.gitignore` IS PART OF THE SHAPE (round 14, P1).
+    agent-infra#2841 leaves this file in `~/.pi/agent/extensions/` so pi stops loading
+    the farmed `*.test.ts` suites as extensions, and it was MISSING from this fixture
+    while the docstring claimed the shape was "measured on cmux" — so
+    `test_a_fleet_pi_box_has_BOTH_loaders` could not fail, and the guard that answered
+    `('pi-builtin',)` on the real box was invisible to the suite that pins it.
+    """
     home = tmp_path / "home-ext"
     ext = home / ".pi" / "agent" / "extensions" / "mcp-client"
     ext.mkdir(parents=True, exist_ok=True)
     (ext / "index.ts").write_text("// installed\n", encoding="utf-8")
+    (home / ".pi" / "agent" / "extensions" / ".gitignore").write_text(
+        "# agent-infra#2841 — stop test suites being loaded as extensions.\n"
+        "*.test.ts\n*.test.js\n*.spec.ts\n*.spec.js\n", encoding="utf-8")
     monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
@@ -124,6 +135,65 @@ def test_the_builtin_loader_can_be_disabled_by_name(tmp_path, monkeypatch):
     (home / ".pi" / "agent" / "settings.json").write_text(
         json.dumps({"extensions": ["-builtin:mcp"]}), encoding="utf-8")
     assert mcp_selfcheck.active_loaders("pi") == ()
+
+
+def test_a_fleet_BENIGN_ignore_rule_does_not_uncredit_the_extension(
+        tmp_path, monkeypatch):
+    """THE ROUND-14 P1. An ignore rule that cannot name `mcp-client` decides nothing.
+
+    MEASURED on the fleet box before this test: `active_loaders('pi')` answered
+    `('pi-builtin',)` while the session was running mcp-client's own `mcp_load` tools,
+    because agent-infra#2841's `.gitignore` (`*.test.ts` / `*.spec.ts`) was read as
+    "any rule at all ⇒ undecidable". The installer then targets the built-in's user
+    layer while the live extension keeps reading `.mcp.json` — two live declarations,
+    the shape `_other_active_declaration` exists to prevent and cannot see, because it
+    only walks CREDITED loaders.
+    """
+    _home_with_extension(tmp_path, monkeypatch)          # writes that very `.gitignore`
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi")] == [
+        "mcp-client", "pi-builtin"]
+    # …and the narrowed rule is the REASON: the old blanket predicate still says
+    # "undecidable" for this root, so a revert to it must red here.
+    root = Path.home() / ".pi" / "agent" / "extensions"
+    assert not mcp_selfcheck._pi_root_ignore_may_hide_client(root)
+
+
+@pytest.mark.parametrize("rule", ["**/*client*", "**/mcp-client", "mcp-client",
+                                  "*", "mcp-client/**", "{mcp-client,other}"])
+def test_an_ignore_rule_that_CAN_hide_the_extension_still_abstains(
+        rule, tmp_path, monkeypatch):
+    """The fail-closed half, which round 16 added: a rule that could hide it wins."""
+    home = _home_with_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "extensions" / ".gitignore").write_text(
+        f"{rule}\n", encoding="utf-8")
+    assert [ld.name for ld in mcp_selfcheck.active_loaders("pi")] == ["pi-builtin"]
+
+
+@pytest.mark.parametrize("token", ["!../**", "!../*", "!../builtin:mcp",
+                                   "-../builtin:mcp"])
+def test_a_parent_stepping_token_disables_the_builtin(token, tmp_path, monkeypatch):
+    """pi tests the baseDir-RELATIVE subject, not only the basename (round 14, P2).
+
+    MEASURED with pi's own `minimatch` and `matchesAnyPattern`/`isEnabledByOverrides`
+    copied verbatim from `dist/core/package-manager.js`: with a project `baseDir` of
+    `<cwd>/.pi` and `cwd` the project root, the builtin's relative subject is
+    `../builtin:mcp`, so every token here leaves pi DISABLED. Matching only the
+    basename read them as "no answer" and CREDITED the built-in — `onboard` wrote and
+    greened `~/.pi/agent/mcp.json` on a box where pi loads no MCP loader.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": [token]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_builtin_mcp_enabled() is False
+    assert mcp_selfcheck.active_loaders("pi") == ()
+
+
+def test_a_benign_exclusion_still_leaves_the_builtin_enabled(tmp_path, monkeypatch):
+    """The other direction: a `!` that cannot name it must not uncredit it (round 9)."""
+    home = _home_without_extension(tmp_path, monkeypatch)
+    (home / ".pi" / "agent" / "settings.json").write_text(
+        json.dumps({"extensions": ["!**/*.test.ts"]}), encoding="utf-8")
+    assert mcp_selfcheck.pi_builtin_mcp_enabled() is True
 
 
 # ── 2 · the install writes where the running loader reads ────────────────

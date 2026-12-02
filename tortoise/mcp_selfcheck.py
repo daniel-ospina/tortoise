@@ -41,6 +41,7 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import ipaddress
 import json
 import os
@@ -782,6 +783,37 @@ def _pi_override_matches(pattern: str, subject: str) -> bool | object:
     return False
 
 
+def _pi_builtin_subjects(name: str) -> tuple[str, ...]:
+    """The strings pi's matcher actually tests for a BUILTIN resource.
+
+    ⛔ THE BASENAME IS NOT THE ONLY SUBJECT. `matchesAnyPattern(filePath, patterns,
+    baseDir)` (`dist/core/package-manager.js:473`) tests `relative(baseDir, filePath)`,
+    `basename(filePath)` AND `filePath`. For a builtin the path is the RELATIVE string
+    `builtin:mcp`, so its basename is that same string — but its baseDir-relative form
+    is not: `path.relative` resolves the relative `to` against the process cwd, so for a
+    session started at the project root and a project `baseDir` of `<cwd>/.pi` the
+    subject is `../builtin:mcp`. MEASURED with pi's own `minimatch` and the four
+    functions copied verbatim: `!../**`, `!../*` and `!../builtin:mcp` all leave pi
+    DISABLED for `builtin:mcp`, while matching only the basename read them as "no
+    answer" and credited the built-in — `onboard` then wrote and greened
+    `~/.pi/agent/mcp.json` on a box where pi loads no MCP loader (#14904 through the arm
+    that claims to have closed it).
+    """
+    return (name, f"../{name}")
+
+
+def _pi_override_spans_parent(subject: str) -> bool:
+    """Does this token step out of its base directory (`..` as a path component)?
+
+    ⛔ THE GLOBAL LIST'S baseDir IS THE AGENT DIR, whose relative subject for a builtin
+    is `<agentDir> -> <cwd>/builtin:mcp` — a function of the session's cwd that this
+    module cannot compute. A token that steps out of its base directory MAY match it, so
+    it is UNDECIDED rather than unmatched: for an exclusion, undecided is not evidence
+    the builtin runs.
+    """
+    return any(part == ".." for part in subject.replace("\\", "/").split("/"))
+
+
 def _pi_builtin_state(tokens: list[str], name: str) -> object:
     """pi's answer for one BUILTIN from one settings list.
 
@@ -821,8 +853,11 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
             # `builtin:builtin:mcp`, which no pattern matched, and an explicit
             # `!builtin:mcp` read as "no answer" (a false credit).
             if subject:
-                verdict = _pi_override_matches(subject, name)
-                if verdict is True or verdict is _UNDECIDED:
+                verdicts = [_pi_override_matches(subject, candidate)
+                            for candidate in _pi_builtin_subjects(name)]
+                if (any(v is True for v in verdicts)
+                        or any(v is _UNDECIDED for v in verdicts)
+                        or _pi_override_spans_parent(subject)):
                     # UNDECIDED DISABLES: an exclusion we cannot evaluate is not
                     # evidence the builtin runs.
                     mentions = True
@@ -833,15 +868,17 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
             if subject.startswith(prefix):
                 subject = subject[len(prefix):]
                 break
-        if subject == name:
+        if subject in _pi_builtin_subjects(name):
             mentions = True
             if token.startswith("+"):
                 plus = True
             else:
                 minus = True
-        elif subject.startswith(name):
+        elif subject.startswith(name) or _pi_override_spans_parent(subject):
             # A spelling of THIS resource that is not modelled — an unresolvable
-            # glob, a `!`-dialect we cannot reproduce. Undecided, never credited.
+            # glob, a `!`-dialect we cannot reproduce, or a token that steps out of
+            # its base directory and may therefore name the global subject.
+            # Undecided, never credited.
             return _UNDECIDED
     if not mentions:
         return None
@@ -866,8 +903,11 @@ def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
         subject = token[1:]            # byte-exact, as pi matches it
         if token.startswith("!"):
             if subject:
-                verdict = _pi_override_matches(subject, name)
-                if verdict is True or verdict is _UNDECIDED:
+                verdicts = [_pi_override_matches(subject, candidate)
+                            for candidate in _pi_builtin_subjects(name)]
+                if (any(v is True for v in verdicts)
+                        or any(v is _UNDECIDED for v in verdicts)
+                        or _pi_override_spans_parent(subject)):
                     answer = False
             continue
         if token[:1] not in ("+", "-"):
@@ -876,9 +916,9 @@ def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
             if subject.startswith(prefix):
                 subject = subject[len(prefix):]
                 break
-        if subject == name:
+        if subject in _pi_builtin_subjects(name):
             answer = token.startswith("+")
-        elif subject.startswith(name):
+        elif subject.startswith(name) or _pi_override_spans_parent(subject):
             return _UNDECIDED
     return answer
 
@@ -1002,8 +1042,15 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         if _pi_extension_dir_is_loadable(root):
             continue
         for candidate in (root / _PI_MCP_CLIENT, root / f"{_PI_MCP_CLIENT}.ts"):
-            # ⛔ IGNORE RULES COME FIRST, AND AN UNEVALUABLE RULE MEANS "UNDECIDED".
-            if _pi_root_has_ignore_rules(root):
+            # ⛔ IGNORE RULES COME FIRST, AND AN UNEVALUABLE RULE MEANS "UNDECIDED" —
+            # but only a rule that could actually HIDE THIS CANDIDATE (round 14, P1).
+            # "any rule at all" read the fleet's own agent-infra#2841 mitigation
+            # (`*.test.ts`/`*.js`/`*.spec.*`, none of which can match `mcp-client`) as
+            # undecidable, and answered `active_loaders('pi') == ('pi-builtin',)` on a box
+            # where the extension IS running — so `onboard` wrote the builtin's layer
+            # while the live extension kept reading `.mcp.json`: the two-live-declarations
+            # shape this module refuses, produced by the guard meant to prevent it.
+            if _pi_root_ignore_may_hide_client(root):
                 break
             # ⛔ NO DESCENT IN THE ROOTS SCAN: these are pi's AUTO-DISCOVERED children.
             if _pi_extension_path_is_loadable(candidate, module_file_only=True):
@@ -1057,29 +1104,72 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     return False
 
 
-def _pi_root_has_ignore_rules(root: Path) -> bool:
-    """Do ignore files in this extensions root make its membership UNDECIDABLE here?
+#: The names pi may resolve to the `mcp-client` extension from an extensions ROOT — the
+#: auto-scanned directory, its single-file form, and the entry files a directory form
+#: resolves through. An ignore rule in that root may only make membership UNDECIDABLE if
+#: it could hide one of THESE; a rule that cannot name them cannot change the answer.
+_PI_MCP_CLIENT_CANDIDATES: tuple[str, ...] = (
+    _PI_MCP_CLIENT, f"{_PI_MCP_CLIENT}.ts",
+    f"{_PI_MCP_CLIENT}/index.ts", f"{_PI_MCP_CLIENT}/index.js",
+)
 
-    ⛔ WE DO NOT EVALUATE THESE PATTERNS, AND THAT IS THE POINT. pi applies
-    `.gitignore`/`.ignore`/`.fdignore` with `ignore`-package semantics
-    (`addIgnoreRules` + `ig.ignores`): `**/mcp-client`, `**/mcp-client.ts` and
-    `**/*client*` all exclude the extension there, and NONE of them matches under
-    `fnmatch` — so a hand-rolled matcher read them as "not ignored" and credited a
-    loader pi skips, writing and greening `.mcp.json` for it (#14904, review round 16).
 
-    This is the same rule the `!` tokens get: a matcher this module does not
-    reproduce leaves the answer UNDECIDED, and undecided is never credited. The cost
-    is a fail-closed false DOWN on a root that carries any ignore rule at all — the
-    installer then targets the built-in, whose file pi reads.
+def _pi_root_ignore_may_hide_client(root: Path) -> bool:
+    """Could an ignore file in this extensions root hide the `mcp-client` extension?
+
+    ⛔ WE STILL DO NOT EVALUATE THESE PATTERNS, AND THAT IS STILL THE POINT. pi applies
+    `.gitignore`/`.ignore`/`.fdignore` with `ignore`-package semantics (`addIgnoreRules`
+    + `ig.ignores`): `**/mcp-client`, `**/mcp-client.ts` and `**/*client*` all exclude
+    the extension there, and NONE of them matches under `fnmatch` — so a hand-rolled
+    matcher read them as "not ignored" and credited a loader pi skips, writing and
+    greening `.mcp.json` for it (#14904, review round 16).
+
+    ⛔ BUT "UNDECIDABLE" IS A CLAIM ABOUT THE CANDIDATE, NOT ABOUT THE FILE (round 14,
+    P1). Asking only *"does this root carry any rule at all"* answered UNDECIDED for
+    rules that CANNOT touch `mcp-client`, and the fail-closed answer then stops being
+    closed from the other side: the extension goes uncredited on a box where pi runs it,
+    `onboard` writes the BUILT-IN's layer, and the still-live extension keeps reading
+    `.mcp.json` — two live declarations and a duplicate `mcp__tortoise__*` surface, which
+    is the outcome `_other_active_declaration` exists to prevent and cannot see because
+    it only walks CREDITED loaders. Measured on the fleet box: `~/.pi/agent/extensions/
+    .gitignore` holds exactly agent-infra#2841's `*.test.ts` / `*.test.js` /
+    `*.spec.ts` / `*.spec.js`, and `active_loaders('pi')` answered `('pi-builtin',)`
+    while the session was running `mcp-client`'s own `mcp_load` tools.
+
+    So UNDECIDED is narrowed to what it was always about: a rule that could match one of
+    :data:`_PI_MCP_CLIENT_CANDIDATES`. Any construct whose ignore semantics this does
+    not reproduce (`/`-anchored, `**`, braces, backslash escapes) is still UNDECIDED —
+    that is the direction that must never open.
     """
     for ignore_name in (".gitignore", ".ignore", ".fdignore"):
         try:
             lines = (root / ignore_name).read_text(encoding="utf-8").splitlines()
         except OSError:
             continue
-        if any(line.strip() and not line.strip().startswith("#") for line in lines):
+        if any(_pi_ignore_rule_may_hide_client(line) for line in lines):
             return True
     return False
+
+
+def _pi_ignore_rule_may_hide_client(rule: str) -> bool:
+    """Could THIS one ignore rule exclude the `mcp-client` extension? (conservative)"""
+    text = rule.strip()
+    if not text or text.startswith("#"):
+        return False
+    if text.startswith("!"):            # a negation still mentions the path it re-includes
+        text = text[1:]
+    if text.startswith("/"):
+        text = text[1:]
+    while text.endswith("/"):           # `foo/` is foo-as-a-directory, nothing more
+        text = text[:-1]
+    if not text:
+        return True                     # no residue to judge — undecidable, not benign
+    if "/" in text or "**" in text or "{" in text or "}" in text or "\\" in text:
+        # Anchored, cross-directory, brace-alternation or escape syntax: `ignore` and
+        # `fnmatch` disagree on all of these, so a pattern carrying one is not graded here.
+        return True
+    return any(fnmatch.fnmatchcase(candidate, text)
+               for candidate in _PI_MCP_CLIENT_CANDIDATES)
 
 
 def _pi_extension_path_is_loadable(path: Path, *, module_file_only: bool = False) -> bool:
