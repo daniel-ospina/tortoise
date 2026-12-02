@@ -499,20 +499,22 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
   // announcement (`the label reverted`, in the announcement test; `the flash
   // must still be up for this to be a test of the window`, in the re-press test).
-  // ⛔ NO LINE NUMBERS, AND THE HISTORY IS WHY (#14959 review, FOUR rounds on this
-  // one paragraph). It cited `:402`/`:325`; a review found them +49 out. The fix
-  // renumbered to `:451`/`:374` — the true values at the PARENT commit, already
-  // wrong at the head that wrote them because the same commit inserted lines above.
-  // The next review then found the replacement's own characterisation off by one
-  // (`:374` was the `finally` brace inside the unmount test; that test closes on
-  // the following line), and the one after found that the companion clause —
-  // "`:451` was a comment inside the re-press test" — was true at NO head at all.
+  // ⛔ NO LINE NUMBERS HERE, AND THE HISTORY IS THE REASON (#14959 review, six
+  // rounds on this one paragraph). It cited `:402`/`:325`; a review measured them
+  // +49 out. The fix renumbered to `:451`/`:374` — correct at the PARENT commit,
+  // already stale at the head that wrote them, because the same commit inserted
+  // lines above. The next review found the replacement's own gloss wrong about
+  // WHICH test `:451` sat in at that head (it is in the VISIBLE-half test, which
+  // starts at `:436`; the re-press test starts at `:481`) — and the review after
+  // that retracted the whole clause as "true at NO head", which was itself wrong:
+  // at `313793a5` the re-press test ran 446-491, so `:451` WAS a comment inside
+  // it. A retraction is a claim like any other and gets measured like one.
   //
-  // That is the whole argument, and it needs no residual numbers: a comment that
-  // carries a line number is a SECOND COPY of a fact the file already owns, so it
-  // is stale the moment anything above it moves — including in the commit that
-  // writes it, and including in the commit that fixes it. The ASSERTION TEXT was
-  // always the anchor; it is now the only one.
+  // Three attempts, three corrections, in a paragraph whose subject is citation
+  // accuracy: that is the argument, and it needs no residual numbers. A comment
+  // that carries a line number is a SECOND COPY of a fact the file already owns,
+  // so it goes stale in the commit that writes it and again in the commit that
+  // fixes it. The ASSERTION TEXT was always the anchor; it is now the only one.
   // Both are LABEL assertions inside tests whose SUBJECT is the
   // announcement: what was missing is a test whose subject is the visible
   // control (the button's `aria-label` is deliberately constant, so this label is
