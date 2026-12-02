@@ -320,6 +320,7 @@ function wizardMount() {
       // equal-length rewrite defeats, so this row may not lean on it.
       const live = gate && gate.start === liveSourcesGateStart()
       return Boolean(live) && node.start > gate.start && node.end < gate.end
+        && !staticallyDead(ancestors)
     })
   assert.equal(mounts.length, 1,
     `exactly one <MemorySources> mount INSIDE the wizard step-3 gate — found ${mounts.length}`
@@ -676,12 +677,25 @@ const DEAD_CONST_NAMES = (() => {
 // the component with fabricated props and says so), so the static arm has to refuse
 // the shape itself — both the literal form and the file's own `const … = false`
 // idiom.
+// Is this expression a STATICALLY FALSY `&&` left operand? Folded over the
+// literals and the file's own `const … = false` names — NOT a case list (#14960
+// review P2): enumerating only `false`/`0`/`null` left `{'' && (…)}` certifying the
+// card mount with the whole suite GREEN.
+function isStaticallyFalsy(node) {
+  if (!node) return false
+  if (node.type === 'BooleanLiteral') return node.value === false
+  if (node.type === 'NumericLiteral') return node.value === 0 || Number.isNaN(node.value)
+  if (node.type === 'StringLiteral') return node.value === ''
+  if (node.type === 'NullLiteral') return true
+  if (node.type === 'Identifier') {
+    return node.name === 'undefined' || node.name === 'NaN' || DEAD_CONST_NAMES.has(node.name)
+  }
+  return false
+}
+
 function staticallyDead(ancestors) {
-  return ancestors.some((a) => a.type === 'LogicalExpression' && a.operator === '&&' && a.left && (
-    (a.left.type === 'BooleanLiteral' && a.left.value === false)
-    || (a.left.type === 'NumericLiteral' && a.left.value === 0)
-    || a.left.type === 'NullLiteral'
-    || (a.left.type === 'Identifier' && DEAD_CONST_NAMES.has(a.left.name))))
+  return ancestors.some((a) => a.type === 'LogicalExpression' && a.operator === '&&'
+    && isStaticallyFalsy(a.left))
 }
 
 test('#3513: every tile is a real button with a state-bearing aria-label and no disabled state', () => {
@@ -949,7 +963,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // sets that) reddened this row with `found 0` — a message false about the tree,
   // and inconsistent with the `surface` allowance immediately below. Any explicit
   // prop is now checked by VALUE, not by absence.
-  const settingsMounts = jsxElementsNamed(mainAst(), 'MemorySources').filter(({ node }) => {
+  const settingsMounts = jsxElementsNamed(mainAst(), 'MemorySources').filter(({ node, ancestors }) => {
     const hasBundle = node.openingElement.attributes.some(
       (a) => a.type === 'JSXSpreadAttribute' && a.argument && a.argument.name === 'memorySourcesProps')
     // ⛔ `wizardHarness` BY VALUE, not by absence (#14960 review P2): an explicit
@@ -961,7 +975,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
     const wizardIsNull = wizardOnly.every((a) => a.value
       && a.value.type === 'JSXExpressionContainer'
       && a.value.expression.type === 'NullLiteral')
-    return hasBundle && wizardIsNull
+    return hasBundle && wizardIsNull && !staticallyDead(ancestors)
   })
   assert.equal(settingsMounts.length, 1,
     `exactly one <MemorySources> mount spreads the bundle and carries no \`wizardHarness\` — found ${settingsMounts.length}`
