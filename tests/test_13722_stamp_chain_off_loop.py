@@ -118,13 +118,31 @@ the chain ran nowhere (measured GREEN before `_unresolved_submissions` existed).
 The spelling must therefore RESOLVE to a definition before it counts: an
 attribute to a method of a class THIS module defines, a bare name to a binding
 that is IN PLACE where the submission evaluates it — one of the module-level forms
-this walk COLLECTS (a `def`, a `class`, an import, an assignment; all in place by
-the time the module body finishes, so line order cannot matter there), or a `def`
-in the same or an enclosing function scope that has already executed. The direction
-is deliberately conservative where the walk cannot see: a method inherited from
-another module REDs, and so does a module-level binding the collector does not
-recognise — a `for`/`with`/`except` target, a tuple or walrus target, a `del` —
-because refusing a legal spelling is friction on a pin, never a silent pass.
+this walk COLLECTS (a `def`, a `class`, an import, an assignment; in place once the
+module body has FINISHED, which carries an assumption stated just below), or a
+`def` in the same or an enclosing function scope that has already executed. Where
+the walk cannot see, it REFUSES: a method inherited from another module REDs, and
+so does a module-level binding form the collector does not recognise — a `for` or
+`with` target, a tuple or walrus target — because refusing a legal spelling is
+friction on a pin, never a silent pass.
+
+⛔ TWO FORMS THAT LOOK LIKE THAT FRICTION ARE NOT (round-15 finding 2, P3,
+measured): an `except … as` target is CLEARED when the handler ends (`exec` of the
+same source leaves the name unbound — the reference's own `finally: del N`
+translation), so refusing it is CORRECT and a reader must not "fix" the
+over-block; and `del` is not a binding at all, so the collector never sees it —
+the STRAY-REFERENCE arm catches that shape, not this leg, which answers
+"resolves" off the preceding assignment. Treating either as a binding would be the
+fail-open this paragraph exists to close.
+
+⛔ ASSUMED, and stated rather than implied (round-15 finding 1, P2, measured): the
+module-level half is accepted on the premise that a submission first EVALUATES
+after the module body has finished. No walk can see call sites, so a module that
+RUNS the submitting function during import — a top-level `asyncio.run(…)` above the
+`def` — reports GREEN over a `NameError`. That shape is DECLARED OUT OF SCOPE in
+the resolver's docstring; the short-circuit is not made order-aware, because any
+rule that did would RED legal trees whose top-level statements never reach the
+submission.
 
 WHAT WOULD RED IT. Reverting the chain to the loop (the pre-#13722 shape, no
 submission at all) reds 1; a submission to a different pool reds 1; dropping the
@@ -468,7 +486,7 @@ def _unresolved_submissions(
       that CAN be decided, so it is.
     * a bare `ast.Name` resolves only if the name is bound where the submission
       EVALUATES it: at MODULE level (a `def`, a `class`, an import, an assignment —
-      all bound by the time the module body finishes, so line order cannot matter
+      in place once the module body has FINISHED, so line order cannot matter
       there), or by a `def` in the SAME lexical scope OR IN AN ENCLOSING FUNCTION
       scope that appears BEFORE the submission. ⛔ THE ORDER RULE APPLIES IN BOTH
       SCOPES (round-11 finding 1, P2, measured): a closure CELL is created with the
@@ -495,6 +513,16 @@ def _unresolved_submissions(
     submission) can still be unbound when the branch is not taken, and deciding it
     needs the dataflow this file deliberately avoids. The line rule does not claim
     to cover it.
+
+    ⛔ DECLARED OUT OF SCOPE (round-15 finding 1, P2, measured): WHEN the submission
+    first evaluates. The module-level leg is a short-circuit over a set, so it cannot
+    see the call site — a module whose body RUNS the submitting function during
+    import, before the module-level `def` has executed, resolves GREEN while the run
+    raises `NameError` and the chain runs nowhere. Deciding it needs module-body
+    reachability analysis, which this walk does not do, and a rule that guessed
+    conservatively would RED every tree whose top-level statements simply never
+    reach the submission. Named here because `hosted_api.py` does not execute a
+    capture during import and the shape is exotic — NOT because it is harmless.
 
     ⛔ DECLARED FRICTION, in the same direction (round-11 finding 1): a closure
     RETURNED from its enclosing function and called AFTER that function returns,
@@ -679,8 +707,10 @@ def _unresolved_submissions(
             # closure cell is EMPTY until that `def` statement runs, so
             # `run(inner)` above the `def` raised `NameError` inside the worker while the
             # arm stayed silent (the same silent-loss state as row (6), one scope out).
-            # `module_level` still short-circuits, because a module-level binding is in place
-            # by the time ANY function is called — that is row (19).
+            # `module_level` still short-circuits, because a module-level binding is in
+            # place once the MODULE BODY has finished — that is row (19), and it assumes
+            # the submission first evaluates after that point (a module that runs the
+            # submitter during import is a declared gap, not a covered shape).
             resolves = name in module_level or any(
                 not in_class_body and sub_path is not None
                 and sub_path[:len(path)] == path
@@ -2515,13 +2545,14 @@ def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
     ])
     assert _unresolved_submissions(module_assign_bare, {"_stamp_chain"}) == {}
 
-    # (19) …AND A MODULE-LEVEL `def` IS BOUND BY THE TIME ANY FUNCTION IS CALLED, so it
+    # (19) …AND A MODULE-LEVEL `def` IS IN PLACE ONCE THE MODULE BODY HAS FINISHED, so it
     #      resolves even when it is textually AFTER the submitting function — which is why
     #      `module_level` must keep its `def`/`async def` arm (round-11 finding 2, P3: round 10
     #      asserted this arm was reddened by rows (5)/(8)/(11), which it is not). Dropping
     #      `:535-545` turns this row RED, because the enclosing-scope prefix now consults the
-    #      order clause and this `def` is behind the submission in the file. The row is
-    #      TRUE at run time: the module body finishes before `handler` can run.
+    #      order clause and this `def` is behind the submission in the file. The row is TRUE
+    #      for any call made AFTER import, which is every call `hosted_api.py` makes; a module
+    #      that calls `handler` DURING its own body is the declared when-does-it-evaluate gap.
     module_def_after_the_submitter = _tree([
         "async def handler(point):",
         f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
