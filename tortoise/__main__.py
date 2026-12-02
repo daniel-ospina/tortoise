@@ -7376,6 +7376,140 @@ def _read_hook_refusal(args) -> int:
         return _install_read_hook(probe)
 
 
+#: The JSON seams whose per-turn READ registration this module writes, and the
+#: document it lands in — RELATIVE to the install root, PROJECT-scoped for both:
+#: Claude Code reads ``<project>/.claude/settings.json``, and Codex's READ seam
+#: is written to ``<project>/.codex/hooks.json`` even though its CAPTURE seam is
+#: HOME-scoped under ``$CODEX_HOME`` (the distinction #3818 measured).
+#: ONE home for the path (#14935 review P2): ``_install_read_hook_impl`` writes
+#: it and ``_cmd_record`` READS it before telling a user an injection was left
+#: in place. Two literals would drift, and the drift would be a false claim
+#: about a user's machine.
+_READ_HOOK_DOCUMENTS: dict[str, tuple[str, str]] = {
+    "claude": (".claude", "settings.json"),
+    "codex": (".codex", "hooks.json"),
+}
+
+#: The READ half's script name. It is NOT one of the capture seam's artifacts —
+#: ``tortoise record on`` writes ``session-start|end|turn.sh``, and this one is
+#: written by ``tortoise install <harness>`` — so ``record off`` never removes it
+#: and may only report it by MEASUREMENT.
+READ_HALF_SCRIPT_NAME = "volunteer-turn.sh"
+
+
+def read_hook_document(harness: str, root: str | Path) -> Path | None:
+    """The registration document the per-turn READ hook is written into.
+
+    ``None`` for a harness outside ``_READ_HOOK_DOCUMENTS`` — pi ships an
+    extension rather than a JSON command registration, and devin's document
+    (``<root>/.devin/hooks.v1.json``) is deliberately absent because it is not a
+    ``record`` harness AND its hooks object IS the file (no wrapper key, the
+    shape ``_install_read_hook_impl`` handles with ``wrapped=False``), so a
+    reader assuming this module's wrapper shape would answer wrong rather than
+    not at all.
+    """
+    parts = _READ_HOOK_DOCUMENTS.get(harness)
+    if parts is None:
+        return None
+    return Path(root).joinpath(*parts)
+
+
+def read_hook_registered(harness: str, root: str | Path) -> bool | None:
+    """Whether a per-turn READ registration exists for ``harness`` under ``root``.
+
+    ``True``  — the document carries a registration this build can PROVE it
+                wrote (the rule ``--uninstall`` applies to the same seam).
+    ``False`` — the document was read and carries none (or does not exist).
+    ``None``  — no answer is MEASURABLE (not a JSON read seam, the document is
+                unreadable or not valid JSON, or its shape is one the WRITER
+                refuses as uninterpretable), so a caller must claim NOTHING.
+
+    ⛔ WHY THIS EXISTS (#14935 review P2): ``record off`` printed "the per-turn
+    memory READ hook (volunteer-turn.sh) is left in place" from the HARNESS
+    NAME. Measured: ``record on`` writes the capture scripts only, while
+    ``volunteer-turn.sh`` comes from ``tortoise install <harness>`` — so a box
+    that only ever ran ``record on`` was told an injection survived when none
+    had ever existed. The sibling arms (cursor / pi / openclaw) already
+    condition their sentence on what the run REMOVED; this artifact is one the
+    removal never touches, so its condition has to be READ, not inferred.
+
+    ⛔ THE OWNERSHIP TEST IS ``--uninstall``'s, NOT A SUBSTRING SEARCH (#14935
+    review P2, second pass): the exact shipped 2-token registration, or a
+    2-token ``…/volunteer-turn.sh <harness>`` whose script path is DEAD. A wider
+    test answered True for ``echo volunteer-turn.sh`` and for another product's
+    LIVE ``volunteer-turn.sh`` at a different path, which would emit the very
+    mis-report this change exists to close, in the other direction. This answer
+    is SPEECH ONLY — it never decides what is deleted.
+    """
+    import json as _json
+    import shlex as _shlex
+
+    document = read_hook_document(harness, root)
+    if document is None:
+        return None
+    try:
+        raw = document.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    except UnicodeDecodeError:
+        # #3988: non-UTF-8 bytes are a shape the installer reports as unreadable
+        # rather than refusing. This read runs AFTER a removal that already
+        # landed, so it must answer "no measurement" instead of raising out of a
+        # verb that has already printed its success lines.
+        return None
+    except OSError:
+        return None
+    try:
+        data = _json.loads(raw)
+    except ValueError:
+        return None
+    except RecursionError:
+        # #3999: deeply nested JSON raises RecursionError, not ValueError.
+        return None
+    if not isinstance(data, dict):
+        return None
+    if "hooks" not in data:
+        return False
+    hooks = data["hooks"]
+    if not isinstance(hooks, dict):
+        # ⛔ The WRITER refuses this shape as uninterpretable ("exists but its
+        # `hooks` field is not a JSON object — refusing to touch it"), so the
+        # reader may not convert it into the claim "nothing is registered here".
+        return None
+    script = (Path(__file__).resolve().parent
+              / "claude-hooks" / READ_HALF_SCRIPT_NAME)
+    desired = f"{_shlex.quote(str(script))} {harness}"
+    for entries in hooks.values():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            inner = entry.get("hooks") if isinstance(entry, dict) else None
+            if not isinstance(inner, list):
+                continue
+            for handler in inner:
+                command = (handler.get("command")
+                           if isinstance(handler, dict) else None)
+                if not isinstance(command, str):
+                    continue
+                if command == desired:
+                    return True
+                try:
+                    tokens = _shlex.split(command)
+                except ValueError:
+                    continue
+                # The SAME two arms `--uninstall` applies to this seam: a
+                # 2-token registration whose script path is DEAD is a stale
+                # remnant of OUR relocated install. A comment/echo mention, a
+                # user wrapper and another product's LIVE script at a different
+                # path are all NOT ours — reporting them as Tortoise's hook would
+                # be the mis-report in the other direction.
+                if (len(tokens) == 2 and tokens[1] == harness
+                        and "volunteer-turn.sh" in tokens[0]
+                        and not Path(tokens[0]).exists()):
+                    return True
+    return False
+
+
 def _install_read_hook_impl(args) -> int:
     """Agent-first harness seam onboarding (epic #2080 #2123/#2124).
 
@@ -7543,12 +7677,17 @@ def _install_read_hook_impl(args) -> int:
     # live target (#2124).
     legacy_target = None
     if harness == "codex":
-        target = root / ".codex" / "hooks.json"
+        # The path comes from `read_hook_document` — the SAME helper
+        # `record off` reads it through, so the writer and the report cannot
+        # disagree about which file they mean (#14935 review P2).
+        target = read_hook_document(harness, root)
+        assert target is not None
         # Nested matcher-group shape (verified against codex primary docs).
         registration = [{"hooks": [{"type": "command",
                                     "command": f"{quoted_script} codex"}]}]
     elif harness == "claude":
-        target = root / ".claude" / "settings.json"
+        target = read_hook_document(harness, root)
+        assert target is not None
         registration = [{"hooks": [{"type": "command",
                                     "command": f"{quoted_script} claude"}]}]
     elif harness == "devin":
@@ -8514,7 +8653,8 @@ def _install_read_hook_impl(args) -> int:
             # the context twice.  Say so where the user chose this install
             # instead of letting them discover it.  Nothing is removed for
             # them — the claude registration may serve Claude Code too.
-            _claude_reg = root / ".claude" / "settings.json"
+            _claude_reg = read_hook_document("claude", root)
+            assert _claude_reg is not None
             _cj = None
             if _claude_reg.exists():
                 try:
@@ -8698,8 +8838,19 @@ def _cmd_record(args) -> int:
 
     Exit codes: 0 for changed AND for the declarative no-op (recording is
     already in the requested state — a verb named for the function is
-    idempotent); 1 for a refusal or a failure, with the reason on stderr and
-    nothing half-done.  The no-op never prints a success sentence over itself.
+    idempotent); 1 for a refusal or a failure, with the reason on stderr.  The
+    no-op never prints a success sentence over itself.
+
+    ⛔ A REFUSAL DOES NOT PROVE AN UNTOUCHED DISK (#14935 review P3, second
+    pass — this paragraph's first version said it did).  ``_remove_hook_seam``
+    verifies every target in pass 1 before it deletes, so most refusals leave
+    nothing behind — but pass 2 REWRITES the registration document BEFORE it
+    walks the artifacts, and ``_backup_before_remove`` can refuse a script on the
+    way (``capture_install``'s rule: "the refusal claims no state", because every
+    caller reaches it after writes have landed).  That is why the report prints
+    every action BEFORE the failure line (#10241) and why ``_remove_failed`` says
+    recording may be only PARTLY off.  "Nothing half-done" cannot be promised for
+    a failure, and it is not promised here.
     """
     import sys as _sys
     from pathlib import Path as _P
@@ -8817,11 +8968,34 @@ def _cmd_record(args) -> int:
     #     that user an injection was removed would be the other-direction
     #     mis-report.
     if harness in ("claude", "codex"):
-        where = ("volunteer-turn.sh" if harness == "claude"
-                 else "registered outside this seam's layout")
-        print("Also left in place: the per-turn memory READ hook "
-              f"({where}). It injects memory into a prompt and files "
-              "nothing, so stopping recording does not remove it.")
+        # ⛔ MEASURED, never inferred from the harness name (#14935 review P2).
+        # The read half is a SEPARATE registration written by
+        # `tortoise install <harness>` — not by `record on` — so a box that only
+        # ever ran `record on` has none, and telling that user an injection was
+        # left running would be a false claim about their machine. The sibling
+        # arms below are conditioned the same way, on what the run REMOVED;
+        # this one's artifact is untouched by the removal, so it is read.
+        read_half = read_hook_registered(harness, project)
+        read_document = read_hook_document(harness, project)
+        if read_half:
+            print("Also left in place: the per-turn memory READ hook "
+                  f"({READ_HALF_SCRIPT_NAME}). It injects memory into a "
+                  "prompt and files nothing, so stopping recording does not "
+                  "remove it.")
+        elif read_half is False:
+            print("Nothing else to remove: the per-turn memory READ hook "
+                  f"({READ_HALF_SCRIPT_NAME}) was not registered in "
+                  f"{read_document}, so only the recorder was removed. Run "
+                  f"`tortoise install {harness}` if you want it.")
+        else:
+            # UNMEASURABLE (the document is unreadable, not valid JSON, or in a
+            # shape the installer itself refuses). Claim NOTHING about this
+            # machine — state the separation, which is true either way, and name
+            # the file that could not be read.
+            print("The per-turn memory READ hook "
+                  f"({READ_HALF_SCRIPT_NAME}) is a separate registration that "
+                  "`record off` never removes; this run could not read "
+                  f"{read_document} to tell you whether it is installed.")
     elif harness == "cursor":
         # Derived from the LAYOUT, and from what was actually REMOVED — the same
         # reason as the Pi arm below. `_remove_hook_seam` skips absent artifacts

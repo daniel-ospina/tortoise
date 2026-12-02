@@ -984,9 +984,19 @@ def write_fork(graph: Any, org_id: str, fork: str, *,
     org still refuses a change, and the answer itself is still never a client
     status write — the node's ``status`` remains SERVER_OWNED and monotonic, so
     a re-answer can never re-open a completed org (``recompute_completion`` does
-    not regress either). ``'changed'`` is a THIRD outcome rather than a reuse
-    of ``'set'`` on purpose: a caller that reports what happened (the checkpoint
-    response, the audit) must be able to tell a first answer from a revision.
+    not regress either). ``'changed'`` is a THIRD outcome rather than a reuse of
+    ``'set'`` — but NOT because a client reports it (#14935 review P3, twice:
+    this comment first named "the checkpoint response, the audit", and its FIRST
+    correction then claimed the response says nothing about the fork). The ONE
+    consumer acts on ``'conflict'`` alone (the hosted fork endpoint, which maps
+    it to 409); the response echoes the steps and the onboarding projection,
+    which carries the resulting ``fork`` VALUE and never the OUTCOME — so
+    ``'set'``/``'same'``/``'changed'`` are indistinguishable to any client — and
+    no fork audit event exists. The distinction stays because the RETURN VALUE is
+    the only record of what a write did: a caller, a test or a debugger can tell
+    a first answer from a revision, and collapsing it onto ``'set'`` would make
+    "the fork already had that value" indistinguishable from "the fork was
+    replaced" in every future reader.
 
     Atomic single statement; creates the node on write if absent (the
     create-on-write seam applies to every FLOW write).  The CREATED node's

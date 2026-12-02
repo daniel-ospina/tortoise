@@ -10988,11 +10988,16 @@ function claimIntentInFlight() {
                                     (`harnessRowsTripwire.test.js`), so the
                                     sentence is authored in
                                     `HARNESS_CAPTURE_STATUS_LABEL` and pinned
-                                    against the row word by
-                                    `captureStatus.test.js`. One phrase, two
-                                    homes, and a test holding them together —
-                                    not the "worded in the row's vocabulary"
-                                    claim this comment used to make (#14935 P3).
+                                    against the row word by the CROSS-TABLE
+                                    assertion in `captureStatus.test.js` ("the
+                                    done sentence must carry the row's own
+                                    words"). One phrase, two homes, and a test
+                                    holding them together — ⛔ #14935 review P3:
+                                    this comment claimed that pin before it
+                                    existed; the assertion now exists, so
+                                    re-wording EITHER table reddens it. Not the
+                                    "worded in the row's vocabulary" claim this
+                                    comment used to make (#14935 P3).
                                     It claims only what this state OBSERVED
                                     (nothing) and defers the action to the row
                                     that carries it. ⛔ #14935 review (P2): it

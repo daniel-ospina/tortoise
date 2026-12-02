@@ -422,11 +422,17 @@ def observe_selfhost_write(*, decision_observed: bool = False,
         if node is None:
             # The node is ABSENT and the step writes below create it on write.
             # Go through the same seam the seed uses first, so fork='self' is
-            # pinned: a create-on-write birth leaves `fork` unset, and because
-            # `fork` is set-once (`ON CREATE SET`) a later successful init
-            # cannot repair it — the node would stay forked-less forever and
-            # the fork card would render on the mode that must never show it
-            # (#2007). Idempotent no-op when the node exists.
+            # pinned: a create-on-write birth leaves `fork` unset, and THIS
+            # init seam is itself ``ON CREATE SET``
+            # (``state.ensure_onboarding_state_node``), so a later successful
+            # init cannot repair an existing node — the node would stay
+            # forked-less and the fork card would render on the mode that must
+            # never show it (#2007). ⛔ NOT because `fork` is "set-once" as a
+            # rule (#14935 review P3 — this comment used to say that, and #14907
+            # deleted the premise: ``state.write_fork`` replaces the value while
+            # onboarding is incomplete, ``SET_UNTIL_COMPLETE``). The NARROW
+            # claim is what holds: this path never overwrites, so the value has
+            # to be right at birth. Idempotent no-op when the node exists.
             ensure_selfhost_onboarding(sdk)
         observed = list(_WRITE_OBSERVED_STEPS)
         if decision_observed:

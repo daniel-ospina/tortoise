@@ -150,7 +150,20 @@ export const CAPTURE_RECORD_COPY_FAILED_NOTE =
 // recorder IS installed on the machine, so telling the agent to start one would
 // install what is already there. So the question the action asks is the one it
 // can act on — "has a recorder for this harness ever reached us?" — and a user
-// whose recorder is installed but silent is offered STOP, which is true.
+// whose recorder is installed but silent is offered STOP.
+//
+// ⛔ "EVER" IS THE LIMIT OF THIS DERIVATION, not a figure of speech (#14935
+// review cycle 3, P2 — OPEN, awaiting a product decision). Both keys are
+// MONOTONIC and `tortoise record off` is a LOCAL act that makes no server write,
+// so after a user stops recording this row still offers STOP — a sentence that
+// has become a no-op — and the `record on` sentence (the only place that verb is
+// ever shown) becomes unreachable. The mirror gap exists too: only the claude
+// and pi seams write an install PROBE, so an installed-but-silent
+// codex/cursor/openclaw recorder reads `install-pending` and is offered START.
+// Neither gap is fixable from this module: the first needs a server-side
+// "recording off" fact (or this verb rendered as a toggle), the second needs
+// those seams to write a probe. Both are PRODUCT decisions on #14935, not word
+// choices here — do not "fix" this comment by re-asserting that STOP is true.
 export function captureRecorderObservedForHarness(state, harness) {
   if (!state) return false
   return !!(state[`session_capture_receipt_${harness}`]

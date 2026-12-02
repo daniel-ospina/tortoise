@@ -3033,9 +3033,11 @@ def test_the_repair_keeps_the_fork_choice_a_progress_tie_hides(sb):
     the earlier candidate, which along a promotion chain is the STALE one.
 
     This is that shape and nothing else: equal progress, `complete` in both, and
-    the only difference is the owner's ANSWERED fork (`write_fork` is set-once,
-    so the frozen census carries `None` while the live record carries
-    `'build'`). Pre-fix the picker returns the stale graph and `copy_org_state`
+    the only difference is the owner's ANSWERED fork (the frozen census carries
+    `None` while the live record carries `'build'`; `write_fork` only revises an
+    answer while onboarding is INCOMPLETE — `SET_UNTIL_COMPLETE`, #14907 — so a
+    COMPLETE org's fork is what it was set to). Pre-fix the picker returns the
+    stale graph and `copy_org_state`
     writes `fork = None` into the fresh default, i.e. the fork choice the carry
     exists to preserve is dropped.
     """

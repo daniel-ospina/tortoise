@@ -416,6 +416,30 @@ test('#3700/#14907: the failure sub-line is the alert alone, and renders only fo
   assert.deepEqual(
     Object.entries(HARNESS_CAPTURE_STATUS_LABEL).filter(([, v]) => v.includes(complaint)), [],
     'the owner\'s complaint string must not survive in the done sentence table')
+  // ⛔ THE CROSS-TABLE PIN (#14935 review P3). `main.jsx` renders the label for
+  // the install-pending claim (`main.jsx:11021`, through
+  // `captureStatusLabelForHarness` — indexing either table from that file is
+  // forbidden) and Settings renders
+  // `CAPTURE_ROW_STATE_WORD['install-pending']` for the same state. So the "one
+  // phrase, two homes" claim in that comment is only true if a test HOLDS the
+  // two homes together — and until this assertion existed, none did.
+  // ⛔ MEASURED, because the finding that asked for this pin named the wrong
+  // direction: re-wording `CAPTURE_ROW_STATE_WORD['install-pending']` does NOT
+  // leave every test green (it reds three assertions, one of them pre-existing),
+  // and re-wording the SENTENCE reds only this pin. Each table was pinned to its
+  // own literal; the JOIN between them was what nobody held.
+  const pendingRowWord = CAPTURE_ROW_STATE_WORD['install-pending']
+  assert.ok(
+    HARNESS_CAPTURE_STATUS_LABEL['install-pending'].toLowerCase().includes(pendingRowWord.toLowerCase()),
+    `the done sentence must carry the row's own words (${pendingRowWord}) — these are the two homes of `
+    + 'one phrase for one state')
+  assert.ok(
+    HARNESS_CAPTURE_STATUS_LABEL.waiting.toLowerCase().includes(pendingRowWord.toLowerCase()),
+    `the \`waiting\` sentence shares the row WORD (${pendingRowWord}) — the row collapses the pair, `
+    + 'so a re-worded row word must move both sentences together')
+  // And the pair still differs where the FACTS differ, so the containment above
+  // cannot be satisfied by collapsing them into one string.
+  assert.notEqual(HARNESS_CAPTURE_STATUS_LABEL['install-pending'], HARNESS_CAPTURE_STATUS_LABEL.waiting)
   assert.equal(captureStatusLabelForHarness(null, 'claude'), 'off')
   assert.equal(captureStatusLabelForHarness({ session_recording: false }, 'claude'), 'off')
 })

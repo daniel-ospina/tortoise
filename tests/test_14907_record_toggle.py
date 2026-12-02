@@ -1413,3 +1413,166 @@ def test_openclaw_off_refuses_a_locally_edited_data_file(home, name):
         "the user's edit is untouched")
     assert (plugin_dir / "index.mjs").is_file(), (
         "a refusal on the third target removes nothing — pass 1 runs first")
+
+
+# ── Claude/Codex: the read hook the removal never touches is MEASURED ────
+#
+# ``record off`` never removes Claude's and Codex's per-turn READ hook — it is a
+# SEPARATE registration written by ``tortoise install <harness>``, not by
+# ``record on`` — so it is the one arm whose sentence cannot be derived from what
+# the run removed. Until #14935 review cycle 3 the sentence was derived from the
+# HARNESS NAME instead, which is false on the ordinary box: measured, ``record
+# on`` writes ``session-start|end|turn.sh`` and nothing else, so a user who never
+# ran ``install`` was told an injection survived when none had ever existed.
+#
+# MUTATIONS that must red these tests:
+#   * print the "Also left in place" sentence unconditionally again → the
+#     capture-only test REDs;
+#   * stop reading the document (return None/False always) → the positive test
+#     REDs on a registered read hook;
+#   * key the answer on the harness name inside ``read_hook_registered`` → the
+#     positive and negative arms both go stale, and the codex-over-HOME test
+#     REDs (the READ seam is project-scoped even though the CAPTURE seam is not).
+
+
+def test_claude_off_does_not_claim_the_read_hook_on_a_capture_only_install(
+        cli, root):
+    """``record on`` writes the capture scripts only; ``record off`` must not
+    then tell the user a memory-injection hook was left running.
+
+    Mutation: restore the harness-name derivation — this REDs."""
+    assert install_capture("claude", root=root).ok
+    assert not (root / ".claude" / "settings.json").read_text(
+        encoding="utf-8").__contains__("volunteer-turn.sh"), (
+        "precondition: `record on` registers no read hook")
+
+    result = cli("record", "off", "--harness", "claude")
+
+    assert result.returncode == 0, result.stderr
+    accounting = [ln for ln in result.stdout.splitlines()
+                  if "per-turn memory READ hook" in ln]
+    assert accounting, f"the run must account for the read half; got:\n{result.stdout}"
+    assert "Also left in place" not in accounting[0], (
+        "no READ hook was ever registered here — claiming one survives is a "
+        f"false statement about the user's machine; got: {accounting[0]}")
+    assert "was not registered in" in accounting[0]
+
+
+def test_claude_off_says_the_read_hook_stayed_when_it_did(cli, root):
+    """The POSITIVE polarity of the same measurement: a registered read hook IS
+    left in place, and the sentence must say so — the separation between "stop
+    recording" and "disconnect Tortoise" is the whole point of the verb.
+
+    Mutation: never report the read half (return early / drop the arm) — this
+    REDs while the negative test above stays green."""
+    read_hook = "/opt/tortoise/tortoise/claude-hooks/volunteer-turn.sh claude"
+    _write_settings(root, {"hooks": {"UserPromptSubmit": [{
+        "matcher": "",
+        "hooks": [{"type": "command", "command": read_hook, "timeout": 30}],
+    }]}})
+    assert install_capture("claude", root=root).ok
+
+    result = cli("record", "off", "--harness", "claude")
+
+    assert result.returncode == 0, result.stderr
+    accounting = [ln for ln in result.stdout.splitlines()
+                  if ln.startswith("Also left in place")]
+    assert accounting, (
+        "the READ hook is registered and survives — the user must be told, "
+        f"or their memory injection disappears unmentioned; got:\n{result.stdout}")
+    assert "volunteer-turn.sh" in accounting[0]
+    assert _settings(root)["hooks"]["UserPromptSubmit"][0]["hooks"][0][
+        "command"] == read_hook, "and the registration itself is untouched"
+
+
+def test_read_hook_registered_is_project_scoped_for_codex(root, home, monkeypatch):
+    """The READ seam and the CAPTURE seam resolve DIFFERENT roots for Codex
+    (#3818): capture lives in ``$CODEX_HOME``, while ``tortoise install codex``
+    writes the read registration to ``<project>/.codex/hooks.json``. Reading the
+    capture root here would answer False on every box and bring the false
+    "not registered" sentence back in the other direction.
+
+    Mutation: resolve the codex document through the capture layout root."""
+    from tortoise.__main__ import read_hook_registered
+
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    document = root / ".codex" / "hooks.json"
+    document.parent.mkdir(parents=True, exist_ok=True)
+    document.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{
+        "hooks": [{"type": "command",
+                   "command": "/opt/tortoise/tortoise/codex-hooks/volunteer-turn.sh codex"}]}]}}),
+        encoding="utf-8")
+
+    assert read_hook_registered("codex", root) is True
+
+
+def test_read_hook_registered_refuses_to_guess_on_an_unreadable_document(root):
+    """An unparsable document is ``None``, not ``False``: the caller must claim
+    NOTHING rather than assert the hook is absent (the failure direction that
+    would tell a user their injection was never installed).
+
+    Mutation: return False on a parse error — this REDs."""
+    from tortoise.__main__ import read_hook_registered
+
+    path = root / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+
+    assert read_hook_registered("claude", root) is None
+
+
+#: The shapes `read_hook_registered` must answer without raising and without
+#: over-claiming (#14935 review P2, second pass). The read runs AFTER a removal has
+#: already landed, so an exception here is the worst outcome: the run reports
+#: FAILED with exit 1 for a removal that succeeded, and the user reads a traceback
+#: where their result should be. Verified against the recorder's own contract:
+#: #3988 (non-UTF-8 settings) and #3999 (RecursionError from `json.loads`).
+@pytest.mark.parametrize("payload, expected, why", [
+    ({"hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command", "command": "echo volunteer-turn.sh"}]}]}},
+     False, "a mention is not a registration — the old substring test said True"),
+    ({"hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command",
+                    "command": "{live}/volunteer-turn.sh claude"}]}]}},
+     False, "another product's LIVE script at a different path is not ours"),
+    ({"hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command",
+                    "command": "{dead}/volunteer-turn.sh claude"}]}]}},
+     True, "a DEAD 2-token registration is a stale remnant of OUR install"),
+    ({"hooks": []}, None,
+     "a shape the installer REFUSES as uninterpretable is not 'nothing here'"),
+    ({"other": 1}, False,
+     "a document with no hooks object carries no registration"),
+])
+def test_read_hook_registered_answers_the_document_and_nothing_else(
+        root, tmp_path, payload, expected, why):
+    from tortoise.__main__ import read_hook_registered
+
+    live_dir = tmp_path / "other-product"
+    live_dir.mkdir()
+    (live_dir / "volunteer-turn.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    decorated = json.loads(json.dumps(payload).replace(
+        "{live}", str(live_dir)).replace("{dead}", str(tmp_path / "gone")))
+    path = root / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(decorated), encoding="utf-8")
+
+    assert read_hook_registered("claude", root) is expected, why
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command",'
+    b' "command": "echo \xff volunteer-turn.sh"}]}]}}',
+    ("[" * 200000 + "]" * 200000).encode(),
+], ids=["non-utf8", "recursion"])
+def test_read_hook_registered_never_raises_on_an_unreadable_document(root, raw):
+    """Neither a non-UTF-8 byte (#3988) nor a deeply nested document (#3999) may
+    escape: `record off` has already printed its success lines by the time this
+    read runs, so an exception turns a completed removal into exit 1."""
+    from tortoise.__main__ import read_hook_registered
+
+    path = root / ".claude" / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+
+    assert read_hook_registered("claude", root) is None
