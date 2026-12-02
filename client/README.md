@@ -69,7 +69,7 @@ Hosted: use your hosted endpoint and API key (`https://api.premiselabs.co/mcp/`)
 ```bash
 tortoise-client status               # connectivity + tool-count probe (never raises)
 tortoise-client list-tools           # tool names exposed by the server
-tortoise-client call tortoise_query '{"kind": "statement"}'
+tortoise-client call tortoise_search_knowledge '{"mode": "full_text", "point_kind": "statement"}'
 ```
 
 ## Python API
@@ -79,7 +79,7 @@ from tortoise_client import status, available, list_tools, call_tool
 
 status()  # {"status": "ok", "url": ..., "tools": N}
 available()  # True when the server is reachable
-tools = list_tools()  # ["tortoise_create_point", "tortoise_query", ...]
+tools = list_tools()  # ["tortoise_create_point", "tortoise_search_knowledge", ...]
 result = call_tool("tortoise_create_point", {"kind": "statement", "content": "X is Y"})
 ```
 
