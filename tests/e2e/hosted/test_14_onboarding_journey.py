@@ -49,7 +49,9 @@ def _checkpoint(api, headers: dict, payload: dict):
 def test_full_self_journey_one_sitting(api, leased_org):
     """DE2E-12: signup → org → fork → connect → seed → decide. The eager
     node exists at first read (version=1, team-named auto-satisfied);
-    fork set-once; step edges keyed-MERGE with honest created/noop signals;
+    fork changeable while setup is open (compact orgs keep the inherited one),
+    final once complete (#14907 stage 6);
+    step edges keyed-MERGE with honest created/noop signals;
     the fork-aware gate completes the org (status + wire)."""
     _org_id, headers = leased_org("self")
     # first read: eager-init node (registry lane init in the SAME statement
@@ -63,15 +65,22 @@ def test_full_self_journey_one_sitting(api, leased_org):
     assert st["onboarding_complete"] is False
     assert "github_connected" in st    # operational jsonb keys still served
 
-    # fork card (set-once)
+    # fork card — CHANGEABLE_WHILE_OPEN since #14907 stage 6: the first answer
+    # lands, a same-value replay is a 200, and a DIFFERENT answer on an org whose
+    # setup is still open is ALSO a 200 that replaces the value. The 409 arm exists
+    # only once `status` is `complete` (see the completed-org leg below, and
+    # `tests/test_onboarding_state_split_checkpoint.py::
+    # test_fork_changeable_while_setup_is_open` /
+    # `::test_fork_is_final_once_setup_is_complete`).
     r = _checkpoint(api, headers, {"fork": "self"})
     assert r.status == 200, r.text()
     assert r.json()["onboarding"]["fork"] == "self"
-    # replay same → 200; changed → 409
+    # replay same → 200; changed while incomplete → 200 (value replaced)
     r = _checkpoint(api, headers, {"fork": "self"})
     assert r.status == 200
     r = _checkpoint(api, headers, {"fork": "build"})
-    assert r.status == 409
+    assert r.status == 200, r.text()
+    assert r.json()["onboarding"]["fork"] == "build"
 
     # connect (harness-connected) — created signal, then noop replay
     r = _checkpoint(api, headers, {"step": "harness-connected"})
@@ -97,6 +106,16 @@ def test_full_self_journey_one_sitting(api, leased_org):
     # completed_steps are the canonical edge projection
     assert {"team-named", "harness-connected", "first-points-filed",
             "decide-completed"} <= set(st["completed_steps"])
+
+    # #14907 stage 6: the FROZEN arm — once the org is COMPLETE the fork is
+    # permanent again (409). This is the leg the pre-#14907 test asserted up front
+    # on an org that was still active; the change moved the boundary from
+    # "answered" to "completed", so the assertion moves with it rather than
+    # disappearing.
+    r = _checkpoint(api, headers, {"fork": "self"})
+    assert r.status == 409, r.text()
+    st = _get_state(api, headers)
+    assert st["fork"] == "build", "a refused change must leave the value intact"
 
 
 def test_dismissal_alone_never_completes(api, leased_org):

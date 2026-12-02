@@ -212,7 +212,7 @@ class TestNodeInit:
         assert node["status"] == "active"
         assert "harness-connected" in onboarding_state.completed_steps(
             proj, org_id)
-        # set-once fork on the same node
+        # the first fork write on the same node
         outcome = onboarding_state.write_fork(proj, org_id, "self")
         assert outcome == "set"
 
