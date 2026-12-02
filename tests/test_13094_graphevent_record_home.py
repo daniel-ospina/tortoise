@@ -1203,32 +1203,30 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # review, P2).
     assert "run `record_span`" not in reading, reading
     assert "graph_min_seq" in reading, reading
-    # ⛔ NEITHER PURGE PATH'S CLAUSE WAS PINNED, AND PARTS OF THEM STILL WERE NOT
-    # (round-25 review, P3; round-26 review, P2). Pinning the PATH NAMES alone was not
-    # enough: keeping `` `purge_overflow` / `ORDER BY seq ASC` `` and dropping the
-    # conclusion it is named for (`46 passed, 4 skipped`, measured), or keeping
-    # `` `purge_expired` deletes on `ts` `` and dropping THAT conclusion, both left the
-    # suite green — including the claim the round-2 P2 fix exists to state, that a `ts`
-    # purge CAN leave an absence above `graph_min_seq`, which is why `seq` is the WEAKER
-    # signal there and not a tie-breaker. So the CONCLUSIONS are pinned, not their
-    # subjects: what each path can produce, and that the weaker signal is not a
-    # tie-breaker. ⚠️ The `(N)` interpolation is pinned elsewhere — `purged_prefix`
-    # asserts the rendered `graph_min_seq` (5)` — so a WHOLE-clause deletion reds there;
-    # it is the conclusion-within-the-clause that this block protects.
-    assert "purge_overflow" in reading and "ORDER BY seq ASC" in reading, (
-        "the reading must say WHAT `purge_overflow` produces (it deletes the OLDEST), "
-        f"or the `seq` test loses the half it is sharp for: {reading}")
-    assert "not something THAT path produces" in reading, (
-        "the reading must state the CONCLUSION, not just the path: an absence above "
-        f"`graph_min_seq` is not what `purge_overflow` produces: {reading}")
-    assert "purge_expired" in reading and "deletes on `ts`" in reading, (
-        "the reading must say that `purge_expired` deletes on `ts` — without it the "
-        f"`seq` test reads as a tie-breaker it is not: {reading}")
-    assert "CAN leave an absence above `graph_min_seq`" in reading, (
-        "the reading must state that a `ts` purge CAN leave a hole above the "
-        f"watermark — that is the whole point of naming `ts`: {reading}")
-    assert "weaker signal, never the tie-breaker" in reading, (
-        f"the reading must not let `seq` read as a tie-breaker: {reading}")
+    # ⛔ NEITHER PURGE PATH'S CLAUSE WAS PINNED, AND THREE ROUNDS OF PINS WERE STILL NOT
+    # BINDING (round-25/26/27 review). What each earlier cut learned, in order: pinning
+    # the PATH NAMES let the conclusion go (`46 passed, 4 skipped`, measured); pinning the
+    # bare CONCLUSIONS let the SUBJECTS be swapped — `purge_overflow` and `purge_expired`
+    # traded places inside the rendered payload with every pinned substring still present,
+    # so the guidance read as the exact inverse of what is true (`46 passed, 4 skipped`,
+    # measured) — and let a direction flip (`ABOVE` → `BELOW`) through. So each assertion
+    # below is a CONTIGUOUS SPAN that binds ONE subject to its OWN verb and conclusion.
+    # ⚠️ That makes them brittle on purpose: a re-cut of the reading must re-pin, because
+    # this is operator-facing guidance whose whole value is that it cannot rot silently.
+    # ⚠️ The `(N)` interpolation is pinned elsewhere — `purged_prefix` asserts the rendered
+    # `graph_min_seq` (5) — so a WHOLE-clause deletion reds there.
+    assert ("`purge_overflow` deletes the OLDEST (`ORDER BY seq ASC`), so an absence "
+            "ABOVE this verdict's `graph_min_seq`" in reading), (
+        "the reading must bound the OLDEST-first purge to its own conclusion (an absence "
+        f"ABOVE the watermark is not what THAT path produces): {reading}")
+    assert ("`purge_expired` deletes on `ts`, and a caller-supplied `ts` need not agree "
+            "with `seq` order, so THAT path CAN leave an absence above `graph_min_seq`: "
+            "for it the `seq` test is the weaker signal, never the tie-breaker." in reading), (
+        "the reading must bound the `ts` purge to ITS conclusion — that it CAN leave a "
+        f"hole above the watermark, so `seq` is the weaker signal: {reading}")
+    assert reading.index("purge_overflow") < reading.index("CAN leave an absence above"), (
+        "each purge path must carry ITS OWN conclusion — the two clauses were swappable "
+        f"with the bare-substring pins in place: {reading}")
 
     # ⛔ WHAT WAS ACTUALLY UNPINNED, MEASURED RATHER THAN PARAPHRASED (review round 24,
     # P2/P3). ⚠️ The pre-round-23 tree did NOT short-circuit everywhere — `permuted`,
