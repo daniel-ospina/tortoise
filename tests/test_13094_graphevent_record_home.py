@@ -42,6 +42,7 @@ with the record migrations applied (`tests/test_9078…::_ensure_record_schema`)
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import re
@@ -1205,13 +1206,29 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # P2): the paragraph could be re-cut to INSTRUCT that comparison — “compare
     # against `record_span`'s `min_seq` … it is the right number” — and stay green. The
     # prohibition is pinned as a prohibition now.
+    # ⛔ A PHRASE-PIN CANNOT PROTECT A PARAGRAPH, SO THE PARAGRAPH IS FROZEN (round-24 →
+    # round-30 review). Five consecutive rounds closed ONE spelling each — the path
+    # names, then the bare conclusions, then the subject binding, then the predicate,
+    # then the prohibition's phrasing — and the next mutant was always outside the
+    # spelling just added. Round 30's reached the SAME harm through the module's other
+    # record-side instrument: `"`record_rows` hands the record back oldest-first:
+    # compare your absences against its first `seq` — it is the right number"` kept
+    # every substring above and the cardinality arm (measured green).
+    # This is OPERATOR-FACING GUIDANCE whose entire value is that it cannot rot
+    # silently, and the assertion below already says a re-cut must re-pin — so the pin
+    # is the reading VERBATIM. Every future re-cut reds here by construction; that is
+    # the point, and updating the hash is the deliberate act of re-reading the guidance.
+    assert hashlib.sha256(reading.encode()).hexdigest() == (
+        "4577bf4f56f798e7bd59234026e9714694049c5202477d3a793b5703ff11df13"), (
+        "the retention reading changed — re-read it as operator-facing guidance, then "
+        f"re-pin its hash deliberately: {reading}")
     assert "run `record_span`" not in reading, reading
-    # ⛔ PHRASE-PRESENCE WAS NOT A PROHIBITION (round-28/29 review, P2 twice): with only
-    # `"never against `record_span`"` pinned, the reading could keep that phrase AND
-    # instruct the comparison — “compare your absences against `record_span`'s
-    # `min_seq` — it is the right number” — and read green. The cardinality is the
-    # property: `record_span` may appear exactly ONCE, and that one appearance must be
-    # the prohibition naming its field.
+    # ⛔ …and it must NOT send the operator to `record_span`'s `min_seq`, which is the
+    # RECORD's oldest row: every extra row is IN the record, so "absent seqs below
+    # it" is false in exactly the purge case it would be asked about (round-2
+    # review, P2). ⛔ `run \`record_span\`` alone pinned ONE PHRASING (round-28 review,
+    # P2). The cardinality arm and the prohibition pin stay because they name WHY the
+    # hash exists, so a re-cut that only bumps the hash still has to read them.
     assert reading.count("record_span") == 1, (
         "the reading mentions `record_span` more than once — the one allowed mention is "
         f"the prohibition, so a second is an INSTRUCTION: {reading}")
@@ -1482,7 +1499,16 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
     """
     sql = MIGRATION.read_text(encoding="utf-8")
     assert "PRIMARY KEY (org_id, graph_id, event_id)" in sql
-    assert not re.search(r"UNIQUE[^;]*\bseq\b", sql), (
+    # ⛔ SQL KEYWORDS ARE CASE-INSENSITIVE, AND COMMENTS ARE NOT DDL (round-30 review,
+    # P2). This pin scanned the raw file for the UPPERCASE keyword, so a lowercase
+    # `create unique index … (org_id, graph_id, seq)` — the same constraint — kept the
+    # whole file green while the mirror began refusing rows the graph accepted.
+    # Lowercasing the RAW text instead FALSE-REDS on this file's own header prose
+    # (“A unique `seq` here would make the mirror refuse…”), so the comment lines are
+    # dropped FIRST and the scan reads what would actually execute.
+    ddl = "\n".join(line for line in sql.splitlines()
+                    if not line.lstrip().startswith("--")).lower()
+    assert not re.search(r"\bunique\b[^;]*\bseq\b", ddl), (
         "seq must not be unique: the graph does not enforce that, and the mirror "
         "must not refuse a row its authority holds")
     for index in ("idx_graph_event_seq", "idx_graph_event_type_seq", "idx_graph_event_ts"):
@@ -1511,11 +1537,15 @@ def test_the_home_carries_no_cap_and_no_retention_rule():
     # ⛔ A RETENTION WINDOW NEED NOT USE ANY OF THE OBVIOUS WORDS (round-28 review,
     # P2): adding `AND recorded_at > now() - interval '30 days'` to the read policy's
     # `USING (...)` left the older scan green, because an RLS predicate carries no
-    # `delete`, no `truncate` and no `retention`.
+    # `delete`, no `truncate` and no `retention`. ⛔ AND THE OPERATOR ARMS WERE DEAD
+    # (round-30 review, P1): a trailing `\b` cannot sit between `>` and a SPACE, so
+    # `recorded_at > '2026-06-01'` — the exact shape round 28 measured — missed, and
+    # only a no-space form like `ts >now()` matched. The lookahead demands an OPERAND
+    # after the operator, and the cap spelling with no `limit` is scanned too.
     for pattern in (r"\bdelete\s+from\b", r"\btruncate\b", r"\bretention\b",
-                    r"\bmax_events\b", r"\blimit\b", r"\binterval\b",
-                    r"\bnow\(\)\s*-",
-                    r"\b(?:ts|recorded_at)\s*(?:>=|<=|>|<|between)\b"):
+                    r"\bmax_events\b", r"\blimit\b", r"\bfetch\s+first\b",
+                    r"\binterval\b", r"\bnow\(\)\s*-",
+                    r"\b(?:ts|recorded_at)\s*(?:>=|<=|>|<|between)\s*(?=\S|$)"):
         assert not re.search(pattern, sql), (
             f"the record home must not carry {pattern!r} — a cap or a retention "
             f"window here is a second policy nobody reviews as policy: {sql!r}")
@@ -1584,6 +1614,32 @@ def test_the_mirror_is_the_only_record_caller_in_the_event_store():
     assert aliases == {"event_record", "_er"}, (
         f"the record module is bound under unexpected names in event_store: {aliases} "
         "— pin the population, or a fourth spelling walks past the verb scan")
+    # ⛔ BINDING THE MODULE OR ITS VERBS TO A NEW NAME IS THE WHOLE HOLE (round-30
+    # review, P2). The import-population pin above only sees names bound by `import`:
+    # `_rec = event_record` and `rows_of = _er.record_rows` each reach a fourth verb
+    # with the guard green (both measured). The rule is therefore stated as a
+    # PROHIBITION on rebinding, not as an enumeration of the bindings we thought of:
+    # nothing may take the module or one of its attributes into a local name, because
+    # that is what makes the attribute scan blind.
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Assign)
+                or (isinstance(node, ast.AnnAssign) and node.value is not None)
+                or isinstance(node, ast.NamedExpr)):
+            continue
+        value = node.value
+        values = value.elts if isinstance(value, (ast.Tuple, ast.List)) else [value]
+        for bound in values:
+            if isinstance(bound, ast.Name) and bound.id in aliases:
+                raise AssertionError(
+                    f"event_store rebinds the record module to another name at line "
+                    f"{node.lineno} — a local alias escapes this guard's verb scan; "
+                    "use one of the two declared module names")
+            if (isinstance(bound, ast.Attribute) and isinstance(bound.value, ast.Name)
+                    and bound.value.id in aliases):
+                raise AssertionError(
+                    f"event_store takes {bound.attr!r} off the record module into a "
+                    f"local name at line {node.lineno} — a verb handle bypasses the "
+                    "attribute scan this guard is built on")
     by_alias: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
