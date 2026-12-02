@@ -152,9 +152,21 @@ function CaptureAction({ harness, mode }) {
       setAnnounce('')
     }, ok ? 1600 : 4000)
   }
-  React.useEffect(() => () => {
-    mountedRef.current = false
-    if (timerRef.current) clearTimeout(timerRef.current)
+  // ⛔ RE-ARM ON SETUP, not only disarm on cleanup (#14959 review P2, measured).
+  // A one-way latch is FALSE after an artificial cleanup and never comes back, so
+  // under React's StrictMode setup→cleanup→setup double-invoke the guard below
+  // suppressed EVERY outcome and the Copy control went inert: rendered inside
+  // `<React.StrictMode>`, a click left the label at `Copy` and the live region
+  // empty — while the whole static suite stayed green (main.jsx does not currently
+  // wrap `<App />` in StrictMode, which is why no gate saw it). The effect body
+  // therefore sets the flag as well as clearing it; `captureRowsDom.test.jsx` pins
+  // the StrictMode arm so a future one-way latch reds.
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
   }, [])
   return (
     <div className="harness-status-action">

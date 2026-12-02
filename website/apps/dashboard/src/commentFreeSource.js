@@ -23,8 +23,14 @@
 // while the API Keys tab rendered no card. And a hand-rolled regex stripper made
 // it WORSE: `main.jsx` carries a LINE comment whose text contains a
 // block-comment OPENER (the route pattern `` `/auth/*` ``), which opened a fake
-// block comment that ate 1410 lines of live code — a second mount written inside
-// that hole passed the "exactly one mount" pin.
+// block comment that swallowed to the next `*/` — 144 lines of live code at
+// this head (`:1291`→`:1435`, measured) — so a second mount written inside that
+// hole passed the "exactly one mount" pin. ⛔ THE FIGURE IS MEASURED, NOT REMEMBERED:
+// this sentence carried "1410 lines" until #14959's review round on the rebased
+// head, and that number does NOT reproduce under any block-first rule at this head
+// (a block-first scan of `main.jsx` today eats 1229 lines across 226 spans, largest
+// 144). A stale measurement in the very comment that explains a false-PASS class is
+// that class — so the recipe is given here, not the memory.
 //
 // So this is a real lexer, and it changes NOTHING but the comment ranges. Two
 // properties are deliberate and each is pinned in `commentFreeSource.test.js`:
@@ -57,12 +63,17 @@
 // source unchanged when there are no comments, where this module throws.
 //
 // The NEAREST sibling is `wizardArchived.test.js::stripCommentsExact` — parser
-// ranges, blanked rather than deleted, asserts an empty list — and it differs in
-// the one respect a unification must decide: it keeps the newlines inside a range
-// (`/[^\n]/g`), so its output keeps the file's LINE structure, while this module
-// blanks the whole range and its line count collapses. Both are length-preserving;
-// only the BYTE OFFSETS are this module's contract, so a caller that slices by
-// line wants that one.
+// ranges, blanked with `replace(/[^\n]/g, ' ')`, failing closed on a non-empty
+// `assert.ok(comments.length > 0, …)` (NOT "an empty list", which an earlier
+// revision of this note claimed). ⛔ IT IS LENGTH-PRESERVING TOO, so byte offsets
+// do NOT distinguish it from this module — an earlier revision argued from that
+// and was wrong. What actually differs is (a) it keeps the newlines inside a
+// range, so its output keeps the file's LINE structure where this one's collapses,
+// and (b) its fail-closed arm is a `node:assert` INSIDE a `.test.js`, so importing
+// it from `overviewSettings.test.js` would pull that file's tests into another
+// file's process. Neither caller here reads line structure, so unifying the two is
+// a real (unfiled) refactor that must first decide which fail-closed arm wins —
+// deliberately NOT done in a PR about vacuous gates.
 //
 // ⛔ AND LENGTH-PRESERVATION IS NOT A PROPERTY OF "A PARSER-RANGE STRIPPER":
 // `securityHeaders.test.js::withoutRanges` also walks the parser's comment ranges
@@ -74,6 +85,18 @@
 // it names neither this module, nor `stripCommentsExact`, nor `withoutRanges`.
 // Unifying these parser-range strippers is unfiled — do not read #3102 as
 // covering it.
+//
+// ⚠️ DECLARED RESIDUAL: STRING LITERALS ARE COPIED VERBATIM, so a mount CENSUS can
+// be satisfied by a decoy literal, not a mount. Measured: a source holding
+// `const s = '<MemorySources {...memorySourcesProps} />'` yields a census of 1.
+// Masking literals is REFUSED here, and not out of convenience: every caller also
+// asserts on attribute VALUES (`tabText.includes('id="settings-memory-heading"')`,
+// `'SetupGuideCard state={state} loading={loading}'`), and those values ARE string
+// literals — masking them would red correct code. So this module closes the
+// COMMENT hole only. The literal hole is closed behaviourally by
+// `captureRowsDom.test.jsx` (renders the component and counts rows) and is the
+// remaining half of #8410, which ports the rest to the DOM lane. ⛔ Do not read
+// this module as "the mount pins now read code": they read comment-free TEXT.
 import { parseModule } from './wizardRenderedCopy.js'
 
 /**

@@ -22,9 +22,13 @@ const mainjsx = readFileSync(join(here, 'main.jsx'), 'utf8')
 test('#14907: the strip is LENGTH-PRESERVING (offsets computed on the raw text stay valid)', () => {
   // The mount pins locate anchors in `src` and read `mountCode`; that is only
   // sound because the two strings share every offset. Dropping the
-  // `' '.repeat(end - start)` padding for `''` reds here AND in every consumer
-  // pin, which locates an anchor in `src` and then slices `mountCode`
-  // (measured: 11 reds — the two in this file plus nine consumer pins).
+  // `' '.repeat(end - start)` padding for `''` reds here AND in each consumer
+  // pin, which locates an anchor in `src` and then slices `mountCode`.
+  // MEASURED at this head, by actually doing it: **5 reds** — the two in this
+  // file plus three in `overviewSettings.test.js`, this module's ONLY consumer.
+  // ⛔ An earlier revision said "11 reds — two plus nine consumer pins", which
+  // was true before the rebase and false after `#14960` replaced
+  // `integrationsGridRender.test.js` (the second consumer) with main's version.
   const out = commentFreeSource(mainjsx)
   assert.equal(out.length, mainjsx.length, 'one space per stripped byte')
   // and the file's own last lines survive at the same offset
@@ -63,7 +67,9 @@ test('#14907: the strip changes NOTHING outside a comment', () => {
 })
 
 test('#14907: a `/*` inside a `//` comment does not open a block (#14918/#14907 round 4)', () => {
-  // THIS is the shape that ate 1410 lines of `main.jsx` under the regex stripper:
+  // THIS is the shape that ate 144 lines of `main.jsx` under a block-first regex
+  // stripper (`:1291`→`:1435`, measured at this head — an earlier revision of this
+  // comment said 1410, a figure that does not reproduce).
   const src = '// route (`/auth/*`) must match\nconst A = 1\nconst B = 2\n/* real */\nconst C = 3\n'
   const out = commentFreeSource(src)
   assert.ok(out.includes('const A = 1'), 'code after the line comment survives')

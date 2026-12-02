@@ -374,6 +374,38 @@ test('#14907: an UNMOUNT cancels the flash timer — a late write arms nothing',
   }
 })
 
+test('#14907: the mounted guard RE-ARMS — the copy still works under StrictMode', async () => {
+  // ⛔ A ONE-WAY LATCH WAS A PRODUCT BUG WITH NO GATE (#14959 review P2, measured).
+  // `mountedRef` was initialised `true` and only ever set `false` in the effect's
+  // CLEANUP, so it never came back. React's StrictMode double-invokes effects
+  // (setup → cleanup → setup), so after the artificial cleanup the guard read
+  // `false` for ever and every outcome was suppressed: rendered inside
+  // `<React.StrictMode>`, a click left the label at `Copy` and the live region
+  // empty — with the whole static suite green, because main.jsx does not currently
+  // wrap `<App />` in StrictMode and the unmount test above only pins the
+  // DISARM direction.
+  //
+  // Mutation, measured: drop `mountedRef.current = true` from the effect body
+  // (`harnessStatusCard.jsx`, the setup half) and this reads `''` instead of OK.
+  // That is the whole falsifier — the guard now has both directions pinned.
+  vi.useFakeTimers()
+  try {
+    const { container } = render(
+      <React.StrictMode><HarnessStatusCard state={{ session_recording: true }} /></React.StrictMode>,
+    )
+    const region = rowOf(container, SUPPORTED).querySelector('[role="status"]')
+    const button = rowOf(container, SUPPORTED).querySelector('button')
+    assert.ok(button, 'precondition: the control renders under StrictMode')
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0) })
+    assert.equal(norm(region.textContent), CAPTURE_COPY_OK_LABEL,
+      'a copy under StrictMode announces its outcome — the mounted guard must re-arm on setup')
+    assert.equal(norm(button.textContent), CAPTURE_COPY_OK_LABEL,
+      'and the visible label shows it too')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('#14907: the announcement is RE-ANNOUNCEABLE — it clears with the label', async () => {
   // ⛔ THE SAME-STRING BAIL (#14907 review round 2, measured): an outcome left in
   // the region makes the NEXT press set the same string, and React bails out — so a
