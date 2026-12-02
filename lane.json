@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-14980-1796223927-p341612-2d0e9e17",
+  "_sha": "84b0421367bcecc1dae49ef38b358b08c5e75ec4",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-14980.log"
+    },
+    {
+      "kind": "branch",
+      "value": "test/12136-pin-mutation-guards"
+    },
+    {
+      "kind": "sha",
+      "value": "f4d83b70c4f101e538414e21410d8ce123626a56"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-14980"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 10144,
+  "ended_at": 1796234071,
+  "exit_code": 0,
+  "heartbeat_at": 1796234071,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-14980-1796223927-p341612-2d0e9e17",
+  "lease_until": 1796270671,
+  "pid": 341612,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796223927,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-14980",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-14980"
+}
