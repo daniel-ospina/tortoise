@@ -235,15 +235,13 @@ jobs:
             # ⛔ INDENTING THEM IS NOT ENOUGH: the runner TRIMS LEADING WHITESPACE
             # BEFORE it matches a command (`ActionCommand.TryParseV2` does
             # `message = message.TrimStart()`), so `    ::error::…` still annotates.
-            # THREE defences, named for what each one does. The runner accepts TWO
-            # command syntaxes at this call site, so a defence that covers only the
-            # modern one is not a defence:
+            # TWO defences, named for what each one does — plus one COSMETIC strip that
+            # is NOT a defence. The runner accepts TWO command syntaxes at this call site,
+            # so a defence that covers only the modern one is not a defence:
             #  1. the literal `[ledger]` MARKER keeps the ANNOTATION inert — the emitted
             #     line is `    [ledger] …`, so after the runner trims it, it begins with
             #     `[ledger]` and never with `::`;
-            #  2. the `${line#::error::}` STRIP keeps the LOG from printing
-            #     `[ledger] ::error::…` with a doubled prefix;
-            #  3. ⛔ the `##[` NEUTRALISATION is what makes 1 TRUE for the LEGACY syntax
+            #  2. ⛔ the `##[` NEUTRALISATION is what makes 1 TRUE for the LEGACY syntax
             #     too. `ActionCommandManager.TryProcessCommand` is
             #         if (!ActionCommand.TryParseV2(input, …) &&
             #             !ActionCommand.TryParse(input, …)) return false;
@@ -258,6 +256,16 @@ jobs:
             #     — but the promise below is absolute, so the stream must deserve it.
             # `[ledger]` also marks the line as the substrate's own diagnostic, so the
             # log keeps the reason and loses the annotation.
+            # ⛔ THE `${line#::error::}` STRIP IS COSMETIC, NOT A THIRD DEFENCE (#14969
+            # review round 26, P2 — MEASURED). It makes the log read `[ledger] reason`
+            # rather than `[ledger] ::error::reason`; it defends nothing on the annotation
+            # surface, because the un-stripped form `    [ledger] ::error::…` is inert to
+            # BOTH parsers for the reason 1 gives (`TryParseV2` needs `::` after its
+            # `TrimStart`; `TryParse` needs `##[`). The comment above used to enumerate it
+            # as one of "THREE defences" — a claim no assertion could falsify, since
+            # deleting the strip left every pin GREEN. Its one observable effect (no
+            # emitted line carries `[ledger] ::`) is pinned now, in
+            # `test_a_failed_ledger_search_does_not_red_a_green_sweep`.
             # `::warning::` is passed through unchanged: on this path a warning IS a
             # warning. (`af_note` writes to STDOUT and is untouched: notices still flow.)
             resolve_ledger() { # <stable-title> <why-it-resolved>

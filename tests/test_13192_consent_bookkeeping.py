@@ -667,6 +667,17 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 f"the ledger diagnostic for {title!r} never reached the log behind "
                 f"the documented `[ledger]` marker — an operator reading the run page "
                 f"has no reason for the unresolved title; marked={marked!r}")
+        # ⛔ THE STRIP IS COSMETIC, AND THIS PINS ITS ONE OBSERVABLE EFFECT (#14969
+        # review round 26, P2 — MEASURED). Deleting `${line#::error::}` from the emit left
+        # every pin GREEN, because the un-stripped `    [ledger] ::error::…` is inert to
+        # BOTH runner parsers (`TryParseV2` needs `::` after its `TrimStart`; the legacy
+        # `TryParse` needs `##[`) — so the workflow comment that enumerated it as one of
+        # "THREE defences" was a claim no assertion could falsify. Its only effect is on
+        # what the LOG prints, which is what this grades: the diagnostic must never be
+        # rendered behind a doubled prefix, because that is what a reader sees.
+        assert not [ln for ln in _streams(done).splitlines() if "[ledger] ::" in ln], (
+            "the ledger diagnostic was printed behind a doubled `::` prefix — the "
+            f"`${{line#::error::}}` strip is gone; streams={_streams(done)!r}")
         # ⛔ THE RUNNER'S RULE, NOT `startswith`: `ActionCommand.TryParseV2` does
         # `message = message.TrimStart()` BEFORE matching `::`, so a merely
         # INDENTED line still annotates. This models `lstrip`, which is why an
@@ -1614,12 +1625,26 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                 out.append(seg[:m.start()] + ("" if _is_true_sub_case(guard) else guard) + tail)
             return "".join(out)
 
+        def _unguard(text: str) -> str:
+            """The COMPOSITION the pin below reads, named so it can itself be graded.
+
+            ⛔ THE WIRING WAS UNGRADED (#14969 review round 26, P2 — MEASURED). Each pass
+            was graded by the rule table, but the ORDER between them was not:
+            replacing `unguarded = _unguard(_at_fronted)` with `unguarded = _at_fronted`
+            left every pin GREEN, and with the paren pass gone a TRUE-sub-case paren
+            followed by an OPEN claim is swallowed whole by the clause pass (it then sees
+            the bracket still present and deletes through it). Both the live pin and the
+            table drive THIS function, so a de-wired helper reds a row that names the
+            composition instead of a neighbouring arm.
+            """
+            return _drop_conditional_clauses(_drop_true_sub_case_parens(text))
+
         # The paren pass runs HERE, after `_COND_WORD`/`_ASSERT_START` exist: it reuses
         # the same boundaries as the clause pass, so the bracket and the clause forms
         # cannot disagree — the same reason both read `_CLAUSE_CONNECTIVES`.
         #: ⛔ graded on the window that includes what INTRODUCES the arm, so a FRONTED
         #: state claim is graded (#14969 review round 25, P1 — see `_FRONTING_WINDOW`)
-        unguarded = _drop_true_sub_case_parens(_at_fronted)
+        unguarded = _unguard(_at_fronted)
         # ⛔ THE RULE TABLE, EXECUTED (#14969 review round 13). Every trade recorded in
         # this file used to be established by a HAND run that nothing re-executed: putting
         # the parent's `_ASSERT_START.search(rest)` back in place of `_guard_end` (re-
@@ -1737,8 +1762,15 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             # very artifact the file exists to protect.
             ("(if the PATCH landed it is CLOSED and no later tick writes the record)",
              False),
+            # ⛔ THE COMPOSITION, on the one shape that discriminates it: a TRUE-sub-case
+            # paren FOLLOWED BY a claim OUTSIDE it. With the paren pass un-wired the clause
+            # pass still sees the bracket and deletes through it, swallowing the trailing
+            # OPEN claim — so this row is what reds when `_unguard` loses its first pass
+            # (#14969 review round 26, P2).
+            ("(if the PATCH landed it is CLOSED and no later tick writes the record), "
+             "the ledger may still be OPEN", True),
         ):
-            seen = _drop_conditional_clauses(_drop_true_sub_case_parens(shape))
+            seen = _unguard(shape)
             assert bool(unnegated_state_terms(seen)) is want_claim, (
                 "a claim sitting INSIDE a bracket is deleted with the guard before it "
                 "— the bracket form of the greedy-delete bypass, or its over-block "
@@ -2137,6 +2169,7 @@ class TestTheAnnotationDetectorModelsTheRunnersGrammar:
         "##[error file=x;line=3]boom",    # name up to the first space -> properties
         "text before ##[error]boom",      # TryParse: IndexOf(Prefix), ANY offset
         "::error::boom",                  # the V2 form
+        "::ERROR::boom",                  # V2 command name is OrdinalIgnoreCase
         "::error file=x::boom",           # V2 with properties
         "::resume-commands:: ##[error] boom",   # NOT a V2 command -> legacy runs (round 25)
         "::bogus-not-registered:: ##[error] boom",
@@ -2168,7 +2201,13 @@ class TestTheAnnotationDetectorModelsTheRunnersGrammar:
     def test_the_detector_is_case_insensitive_and_not_a_substring_match(self):
         """The two properties that are deliberately load-bearing, stated as one pin.
 
-        MUTANT: drop `re.I` -> the `##[ERROR]` and `::ERROR::` rows above red.
+        MUTANT: `m.group(1).lower()` -> `m.group(1)` at `_legacy_error_at_first_prefix`
+        -> `##[ERROR]boom` reds (the fold is a `.lower()` CALL, NOT the `re.I` flag —
+        MEASURED at review round 26: flipping `re.I` to `re.ASCII` on `_LEGACY_PREFIX_RE`
+        leaves every pin GREEN, because the pattern holds no case-bearing literal).
+        MUTANT: drop the `.lower()` in `_v2_command_name` -> `::ERROR::boom` reds (that
+        row exists for exactly this: before round 26 there was no `::ERROR::` accept row,
+        so the V2 fold was ungraded too).
         MUTANT: revert to `"##[error]" in ln` -> `##[ERROR]boom` and
         `##[error file=x;line=3]boom` red.
         """
