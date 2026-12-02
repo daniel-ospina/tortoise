@@ -36,9 +36,15 @@ with `Which("bash", …)`; the arg format then comes from
 only when a step SAYS `shell: bash`), and it is STRICTER than what runs here:
 modelling `pipefail` would red a test on a future `… | head` that CI passes,
 which is the over-block direction. So the harness below runs `bash -e -c`.
-`-e` is the part that matters and the part that is real: modelling the step
-with `bash -c` would let a BARE failing call pass, which is the very mutant
-these pins exist to kill.
+`-e` is the part that is real, and it is what the runner sets — but it is NOT
+what kills the bare-call mutant, and saying so would be a false claim in the
+docstring of the test that exists to stop exactly that. MEASURED: under a plain
+`bash -c` harness (no `-e`) the pre-fix body still REDS 6 of the 10 pins, because
+the visibility and warning-count pins grade what reached the log, not the exit
+status; only `assert done.returncode == 0` is defeated, and that pin reds
+anyway at its visibility assertion. So the harness models `-e` because the
+runner does, and the mutant is killed by the pins either way — a weaker claim
+than the one this sentence used to make.
 """
 from __future__ import annotations
 
