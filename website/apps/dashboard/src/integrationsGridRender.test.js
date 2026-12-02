@@ -688,9 +688,28 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
 test('#3513: a coming-soon tile is full contrast with a badge and opens the demand dialog', () => {
   const grid = gridSlice(mainCode)
   assert.match(grid, /Coming soon/, 'the badge is the state signal')
-  assert.match(grid, /isComingSoon \? openComingSoon\(t\.key, e\.currentTarget\)/,
+  // ⛔ THE HANDLER IS READ OFF THE TILE'S OWN ATTRIBUTE (#14960 cycle 14 P2):
+  // `gridSlice()` is a text window over the grid and therefore contains the tile's
+  // CHILDREN, so grading the handler there let `onClick` move onto
+  // `.integration-tile-body` with the row GREEN and the whole static suite
+  // 1206/0 — the tile's `<button>` left with no handler, i.e. the click that IS the
+  // demand signal doing nothing (measured; the executed `dashboard-e2e` lane is the
+  // backstop, which is why this was P2 and not P1). The element is selected by its
+  // OWN `data-integration-key`, and the handler text is sliced from ITS
+  // expression, so moving it to a child cannot satisfy this row.
+  const tiles = jsxElementsWhere((node) => node.openingElement.name
+    && node.openingElement.name.name === 'button'
+    && namedAttributes(node, 'data-integration-key').length === 1)
+  assert.equal(tiles.length, 1,
+    `exactly one tile <button> carries \`data-integration-key\` — found ${tiles.length}`)
+  const tileHandler = attributeExpression(tiles[0], 'onClick')
+  assert.ok(tileHandler && tileHandler.type === 'ArrowFunctionExpression',
+    'the tile <button> carries its OWN onClick handler — the click IS the demand signal, '
+    + 'so a handler on a child does not satisfy this row')
+  const handlerSrc = mainCode.slice(tileHandler.start, tileHandler.end)
+  assert.match(handlerSrc, /isComingSoon \? openComingSoon\(t\.key, e\.currentTarget\)/,
     'a coming-soon tile stays clickable and opens the dialog')
-  assert.match(grid, /openComingSoon\(t\.key, e\.currentTarget\) : setOpenTile\(t\.source\)/,
+  assert.match(handlerSrc, /openComingSoon\(t\.key, e\.currentTarget\) : setOpenTile\(t\.source\)/,
     'a shipped tile expands its panel instead')
 })
 
