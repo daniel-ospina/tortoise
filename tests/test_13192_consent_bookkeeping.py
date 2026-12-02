@@ -366,9 +366,12 @@ _SENTENCE_BREAK = re.compile(r"[.;]|\s*[—–]\s*|\s+-{1,2}\s|…|[()]")
 #: — was outside the window and went ungraded, while the pin reported the arm as stating
 #: no state at all. Three content-identical rewrites, three reds (measured). The window is
 #: therefore widened to include what INTRODUCES the arm. 80 characters is measured, not
-#: chosen: a fronted adverbial of this size sits ~20-40 characters before the label, and
-#: the previous arm's own state claim is 250+ characters back, so the lookbehind cannot
-#: reach a sibling's state (which is the false-red this bound exists to prevent).
+#: chosen: a fronted adverbial of this size sits ~20-40 characters before the label.
+#: ⛔ AND 80 ALONE IS NOT SAFE (#14969 review round 26, P1): the previous arm's state
+#: claim measured 59 characters back, not the 250+ an earlier version of this comment
+#: claimed, so a bare lookbehind reached a SIBLING's `CLOSED` and let this arm state
+#: `UNVERIFIED` and stay green. Every window therefore stops at the previous clause
+#: boundary (`)`, `;`, an em dash) — the bound is the boundary, the 80 is only a cap.
 _FRONTING_WINDOW = 80
 
 #: ⛔ THE ARM LABELS — ONE DEFINITION EACH (#14969 review round 24, P1). A selector is
@@ -619,7 +622,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # streams, so grading `stderr` alone false-reds an equivalent fix that warns on
         # stdout (measured as a reviewer mutant) and the message would misdiagnose it as
         # "swallowed".
-        assert "::warning::" in _streams(done), (
+        # ⛔ A COMMAND NAME IS ORDINAL-IGNORECASE (#14969 review round 26, P1): this was
+        # the last case-sensitive PRESENCE test in a file that folds case in every other
+        # selector, so a recased `::WARNING::` red it and the diagnostic said the warning
+        # was "swallowed" while it sat on the stream in upper case.
+        assert any(ln.lstrip().lower().startswith("::warning::")
+                   for ln in _streams(done).splitlines()), (
             f"the failed resolve was swallowed instead of warned on: {done.stderr!r}")
         # …and the reason must survive as evidence — pinned on THIS diff's contract,
         # not on the substrate's wording (#13192 review cycle 11). ⛔ NOT the literal
@@ -760,8 +768,16 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert _am is not None, (
             f"the AFTER-close arm is no longer identifiable in the warning: {after[0]!r}")
         text = _plain(after[0])[_am.end():]
-        #: the same window, extended to what introduces the arm (see `_FRONTING_WINDOW`)
-        _text_state = _plain(after[0])[max(0, _am.start() - _FRONTING_WINDOW):]
+        #: the same window, extended to what introduces the arm — but BOUNDED AT THE
+        #: PREVIOUS CLAUSE BOUNDARY (#14969 review round 26, P1). The bare lookbehind
+        #: reached the AT arm's own `(if the PATCH landed it is CLOSED …)` 59 characters
+        #: back, so this arm's `CLOSED` requirement was satisfied by its SIBLING: the AFTER
+        #: arm could state `UNVERIFIED`, or no state at all, and stay green (both
+        #: measured). `)`/`;`/`—` are the file's own strong boundaries (`_CLAUSE_BREAK`).
+        _pfx = _plain(after[0])[:_am.start()]
+        _cut = max(_pfx.rfind(")"), _pfx.rfind(";"), _pfx.rfind("—"))
+        _text_state = (_pfx[max(_cut + 1, len(_pfx) - _FRONTING_WINDOW):]
+                       + _plain(after[0])[_am.start():])
         # ⛔ THE AFTER ARM MUST NOT CLAIM A STATE EITHER (#14969 review round 18, P1).
         # Every other arm was graded for this — the AT segment, its bracket forms, the
         # skip arm — and the AFTER arm was graded only on its record/remedy families, so
@@ -1103,7 +1119,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
                          r"permissions?\b[^.;]{0,24}\b(?:refus|reject|deni)", text), (
             "the permissions-refused PATCH is no longer named in the pre-close clause — "
             f"it is this workflow's own named hazard (`issues: write`): {text!r}")
-        filed_not_retried = ("neither is", "is not either", "nor is", "also cannot")
+        filed_not_retried = ("neither is", "is not either", "nor is", "also cannot",
+                             #: ⛔ the AGREEMENT form of the same relation (#14969 review
+                             #: round 26, P2): `and so is a PATCH refused on PERMISSIONS`
+                             #: says exactly what `and neither is …` says.
+                             "so is a patch", "so is the patch")
         assert any(f in text for f in filed_not_retried), (
             "the permissions-refused PATCH is no longer filed with the NON-retried "
             f"causes, so it reads as something to wait out: {text!r}")
@@ -1831,7 +1851,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
         assert done.returncode == 0, done.stderr
-        assert "::warning::" not in _streams(done), (
+        # ⛔ …and the ABSENCE arm folds case too (#14969 review round 26, P1): a
+        # case-sensitive negative lets a recased warning escape the healthy-path pin.
+        assert not any(ln.lstrip().lower().startswith("::warning::")
+                       for ln in _streams(done).splitlines()), (
             f"a HEALTHY ledger resolve warned — the guard is not reading `rc`: {done.stderr!r}")
         # `::notice::` is legal here (that IS the substrate's happy-path output); an
         # `::error::` is not, in either stream.
