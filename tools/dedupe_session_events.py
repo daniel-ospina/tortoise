@@ -202,7 +202,21 @@ def content_digest(turns: object) -> str:
         turns = []
     body = json.dumps(turns, sort_keys=True, ensure_ascii=False,
                       separators=(",", ":"))
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+    # ⛔ `surrogatepass`, not a bare `encode("utf-8")` (review P1, cycle 9).  A
+    # lone surrogate is accepted by `json.loads` and is REALISTIC on this
+    # substrate rather than contrived: the producer this change retires is a
+    # TypeScript hook, and `node -e 'JSON.stringify("\u{1F600}".slice(0,1))'`
+    # emits `"\ud83d"` — a JS producer truncating content mid-surrogate-pair.
+    # A bare encode raised UnicodeEncodeError, which is NOT in `main`'s handler,
+    # so `--check`/`--apply` (and a half-completed `--restore`) exited 1, which is
+    # EXIT_REDUNDANT: a crash reported as "a session was written twice".
+    #
+    # `surrogatepass` is chosen over `ensure_ascii=True` deliberately: it emits
+    # the SAME bytes as before for every input without a lone surrogate, so
+    # existing fingerprints and every manifest already on disk keep verifying. A
+    # switch to `ensure_ascii=True` would re-digest all non-ASCII content and
+    # orphan the `dropped_fingerprints` of every prior quarantine.
+    return hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _session_id(record: object) -> str | None:
@@ -805,8 +819,8 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
             "dropped_sha256": _sha256(dropped_bytes),
             "quarantine": str(quarantine_file.relative_to(root)),
             "dropped_fingerprints": sorted(
-                {f"{sid}:{digest}" for sid, digest in
-                 (line.fingerprint for line in entry.drop) if sid}),
+                {f"{fp[0]}:{fp[1]}" for fp in
+                 (line.fingerprint for line in entry.drop) if fp is not None}),
             "dropped_line_sha256": [_sha256(line.raw) for line in entry.drop],
         })
         _write_manifest(target, manifest)
@@ -1589,7 +1603,7 @@ def main(argv: list[str] | None = None) -> int:
               f"skipped — a restore must not re-create the duplication it "
               f"removed)")
         return EXIT_OK
-    except (OSError, RuntimeError, EOFError, zlib.error, UnicodeDecodeError) as exc:
+    except (OSError, RuntimeError, EOFError, zlib.error, UnicodeError) as exc:
         # ⛔ Say what may already have changed.  A mid-run abort is NOT "nothing
         # happened": day files are replaced one at a time, so an abort part-way
         # leaves the earlier ones rewritten (and indexed — the manifest is

@@ -1378,6 +1378,43 @@ def test_the_apply_summary_counts_moved_records_from_the_plans(
     assert "records moved: -" not in out, f"a negative move count was printed: {out!r}"
 
 
+def test_a_lone_surrogate_is_not_reported_as_a_data_finding(tmp_path):
+    """Review P1, cycle 9.  `content_digest` did `body.encode("utf-8")`, and
+    `json.loads` accepts a LONE surrogate, so a record whose `conversation` holds
+    one raised `UnicodeEncodeError` — a sibling of `UnicodeDecodeError`, and so in
+    none of `main`'s handlers. The interpreter then exited **1**, which is
+    `EXIT_REDUNDANT`: a crash reported as "a session was written twice".
+
+    The input is realistic on THIS substrate, not contrived: the producer this
+    change retires is a TypeScript hook, and a JS producer that truncates content
+    mid-surrogate-pair emits exactly this (`node -e
+    'JSON.stringify("\\u{1F600}".slice(0,1))'` -> `"\\ud83d"`).
+
+    Mutation: put `body.encode("utf-8")` back and this row dies with
+    UnicodeEncodeError / rc 1.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [
+        {"session_id": "trunc",
+         "conversation": [{"role": "user", "content": "\ud83d"}]},
+    ])
+
+    # The digest is computable at all (the crash site).
+    assert dedupe.content_digest([{"role": "user", "content": "\ud83d"}])
+
+    # The record is READ, not silently classed unparsable: two identities, none lost.
+    report = dedupe.measure(root, today=TODAY)
+    assert report.unparsable == 0, report.render(str(root))
+    assert report.distinct_keys == 2, report.render(str(root))
+
+    rc = dedupe.main(["--root", str(root), "--check", "--today", TODAY.isoformat()])
+    assert rc != dedupe.EXIT_REDUNDANT, (
+        "a lone surrogate was reported as EXIT_REDUNDANT — the documented \"a "
+        "session was written twice\"; it is a crash, not a data finding")
+    assert rc == dedupe.EXIT_OK, f"expected a clean --check, got {rc}"
+
+
 def test_a_non_object_manifest_is_an_error_not_a_traceback(tmp_path):
     """Review P2 — `json.loads` succeeded, so every `manifest.get(...)` site was
     reached with a list/str/int and raised AttributeError, which is not in
@@ -1598,12 +1635,21 @@ def test_the_rewrite_refuses_a_line_that_reached_neither_list(tmp_path, monkeypa
 
     monkeypatch.setattr(dedupe, "plan", plan_that_loses_a_line_from_both)
     # The INVARIANT, not one implementation of it: a line in neither list must be
-    # REFUSED.  Two independent guards can catch this and which one fires first is
-    # an implementation detail — the partition proof ("does not cover") and the
-    # set-based falsifier ("distinct capture(s) vanished").  Deleting BOTH is what
-    # this row exists to make loud.
-    with pytest.raises(RuntimeError,
-                       match=r"partition does not cover|distinct capture\(s\) vanished"):
+
+    # REFUSED.  The set-based falsifier is the guard that enforces it ("distinct
+    # capture(s) vanished"): the line is still in `original`, so the byte-for-byte
+    # read check passes, but its identity never reaches the rewritten file and is
+    # never quarantined — so the surviving set shrinks.
+    #
+    # NOTE (review P2, cycle 9): this row previously accepted a second alternative
+    # ("partition does not cover") from a keep/drop partition proof.  That proof
+    # compared the plan to ITSELF — `plan` appends each line to exactly one list —
+    # so it was true by construction for any plan the real constructor produces,
+    # and it was removed rather than shipped as a gate that reads like protection
+    # and cannot fail.  Only the falsifier is asserted now; do not re-add a second
+    # alternative here without a guard that can actually fail.
+    with pytest.raises(RuntimeError, match=r"distinct capture\(s\) vanished"):
+
         dedupe.apply(root, today=TODAY, stamp="lost")
 
 
