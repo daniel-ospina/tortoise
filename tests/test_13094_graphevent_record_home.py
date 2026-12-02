@@ -113,6 +113,9 @@ class _Cursor:
     def execute(self, sql, params=None):
         self._owner.statements.append((sql, params))
         self._last = params
+        if (getattr(self._owner, "fail_cleanup", False)
+                and sql.startswith(("ROLLBACK TO SAVEPOINT", "RELEASE SAVEPOINT"))):
+            raise RuntimeError("the savepoint cleanup could not be issued")
         if "set_config('app.current_org_id'" in sql and params:
             self._owner.tenant = params[0]
 
@@ -124,6 +127,13 @@ class _Cursor:
         # the record's app role, which `scope_connection` REQUIRES to be
         # non-bypassing. The tenant comes from the LAST `set_config`, not from the
         # last statement's parameters (that one carries the table list).
+        #
+        # The AGGREGATE door asks a different question through the same method, so
+        # the double answers by STATEMENT — a `record_span` leg on the posture row
+        # would read `count=None` and pass for the wrong reason.
+        sql = self._owner.statements[-1][0] if self._owner.statements else ""
+        if sql.startswith("SELECT count(*), max(seq), min(seq)"):
+            return self._owner.span
         return (self._owner.tenant, False)
 
     def fetchall(self):
@@ -133,11 +143,15 @@ class _Cursor:
 class _FakeRecord:
     """An injected `connect` seam: it records the statements the mirror issues."""
 
-    def __init__(self, *, rowcount=1, rows=None, fail_with=None):
+    def __init__(self, *, rowcount=1, rows=None, fail_with=None,
+                 span=(0, None, None), autocommit=False, fail_cleanup=False):
         self.statements: list[tuple[str, tuple]] = []
         self.rows = list(rows or [])
         self.rowcount = rowcount
         self.fail_with = fail_with
+        self.span = span
+        self.autocommit = autocommit
+        self.fail_cleanup = fail_cleanup
         self.committed = 0
         self.rolled_back = 0
         self.closed = 0
@@ -884,6 +898,100 @@ def test_the_read_door_leaves_the_callers_transaction_open():
         f"set on the caller's transaction: {sqls!r}")
     assert any(s.startswith("RELEASE SAVEPOINT ") for s in sqls), (
         f"the savepoint was left open on the caller's handle: {sqls!r}")
+    # ⛔ PRESENCE IS NOT ORDER (review round 23, P3-1). Rolling the savepoint back
+    # BEFORE the read would undo the tenant GUC first, so the SELECT runs with an
+    # empty GUC and the RLS policy denies every row — a silent zero-row read. The
+    # only way to catch that is to pin the POSITION of the read between the two
+    # savepoint statements.
+    opened = next(i for i, s in enumerate(sqls) if s.startswith("SAVEPOINT "))
+    read = next(i for i, s in enumerate(sqls)
+                if s.startswith("SELECT ") and "public.graph_event" in s)
+    closed = next(i for i, s in enumerate(sqls)
+                  if s.startswith("ROLLBACK TO SAVEPOINT "))
+    assert opened < read < closed, (
+        "the read must be issued INSIDE the savepoint, after the tenant scope is "
+        f"applied and before it is rolled back: {sqls!r}")
+
+
+def test_the_span_door_takes_the_same_savepoint_as_the_page_door():
+    """The P1 fix covers BOTH read doors, and only one of them was pinned (P2).
+
+    `record_span` is the aggregate half of the census and it carried the SAME bare
+    `conn.rollback()`; a dispatcher that rolled the caller's transaction back is
+    not less destructive because it returned a count instead of rows. The page
+    door's rows were pinned by the leg above and the span door's were not, so
+    reverting `record_span` alone left the whole suite green.
+    """
+    conn = _FakeRecord(span=(2, 5, 3), rows=[("PointAdded", 2)])
+    span = er.record_span(conn, org_id="o", graph_id="g")
+    assert span == {"count": 2, "max_seq": 5, "min_seq": 3,
+                    "by_type": {"PointAdded": 2}}, span
+    assert conn.rolled_back == 0, (
+        "the SPAN door rolled the CALLER's transaction back — every write the "
+        f"caller had made on it is gone: {conn.statements!r}")
+    sqls = [sql for sql, _params in conn.statements]
+    assert sqls[0].startswith("SAVEPOINT "), (
+        f"the span's scope must open inside a savepoint, before any SET: {sqls!r}")
+    assert any(s.startswith("ROLLBACK TO SAVEPOINT ") for s in sqls), (
+        f"the span door never rolled back TO its savepoint: {sqls!r}")
+    assert any(s.startswith("RELEASE SAVEPOINT ") for s in sqls), (
+        f"the span door left its savepoint open on the caller's handle: {sqls!r}")
+
+
+def test_a_failed_savepoint_cleanup_is_warned_on_both_arms(monkeypatch, caplog):
+    """The recovery's OWN failure is the safety property, so it must be audible (P2).
+
+    Two arms, and neither may look like the harmless path:
+    - after a read that SUCCEEDED, a cleanup that cannot be issued leaves the
+      caller's transaction dirty, so the rows are thrown away with a raise rather
+      than returned (`25P02` next statement, `commit()` becomes a ROLLBACK);
+    - after a read that FAILED, the ORIGINAL error is what propagates (the caller
+      acts on the read) and the cleanup's own failure is WARNED, not raised over
+      it.
+    Without these legs, deleting the WARNING and the `raise` returned rows under a
+    possibly-ABORTED transaction and the suite stayed green.
+    """
+    import logging
+
+    # The READ's failure is a DIFFERENT exception type from the CLEANUP's, so a leg
+    # that propagated the cleanup's error cannot pass by matching the wrong arm.
+    import tortoise.record_projection as rp
+
+    logged = "tortoise.event_record"
+    # ── success arm: the read works, the cleanup does not
+    conn = _FakeRecord(rows=[(7, "2026-12-01T00:00:00+00:00", "PointAdded",
+                              "ev-7", {"n": 7})], fail_cleanup=True)
+    with caplog.at_level(logging.WARNING, logger=logged), \
+            pytest.raises(RuntimeError, match="savepoint cleanup"):
+        er.record_rows(conn, org_id="o", graph_id="g")
+    warned = [r for r in caplog.records
+              if r.levelno == logging.WARNING and "savepoint" in r.getMessage()]
+    assert warned, (
+        "a cleanup that failed after a SUCCESSFUL read returned nothing to the "
+        f"caller and said nothing either: {[r.getMessage() for r in caplog.records]}")
+    assert "may now be ABORTED (25P02)" in warned[0].getMessage(), (
+        "the WARNING must name what it costs the caller: "
+        f"{warned[0].getMessage()!r}")
+    assert conn.rolled_back == 0, (
+        f"the cleanup fell back to the caller's transaction: {conn.statements!r}")
+
+    # ── failure arm: the read fails AND the cleanup fails — the READ's error wins
+    caplog.clear()
+    conn2 = _FakeRecord(rows=[], fail_cleanup=True)
+
+    def _boom(_conn, _org_id):
+        raise ValueError("the tenant scope could not be applied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rp, "scope_connection", _boom)
+        with caplog.at_level(logging.WARNING, logger=logged), \
+                pytest.raises(ValueError, match="tenant scope"):
+            er.record_rows(conn2, org_id="o", graph_id="g")
+    assert [r for r in caplog.records
+            if r.levelno == logging.WARNING and "savepoint" in r.getMessage()], (
+        "the cleanup failed after a failed read and said nothing — the caller's "
+        "transaction may now be ABORTED and nothing names it")
+    assert conn2.rolled_back == 0
 
 
 def test_a_failed_read_recovers_to_its_own_savepoint(monkeypatch):
@@ -909,46 +1017,6 @@ def test_a_failed_read_recovers_to_its_own_savepoint(monkeypatch):
         f"the caller's transaction is left ABORTED (25P02): {sqls!r}")
     assert any(s.startswith("RELEASE SAVEPOINT ") for s in sqls), (
         f"the failed read leaked its savepoint: {sqls!r}")
-
-
-def test_a_failing_savepoint_cleanup_is_loud_and_never_masks_the_read_error(
-        monkeypatch, caplog):
-    """A cleanup that cannot be issued must NAME the dirty transaction (P2).
-
-    The recovery IS the safety property, so its own failure must not look like the
-    harmless "the read answered nothing" case: a caller whose transaction is left
-    ABORTED (25P02) sees its next statement fail and any `commit()` become a
-    ROLLBACK. BOTH arms are pinned — the SUCCESS arm is not benign either (the rows
-    just read are discarded with the raise) — and the failure arm must still
-    propagate the READ's error, not the cleanup's, because that is what the caller
-    can act on.
-    """
-    conn = _FakeRecord(rows=[(7, "2026-12-01T00:00:00+00:00", "PointAdded",
-                              "ev-7", {"n": 7})])
-
-    def _boom(_conn):
-        raise RuntimeError("the connection died during cleanup")
-
-    monkeypatch.setattr(er, "_close_read_savepoint", _boom)
-    with caplog.at_level("WARNING", logger="tortoise.event_record"), \
-            pytest.raises(RuntimeError, match="died during cleanup"):
-        er.record_rows(conn, org_id="o", graph_id="g")
-    assert any("may now be ABORTED" in r.getMessage() for r in caplog.records), (
-        f"a failed cleanup after a SUCCESSFUL read logged nothing: {caplog.records}")
-    assert conn.rolled_back == 0, "the cleanup failure fell back to a bare rollback"
-
-    # The failure arm: the READ's error wins, the cleanup's is only the warning.
-    caplog.clear()
-
-    def _scope_boom(_conn, _org_id):
-        raise ValueError("the tenant scope could not be applied")
-
-    monkeypatch.setattr("tortoise.record_projection.scope_connection", _scope_boom)
-    with caplog.at_level("WARNING", logger="tortoise.event_record"), \
-            pytest.raises(ValueError, match="tenant scope"):
-        er.record_rows(conn, org_id="o", graph_id="g")
-    assert any("may now be ABORTED" in r.getMessage() for r in caplog.records), (
-        "a failed cleanup after a FAILED read logged nothing")
 
 
 def test_an_autocommit_connection_is_refused_by_name():
@@ -1095,6 +1163,13 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     reading = purged.get("record_only_reading")
     assert reading, f"a record-only row published no retention reading: {purged}"
     assert "RETENTION" in reading and "graph_min_seq" in reading, reading
+    # ⛔ THE NUMBER IT PRINTS IS THE VERDICT'S OWN `graph_min_seq`, AND IT IS PINNED
+    # AS A VALUE (review round 23, P2) — a reading that names the record's minimum
+    # instead is false in exactly the purge case it is offered for, because every
+    # extra row is IN the record. The DIRECTION of each path's claim is pinned by
+    # the assertions below, which is where round-5 review moved it: naming one
+    # instrument (`first_seq`) here would re-introduce the absolute the round-5 cut
+    # removed, since `purge_expired` can leave an absence above that number.
     assert purged["graph_min_seq"] == 1, purged
     # ⛔ `purge_expired` deletes on `ts`, not `seq`, and a caller-supplied `ts` need
     # not agree with `seq` order — so the reading must NOT promise that a purge
@@ -1109,14 +1184,34 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     assert "run `record_span`" not in reading, reading
     assert "graph_min_seq" in reading, reading
 
-    # ⛔ EVERY deficit arm suppresses the reading, AND every negative case carries an
-    # EXTRA — otherwise `if extra and …` short-circuits and the arm is never
-    # consulted, so the assertion would pass with the arm deleted (round-2 review,
-    # P2: the first cut of this test asserted four arms while protecting none).
-    gap = er.compare([_row(1, "a"), _row(2, "b")], [_row(1, "a"), _row(3, "c")])
-    assert gap["verdict"] == er.SHORT, gap
-    assert gap["extra_event_ids"] == 1 and gap["missing_event_ids"] == 1, gap
-    assert "record_only_reading" not in gap, gap
+    # ⛔ THE SUPPRESSOR IS PINNED ON THE TWO ARMS THAT ARE INDEPENDENTLY REACHABLE
+    # (review round 23, P2 — the earlier cut of this comment claimed "ALL FOUR
+    # arms, each pinned", which was false: every leg above either suppresses
+    # through `bool(missing)` or has NO extras, so `if extra and not
+    # coverage_deficit` short-circuited on the first conjunct and the whole
+    # expression could be replaced with `False` with the suite green).
+    # `missing_types` and `graph_max > record_max` are SUBSETS of the other two by
+    # construction — a type absent from the record implies an absent `event_id`,
+    # and a graph `seq` above the record's maximum is either absent or reordered —
+    # so they are belts, not separately reachable arms. The legs below carry
+    # EXTRAS **and** one deficit each, which makes that arm the only thing
+    # suppressing the reading.
+    gap_with_extras = er.compare([_row(1, "a"), _row(2, "b")],
+                                 [_row(1, "a"), _row(3, "c")])
+    assert gap_with_extras["verdict"] == er.SHORT, gap_with_extras
+    assert (gap_with_extras["extra_event_ids"],
+            gap_with_extras["missing_event_ids"]) == (1, 1), gap_with_extras
+    assert not gap_with_extras["missing_types"], gap_with_extras
+    assert not gap_with_extras["reordered_event_ids"], gap_with_extras
+    assert "record_only_reading" not in gap_with_extras, gap_with_extras
+    permuted_with_extras = er.compare([_row(1, "a"), _row(2, "b")],
+                                      [_row(2, "a"), _row(3, "b"),
+                                       _row(4, "c")])
+    assert permuted_with_extras["reordered_event_ids"] == 2, permuted_with_extras
+    assert permuted_with_extras["missing_event_ids"] == 0, permuted_with_extras
+    assert "record_only_reading" not in permuted_with_extras, permuted_with_extras
+    gap = er.compare([_row(1, "a"), _row(2, "b")], [_row(1, "a")])
+    assert gap["verdict"] == er.SHORT and "record_only_reading" not in gap, gap
     permuted = er.compare([_row(1, "a"), _row(2, "b")],
                           [_row(2, "a"), _row(1, "b"), _row(3, "c")])
     assert permuted["verdict"] == er.SHORT, permuted
