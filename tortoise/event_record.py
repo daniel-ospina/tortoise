@@ -84,6 +84,7 @@ import logging
 import math
 import threading
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from .env_truthy import env_flag, env_flag_from_value
@@ -384,6 +385,27 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
     """Read one page of the record's feed, ordered by `seq`, mirroring
     `event_store.read_after`'s shape field for field.
 
+    ⛔ "FIELD FOR FIELD" INCLUDES THE TYPE OF `ts`, and this door has to do it
+    deliberately (review finding: the claim was false when it was first made). The
+    graph stores `ts` as an ISO-8601 STRING (`event_store._iso_now`) and
+    `read_after` hands that string back verbatim; the record stores the same
+    INSTANT in a `timestamptz` column on purpose (the migration header argues it:
+    retention and the purge readers compare instants), and a DB-API cursor
+    deserializes that column to `datetime`. Handing the raw value back would make
+    the two doors disagree about a field's type while `compare()` — which pairs
+    `event_id`/`seq`/type and never `ts` — certified `covered`, i.e. exactly the
+    "field mismatch read as a mapping error" this door exists to prevent, one
+    field over. So the read SERIALIZES it to the feed's own wire shape
+    (:func:`_feed_iso`), and the cutover lane can swap doors without its `ts`
+    consumers (string slicing, `json.dumps`) breaking.
+
+    ⚠️ The INSTANT is what both stores agree on, not the caller's spelling of it.
+    `mirror_event` writes whatever ISO-8601 `ts` it is given; Postgres normalizes
+    it to UTC on the way in, so a caller-supplied `+02:00` comes back as the same
+    instant spelled `+00:00`. Byte-identical round-trip is only guaranteed for the
+    production writer (`_iso_now`, which is UTC), which is the population the
+    census measures.
+
     ⛔ NOT ON THE SERVING PATH YET. `read_after` reads the graph; this reader
     exists so the cutover (steps 3–5) has a door that is already pinned against
     the same contract, and so `compare()` can measure the two populations.
@@ -447,9 +469,36 @@ def record_rows(conn: Any, *, org_id: str, graph_id: str, after_seq: int = -1,
             f"WHERE {where} ORDER BY seq ASC, event_id ASC LIMIT %s",
             tuple(params),
         )
-        out = [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
+        out = []
+        for row in cur.fetchall():
+            record = dict(zip(cols, row, strict=False))
+            if record.get("ts") is not None:
+                record["ts"] = _feed_iso(record["ts"])
+            out.append(record)
     conn.rollback()                  # release the transaction the GUC lives in
     return out
+
+
+def _feed_iso(value: Any) -> Any:
+    """`ts` in the FEED's wire shape — the ISO-8601 string `read_after` returns.
+
+    The record's column is `timestamptz` (deliberately: the migration header's
+    retention rationale), so a cursor hands back a `datetime`; the graph's node
+    property is a string, and `read_after` returns `properties(e)` untouched. Two
+    doors that describe the same feed must not disagree about a field's TYPE, so
+    the read normalizes to the graph's spelling — UTC-offset ISO-8601, the form
+    `event_store._iso_now` writes.
+
+    A naive `datetime` is read as UTC rather than refused: `timestamptz` cannot
+    produce one, and guessing it were local would silently shift an instant by the
+    host's offset — the class of bug the fractional-`seq` refusal in :func:`_seq`
+    already pays for one field over. Anything that is not a `datetime` (a
+    pre-serialized string, `None`) is passed through unchanged.
+    """
+    if not isinstance(value, datetime):
+        return value
+    aware = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).isoformat()
 
 
 def record_span(conn: Any, *, org_id: str, graph_id: str,
@@ -499,8 +548,12 @@ def compare(graph_rows: Sequence[Mapping[str, Any]],
 
     Pure, so it is testable without either store and cannot be fooled by a
     connection it opened itself. Both populations are the SAME shape —
-    `event_store.read_after`'s dicts and :func:`record_rows`' dicts — so a
-    mismatch is a field mismatch, not a mapping error.
+    `event_store.read_after`'s dicts and :func:`record_rows`' dicts, `ts`
+    included (that door serializes its `timestamptz` back to the feed's ISO-8601
+    string, :func:`_feed_iso`) — so a mismatch is a field mismatch, not a mapping
+    error. ⚠️ `ts` is still NOT one of the fields compared below: the census is
+    about COVERAGE (which rows, at which coordinates), and a retention-derived
+    divergence in a timestamp is a different question with its own report.
 
     THE THREE VERDICTS, and why each one is drawn where it is:
 

@@ -45,6 +45,7 @@ import json
 import os
 import re
 import uuid
+from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -773,6 +774,48 @@ def test_a_caller_supplied_column_list_cannot_reach_the_statement():
             "SQL is built, not filter after it")
 
 
+def test_the_record_door_hands_back_the_feeds_ts_shape_not_a_datetime():
+    """The two doors must agree on every field's TYPE, `ts` included.
+
+    `record_rows`'s contract is `read_after`'s shape "field for field", because the
+    cutover (steps 3–5) swaps one door for the other. The record's `ts` column is a
+    `timestamptz` on purpose (the migration header's retention argument), so a
+    cursor hands back a `datetime` while `read_after` hands back the ISO-8601
+    string the node stores — a type divergence `compare()` cannot see, because the
+    census pairs `event_id`/`seq`/type and never `ts`, so it would certify
+    `covered` across it and the next lane's `ts` consumers (string slicing,
+    `json.dumps`) would break at the flip. Dropping the serialization in
+    `_feed_iso` reddens this row.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    fed = datetime(2026, 12, 1, 0, 0, 0, 123456, tzinfo=UTC)
+    conn = _FakeRecord(rows=[(7, fed, "PointAdded", "ev-7", {"n": 7})])
+    rows = er.record_rows(conn, org_id="o", graph_id="g")
+    assert rows == [{"seq": 7, "ts": fed.isoformat(), "type": "PointAdded",
+                     "event_id": "ev-7", "payload": {"n": 7}}], (
+        "the record door handed back a datetime where the graph door hands back "
+        f"the feed's ISO-8601 string: {rows!r}")
+    # The production writer is `_iso_now`, which is UTC — so the string this door
+    # returns for a mirrored row is byte-identical to the one `read_after` returns
+    # for the same row, not merely equal as an instant.
+    assert rows[0]["ts"] == "2026-12-01T00:00:00.123456+00:00"
+    # An instant that arrived with another offset is spelled the population's way
+    # (`+00:00`) — the instant is the contract, the caller's spelling is not.
+    plus2 = datetime(2026, 12, 1, 2, 0, 0, tzinfo=timezone(timedelta(hours=2)))
+    shifted = er.record_rows(_FakeRecord(rows=[(1, plus2, "PointAdded", "ev-1", {})]),
+                             org_id="o", graph_id="g")
+    assert shifted[0]["ts"] == "2026-12-01T00:00:00+00:00", (
+        f"a non-UTC instant was not normalized to the feed's UTC spelling: "
+        f"{shifted[0]['ts']!r}")
+    # Passed through, never coerced: a `columns` ask that omits `ts` yields no `ts`
+    # key at all, and a string already in the wire shape is left alone.
+    narrowed = er.record_rows(_FakeRecord(rows=[("ev-7",)]),
+                              org_id="o", graph_id="g", columns=("event_id",))
+    assert narrowed == [{"event_id": "ev-7"}]
+    assert er._feed_iso("2026-12-01T00:00:00+00:00") == "2026-12-01T00:00:00+00:00"
+
+
 def test_a_connect_failure_is_named_apart_from_an_insert_failure(monkeypatch):
     """P3-4: "the record is unreachable" and "the statement was refused" differ.
 
@@ -1146,7 +1189,9 @@ def test_a_live_mirror_row_round_trips_field_for_field(monkeypatch, record_tenan
     assert row["type"] == "PointAdded"
     assert row["event_id"] == "ev-live-1"
     assert row["payload"] == payload, "the payload is the graph's own dict, parsed"
-    assert row["ts"].isoformat().startswith("2026-12-01T00:00:00")
+    assert row["ts"] == "2026-12-01T00:00:00+00:00", (
+        f"the record door must hand back the feed's ISO-8601 string, not a "
+        f"datetime — {row['ts']!r}")
     # The reader really is the record's boundary role — otherwise
     # `scope_connection` would have refused, and this leg would be proving the
     # read door against a connection production never uses.
