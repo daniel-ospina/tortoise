@@ -437,12 +437,15 @@ test('#14907: the VISIBLE half — the label shows the outcome, holds, then reve
   // ⛔ THE VISIBLE CONTRACT HAD NO TEST OF ITS OWN (#14907 review round 3 P2,
   // closed here): the announced half got one, and the label was pinned only
   // INCIDENTALLY — as a precondition inside two tests whose SUBJECT is the
-  // announcement ("the flash must still be up", currently `:451`; "the label
-  // reverted", currently `:374`). Both citations had DRIFTED by +49 when the
-  // round-13 unmount test and the overlapping-press test shifted this file
-  // (#14959 review P3), which is why they are named by their ASSERTION TEXT here
-  // and the numbers are marked as the moving part: the strings are the anchor, the
-  // numbers are a convenience.
+  // announcement (`the label reverted`, in the announcement test; `the flash
+  // must still be up for this to be a test of the window`, in the re-press test).
+  // ⛔ NO LINE NUMBERS, AND THAT IS THE FIX (#14959 review, twice): the first
+  // version cited `:402`/`:325`, which had drifted by +49; the second cited the
+  // then-current `:451`/`:374`, which the `stays` helper this same commit added
+  // above them moved again — by the time it was written, `:451` was a comment
+  // inside the re-press test and `:374` the closing brace of the unmount test.
+  // A number that rots as it is typed is not evidence, so the ASSERTION TEXT is
+  // the anchor and there is no number left to go stale.
   // Both are LABEL assertions inside tests whose SUBJECT is the
   // announcement: what was missing is a test whose subject is the visible
   // control (the button's `aria-label` is deliberately constant, so this label is
