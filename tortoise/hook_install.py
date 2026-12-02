@@ -901,7 +901,6 @@ class ArtifactContract:
 
 def _pi_extensions_relpath() -> Path:
     """`getAgentDir()/extensions` as a relpath that expands to it (honours the env var)."""
-    agent = Path.home() / ".pi" / "agent"
     try:
         from tortoise.mcp_selfcheck import _pi_agent_dir
     except Exception:            # pragma: no cover - import cycle would be a bug, not a path
