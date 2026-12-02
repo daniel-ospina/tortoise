@@ -189,8 +189,13 @@ sentences while the MCP does not verify, because instructing an agent to use a
 door that does not open is the silent fallback they exist to end.
 
 Useful flags: `--verify` (change nothing, print the verdict), `--dry-run` (show
-every planned write), `--scope user` (the harness's global catalog instead of the
-repo's), `--no-hooks`, `--no-instructions`.
+every planned write), `--scope` — `auto` (the default: the layer the loader that
+ACTUALLY RUNS reads unconditionally; on `pi` that is `~/.pi/agent/mcp.json` for the
+built-in and `.mcp.json` / `~/.pi/agent/.mcp.json` for the `mcp-client` extension),
+`project` (force the repo's own file, reviewable in a diff), or `user` (force the
+harness's global catalog). ⛔ A green `--scope user` install on a pi whose built-in
+loader is the one running wrote `~/.pi/agent/.mcp.json`, which nothing reads — that
+is #14904, and why `auto` exists. Also `--no-hooks`, `--no-instructions`.
 
 **When the MCP does not load, ask the product why — not a search engine:**
 
@@ -484,6 +489,18 @@ appear at session start — that is `#14897` exactly. Pasting the block above on
 ```json
 { "mcpServers": { "tortoise": { "command": "python3", "args": ["-m", "tortoise.mcp_bridge"], "env": { "TORTOISE_MCP_URL": "https://api.premiselabs.co/mcp/" }, "lazy": false, "timeoutMs": 60000 } } }
 ```
+
+⛔ **AND WHICH LOADER RUNS DECIDES WHICH FILE AND WHICH KEYS (#14904).** The two
+fields above belong to the `mcp-client` EXTENSION. pi's **built-in** loader — ON by
+default, and NOT replaced by that extension — reads a different pair
+(`.pi/mcp.json` project, `~/.pi/agent/mcp.json` user; its project layer only after
+project trust) and has no `lazy` at all: its eager key is `"exposure": "direct"`
+(the built-in default, `codemode`, leaves the tools reachable only from a script or
+`tool_search`) plus `"timeout": 60`, in SECONDS. So do not hand-paste blindly:
+`tortoise onboard --harness pi` detects the loader, writes ITS file with ITS keys
+and prints both, and `tortoise mcp-status` now refuses to green a file no running
+loader reads (`loader-ignores-file`) or a project layer that is ignored until
+project trust (`project-not-trusted`).
 
 The 60 s budget is not decoration: the hosted endpoint's measured cold start is
 ~15–35 s against the client's 15 s default. Better still, let

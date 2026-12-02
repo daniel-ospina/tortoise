@@ -1011,6 +1011,50 @@ def pi_home(home: Path) -> Path:
     return root
 
 
+def _refuse_if_pi_agent_dir_is_unresolvable() -> None:
+    """Refuse the pi CAPTURE install when `PI_CODING_AGENT_DIR` is un-creditable.
+
+    ⛔ THE MCP HALF ALREADY REFUSES THESE SHAPES; the capture half must not green
+    them (#14904 review round, P2). `mcp_selfcheck._pi_agent_dir` answers
+    ``Path.home()/".pi"/"agent"`` when `_pi_agent_dir_is_known()` is False — a
+    shape pi resolves by ITS own rules (`~user`, a relative value, and a `file:`
+    value pi will not or cannot convert), none of which this code reproduces — and
+    `active_loaders` therefore credits NO
+    pi loader, so `tortoise onboard --harness pi` refuses the MCP write. Measured
+    before this guard, with `PI_CODING_AGENT_DIR='~weird'`: the MCP step refused
+    correctly while `install_capture("pi")` reported ``changed=True`` and wrote
+    ``tortoise-capture.ts`` / ``tortoise-volunteer.ts`` into the DEFAULT agent dir
+    — a seam pi does not load, reported as installed, beside a correct refusal.
+
+    ⛔ CALLED UNCONDITIONALLY, and the refusal covers `--dir` too (rounds 2 and 3). A
+    supplied `home` is NOT evidence about where pi looks: `hooks upgrade`'s
+    no-`--dir` path passes `artifact_home(root)`, which for an un-creditable shape IS
+    `Path.home()`, so scoping the guard to `home is None` skipped it on the very
+    target it exists to refuse and `hooks upgrade` printed an unqualified success
+    over a directory pi never loads. The message states that `--dir` does not help,
+    because the only `--dir` this CLI accepts ends in `.pi/agent/extensions`.
+
+    A POPULATED error, never a traceback: `install_capture`'s catch-all turns this
+    into ``InstallResult.error`` and a non-zero exit.
+    """
+    from tortoise import mcp_selfcheck
+
+    if mcp_selfcheck._pi_agent_dir_is_known():
+        return
+    # ⛔ ONE CAUSE, ONE DECLARATION (round 29, P2). This sentence used to say pi "resolves
+    # this shape by its own rules", which is FALSE for the `file:` values `_pi_agent_dir`
+    # now refuses: pi RAISES on those (`getAgentDir()` → `fileURLToPath` TypeError), so one
+    # `onboard` run printed "pi has no agent directory at all" from the MCP half and "a
+    # shape pi resolves by its own rules" from this half — the two-contradicting-diagnoses
+    # defect `pi_agent_dir_unresolvable` exists to remove. Ask that one declaration.
+    unresolvable = mcp_selfcheck.pi_agent_dir_unresolvable()
+    raise RuntimeError(
+        f"{unresolvable}. NOTHING was written: the capture extension would land in a "
+        "directory pi never loads. `--dir` does not help — the only directory this "
+        "command accepts is derived from the same default, which pi does not read here. "
+        "Use an absolute path, `~`, a `~/…` value or a well-formed `file:///abs/path` URL.")
+
+
 def _merge_capture_hooks(data: dict, *, script_name: str, event: str,
                          command: str, root: str | os.PathLike[str],
                          hooks_dir: str, flat: bool) -> dict:
@@ -1580,7 +1624,16 @@ def _install_guard(harness: str, home: Path) -> tuple[Path, str]:
         # directory the installer guards is its parent's parent (#2120).
         # ENTRY leaf only — see the KNOWN LIMITATION above (#10332).
         return (openclaw_home(home).parents[1], "OpenClaw state dir")
-    return (home, "install home")
+    # ⛔ A bare FILESYSTEM ANCHOR is not an install home. `artifact_home` returns it
+    # whenever the contract's relpath is ABSOLUTE — the only base that inverts an
+    # absolute relpath — and guarding at `/` DISABLES this guard's own containment test:
+    # every absolute target has `/` among its parents, so `_symlink_escape` can never
+    # refuse. Measured (#14904 review round 9): with
+    # `PI_CODING_AGENT_DIR=<home>/custom/agent` and the artifact a symlink pointing
+    # outside the seam, the pre-fix guard refused with "Symlinked configs are not
+    # touched"; the anchor-scoped guard answered "" and replaced the user's link with a
+    # regular file without saying so.
+    return (hook_install.artifact_install_scope(harness, home), "install home")
 
 
 def assert_seam_target(harness: str,
@@ -3590,6 +3643,22 @@ def install_capture(
             return _install_failed(harness, e)
     else:
         try:
+            # ⛔ UNCONDITIONAL, because on an un-creditable `PI_CODING_AGENT_DIR`
+            # EVERY reachable target is the default agent dir (#14904 review rounds 2
+            # and 3). Round 2 scoped this to `home is None` — reading a supplied
+            # `home` as "the caller knows where pi looks". It does not: the caller's
+            # `--dir` must end in `.pi/agent/extensions` to get past the CLI's own
+            # guard, and `hooks upgrade` on the NO-`--dir` path passes
+            # `artifact_home(root)`, which for these shapes IS `Path.home()`. So the
+            # scoped version skipped the guard on the env-derived default target and
+            # `hooks upgrade` printed `✅ pi capture seam upgraded` over a directory
+            # pi never loads — the false PASS this PR exists to close, one command
+            # over, with the MCP half refusing on the same box.
+            #
+            # A `--dir` therefore does not repair this either, and the message says
+            # so rather than leaving the reader to wonder why their explicit target
+            # was refused.
+            _refuse_if_pi_agent_dir_is_unresolvable()
             result = _install_pi(
                 Path(home) if home is not None else Path.home(),
                 dry_run=dry_run,

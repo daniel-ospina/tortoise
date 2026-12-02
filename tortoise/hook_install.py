@@ -899,6 +899,59 @@ class ArtifactContract:
     volunteer_source: Path | None = None
 
 
+def _pi_extensions_relpath() -> Path:
+    """`getAgentDir()/extensions`, home-relative ONLY when the env value is.
+
+    A `~`-rooted (or unset, i.e. the documented default) value is home-relative by
+    definition, so the relpath is too. An ABSOLUTE `PI_CODING_AGENT_DIR` is
+    env-authoritative and the relpath stays absolute — see the guard below.
+
+    ⛔ THIS RUNS AT IMPORT TIME and so it must NOT raise. The module builds
+    `ARTIFACT_CONTRACTS` at module scope, i.e. before any command has decided it needs pi
+    at all, and `Path.home()` raises `RuntimeError` when `HOME` is unset-and-unresolvable
+    or names a value `~` cannot expand to. Measured before this guard, on this tree:
+    `HOME='~' python -c "import tortoise.hook_install"` raised `Could not determine home
+    directory.`, which took every `hooks status --dir …` path down with it — an explicit
+    `--dir` must keep `HOME` IRRELEVANT, and a refusal must be a POPULATED error rather
+    than a traceback (`tests/test_capture_install.py`'s three `…unresolvable_home…`
+    contracts). `main` did not have this failure mode: its contract carried the literal
+    `Path(".pi") / "agent" / "extensions"`, so it never touched `HOME`.
+
+    The fallback is that same documented default: with no resolvable home, pi's seam is
+    declared relative to whatever home a caller supplies, and any command that genuinely
+    cannot proceed reports it through its own populated error.
+    """
+    try:
+        from tortoise.mcp_selfcheck import _pi_agent_dir, _pi_agent_dir_is_known
+    except Exception:            # pragma: no cover - import cycle would be a bug, not a path
+        return Path(".pi") / "agent" / "extensions"
+    try:
+        resolved = _pi_agent_dir()
+    except RuntimeError:
+        # `Path.home()` could not resolve: declare the documented default rather than
+        # aborting the import of the whole module.
+        return Path(".pi") / "agent" / "extensions"
+    # ⛔ AN ABSOLUTE `PI_CODING_AGENT_DIR` MUST STAY ABSOLUTE (round 6, P2). Relativising
+    # EVERY resolved dir against this process's home made the seam home-relative whenever
+    # the env value merely HAPPENED to sit under `$HOME`: measured with
+    # `PI_CODING_AGENT_DIR=<home>/custom/agent`, the relpath came back
+    # `custom/agent/extensions`, so `artifact_root("pi", <other home>)` answered
+    # `<other home>/custom/agent/extensions` — a directory pi never reads — while the SAME
+    # value outside home kept its absolute path and WAS honoured. Two halves of one rule
+    # disagreeing is the #14904 shape: the seam lands where no running loader looks, and
+    # the caller that supplies a home (`install_capture(..., home=…)`,
+    # `session_verify.resolve_install_root`) is exactly the caller that cannot see it.
+    # Only a `~`-rooted value (and the unset default) is home-relative by definition.
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    home_relative = not env or env == "~" or env.startswith("~/")
+    if home_relative or not _pi_agent_dir_is_known():
+        try:
+            return resolved.relative_to(Path.home()) / "extensions"
+        except (ValueError, RuntimeError):
+            pass
+    return resolved / "extensions"      # absolute: an env-authoritative install path
+
+
 def _pi_artifact_contract() -> ArtifactContract:
     """Pi's seam — the TypeScript extension installed at
     ``~/.pi/agent/extensions/tortoise-capture.ts`` (#3575)."""
@@ -912,7 +965,12 @@ def _pi_artifact_contract() -> ArtifactContract:
         harness="pi",
         source=Path(__file__).resolve().parent / "pi-hooks" / PI_EXTENSION_NAME,
         install_name=PI_EXTENSION_NAME,
-        root_relpath=Path(".pi") / "agent" / "extensions",
+        # ⛔ pi's extension root is `join(getAgentDir(), "extensions")`, so
+        # `PI_CODING_AGENT_DIR` moves it (`dist/config.js::getAgentDir`). A hardcoded
+        # `.pi/agent/extensions` installed the seam where pi does not look — `onboard`
+        # reported it installed while the env-named agent dir stayed empty. `.relative_to`
+        # of the resolved dir gives the relpath whose expansion is that dir.
+        root_relpath=_pi_extensions_relpath(),
         volunteer_source=(Path(__file__).resolve().parent / "pi-hooks"
                           / PI_VOLUNTEER_EXTENSION_NAME),
     )
@@ -1003,6 +1061,15 @@ def artifact_root(harness: str, home: Path) -> Path | None:
     base = _artifact_env_base(contract, Path(home))
     if base is not None:
         return base / _artifact_relpath_under_env(contract)
+    # ⛔ pi's root relpath is ENV-DEPENDENT (`PI_CODING_AGENT_DIR`), and the frozen
+    # `ARTIFACT_CONTRACTS` entry was computed at import. Derive it here as well as in
+    # :func:`artifact_home`, so the two halves of the same invariant cannot disagree:
+    # with only `artifact_home` deriving, a `PI_CODING_AGENT_DIR` set AFTER the import
+    # gave `artifact_root(...) == <home>/.pi/agent/extensions` while the inverse read
+    # the env and returned the wrong base — a `--dir` round trip that #5351 exists to
+    # stop, reachable from any caller that resolves pi's path later than module load.
+    if harness == "pi":
+        return Path(home) / _pi_extensions_relpath()
     return Path(home) / contract.root_relpath
 
 
@@ -1031,15 +1098,71 @@ def artifact_home(harness: str, root: str | os.PathLike[str]) -> Path | None:
     contract = ARTIFACT_CONTRACTS.get(harness)
     if contract is None:
         return None
+    # ⛔ pi's root relpath is ENV-DEPENDENT (`PI_CODING_AGENT_DIR`), while the frozen
+    # `ARTIFACT_CONTRACTS` entry was computed at import. Deriving it here keeps the
+    # inverse consistent with the install even when the env changed after import — which
+    # is exactly the case a CLI that reads the env at startup and a test that sets it
+    # later both hit.
+    if harness == "pi":
+        relpath = _pi_extensions_relpath()
+        root_path = Path(root)
+        absolute = relpath.is_absolute()
+        tail = relpath.parts[1:] if absolute else relpath.parts
+        if not tail or tuple(root_path.parts[-len(tail):]) != tail:
+            return None
+        return Path(root_path.anchor) if absolute else root_path.parents[len(tail) - 1]
     if _artifact_env_base(contract, Path.home()) is not None:
         relpath = _artifact_relpath_under_env(contract)
     else:
         relpath = contract.root_relpath
-    parts = relpath.parts
     root_path = Path(root)
-    if not parts or tuple(root_path.parts[-len(parts):]) != parts:
+    # ⛔ AN ABSOLUTE RELPATH IS ROOTED AT THE FILESYSTEM ANCHOR. pi's agent dir can be
+    # relocated outside `$HOME` by `PI_CODING_AGENT_DIR`, and the contract then carries
+    # that absolute path — for which the old `parents[len(parts) - 1]` was an IndexError
+    # (and the suffix compare could never match, because the anchor is not a path
+    # component), so `hooks status` crashed on the very install `onboard` had written.
+    # Compare and invert against the relpath's TAIL, anchored at `/`.
+    absolute = Path(relpath).is_absolute()
+    tail = relpath.parts[1:] if absolute else relpath.parts
+    if not tail or tuple(root_path.parts[-len(tail):]) != tail:
         return None
-    return root_path.parents[len(parts) - 1]
+    if absolute:
+        return Path(root_path.anchor)
+    return root_path.parents[len(tail) - 1]
+
+
+def artifact_install_scope(harness: str, home: Path) -> Path:
+    """A derived install home as a REAL directory a guard can be scoped to.
+
+    :func:`artifact_home` is the exact INVERSE of :func:`artifact_root`, and for an
+    ABSOLUTE contract relpath the only base that inverts it is the filesystem ANCHOR
+    (``/`` — because ``/ / /a/b/extensions`` is ``/a/b/extensions`` for any base). That
+    answer is RIGHT as an inverse and WRONG as a directory, and consumers must not use
+    it as one: ``_symlink_escape("/", x)`` can never refuse, because every absolute
+    ``x`` has ``/`` among its parents, and ``_symlink_in_path("/", x)`` walks every
+    component from the root, so a ``$HOME`` reached through a symlink alias is reported
+    as a ``symlinked-install`` on a HEALTHY install.
+
+    A bare anchor is therefore replaced by the SEAM's own directory
+    (``artifact_root(harness, home).parent`` — for pi, the agent dir the seam lands in).
+    That keeps the refusal (a leaf symlink leaving the seam is still refused, and a
+    symlinked ``extensions`` dir is still refused) while staying exactly as broad as the
+    seam being guarded, instead of claiming to guard the whole filesystem.
+
+    ONE declaration with three consumers — ``detect_artifact_install``,
+    ``capture_install._install_guard`` (hence ``_install_pi``/``assert_seam_target``) and
+    the ``hooks upgrade`` CLI — for the same reason ``_install_guard`` itself is one: a
+    second derivation is how two halves of one rule come to disagree (#5351, #14904).
+    """
+    if home.is_absolute() and home == Path(home.anchor):
+        # ``artifact_root`` answers ``None`` for a harness that declares no artifact
+        # contract (``claude``/``codex``/``cursor``). No production path reaches this
+        # with an anchor today — their relpaths are relative, so ``artifact_home`` never
+        # answers one — but this is a shared helper, and a future caller must get the
+        # unchanged home rather than an ``AttributeError`` out of a guard.
+        root = artifact_root(harness, home)
+        return root.parent if root is not None else home
+    return home
 
 
 #: Shipped non-shell seams, by harness.  The version contract is the
@@ -3133,6 +3256,11 @@ def detect_artifact_install(root: str | os.PathLike[str],
     home = artifact_home(harness, root_path)
     if home is None:
         home = root_path
+    # ⛔ NOT a bare anchor: `_symlink_in_path("/", root)` walks every component from the
+    # filesystem root, so a `$HOME` reached through a symlink alias is reported as a
+    # `symlinked-install` on a HEALTHY install, and the remedy text then tells the user
+    # to replace a directory they cannot replace (#14904 review round 9).
+    home = artifact_install_scope(harness, home)
     root_link = _symlink_in_path(home, root_path)
     if root_link is not None:
         findings.append(Finding(

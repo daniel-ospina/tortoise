@@ -22,22 +22,22 @@ Every pool-eligible job in this repo asks for a **label**, never an architecture
 
 | `runs-on:` | count | who claims it |
 | --- | --- | --- |
-| `ubuntu-latest` | 80 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), and `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moves by one |
+| `ubuntu-latest` | 78 | GitHub-hosted **and** (while the fallback is engaged) the self-hosted pool — was 76 until `release-artifact-canary` added its `canary` + `report` jobs (#12422, which did not re-derive this row: 78), then the `consent-key-drift` scheduled job (#12464), then `cypher-diff.yml`'s `differential` job (#13098), and now `closes-coherence.yml`'s `closes-coherence` and `redis-guard.yml`'s `redis-guard` have LEFT this row for the fleet's x64 pool (#13596, departures 3 and 4 below), `test-graph-reaper.yml`'s `reap` job ADDED one (#14559: the empty-test-graph reaper's schedule), `fly-secret-declaration-drift.yml`'s `report` job ADDED one more (#14585: the hourly read-only drift report, which did not re-derive this row either — it left the page at 79 against a measured 80 — and `sweep` is the resolve body INSIDE that job, not a job id; measured at this head: the file's only job key is `report`, `:187`), and `publish-selfhost.yml`'s `build-and-publish` + `smoke` have LEFT it too (#14733, departure 5 below: the image they build and run is single-platform, so an `ubuntu-latest` landing on the ARM64 side published — or tried to run — an image of the wrong architecture). That workflow contributes TWO pre-strip lines against ONE job — its job's `runs-on:` plus the single whole-line comment below it that quotes the label — which is why the `N / M` figure below moves by two while this row moved by one. (`fly-secret-declaration-drift.yml` is that case; `publish-selfhost.yml`'s departure below contributes two pre-strip lines against TWO jobs — one `runs-on:` each, no label-quoting comment — so both figures fell by two with it) |
 | `ubuntu-24.04` | 10 | **GitHub-hosted, plus — as a temporary mitigation since 2026-10-29 — the self-hosted pool.** Pinned to hosted on purpose (#6897/#7867); the pin deadlocks while hosted is unavailable, so the pool now claims it too (see the label contract). |
 
-Counts are JOBS (not files), re-measured 2026-11-24 at this head (`yaml.safe_load` each workflow,
-count each job's `runs-on`): **80 / 10** — the label classes `--status`'s `label-coverage` block
+Counts are JOBS (not files), re-measured 2026-12-02 at this head (`yaml.safe_load` each workflow,
+count each job's `runs-on`): **78 / 10** — the label classes `--status`'s `label-coverage` block
 measures, though that block reports RUNNER counts per label, not job counts: measured on the live
 pool on 2026-10-29 it printed `ubuntu-24.04 = 7 of 7
 online runner(s)` (a bare version pin is measured against the x64 sub-pool, its own denominator,
 and only ONLINE runners are counted — an offline runner cannot be handed a job) and
 `ubuntu-latest = 0 of 12 online runner(s)` (a report — the gate is simply not routing that label
 here). ⛔ On THIS tree that block refuses instead — `exit 4` and NO row — because one job has no
-static label set at all (see *Verify it*); it counted 91 / 13 before it stripped whole-line
-comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so FOUR jobs
-here are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
-`ci.yml`'s `repo-harnesses` (the #10237 canary), plus the two #13596 housekeeping pins
-(`closes-coherence.yml`, `redis-guard.yml`) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
+static label set at all (see *Verify it*); it counted 89 / 13 before it stripped whole-line
+comments. Both rows count only jobs whose `runs-on` names a single `ubuntu-*` label, so SIX jobs
+here whose `runs-on:` names no `ubuntu-*` label are in neither — `python-ci.yml`'s `test` (`${{ fromJSON(matrix.runner) }}`, the refusal below),
+`ci.yml`'s `repo-harnesses` (the #10237 canary), the two #13596 housekeeping pins
+(`closes-coherence.yml`, `redis-guard.yml`), and the two #14733 selfhost pins (`publish-selfhost.yml`) — none of whose `runs-on` names an `ubuntu-*` label; `--status` reads every documented `runs-on` form (scalar, array, block
 sequence, and a `group:`/`labels:` mapping) and refuses with `exit 4` rather than guess on an
 expression it cannot resolve to a static label set — including when the expression is only ONE
 member of a list that otherwise parses, since a parsed sibling must not answer for an unparsed
@@ -54,9 +54,9 @@ The architecture labels are **derived by GitHub from the host at registration** 
 set by hand: the ARM64 VMs register `self-hosted, Linux, ARM64, self-hosted-arm64, ubuntu-latest`,
 and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`. So:
 
-- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly three jobs in the default tree name
-  one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, and the two #13596 housekeeping pins
-  `closes-coherence` + `redis-guard`), and nothing else in the tree is class-sensitive today.
+- `ARM64`/`X64` are **ornaments in DEFAULT routing** — exactly five jobs in the default tree name
+  one (`ci.yml`'s `repo-harnesses`, the #10237 canary below, the two #13596 housekeeping pins
+  `closes-coherence` + `redis-guard`, and the two #14733 selfhost pins `build-and-publish` + `smoke` — departure 5 below), and nothing else in the tree is class-sensitive today.
   They are NOT unroutable: labels match cumulatively and a custom label routes on its own (that is
   how `ubuntu-latest` reaches the pool, next bullet), so a bare `runs-on: self-hosted-x64` DOES
   select this box. What the repo refuses **as a default** is not a spelling but a CLASS — any
@@ -66,15 +66,15 @@ and this box registers `self-hosted, Linux, X64, self-hosted-x64, ubuntu-latest`
   never to `self-hosted`", and the reason is recorded at `:2151-2181` — a `self-hosted` pin removes
   the GitHub-hosted half of the race, so during a hosted outage the required leg WAITS and "the
   aggregate stays pending — not answered yet" instead of being answered by the pool.
-  **Four departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
-  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, and the two #13596 housekeeping pins do the same on non-required legs (all carry `OVERRIDES:` + outage-wait exposure).
+  **Five departures are recorded below** — `CI_SHARD_ROUTING=pool-split` names
+  `[self-hosted, self-hosted-x64]` on the ODD rows (OPT-IN), the #10237 canary pins it by DEFAULT on a non-required job, the two #13596 housekeeping pins do the same on non-required legs, and the #14733 selfhost pair does it because it is arch-coupled end to end (all carry `OVERRIDES:` + outage-wait exposure).
 - `ubuntu-latest` is a **custom label** on the pool. `scripts/ci_runner_gate.sh:289`
   (`fallback_on`) attaches it, `:292` (`fallback_off`) detaches it.
 - The ARM64-ness is an accident of the first runner's hardware (OrbStack VMs on an
   Apple-Silicon Mac — `mirror-images.yml:104` records `orbctl run -m pi-runner uname -m` →
-  `aarch64`). No workflow depends on an arm64 binary, container image, or wheel: the only
-  arch-sensitive job in the repo (`mirror-images`) copies a **manifest list** and is pinned to
-  a hosted label for an unrelated reason (a fresh egress IP).
+  `aarch64`). Arch-coupled jobs are NOT only `mirror-images` (a **manifest list** copy, pinned to a
+  hosted label for a fresh egress IP): `publish-selfhost.yml`'s `build-and-publish` + `smoke` BUILD
+  and RUN a single-platform image — pinned to the x64 pool (#14733, departure 5 below).
 
 **Contradiction test.** The recorded decision is that the local pool is **fallback-only**
 (`scripts/ci_runner_gate.sh:1-30`: jobs landing on local hardware compete with the agent fleet
@@ -1093,6 +1093,89 @@ repair, one layer up. ⛔ Its limit, stated so it is not over-read: it checks th
 job are BOTH NAMED in some departure record, not that the record attributed them correctly (the
 page could swap the two jobs between their files and stay green). Attribution is the reviewer's
 job; the guard's job is that an unrecorded pin cannot land silently.
+
+### Residual: the #14733 selfhost publish + smoke pins are POOL-ONLY — departure 5
+
+**OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `publish-selfhost.yml`'s
+`build-and-publish` job and its `smoke` job now read `runs-on: [self-hosted, self-hosted-x64]`
+(#14733), because the artifact they build and run is published **single-platform**
+(`platforms: linux/amd64`, pinned in the same change) and the label they used to name,
+`ubuntu-latest`, is answered by **both** architectures in this fleet. An arch-coupled pair cannot be
+split across a dice roll: the job that RUNS the image must be the architecture the job that BUILT it
+published for.
+
+Measured 2026-12-02 — three pushes, one workflow, the same file each time:
+
+| push | `build-and-publish` ran on | published | `smoke` ran on | verdict |
+| --- | --- | --- | --- | --- |
+| `94d9d7c3f3d3` | `pi-runner-vm-5` (**aarch64**) | arm64-only `:latest` | GitHub-hosted (x64) | **RED** — `no matching manifest for linux/amd64` |
+| `f0753381ca09` | GitHub-hosted (x64) | amd64-only `:latest` | GitHub-hosted (x64) | green |
+| `ace9ddaf9498` | GitHub-hosted (x64) | amd64-only `:latest` | `pi-runner-vm-6` (**aarch64**) | **RED** — `no matching manifest for linux/arm64/v8` |
+
+Both reds are the same coin landing twice, from opposite sides — and the tag's platform is whatever
+built last. Read at ~03:05Z on 2026-12-02, `:latest` was an OCI index (its own digest
+`f53c969c…`) holding exactly ONE platform manifest (`linux/amd64`, `c963ba2a…`) plus an attestation
+entry. It had been written by the amd64 push at `02:14:38Z`, which replaced the amd64 index
+`d8796fb3…` pushed at `00:45:10Z` — which had in turn replaced the **arm64-only** index `973ea32f…`
+the `pi-runner-vm-5` push wrote at `00:09:57Z`: three different indexes — two architectures, three
+commits — owned one tag in just over two hours. That is a **consumer** defect and not only a CI
+one: this workflow's own header says the tag exists "for the README quickstart", so a merge that
+built on the ARM64 pool published an image an amd64 user cannot pull — and the reverse. #14733
+scoped this class to `smoke` and declared `build-and-publish` "not affected" because it "neither
+pulls a platform-specific manifest"; that PREMISE is true and its VERDICT is not — a build that does
+not pull one still WRITES one, and the local build is precisely what tagged the wrong arch.
+
+What the pin costs, in the modes this page records. **No hosted half**: the pin names only pool
+labels, so while the x64 pool is down or those labels are detached, `build-and-publish` waits with
+no hosted half to race and `smoke` is never dispatched. ⛔ Price it exactly, because both directions
+are easy to overstate.
+
+- A **never-dispatched** `smoke` freezes NOTHING, and it is not a pending check: `admin-merge.sh`
+  reports the base's pending/absent surface as "CONTEXT ONLY: it never blocks", and
+  `tools/merge_throughput.py::base_blocking_reds` filters REDS only. The cost of a pool outage is the
+  loss of the verdict — the self-host publish path goes dark with nothing red to show for it.
+- A **red** `smoke` IS a code-measuring base red (`push` is not in `NON_CODE_EVENTS`), so every lane
+  is told it is a base red the PR must not certify without measuring — the loop actually observed on
+  2026-12-02 ("Base red(s) this PR has not measured: smoke"). It does not freeze main outright: 56
+  commits landed between the 2026-11-26 red and this change, and the rail deliberately still lands a
+  PR that REPAIRS a red base. #14733's "no commit has landed on `main` since" was true AT ITS FILING
+  (`2026-11-26T14:25Z`, ~90 minutes after that red); quote it as that filing-time observation, never
+  as a standing property.
+
+What the pin buys is not a smaller blast radius but an EARNED verdict: before it, `smoke` reddened on
+an ambient property (which runner won the label) that no operator action could fix — 3 of this
+workflow's last 50 runs failed on EXACTLY that mismatch (measured 2026-12-02; two more failed
+elsewhere: a pool-side `buildx`/`pip` timeout in `packaging-smoke` that skipped `smoke` entirely, and
+one `docker: invalid reference format`), and with the pair drawn independently from a pool two architectures answer, the
+conditional mismatch rate once BOTH halves land on pool hardware is about half. ⛔ It is NOT free
+either: `smoke` **pulls** the image, measured at **3.44 GB compressed** (~10 GB on disk, 15 layers)
+onto a pool runner whose sizing unit is 8 GB (`tools/install-ci-runner-x64.sh`,
+`DISK_PER_RUNNER_GB`); the daemon caches layers, so only a cold box pays the pull — and NOTHING in
+this tree prunes images (`tools/container_reaper.py` reaps containers only, and `docker system prune
+-a` is recorded there as never attempted), so the boxes accumulate them. Size the disks accordingly
+rather than assuming a reclaimer that does not exist.
+
+Why this is not the regression it resembles: it REMOVES the ARM64 leg instead of adding one. On the
+same image, `build-and-publish` took **~71 minutes** on `pi-runner-vm-5` (`22:58:24Z` start →
+`00:09:57Z` manifest push) against **~6 minutes** on a GitHub-hosted x64 runner (a ~9½-minute job) —
+so the heavy build
+no longer lands on the ARM64 pool at all, and no run can publish an image for an architecture its
+`smoke` cannot run.
+
+⛔ The alternative that needs NO pin is a MULTI-ARCH publish (`platforms: linux/amd64,linux/arm64`,
+with `docker/setup-qemu-action` for the emulated leg), which makes the tag arch-independent and lets
+`smoke` stay on `ubuntu-latest`. It is rejected **on measurement, not taste**: every code merge would add a second,
+EMULATED leg to an image whose native arm64 build already took ~71 minutes, and the queue is this
+fleet's binding constraint (the 8-hour waits recorded above). If that cost is ever paid down, this
+departure is the thing to revisit — the pin exists because single-platform publishing forces the
+pair onto one architecture, not because the pool is the preferred home for a docker build.
+
+**The audit rule this leaves behind** (the reason the pinned pair is not a one-off): *The finding*
+above used to say "No workflow depends on an arm64 binary, container image, or wheel" — TRUE while
+every job that publishes or runs such an image does so on ONE host it shares an architecture with
+(`packaging-smoke` builds and runs on the same runner, so the label cannot split it), and FALSE the
+moment the two halves are scheduled by a label two architectures answer. Audit a new arch-sensitive
+job against THAT shape, not against the absence of an `arm64` string in its `runs-on:`.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 
