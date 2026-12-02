@@ -4887,7 +4887,7 @@ class TestProductRootMarkerContract:
         marker_writes = [
             ln for ln in code_lines
             if re.search(r">>?\s*\"?\$\{?ROOT_MARKER_FILE\b", ln)
-            or re.search(r"\btee\b[^\n]*\b\$\{?ROOT_MARKER_FILE\b", ln)]
+            or re.search(r"\btee\b[^\n]*\$\{?ROOT_MARKER_FILE\b", ln)]
         assert marker_writes == [], (
             "the `Host preflight` step WRITES `$ROOT_MARKER_FILE` with a "
             f"redirection: {marker_writes}. The marker assertion reads THAT "
