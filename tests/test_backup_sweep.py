@@ -1974,6 +1974,66 @@ def test_sweep_empty_graph_with_no_baseline_stays_silent(shared_proj):
                        for i in res["incidents"])
 
 
+def test_sweep_empty_graph_with_a_healthy_zero_baseline_stays_silent(shared_proj):
+    """#12136 (review round 5): steady-0 with a READABLE `node_count: 0` is silent.
+
+    The 0-node path has two must-stay-silent shapes, and only the ABSENT one was
+    pinned: `test_sweep_empty_graph_with_no_baseline_stays_silent` covers a graph
+    with no `state.json`, while `test_sweep_zero_baseline_is_healthy_not_corrupt`
+    seeds `node_count: 0` on a graph that HAS a node — so it exits at `backed_up`
+    and never reaches the empty branch, pinning the warning's absence rather than
+    the silence.
+
+    This is exactly the baseline a re-baseline of an empty graph produces
+    (`count_data_nodes` → 0), so the arm that fires for a corrupt count must not
+    fire for a healthy zero — and it is the arm every review round of this PR has
+    been one edit away from breaking.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj, seed_point=False)  # EMPTY graph
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 0,
+                "label_counts": {},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        assert res["results"]["team_x"]["status"] == "empty_skipped"
+        assert not any(i["kind"] == "DATA_LOSS_CANDIDATE"
+                       for i in res["incidents"])
+        # A fire would not have touched state; this is the accepted-path check
+        # that the sweep did not rewrite it either (empty_skipped returns first).
+        assert read_graph_state(store, "team_x", "default")["node_count"] == 0
+
+
+def test_state_object_exists_does_not_claim_presence_on_a_storage_fault(
+        shared_proj):
+    """#12136 (review round 5): presence-UNKNOWN must not be reported as PRESENT.
+
+    `_state_object_exists` used to answer `True` for any non-`KeyError` download
+    failure. That fed `state_object_unparsable` → `prior_total_unknown` → a
+    `DATA_LOSS_CANDIDATE` on a 0-node sweep, so ONE transient GET on the legacy
+    mirror minted a P0-class incident on a brand-new org — and because a fire does
+    not write state it re-filed on every sweep and needed a manual close. That is
+    the false-incident noise this change exists to end.
+    """
+    from tortoise import backup_sweep
+
+    class _FaultyStorage(MemoryStorage):
+        def download(self, key):
+            raise ConnectionError("transient")
+
+    assert backup_sweep._state_object_exists(
+        _FaultyStorage(), "team_x", "default") is False
+
+
 def test_sweep_absent_baseline_does_not_warn_about_corruption(shared_proj, caplog):
     """#12136 (review P3): a graph with NO baseline is not a corrupt one.
 

@@ -37,8 +37,21 @@ per-GRAPH — state, dumps, and retention are graph-scoped, #2313):
   A breach on a LABEL-WIDE bookkeeping label (`_EXPORT_SKIP_LABELS`: `EpMeta` /
   `GraphEventMeta` / `TeamMeta`) is MIGRATED instead (#12136): the counting
   predicate excludes any node carrying such a label, so a legacy baseline's
-  `n → 0` for it is an artefact of that baseline's definition — provable, no
-  judgement call — and the archive is kept while the baseline advances. A MIXED
+  `n → 0` for it is an artefact of that baseline's definition — provable from the
+  current predicate with no node read — and the archive is kept while the
+  baseline advances. ⚠️ THE PROOF HAS A PREMISE, and this docstring states it
+  rather than implying it (#12136 review round 5): what the predicate proves is
+  that the label is not counted NOW. Concluding that the baseline PREDATES
+  #8595 additionally requires `_EXPORT_SKIP_LABELS` to have been unchanged
+  since — true of every baseline that exists today (`{GraphEventMeta,
+  TeamMeta}` from #302, `EpMeta` from #1625, both long before #8595), and NOT
+  guaranteed forever: a FUTURE addition to the skip set is invisible to an
+  UNSTAMPED baseline (no provenance ⇒ `definition_changed` is False by
+  construction), so a real drop on the newly-skipped label would be migrated
+  instead of fired — the fail-open direction this guard exists to prevent.
+  A STAMPED baseline is protected by `label_drift_provenance_changed`; an
+  unstamped one is not, and the unstamped population is exactly the
+  currently-firing graphs (a fire does not write state). A MIXED
   label (`Meta`) is NOT migrated: it may have been real content. Every accepted
   baseline also records `label_counts_provenance` (census query + predicate +
   skip sets + digest), so a FUTURE definition change reads as a definition
@@ -663,9 +676,26 @@ def _split_structural_label_breaches(
     bare ``MATCH (n)`` counter, which counted the projection's own bookkeeping
     (``EpMeta`` / ``GraphEventMeta`` / ``TeamMeta``). Its ``n → 0`` is therefore
     STRUCTURAL — an artefact of the baseline's definition, provable from the
-    current predicate with no node read and no judgement call — and it is what
+    current predicate with no node read — and it is what
     makes the guard fire, delete the just-uploaded archive, and re-fire forever
     (a fire does not advance the baseline).
+
+    ⛔ WHAT THAT PROOF ASSUMES (#12136 review round 5). The predicate proves the
+    label is not counted NOW; concluding the baseline PREDATES #8595 also
+    requires ``_EXPORT_SKIP_LABELS`` to have been unchanged since. It has been
+    (``{GraphEventMeta, TeamMeta}`` from #302, ``EpMeta`` from #1625 — all long
+    before #8595), so the inference is sound for every baseline that exists
+    today. It is NOT sound in general: a FUTURE addition to the skip set is
+    invisible to an UNSTAMPED baseline (``label_counts_provenance`` absent ⇒ the
+    consumer's ``definition_changed`` is False by construction), so a real drop
+    on a newly-skipped label would be MIGRATED — archive kept, baseline advanced
+    — instead of fired. A STAMPED baseline is protected by
+    ``label_drift_provenance_changed``; an unstamped one is not, and the
+    unstamped population is precisely the currently-firing graphs, because a
+    fire does not write state. Closing that fully means refusing to migrate on an
+    unstamped baseline, which would reinstate the forever-firing archive delete
+    for every graph this change exists to rescue — the trade is recorded here
+    rather than left implicit.
 
     Migration is deliberately limited to what is PROVABLE, i.e. the label-wide
     skip set. A MIXED label such as ``Meta`` is NOT migrated, even though the
@@ -889,6 +919,11 @@ def _state_object_exists(storage, org_id: str, graph_id: str) -> bool:
     the guards blind and must be reported (#12136 review P3). A successful
     download means PRESENT even when the bytes will not parse.
 
+    ⛔ A FAILED download that is not a ``KeyError`` means UNKNOWN, and this returns
+    ``False`` for it (#12136 review round 5): claiming PRESENT on an
+    unclassifiable storage fault minted a false, never-closing
+    ``DATA_LOSS_CANDIDATE`` on a clean empty org — see the comment at the except.
+
     ⚠️ Only the presence is probed here; the parse is :func:`_read_json`'s, so
     the two can never disagree about WHICH keys form the baseline. That includes
     the LEGACY FALLBACK, which :func:`read_graph_state` takes only for the
@@ -907,8 +942,22 @@ def _state_object_exists(storage, org_id: str, graph_id: str) -> bool:
         except KeyError:
             continue
         except Exception:
-            # A storage error is not proof of absence: report rather than guess.
-            return True
+            # ⛔ ANY OTHER FAILURE IS "PRESENCE UNKNOWN", AND UNKNOWN MUST NOT
+            # CLAIM PRESENT (#12136 review round 5). Reporting `True` here feeds
+            # `state_object_unparsable`, which sets `prior_total_unknown` and —
+            # on a 0-node sweep — files `DATA_LOSS_CANDIDATE` with
+            # `previous: null`. Reachable on a CLEAN surface: the `default`
+            # graph's legacy mirror GET raises a non-`KeyError` on a transient
+            # storage fault (R2 normalises only "no such key"), so ONE bad GET
+            # minted a P0-class incident on a brand-new org that never held a
+            # node — and because a fire does not write state it re-filed on
+            # every sweep and needed a manual close. That is the false-
+            # `DATA_LOSS_CANDIDATE` noise this whole change exists to end, so
+            # the direction is flipped: a failed probe reads as ABSENT (the
+            # sweep proceeds, backs up and re-stamps, which self-heals), and a
+            # genuinely corrupt object still parses to `{}` on the read side, so
+            # `_read_json`'s own diagnostic is unaffected.
+            continue
         return True
     return False
 
