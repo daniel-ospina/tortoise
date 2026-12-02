@@ -108,13 +108,28 @@ chain already lives in `_report_capture`, a nested `async def`, and nesting a
 coroutine changes nothing about which thread runs it (it is `await`ed on the
 loop). That assertion was falsified against `origin/main` before it landed.
 
+⛔ AND A SUBMISSION THAT NAMES NOTHING IS NOT A SUBMISSION (#14535). Properties
+1-5 all decide on a NAME — a bare `def` name or an `obj.name` attribute whose
+`.attr` matches — so a submission of an ATTRIBUTE that merely shares the chain's
+name satisfied every one of them while the only real definition was never handed
+to the pool; the pin reported "submitted and awaited" about a callable that does
+not exist, and the worker raised `AttributeError` inside `_CAPTURE_EXECUTOR` so
+the chain ran nowhere (measured GREEN before `_unresolved_submissions` existed).
+The spelling must therefore RESOLVE to a definition before it counts: an
+attribute to a method of a class THIS module defines, a bare name to a binding
+outside a class body. The direction is deliberately conservative where the walk
+cannot see (a method inherited from another module REDs) — friction on a pin,
+never a silent pass.
+
 WHAT WOULD RED IT. Reverting the chain to the loop (the pre-#13722 shape, no
 submission at all) reds 1; a submission to a different pool reds 1; dropping the
 `await` (`asyncio.ensure_future`, a bare un-awaited `_run_off_loop(...)`) reds 2;
 turning the containing function into a coroutine function reds 3; and any second
 reference to the chain — an inline `_stamp_chain()` beside a surviving (even
 unreachable) submission, an extra inline call next to the real one, or
-`_CAPTURE_EXECUTOR.submit(_stamp_chain)` — reds 4.
+`_CAPTURE_EXECUTOR.submit(_stamp_chain)` — reds 4. Submitting
+`self._stamp_chain` while the local `def` is never handed to the pool reds the
+resolution arm (#14535).
 
 ⛔ WHY ARM 4 EXISTS AT ALL (review finding, measured on `/tmp` mutants): arms 1
 and 2 asked whether an awaited submission **of that name** exists ANYWHERE, which
@@ -299,8 +314,10 @@ def _off_loop_submissions(
     but an attribute-spelled CALLEE (`hosted_api._run_off_loop(…)`) is outside
     this population. Declared rather than widened because widening it would let a
     same-named attribute satisfy "the owner is submitted" for a local `def` that
-    is never handed to the pool — #14535's tracked FAIL-OPEN, which the `fn`
-    argument already carries. The direction is the SAFE one (measured): because
+    is never handed to the pool — the #14535 fail-open, which
+    `_unresolved_submissions` now CLOSES for the `fn` argument by requiring a
+    spelling to RESOLVE to a definition; widening the callee would spread that
+    exposure to a second site. The direction is the SAFE one (measured): because
     `_submitted_names` cannot see that spelling either, the owner has no visible
     submission and arm 1 REDs, i.e. a false RED on a legal refactor rather than a
     silent pass. `test_the_submission_callee_spelling_is_declared_not_silently_widened`
@@ -404,6 +421,101 @@ def _submitted_names(tree: ast.Module) -> list[ast.Name | ast.Attribute]:
         ):
             out.append(args[1])
     return out
+
+
+def _unresolved_submissions(
+    tree: ast.Module, owners: set[str],
+) -> dict[int, str]:
+    """`line -> spelling` for every submission OF AN OWNER whose callable resolves to NO definition.
+
+    ⛔ A SUBMISSION THAT NAMES NOTHING IS NOT A SUBMISSION (#14535, measured).
+    Every other arm agrees on a NAME — `_callable_name` answers the `id` of a bare
+    `ast.Name` or the `.attr` of an `ast.Attribute` — so a submission of an
+    ATTRIBUTE whose `attr` merely equals the chain's name satisfies arms 1-3 while
+    the only real definition is never handed to the pool. Measured on this very
+    checker before this arm existed: a module keeping its nested
+    `def _stamp_chain` untouched and unreferenced, and submitting
+
+        await _run_off_loop(_CAPTURE_EXECUTOR, self._stamp_chain)
+
+    left the pin GREEN (`1 passed`). At run time the pool worker raises
+    `AttributeError` (`hosted_api.py` defines `_stamp_chain` only as a nested local
+    `def`), so no record is written, no stamp chain runs, no warning is emitted —
+    and property 5's claim ("every submission … is REACHABLE") is false about a
+    callable that does not exist. `self._stamp_chain` is not a shape the shipped
+    module has; it is the shape one typo or one refactor produces, and a gate that
+    reads it as "submitted and awaited" is the silent-loss state this file exists
+    to refuse.
+
+    So a spelling must RESOLVE before it counts, and the namespace it resolves in
+    is the one its SHAPE implies — a name graded in the wrong namespace is exactly
+    the false pass above:
+
+    * an `ast.Attribute` (`holder._stamp_chain`) resolves only to a METHOD of a
+      CLASS defined in this module, the only place a module can supply an
+      attribute. A class that inherits the method from another module is therefore
+      ungradable here and REDs — the conservative direction `#14535` sanctions, and
+      it is friction on a pin, never a silent pass;
+    * a bare `ast.Name` resolves only to a name bound OUTSIDE a class body — a
+      `def`, an import, or an assignment. A bare name bound by a method ALONE is a
+      `NameError` at run time, so accepting it would re-open the same hole one
+      spelling over.
+
+    ⛔ THE POPULATION IS THE OWNERS, NOT EVERY CAPTURE-POOL SUBMISSION IN THE
+    MODULE (measured on `hosted_api.py` when this arm was first written): the
+    module hands FOUR other callables to `_CAPTURE_EXECUTOR`
+    (`_write_session_and_turns`, `sdk._create_event`,
+    `sdk._materialize_session_source`, `build_master_list`) and two of them are
+    ATTRIBUTE submissions whose owners are not in this pin's population at all. A
+    module-wide rule therefore reported four unreachable callables that are none of
+    this pin's business — a gate reding about a seam it does not grade. Scoping to
+    `owners` (the functions a stamp call lives in) keeps the claim and the
+    measurement the same population.
+
+    An unresolved spelling REDs rather than being ignored, and deliberately not
+    dropped the way an unstamped pool send is dropped in
+    `test_13722_projection_open_round_trips.py`: there, dropping under-counts a
+    metric; here, dropping would leave `submitted` populated by a name no
+    definition backs, which is the state this function exists to refuse.
+    """
+    class_methods = {
+        id(child)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+        for child in node.body
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    class_attrs = {
+        node.name for node in ast.walk(tree) if id(node) in class_methods
+    }
+    bound_outside_a_class = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and id(node) not in class_methods
+    }
+    bound_outside_a_class |= {
+        (node.asname or node.name.split(".")[-1])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.alias)
+    }
+    bound_outside_a_class |= {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
+    unresolved: dict[int, str] = {}
+    for node in _submitted_names(tree):
+        name = _callable_name(node)
+        if name is None or name not in owners:
+            # pragma: no cover — `_submitted_names` filters the first case out, and
+            # every `name` here is an owner by construction of the third.
+            continue
+        resolvable = class_attrs if isinstance(node, ast.Attribute) \
+            else bound_outside_a_class
+        if name not in resolvable:
+            unresolved[node.lineno] = ast.unparse(node)
+    return unresolved
 
 
 def _off_loop_references(tree: ast.Module, name: str) -> list[tuple[int, bool]]:
@@ -1008,6 +1120,25 @@ def _check_stamp_chain_off_loop(
     submitted = {(pool, fn) for _line, pool, fn, _aw in submissions}
     awaited = {(pool, fn) for _line, pool, fn, aw in submissions if aw}
 
+    # ⛔ THE SPELLING MUST RESOLVE TO A DEFINITION BEFORE IT COUNTS (#14535). This
+    # arm sits BEFORE the name-uniqueness and submission arms on purpose: those two
+    # are the arms a name-matching attribute satisfies, so a reader who is told
+    # "the owner is submitted" must not have to discover afterwards that the
+    # submitted thing does not exist. `_unresolved_submissions` carries the
+    # measurement (a GREEN pin over a chain that runs nowhere) and the resolution
+    # rule for each shape.
+    unresolved = _unresolved_submissions(tree, owners)
+    assert not unresolved, (
+        f"a {_OFF_LOOP}({_OFF_LOOP_POOL}, …) submission in {label} hands the pool "
+        f"a callable that resolves to NO definition: {sorted(unresolved.items())} "
+        "(line: spelling). Every other arm here matches a NAME — a bare name or "
+        "an `obj.name` attribute — so the spelling is accepted without asking what "
+        "it resolves to, and at run time the worker raises "
+        "`AttributeError`/`NameError` INSIDE the capture pool: the chain never "
+        "runs, so there is no record, no `PointRevised`, no eventId and no warning, "
+        "and this pin would stay GREEN (#14535). Submit the definition itself: a "
+        "bare `def` name, or a method of a class THIS module defines.")
+
     # ⛔ THE NAME MUST RESOLVE TO ONE DEFINITION (#13722 review cycle 7, P2). The
     # match above is on the function NAME, so a SECOND def with the same name — the
     # natural thing when a handler is cloned — is graded by the FIRST one's
@@ -1330,6 +1461,24 @@ async def handler():
     await _run_off_loop(_CAPTURE_EXECUTOR, _stamp_chain)
 ''',
         "definitions in",
+    ),
+    (
+        # arm 3b — a submission whose spelling resolves to NO definition is not a
+        # submission (#14535). `self._stamp_chain` matches the chain's NAME while
+        # the only `def` is never handed to the pool, so arms 1-3 are satisfied by
+        # an AttributeError waiting to happen inside the worker.
+        "submission-spells-an-attribute-no-class-defines",
+        '''
+class Holder:
+    pass
+
+def _stamp_chain(point):
+    _stamp_capture_provenance(point)
+
+async def handler():
+    await _run_off_loop(_CAPTURE_EXECUTOR, self._stamp_chain)
+''',
+        "resolves to NO definition",
     ),
     (
         # arm 4 — the chain is submitted to the capture pool at all.
@@ -1852,6 +2001,80 @@ def test_the_arms_agree_on_what_a_reference_is() -> None:
     assert [n.lineno for n in _submitted_names(not_awaited)] == [2]
 
 
+def test_a_submission_must_resolve_to_a_definition_not_merely_a_name() -> None:
+    """#14535: a matching NAME is not a submission — a DEFINING shape is.
+
+    ⛔ THE FALSE PASS THIS CLOSES, AND BOTH HALVES OF ITS DIRECTION.
+    `_unresolved_submissions`' docstring carries the measurement (a GREEN pin over
+    a chain that runs nowhere). What needs a pin of its own is the DIRECTION of the
+    resolution rule: a fix that simply rejected every attribute would close the
+    false pass by over-blocking the legal refactor `_refers_to` blesses — the safe
+    direction, but still a gate that mis-grades real code. So all three shapes are
+    asserted here: an attribute NO class in the module defines REDs, a CLASS METHOD
+    submitted by attribute stays GREEN, and a bare name bound only by a method REDs
+    (it is a `NameError` at run time — the same hole one spelling over).
+
+    ⛔ ROW (1) IS THE SHIPPED CHECKER'S OWN MEASURED OUTPUT, not a hypothetical: at
+    the head this arm was added to, `_check_stamp_chain_off_loop` returned silently
+    on that source. The assertion on `_off_loop_submissions` above the raise keeps
+    the row honest — if the fixture stops being a shape arms 1-3 accept, the row
+    would no longer prove that a name match alone is not enough, and it would pass
+    for the wrong reason.
+    """
+    # (1) THE MEASURED FALSE PASS. The local `def` exists and is never submitted;
+    #     `self._stamp_chain` satisfies every name-matching arm on its own.
+    false_pass = _tree([
+        "class Holder:",
+        "    pass",
+        "",
+        "def _stamp_chain(point):",
+        f"    {_STAMP_DOOR}(point)",
+        "",
+        "async def handler():",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, self._stamp_chain)",
+    ])
+    assert _off_loop_submissions(false_pass) == [
+        (8, _OFF_LOOP_POOL, "_stamp_chain", True)
+    ], (
+        "the fixture stopped being a shape arms 1-3 accept, so the row below no "
+        "longer proves that a matching name is not enough on its own")
+    assert _unresolved_submissions(false_pass, {"_stamp_chain"}) == {
+        8: "self._stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            false_pass, ast.unparse(false_pass), "attr-no-definition")
+
+    # (2) THE NEGATIVE CONTROL: the legal class-method refactor stays GREEN. Without
+    #     this row, "reject every attribute submission" would satisfy row (1).
+    legal = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler(holder):",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, holder._stamp_chain)",
+    ])
+    assert _unresolved_submissions(legal, {"_stamp_chain"}) == {}
+    _check_stamp_chain_off_loop(legal, ast.unparse(legal), "attr-defined")
+
+    # (3) THE BARE SPELLING IS GRADED IN ITS OWN NAMESPACE: a name bound only by a
+    #     METHOD is not a module-scope `def`, so handing it to the pool is a
+    #     `NameError` — accepted here, it would re-open row (1) one spelling over.
+    method_only = _tree([
+        "class Holder:",
+        "    def _stamp_chain(self, point):",
+        f"        {_STAMP_DOOR}(point)",
+        "",
+        "async def handler():",
+        f"    await {_OFF_LOOP}({_OFF_LOOP_POOL}, _stamp_chain)",
+    ])
+    assert _unresolved_submissions(method_only, {"_stamp_chain"}) == {
+        6: "_stamp_chain"}
+    with pytest.raises(AssertionError, match="resolves to NO definition"):
+        _check_stamp_chain_off_loop(
+            method_only, ast.unparse(method_only), "bare-method-only")
+
+
 def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> None:
     """The submission CALLEE is a bare name — declared, and pinned in BOTH directions.
 
@@ -1860,8 +2083,10 @@ def test_the_submission_callee_spelling_is_declared_not_silently_widened() -> No
     handed to `_run_off_loop(_CAPTURE_EXECUTOR, …)`" without naming a spelling, so
     a reader infers the attribute form counts; it does not, and it is NOT widened
     here because a same-named attribute would then satisfy "submitted" for a
-    local `def` never handed to the pool — the fail-open #14535 owns for the `fn`
-    argument already. Widening the callee would spread that exposure.
+    local `def` never handed to the pool — the fail-open #14535 owned for the `fn`
+    argument, which `_unresolved_submissions` now closes by requiring a spelling to
+    resolve to a definition. Widening the callee would spread that exposure to a
+    second site; it is refused here and `fn` is graded instead.
 
     ⛔ AND THE RESIDUAL IS THE SAFE DIRECTION (measured): the attribute-spelled
     callee is invisible to `_submitted_names` too, so arm 1 REDs — a false RED on
