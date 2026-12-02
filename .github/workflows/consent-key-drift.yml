@@ -278,12 +278,15 @@ jobs:
               #     search that answered `__ERR__`, a non-numeric issue id), or a
               #     close write the API REFUSED (`af_close_issue`: the PATCH was
               #     rejected, "it stays OPEN"). ⛔ RETRY IS NOT ONE PROMISE HERE: a
-              #     transient search fault is cleared by the next green tick, a
-              #     refused PATCH likewise, but no token / no `gh`/`jq` fails
-              #     identically on EVERY tick (`auto-file-issue.sh` exits before the
-              #     search) — so those need the credential or tool restored, and
-              #     §4.4 says so while a bare "it retries" would tell an operator to
-              #     wait for something that cannot happen.
+              #     transient search fault is cleared by the next green tick, but no
+              #     token / no `gh`/`jq` fails identically on EVERY tick
+              #     (`auto-file-issue.sh` exits before the search), so those need the
+              #     credential or tool restored — and so does a PATCH refused on
+              #     PERMISSIONS, which is this workflow's own named hazard (the token
+              #     must carry `issues: write`): `af_close_issue:331` sends the PATCH's
+              #     stderr to /dev/null, so a 403 is indistinguishable from a 5xx and
+              #     the log will look transient forever. §4.4 says all three; a bare
+              #     "it retries" tells an operator to wait for what cannot happen.
               #   · AT the close — the response did not confirm it (`state !=
               #     closed`, the substrate's "may still be OPEN"): the state is
               #     UNVERIFIED, not OPEN. ⛔ The PATCH may have LANDED, and then the
@@ -304,7 +307,7 @@ jobs:
               # search failure, and the next one folded the refused/unconfirmed
               # close into "still OPEN" — both mis-describe at least one real exit.
               if [ "$rc" -ne 0 ]; then
-                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE the close leaves the issue OPEN with nothing claimed resolved (a transient search fault or a refused PATCH is retried by the next green tick; a missing token or gh/jq is NOT — every tick fails the same way until it is fixed), a close whose RESPONSE did not confirm it leaves the state UNVERIFIED (if the PATCH landed it is CLOSED and no later tick writes the record), and a failure AFTER a close leaves it CLOSED with the RECORD defective — either the resolution note was never POSTED (write it by hand) or it exists and only its AUTHOR is unverified (write nothing) (#13192)" >&2
+                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE the close leaves the issue OPEN with nothing claimed resolved (a transient search fault is retried by the next green tick; a missing token or gh/jq is NOT, and neither is a PATCH refused on PERMISSIONS — the substrate discards that HTTP status, so fix the credential rather than waiting — every tick fails those the same way until they are fixed), a close whose RESPONSE did not confirm it leaves the state UNVERIFIED (if the PATCH landed it is CLOSED and no later tick writes the record), and a failure AFTER a close leaves it CLOSED with the RECORD defective — either the resolution note was never POSTED (write it by hand) or it exists and only its AUTHOR is unverified (write nothing) (#13192)" >&2
               fi
               return 0
             }
