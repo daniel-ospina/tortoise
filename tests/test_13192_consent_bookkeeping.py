@@ -537,36 +537,43 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "end delimiter `at` silently spans the AFTER arm and every later warning, so "
             f"this pin grades the wrong clause: {head[1]!r}")
         at = tail[0]
+        # ⛔ THE MECHANISM, STATED ONCE: remove ONLY a TRUE SUB-CASE GUARD — a
+        # parenthetical that opens with a conditional AND carries a negation
+        # ("if it did not land …"). Everything else is GRADED, never deleted.
+        # ⛔ Three earlier forms of this pin each failed a fresh review, and the reason
+        # was always the same: they removed or enumerated TEXT instead of grading the
+        # CLAIM. Recorded, because each failure is a distinct bypass and the next editor
+        # should not re-introduce one:
+        #   · `at.split("(", 1)[0]` — blinded the pin to any OPEN claim AFTER a paren,
+        #     and made it VACUOUS (a single space) when the clause opened with one.
+        #   · removing every paren that OPENS with one of five words — deleted
+        #     `(if the PATCH landed the issue stays OPEN)` without reading it, so an
+        #     INVERTED conditional was silently discarded.
+        #   · an enumerated `folded` tuple — the ordinary phrasings `leaves the ISSUE
+        #     open`, `the state remains open`, `still OPEN` were all absent from it and
+        #     passed (measured). A spelling list is never the claim.
+        _true_sub_case = re.compile(
+            r"\((?:if|unless|otherwise|where|when)\b[^()]*"
+            r"(?:\bnot\b|\bnever\b|\bno\b)[^()]*\)")
+        unguarded = _true_sub_case.sub(" ", at)
+        # ⛔ The STATE claim must SURVIVE OUTSIDE every paren. A clause whose only
+        # `UNVERIFIED` lives inside a conditional states no state at all: wrapping the
+        # whole clause in one such paren left `unguarded` a single space and every later
+        # assertion satisfied vacuously (measured GREEN).
         # Alternatives, not one spelling: UNCONFIRMED is the same state under another
         # name and must not red a true warning (a synonym reword did, measured) — the
         # SLICE above is what makes this assertion falsifiable, not the exact word.
         named = ("unverified", "unconfirmed")
-        assert any(n in at for n in named), (
-            "the AT-the-close response is no longer named as UNVERIFIED/UNCONFIRMED — "
-            f"folded back, a landed close reads as 'still waiting': {at!r}")
-        # ⛔ Rejected only where OPEN is asserted AS the state: a warning that keeps
-        # UNVERIFIED and adds the true sub-case ("if it did not land the issue is still
-        # OPEN and the next tick retries") is CORRECT — §4.4's own row says the same —
-        # so a bare "open" match false-reds a right artifact (measured).
-        folded = ("leaves the state open", "state is open", "state still open",
-                  "leaves it open", "it stays open", "stays open", "is still open")
-        # ⛔ GUARDED, never TRUNCATED. An OPEN claim is CORRECT only inside the TRUE
-        # sub-case — the parenthetical "if it did not land … the next tick retries",
-        # which §4.4's own row states — so every CONDITIONAL parenthetical is removed
-        # and an OPEN claim anywhere OUTSIDE one is still refused.
-        # ⛔ Truncating at the first "(" instead (what this pin did) blinds it twice,
-        # both measured GREEN against it: an OPEN claim placed after any parenthesis
-        # (`… (unverified) — it stays OPEN exactly as before …`) escapes, and a clause
-        # that OPENS with one (`a close whose (UNVERIFIED) RESPONSE … so it stays OPEN`)
-        # leaves `at.split("(", 1)[0]` equal to a SINGLE SPACE, making the assertion
-        # vacuous. Removing the guard instead of everything after it keeps the true
-        # sub-case green AND keeps every unguarded claim red.
-        _conditional_paren = re.compile(
-            r"\((?:if|unless|otherwise|where|when)\b[^()]*\)")
-        unguarded = _conditional_paren.sub(" ", at)
-        assert not any(f in unguarded for f in folded), (
-            "the AT-the-close state is described as OPEN again outside the TRUE "
-            f"sub-case: {at!r}")
+        assert any(n in unguarded for n in named), (
+            "the AT-the-close response no longer STATES unverified/unconfirmed in its "
+            f"own clause (only inside a conditional paren, or not at all): {at!r}")
+        # ⛔ THE STATE WORD, not a list of fold-back spellings. After the true sub-case is
+        # removed, ANY `open`/`closed` left in the main clause IS the clause asserting a
+        # state it did not observe — whatever the subject, adverb or verb around it. The
+        # true sub-case's own `CLOSED` sits inside the removed guard, so it stays green.
+        assert "open" not in unguarded and "closed" not in unguarded, (
+            "the AT-the-close state is described as OPEN/CLOSED again outside the TRUE "
+            f"conditional sub-case: {at!r}")
         # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
         # MEANING (alternatives), because a synonym reword must not red a true pin —
         # `no later tick writes the record` → `no subsequent tick …` did (measured).
@@ -669,18 +676,34 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             f"substrate ran and named a cause': {text!r}")
         skip_warns = [ln for ln in text.splitlines()
                       if ln.lstrip().startswith("::warning::")]
-        # ⛔ ANCHORED to a subject: a bare substring scan reds "nothing is closed by it"
-        # and "never opened a ledger" — lines that claim no state at all — while the claim
-        # it refuses is "the ISSUE is/stays OPEN".
-        # ⛔ AN OPTIONAL MODIFIER between the verb and the state is NOT optional to
-        # allow: one adverb re-opens the whole claim. Measured against the
-        # verb-adjacent form below, `and the issue is still open` and `and the issue
-        # was never closed` each stayed GREEN (10 passed) while the same wording
-        # reds without the adverb — the arm's refused claim, one word away.
-        state_claim = re.compile(r"(issue|ledger|state)\s+(is|stays|remains|was)\s+"
-                                 r"(?:\w+\s+){0,2}(open|closed|unverified)")
-        assert not [ln for ln in skip_warns if state_claim.search(_plain(ln)) or "unverified" in _plain(ln)], (
-            "the skip warning claims a ledger STATE (OPEN/UNVERIFIED/CLOSED) for an arm "
+        # ⛔ A NEGATION-AWARE SUBJECT/PRE DICATE GRAMMAR, because a bare regex cannot tell
+        # the arm's REFUSED claim from a DENIAL, and a spelling list cannot tell either.
+        # Measured evasions of the previous anchored form, and of the anchor-before-it:
+        #   `… claims the issue is resolved; and it is still open`          — pronoun subject
+        #   `… the issue was in fact eventually never closed`               — three modifiers
+        #   `… no ledger state is unverified by it`                        — a true DENIAL,
+        #     which the anchored form FALSE-RED — the over-block direction.
+        # So: a state CLAIM is a state word governed by the issue/ledger/state subject (or
+        # the pronoun standing for it), reached through any number of modifiers, with NO
+        # negator governing that subject. Denials (`nothing is closed by it`,
+        # `no ledger state is unverified`, `never opened a ledger`) therefore stay green
+        # while every phrasing of the refused claim reds.
+        _STATE_CLAIM = re.compile(
+            r"\b(issue|ledger|state|it|they)\b(?:\s+\w+){0,6}\s+"
+            r"(?:is|stays|remains|was|were|be|being)\b(?:\s+\w+){0,6}\s+"
+            r"(open|closed|unverified)\b")
+        _NEGATOR = re.compile(r"\b(no|not|nothing|nobody|never|neither|nor|without)\b\W*$")
+
+        def claims_state(line: str) -> bool:
+            flat = _plain(line)
+            for m in _STATE_CLAIM.finditer(flat):
+                if _NEGATOR.search(flat[:m.start()]):
+                    continue          # a negated subject is a DENIAL, not a claim
+                return True
+            return False
+
+        assert not [ln for ln in skip_warns if claims_state(ln)], (
+            "the skip warning claims a ledger STATE (OPEN/CLOSED/UNVERIFIED) for an arm "
             f"that never reached the substrate: {skip_warns}")
 
     def test_the_substrate_own_warning_stays_an_annotation(self, tmp_path):
