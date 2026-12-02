@@ -2539,6 +2539,59 @@ def test_the_INSTALL_message_names_the_path_it_actually_wrote(tmp_path, monkeypa
     assert "~/" not in shown
 
 
+def test_an_UNRESOLVABLE_HOME_does_not_take_install_list_down(monkeypatch, capsys):
+    """`install --list` is a CATALOGUE command: it must print on a box with no home.
+
+    ⛔ MEASURED (review round 20, P1): deriving the path introduced an UNGUARDED
+    `Path.home()`, which raises `RuntimeError` when `HOME` is `~` or a symlink loop — so
+
+        $ env HOME='~' … python -m tortoise install --list
+        Install failed: RuntimeError: Could not determine home directory.
+        … 4 of 8 catalogue rows                                      rc=1
+
+    where the parent of that change printed all 8, rc=0. `hook_install.
+    _pi_extensions_relpath` is the ONE declaration that already answers this case
+    (it runs at import time and must not raise), so the message delegates to it.
+    """
+    from tortoise import __main__ as cli
+
+    # ⛔ THE REAL SHAPE, NOT A BROAD MONKEYPATCH: `HOME=~` makes `expanduser` unable to
+    # resolve `~`, which is the RuntimeError the reviewer measured. Patching
+    # `Path.home` wholesale would also change callers the defect does not touch.
+    monkeypatch.setenv("HOME", "~")
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+
+    assert cli._display_pi_ext_file("seam.ts") == "~/.pi/agent/extensions/seam.ts"
+    assert cli.main(["install", "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "tortoise install pi" in out, out
+    assert "extensions/" in out
+
+
+def test_the_INSTALL_sentence_PRINTS_the_derived_path(tmp_path, monkeypatch, capsys):
+    """The print() itself must carry the derived path — the helper alone is not the fix.
+
+    ⛔ MEASURED (review round 20, P2): the round-18 change is the PRINTED sentence, but
+    the round-18 test only called the helpers, so reverting
+    `print(f"{_display_pi_ext_file(…)}: …")` to the old hardcoded
+    `f"~/.pi/agent/extensions/{…}"` left the whole suite green. `install --list`
+    reaches that same sentence without writing anything, so it is the cheap pin.
+    """
+    from tortoise import __main__ as cli
+
+    home = _home_without_extension(tmp_path, monkeypatch)
+    agent = home / "custom" / "agent"
+    agent.mkdir(parents=True)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+
+    assert cli.main(["install", "--list"]) == 0
+    out = capsys.readouterr().out
+    assert "~/custom/agent/extensions/" in out, out
+    assert "~/.pi/agent/extensions" not in out, (
+        "the row still spells the default pi root while the installer resolves "
+        "PI_CODING_AGENT_DIR away from it")
+
+
 def test_a_PROJECT_only_auth_entry_is_the_ENTRY_PI_DROPS(project, tmp_path, monkeypatch):
     """`auth` in a PROJECT file is refused by pi — alone or beside a user layer.
 

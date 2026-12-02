@@ -95,29 +95,43 @@ So THAT box's deployed build carries both `resolveMcpConfigPaths` (`:1247`) and 
 (`:806`, used at `:1499`) — the two-layer, per-field merge — which is exactly what
 `Loader(… merge_mode="field-delta")` models.
 
-⛔ **THIS PARAGRAPH ONCE CLAIMED THE FLEET CARRIES TWO EXTENSION SHAPES, AND THE SECOND ONE IS
-FALSIFIED.** It said the `cmux` cell ran an OLDER `mcp-client` (`54537` bytes, 1376 lines,
-`mergeMcpLayers` ×0), from a transcript headed "verbatim". Re-measured at this head, ON `cmux`:
+⛔ **TWO DIFFERENT FILES CARRY THE NAME `mcp-client/index.ts` ON THIS BOX, AND A TRANSCRIPT THAT
+DOES NOT SAY WHICH ONE IS A MEASUREMENT OF NOTHING.** This paragraph has now been written three
+times, each time from one reading generalised to the fleet — first "the deployed build lacks the
+function", then "the deployed build has it", then "the fleet has both shapes, then the `cmux` shape
+is falsified". The measurement that settles it, on `cmux`, with the PATH printed and the clock
+printed, because the two files differ and only one of them is what pi loads:
 
 ```text
-$ hostname
+$ hostname; date -u
 cmux
-$ ls -la ~/.pi/agent/extensions/mcp-client/index.ts
--rw-r--r-- 1 cmux cmux 108121 Nov 17 04:56 …/index.ts      # 2192 lines, sha256 c34d984b7be9a78c…
-$ grep -c 'export function resolveMcpConfigPaths' ~/.pi/agent/extensions/mcp-client/index.ts
-1
-$ grep -c mergeMcpLayers ~/.pi/agent/extensions/mcp-client/index.ts
-16
+2026-12-02 09:4x UTC
+$ stat -c '%s %y %n' ~/.pi/agent/extensions/mcp-client/index.ts
+54537 2026-11-05 13:45:53 +0000 /home/cmux/.pi/agent/extensions/mcp-client/index.ts
+$ wc -l < ~/.pi/agent/extensions/mcp-client/index.ts   → 1376
+$ sha256sum ~/.pi/agent/extensions/mcp-client/index.ts → 9e21edd0fc915fbd…
+$ grep -c 'export function resolveMcpConfigPaths' ~/.pi/agent/extensions/mcp-client/index.ts → 0
+$ grep -c mergeMcpLayers                          ~/.pi/agent/extensions/mcp-client/index.ts → 0
+$ grep -n 'export function resolveMcpJsonPath'    ~/.pi/agent/extensions/mcp-client/index.ts
+580:export function resolveMcpJsonPath(startDir: string = process.cwd()): string | null {
+
+# … and the OTHER file, which is where the 2192-line numbers come from:
+$ wc -l /home/cmux/agent-infra/extensions/mcp-client/index.ts                                    → 2192
+$ sha256sum /home/cmux/agent-infra/extensions/mcp-client/index.ts                               → c34d984b7be9a78c…
+$ grep -c mergeMcpLayers /home/cmux/agent-infra/extensions/mcp-client/index.ts                   → 16
 ```
 
-— the NEWER build, the same one the earlier half of this section measured, and a bounded scan found
-no 1376-line build anywhere on the box. So `agent-infra/extensions/mcp-client/index.ts` (2192 lines,
-`mergeMcpLayers` ×16) and every cell measured so far are the SAME shape, and
-`Loader(… merge_mode="field-delta")` describes all of them. ⚠️ An OLDER extension (`.mcp.json`
-first-match-wins, no per-field merge) would not inherit a base-layer credential for a `url`-only repo
-entry even though `mcp-status --offline` credits it — that remains §5's residual, but it is a
-HYPOTHESIS, not a shape observed on any cell measured. The falsification is recorded rather than
-tidied away, by this section's own standard.
+So on `cmux` the extension pi LOADS (`~/.pi/agent/extensions/…`, mtime Nov 5, `54537` bytes) is the
+OLDER build — single-path `resolveMcpJsonPath`, no per-field merge — while the `2192`-line
+`mergeMcpLayers` build is `agent-infra/extensions/mcp-client/index.ts`, the SOURCE agent-infra
+ships. A previous spelling of this block presented the source's numbers under the
+`~/.pi/agent/extensions/` path with `hostname` = `cmux`; matching `sha256` shows they are
+`agent-infra`'s, not the loaded file's. The class this record exists to catch, one level down: a
+reproducer whose transcript names the right host and the wrong path.
+
+⚠️ An extension WITH `mergeMcpLayers` is what `Loader(… merge_mode="field-delta")` models, and it
+is what every other cell measured so far runs. The OLDER shape is real and measured on `cmux`, so
+§5's residual is a MEASURED CASE, not a hypothesis — and the two shapes coexist in one fleet.
 
 ### 1c · both run at once
 
@@ -274,15 +288,14 @@ and `test_project_scope_no_longer_reports_the_trust_class_on_a_trusted_box`.
 * **The dashboard's print-only config blocks** (`website/apps/dashboard/src/harnesses.js`) still emit
   the extension's shape for pi. They are a copy-paste surface, not the installer; same root, different
   surface, named here as OPEN rather than half-fixed.
-* **The detector does not read the deployed extension's VERSION.** The two-layer, per-field model is
-  right for every build measured so far (§1b: `resolveMcpConfigPaths` `:1247`, `mergeMcpLayers`
-  `:806`, 2192 lines on this box), but nothing checks the build it is running against. An OLDER
-  `mcp-client` that resolved `.mcp.json` single-path would make `--offline` report a base-layer
-  credential the running extension does not forward. ⚠️ This bullet has now been wrong TWICE, in
-  both directions: it first named THIS box as the old build, then — after that was falsified — named
-  `cmux` as a MEASURED CASE of it (`mergeMcpLayers` ×0, 1376 lines), and re-running §1b's own
-  commands on `cmux` at this head returns the NEW build (2192 lines, `mergeMcpLayers` 16). It is a
-  HYPOTHESIS, not an observation on any cell measured so far. Named rather than fixed: reading a
+* **The detector does not read the deployed extension's VERSION.** The `Loader(…
+  merge_mode="field-delta")` model is right for the build with `resolveMcpConfigPaths` (`:1247`)
+  and `mergeMcpLayers` (`:806`) — the source agent-infra ships, and what the other cells measured
+  run. ⛔ `cmux` runs the OTHER shape: `~/.pi/agent/extensions/mcp-client/index.ts` there is
+  `54537` bytes / 1376 lines / mtime 2026-11-05, with neither function, resolving `.mcp.json` by
+  `resolveMcpJsonPath` (`:580`) first-match-wins (§1b prints the commands). On that box a repo
+  `url`-only entry does NOT inherit a base-layer credential, while `--offline` credits it — a
+  MEASURED case, not a hypothesis. Nothing checks the build it is running against; reading a
   build's version is its own change.
 * **`_other_active_declaration` walks only CREDITED loaders.** An "is it installed" answer this
   module genuinely cannot decide (an ignore rule that could hide the extension, a settings spelling

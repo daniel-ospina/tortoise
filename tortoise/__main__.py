@@ -6940,12 +6940,33 @@ def _display_pi_ext_dir() -> str:
     `PI_CODING_AGENT_DIR` moves it, so a message that spells `~/.pi/agent/extensions`
     names a path nothing was written to on exactly the boxes this PR taught the
     installer to honour. A path under this process's home is shortened to `~/…`.
+
+    ⛔ AND IT MUST NOT RAISE (review round 20, P1). `Path.home()` raises `RuntimeError`
+    when `HOME` is unresolvable (`HOME='~'`, a symlink loop), and this helper is reached
+    from `tortoise install --list` — a CATALOGUE command that must print its rows on any
+    box. MEASURED at the parent of this commit, same interpreter:
+
+        $ env HOME='~' … python -m tortoise install --list
+        Install failed: RuntimeError: Could not determine home directory.
+        … 4 of 8 catalogue rows                                    rc=1
+
+    (the parent printed all 8, rc=0 — so this was a regression introduced by the very
+    change that stopped spelling the path). It is the class `hook_install.
+    _pi_extensions_relpath` already answers: with no resolvable home, pi's seam is
+    declared RELATIVE to whatever home a caller supplies. Delegate to that one
+    declaration instead of subtracting a home we do not have.
     """
+    from tortoise import hook_install
     from tortoise.capture_install import pi_home
 
-    root = pi_home(Path.home())
     try:
-        return "~/" + str(root.relative_to(Path.home()))
+        home = Path.home()
+    except RuntimeError:
+        declared = hook_install._pi_extensions_relpath()
+        return str(declared) if declared.is_absolute() else f"~/{declared}"
+    root = pi_home(home)
+    try:
+        return "~/" + str(root.relative_to(home))
     except ValueError:
         return str(root)
 
