@@ -16909,11 +16909,12 @@ durations:
   # — measured both ways on this tree (review round, P2: the figures quoted here were the emission
   # WITHOUT the `core` registration, `six at 790.9 / six at 791.0`, which no tree this branch
   # produces emits — the row's own tree then packed 791.1/791.2). ⛔ RE-STATED after this PR folded
-  # `main` in: THIS MERGED tree packs `ten at 791.3 s (b, c, d, e, f, g, h, j, k, l) / two at
-  # 791.2 s (a, i)`, and the claim above still holds — MEASURED by deleting this row's weight while
-  # keeping its registration: the partition is IDENTICAL, so the row still moves no shard and the
-  # `core` registration is what puts it in the pool. The 791.1/791.2 figures are the pre-fold tree's
-  # reading, kept as history rather than rewritten (#14937 conflict resolution, P3: the fold
+  # `main` in — and NOT with figures, per the rule above: the partition this tree packs is the
+  # `fast_shards` header clause's, and that clause is the single GRADED statement of it. What this
+  # row's note claims is only that the row moves NO shard: MEASURED by deleting the row's weight while
+  # keeping its registration, the partition is IDENTICAL, so the `core` registration is what puts it in
+  # the pool. The 791.1/791.2 figures are the pre-fold tree's reading, kept as history rather than
+  # rewritten (#14937 conflict resolution, P3: the fold
   # re-derived the header block and left this contradicting figure 16k lines below it).
   # `tools/ci_timing.py --refresh-durations`
   # replaces it from the first push-to-main junit sweep that includes the file. What the weight
