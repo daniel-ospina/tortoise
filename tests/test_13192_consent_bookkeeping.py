@@ -406,15 +406,32 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert len(before) == len(TITLES), (
             f"expected one pre-close warning per title ({len(TITLES)}), got "
             f"{len(before)}: {before}")
-        # Scoped to the PRE-close arm: the AT/AFTER clauses carry their own claims.
-        text = _plain(before[0].split("BEFORE the close", 1)[1]
-                      .split(", a close whose", 1)[0])
+        # ⛔ Scoped to the PRE-close arm as a SEGMENT, not a `;`-clause: its own
+        # parenthetical contains semicolons, so clause-splitting grades only its head
+        # (measured — the state and cause claims below then survive on the wrong side).
+        low_all = _plain(before[0])
+        start = low_all.find("before the close")
+        end = low_all.find("a close whose")
+        assert start != -1 and end > start, (
+            f"the pre-close arm is no longer delimited where this pin reads it: {before[0]!r}")
+        text = low_all[start:end]
         assert ("the issue open (nothing is claimed resolved) and the next green "
                 "tick retries") not in text, (
             "the pre-close clause is back to ONE retry promise for a bucket that "
             "includes exits no tick can clear (a missing token, or no gh/jq) — that "
             "sends an operator to wait for a retry that cannot happen: "
             f"{before[0]!r}")
+        # ⛔ The STATE the bucket leaves, on the surface an operator actually reads: no
+        # sibling pin grades this (`§4.4`'s READ row is the runbook, not the warning), and
+        # striking "leaves the issue OPEN" left every pin green until this line existed.
+        assert "open" in text, (
+            "the pre-close arm stopped saying what state it leaves the ledger in — an "
+            f"operator cannot tell OPEN from CLOSED: {before[0]!r}")
+        # ⛔ And the CAUSES by name: "a credential or tool fault" is the abstraction that
+        # hides which knob to turn, and dropping the concrete pair stayed green too.
+        assert "token" in text and "gh/jq" in text, (
+            "the pre-close arm stopped naming the concrete causes no tick can clear "
+            f"(no token, no `gh`/`jq`): {before[0]!r}")
         retried = ("retried by the next green tick", "next green tick retries")
         assert any(r in text for r in retried), (
             f"the retryable half (a transient search fault) is no longer named: {text!r}")
@@ -483,17 +500,34 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # ⛔ Judged on the AT-the-close CLAUSE, not on the whole string: "unverified"
         # also appears in the AFTER-close author arm, so a string-wide substring test
         # stays green when this clause says "still OPEN" (measured as a reviewer mutant).
-        text = " ".join(warns)
-        clauses = [c for c in text.split(";") if "no later tick writes the record" in _plain(c)]
-        assert clauses, (
-            "the warning stopped saying that a landed close is never followed by a "
-            f"record — the reason an operator must check the issue itself: {text!r}")
-        at = " ".join(clauses)
-        assert "unverified" in _plain(at), (
-            "the AT-the-close response is no longer named as UNVERIFIED — folded back "
-            f"into 'still OPEN', a landed close reads as 'still waiting': {at!r}")
-        assert "still open" not in _plain(at), (
-            f"the AT-the-close state is described as 'still OPEN' again: {at!r}")
+        text = _plain(" ".join(warns))
+        # ⛔ The AT SEgment: from its own "a close whose" to the AFTER arm's start. A
+        # `;`-split instead yields ONE chunk spanning the BEFORE parenthetical, the AT
+        # clause and the AFTER clause — so "unverified" was supplied by the AFTER arm's
+        # "only its AUTHOR is unverified", and rewording this clause to "OPEN" stayed
+        # green (both measured). Segment slicing cannot be cross-satisfied.
+        head = text.split("a close whose", 1)
+        assert len(head) == 2, (
+            f"the AT-the-close clause is no longer identifiable in the warning: {text!r}")
+        at = head[1].split(", and a failure after", 1)[0]
+        # Alternatives, not one spelling: UNCONFIRMED is the same state under another
+        # name and must not red a true warning (a synonym reword did, measured) — the
+        # SLICE above is what makes this assertion falsifiable, not the exact word.
+        named = ("unverified", "unconfirmed")
+        assert any(n in at for n in named), (
+            "the AT-the-close response is no longer named as UNVERIFIED/UNCONFIRMED — "
+            f"folded back, a landed close reads as 'still waiting': {at!r}")
+        assert "open" not in at, (
+            f"the AT-the-close state is described as OPEN/close-unconfirmed again: {at!r}")
+        # The CONSEQUENCE is what sends the operator to the issue itself. Graded on
+        # MEANING (alternatives), because a synonym reword must not red a true pin —
+        # `no later tick writes the record` → `no subsequent tick …` did (measured).
+        lost = ("no later tick writes the record", "no subsequent tick writes the record",
+                "never writes the record", "nobody ever writes the record",
+                "no later tick ever writes")
+        assert any(l in at for l in lost), (
+            "the AT-the-close clause stopped saying the record is never written by a "
+            f"later tick — the reason an operator must check the issue itself: {at!r}")
 
         section = ((ROOT / "docs" / "infra-runbook.md").read_text(encoding="utf-8")
                    .split("\n### 4.4 ", 1)[1].split("\n## ", 1)[0])
@@ -531,17 +565,6 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "RC": "0", "VERDICT": "AGREE", "GH_TOKEN": "stub",
             "TMPDIR": str(tmp_path / "no-such-dir"),
             "PATH": f"{stub}:{os.environ.get('PATH', '')}"})
-        # ⛔ §4.4 tells an operator that NO `[ledger]` line means the resolve never
-        # reached the substrate, so that sentence is only true if this arm really emits
-        # none — and if its warning names the temp file rather than a ledger state.
-        text = _streams(done)
-        assert "[ledger]" not in text, (
-            f"the skip arm emitted a `[ledger]` line, which §4.4 reads as 'the "
-            f"substrate ran and named a cause': {text!r}")
-        assert any("temp file" in ln.lower() for ln in text.splitlines()
-                   if ln.lstrip().startswith("::warning::")), (
-            f"the skip warning does not name the temp file, so the only signal on a "
-            f"GREEN run misdescribes the cause as a ledger state: {text!r}")
         assert done.returncode == 0, (
             f"an unusable $TMPDIR REDDENED a green reading — the exact #13192 class, "
             f"arriving through the fix's own temp file; rc={done.returncode} "
@@ -551,6 +574,22 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert len(skipped) == len(TITLES), (
             f"expected one skip warning per title ({len(TITLES)}), got {len(skipped)}: "
             f"{skipped}")
+
+        # ⛔ §4.4 tells an operator that NO `[ledger]` line means the resolve never
+        # reached the substrate. That is only true if this arm really emits none (with a
+        # `[ledger]` line added, the pre-delta file stayed GREEN — measured, so this is
+        # the half that discriminates), and only useful if the warning does not claim a
+        # ledger STATE the substrate never observed.
+        text = _streams(done)
+        assert "[ledger]" not in text, (
+            "the skip arm emitted a `[ledger]` line, which §4.4 reads as 'the "
+            f"substrate ran and named a cause': {text!r}")
+        skip_warns = [ln for ln in text.splitlines()
+                      if ln.lstrip().startswith("::warning::")]
+        assert not [ln for ln in skip_warns
+                    if "OPEN" in ln or "UNVERIFIED" in ln or "CLOSED" in ln], (
+            "the skip warning claims a ledger STATE (OPEN/UNVERIFIED/CLOSED) for an arm "
+            f"that never reached the substrate: {skip_warns}")
 
     def test_the_substrate_own_warning_stays_an_annotation(self, tmp_path):
         """⛔ The passthrough branch, driven by a REAL `::warning::` from the substrate

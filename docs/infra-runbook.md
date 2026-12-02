@@ -1907,8 +1907,8 @@ first, then the Pages value, then redeploy Pages.
 ⚠️ **A `[ledger]` warning on a GREEN reading is not a red.** When the run reads `RC: 0` / `AGREE` it
 resolves all three ledger titles, and a failure to do so **warns instead of failing the run**
 (#13192). Read the captured `[ledger]` lines for the reason — and read the RIGHT one: the line that
-names a **ledger RESOLVE** failure (`ledger search failed …`, `could not close …`, `could not
-comment …`) says WHICH failure occurred, and the `::warning::` beside it only states the consequence
+names a **ledger RESOLVE** failure (`ledger search failed …`, `it stays OPEN`, `answered
+state='…'`, `was CLOSED but the resolution comment failed …`) says WHICH failure occurred, and the `::warning::` beside it only states the consequence
 (all three possible outcomes at once, because `af_resolve`'s exit code does not carry which one).
 ⛔ The OTHER `[ledger]` line on this path — `issue search failed … this failing run IS the alert` —
 is the substrate's FILING rationale (`auto-file-issue.sh:156`), re-emitted verbatim; on a green
