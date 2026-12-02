@@ -273,8 +273,15 @@ def fingerprint(record: object) -> tuple[str, str] | None:
 def day_of(path: Path) -> date | None:
     """The day a substrate file name declares, or ``None`` for a foreign file.
 
-    Only ``YYYY-MM-DD.jsonl`` is ours — the name IS the contract the consumer
-    reads, so a ``.tmp``, a test fixture or a hand-kept note is never rewritten.
+    ⛔ THIS IS A NAME PREDICATE FOR THIS TOOL, NOT A DESCRIPTION OF THE CONSUMER'S
+    POPULATION (corrected cycle 16 — it read "the name IS the contract the consumer
+    reads", which is false). `session_events_drain._candidate_files` walks
+    `(root/"archive", root)` and accepts ANY name ending `.jsonl` or `.jsonl.gz`,
+    so a foreign-named file IS read and re-POSTed by the drain. The tool still
+    refuses to REWRITE a foreign name — only `YYYY-MM-DD.jsonl` is ours to
+    publish — but the population is no longer read as invisible: those files are
+    MEASURED as `KIND_DEFERRED` in `classified_day_files`, so a duplicate found in
+    one is reported (exit 4) instead of being read as "no repeat at all".
     """
     m = _DAY_FILE_RE.match(path.name)
     if not m:
@@ -421,6 +428,23 @@ def classified_day_files(root: Path, *, today: date | None = None,
         path = Path(entry.path)
         day = day_of(path)
         if day is None:
+            # ⛔ A FOREIGN NAME IS DEFERRED, NOT INVISIBLE (review P1, cycle 16).
+            # This used to `continue`, so a duplicate in `backfill.jsonl` was in
+            # NO population: `--check` printed "VERDICT: the substrate holds no
+            # redundant copy" and exited 0, the `EXIT_OK` state whose own table
+            # entry says "no repeat at all".  The CONSUMER has no day-name
+            # contract — `session_events_drain._candidate_files` walks
+            # `(root/"archive", root)` and accepts ANY name ending `.jsonl` or
+            # `.jsonl.gz` — so "only `YYYY-MM-DD.jsonl` is ours" was a claim about
+            # the tool, not about the substrate it is asked to judge.  Measured:
+            # `2026-11-25.jsonl` beside `backfill.jsonl` holding one record gave
+            # `redundant=0`, `records=1`, rc 0.
+            #
+            # DEFERRED, never plain: `plain_day_files` is the writable set and is
+            # deliberately narrower, so nothing here can be rewritten. The repeat
+            # is COUNTED and lands on exit 4, which is the honest verdict — a
+            # repeat exists and this tool will not reclaim it.
+            deferred.append((path, KIND_DEFERRED))
             continue
         if (entry.is_symlink()
                 or day >= cutoff
@@ -428,6 +452,29 @@ def classified_day_files(root: Path, *, today: date | None = None,
             deferred.append((path, KIND_DEFERRED))
         else:
             settled.append((path, KIND_PLAIN))
+    # ⛔ THE ARCHIVE IS THE CONSUMER'S TOO, AND IN TWO SHAPES THE WALKS ABOVE MISS.
+    # `archive_day_files` matches only `*.jsonl.gz` UNDER `archive/`, so it sees
+    # neither a `.jsonl.gz` placed in the substrate ROOT nor an uncompressed
+    # `.jsonl` in `archive/` — while the drain reads both (`root/"archive"` and
+    # `root`, each accepting either suffix). Measured: `2026-11-25.jsonl` beside
+    # `2026-11-20.jsonl.gz` in root gave `redundant=0`, `records=1`, rc 0; the same
+    # pair with the `.gz` moved into `archive/` was seen and returned rc 1, so the
+    # miss is the LOCATION, not the shape. Counted as deferred for the same reason
+    # as above — measured, never rewritten.
+    for entry in os.scandir(root):
+        if not entry.name.endswith(".jsonl.gz"):
+            continue
+        if entry.is_file(follow_symlinks=True):
+            deferred.append((Path(entry.path), KIND_DEFERRED))
+    try:
+        archive_entries = list(os.scandir(root / "archive"))
+    except OSError:
+        archive_entries = []
+    for entry in archive_entries:
+        if not entry.name.endswith(".jsonl"):
+            continue
+        if entry.is_file(follow_symlinks=True):
+            deferred.append((Path(entry.path), KIND_DEFERRED))
     return (sorted(settled, key=lambda pair: pair[0].name)
             + sorted(deferred, key=lambda pair: pair[0].name))
 

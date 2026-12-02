@@ -2211,12 +2211,79 @@ def test_a_symlinked_day_file_is_measured_not_invisible(tmp_path):
         "the detector reported NO redundant copy while a written-twice session "
         "sat in a day file it never opened")
     report = dedupe.measure(root, today=TODAY)
-    assert report.redundant_deferred == 1, report.render("measure")
+    # ⛔ TWO, not one (cycle 16): this fixture also drops a FOREIGN-NAMED
+    # `elsewhere.jsonl` in the root, which the drain reads and which used to be in
+    # no population at all. The `== 1` this row carried was the invisibility this
+    # very test is named after, one file over — the symlinked day file was counted
+    # and the foreign name beside it was not. Both are duplicates of the settled
+    # `2026-11-29.jsonl`, so both are now deferred and both are counted.
+    assert report.redundant_deferred == 2, report.render("measure")
     # and it must never be rewritten through the link
     _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="sym")
     assert target is None, "the purge rewrote a file reached through a symlink"
     assert link.is_symlink() and hidden.read_bytes() == (
         json.dumps(rec).encode() + b"\n")
+
+
+def test_the_consumers_wider_population_is_measured_not_read_as_clean(tmp_path):
+    """Review P1, cycle 16 — the flagship detector read green over a file the
+    CONSUMER reads.
+
+    `classified_day_files` admitted only `.jsonl` whose `day_of` was not None, and
+    `archive_day_files` matched only `*.jsonl.gz` UNDER `archive/`. The consumer
+    has no day-name contract: `session_events_drain._candidate_files` walks
+    `(root/"archive", root)` and accepts ANY name ending `.jsonl` or
+    `.jsonl.gz`. So three shapes sat in NO population while being read and
+    re-POSTed by the drain — a foreign-named `.jsonl` in the root, a `.jsonl.gz`
+    in the root, and an uncompressed `.jsonl` in `archive/`.
+
+    Measured before the fix: `2026-11-25.jsonl` beside `backfill.jsonl` holding
+    one record gave `redundant=0`, `records=1`, and `--check` exited **0** — the
+    `EXIT_OK` state whose own table entry says "no repeat at all" — over a session
+    that WAS written twice.
+
+    They stay DEFERRED (measured, never rewritten): `plain_day_files` is the
+    writable set and is deliberately narrower, so nothing here can be published
+    over. The repeat is counted and the verdict is 4 — "a repeat exists and this
+    tool will not reclaim it" — never 0.
+
+    Mutation: restore the `day is None: continue` in `classified_day_files` and
+    the first case exits 0 again.
+    """
+    rec = _record("a", _turns(2))
+
+    # (1) a foreign-named .jsonl in the root
+    root = tmp_path / "foreign"
+    _write_day(root, date(2026, 11, 25), [rec])
+    foreign = root / "backfill.jsonl"
+    foreign.write_bytes(json.dumps(rec).encode() + b"\n")
+    os.utime(foreign, (AGED, AGED))
+    assert dedupe.measure(root, today=TODAY).redundant_records == 1
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_UNRECLAIMABLE
+    # ...and it is still never rewritten
+    assert dedupe.plain_day_files(root, today=TODAY) == [root / "2026-11-25.jsonl"]
+
+    # (2) a .jsonl.gz in the ROOT (the drain reads it; archive_day_files does not)
+    root = tmp_path / "rootgz"
+    _write_day(root, date(2026, 11, 25), [rec])
+    with gzip.open(root / "2026-11-20.jsonl.gz", "wb") as fh:
+        fh.write(json.dumps(rec).encode() + b"\n")
+    os.utime(root / "2026-11-20.jsonl.gz", (AGED, AGED))
+    assert dedupe.measure(root, today=TODAY).redundant_records == 1
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_UNRECLAIMABLE
+
+    # (3) an uncompressed .jsonl in archive/ (archive_day_files matches only .gz)
+    root = tmp_path / "archplain"
+    _write_day(root, date(2026, 11, 25), [rec])
+    archived = root / "archive" / "2026-11-20.jsonl"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    archived.write_bytes(json.dumps(rec).encode() + b"\n")
+    os.utime(archived, (AGED, AGED))
+    assert dedupe.measure(root, today=TODAY).redundant_records == 1
+    assert dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()]) == dedupe.EXIT_UNRECLAIMABLE
 
 
 def test_a_nested_quarantine_is_reported_not_read_as_clean(tmp_path):
