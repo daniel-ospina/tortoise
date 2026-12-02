@@ -118,7 +118,12 @@ false on every tier today). The driver cron (`registry-backup-cron.yml`,
   and pushes a false resolution). It is NOT covered by the census's
   `per_team = census ∪ r2_orgs` invariant, because eligibility is checked before
   the archive read.
-- per-run sweep roll-up (totals/failures/streaks) — `/status` → `last_sweep`;
+- per-run sweep roll-up (totals/failures/streaks) — `/status` → `last_sweep`. `graph_totals`
+  counts FAILED UNITS in `errors`: a per-graph failure and an ORG-level failure (a graph list
+  that never resolved, a busy per-org lock, a raised per-org sweep) each contribute one, and
+  `org_errors` (+ its denominator `orgs_attempted`) appears only when at least one org-level
+  failure contributed (#14981 — before it, org-level failures were dropped and the roll-up could
+  carry `errors: 0` beside `graph_failures: []` while 68 of 115 orgs had failed);
 - driver direct-R2 DEFAULT-graph age leg (app-down case) — files ONE pooled
   `POOL_STALE` naming every measured-stale tenant with its age in minutes
   (`STALE` proper stays watcher-owned and per-org — #4994);
@@ -456,7 +461,15 @@ filed. Both surfaces must be empty before silence is allowed; a mismatch (or an
 unmeasured pool) is loud. Coverage is read from `graph_totals.backed_up`, not
 `teams_backed_up` — the latter counts only DEFAULT-graph backups, so a team
 whose default graph is legitimately empty while a custom graph archived is not
-a coverage gap.
+a coverage gap. Neither `graph_totals.errors` nor `teams_backed_up` is a rate
+(#14981): `errors` counts failed units of BOTH scopes while `attempted` counts
+resolved GRAPHS only, so `errors > attempted` is a legitimate shape (the
+measured one: `attempted 47, errors 68`) — `orgs_attempted` is the org-side
+denominator — and only `backed_up` answers "did this run cover the pool". The
+sweep's own `status` stays a GRAPH-level verdict: an org-level failure is
+counted in `graph_totals`/`graph_failures[]` but does NOT turn `status` into
+`degraded`, so `status: backed_up` beside `errors > 0` is intended — judge the
+run by `graph_totals`.
 
 **Storage errors are not the kill-switch.** A non-null `storage_error` files
 **R2_UNLISTABLE** whether or not the sweep is enabled (the enabled path used to
@@ -568,9 +581,11 @@ by the same `KIND_OWNERS` rule. See
 `docs/adr/ADR-011-resolution-authority-for-dr-alerts.md`.
 
 **Publication redaction:** `config_error`/`storage_error`, the raw sweep body,
-the purge failure body and `last_sweep` (whose `graph_failures[].error` carries
-raw per-graph exception text, and whose `graph_failures[].error_kind` names the
-CAUSE CLASS when one was recognised — `transport` for a connection/parser
+the purge failure body and `last_sweep` (whose `graph_failures[]` entries are
+GRAPH- or ORG-scoped, named by `scope` — a graph entry carries `graph_id` and a
+`streak`; an org entry (#14981) carries neither, because it never reached a
+`graph` — and whose `error` carries raw exception text, with `error_kind` naming
+the CAUSE CLASS when one was recognised — `transport` for a connection/parser
 teardown or a transport-class failure, absent otherwise, so **read it before
 triaging the graph's data**: `transport` means the box or the connection was the
 problem, and the same graph may back up cleanly on the next run — #6977) are
@@ -591,7 +606,10 @@ token-like is redacted too — a 26-char hex `org_id` (matched by the generic
 ≥20-char token rule), a ≥6-char single-quoted identifier (the historical
 `(got 'AbCdEfGh')` rule), or a word that merely ends in a credential suffix
 (`hockey:`) — so triage keys on the preserved `graph_id` rather
-than the redacted `org_id`. `redact_truncate()` redacts *before*
+than the redacted `org_id` where one exists. An ORG-scoped entry (#14981) has no
+`graph_id` to key on, so its `org_id` can be redacted out of the public body
+entirely: triage it from `results` in the same run body (or the app log), never
+from the published `org_id`. `redact_truncate()` redacts *before*
 truncating so a secret is never cut into a sub-threshold fragment. Known
 residuals (regex-inherent, both bounded): a secret with no recognisable prefix
 split by raw whitespace into fragments each under 20 characters, and a value
