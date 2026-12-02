@@ -82,12 +82,16 @@ alarm stops alarming:**
 |---|---|---|---|
 | ``0`` | no repeat at all | no | no |
 | ``1`` | reclaimable redundancy | **yes** — run ``--apply`` | **yes** |
-| ``4`` | repeats exist, ALL of them inside the sealed archive | no | **yes** |
+| ``4`` | repeats exist, none reclaimable YET: every later copy is inside the sealed archive, or inside a DEFERRED file (today, or modified inside the settle grace) | no, not right now | **yes** |
 | ``2`` | the substrate could not be read | — (an error, never a verdict) | — |
 
 A repeat whose later copy is sealed is real evidence of the duplication and is
 NOT something ``--apply`` may touch (the seal tool owns that file's round-trip
-contract), so it is neither green nor actionable — hence its own code.  A caller
+contract), so it is neither green nor actionable — hence its own code.  ⛔ A
+DEFERRED repeat lands on the same code for a different reason: it becomes
+reclaimable once its file settles, so a caller treating ``{0, 4}`` as "converged"
+stops ONE RUN EARLY and leaves that duplicate unreclaimed.  Re-run ``--check``
+an hour after the file's last write to tell the two apart.  A caller
 treating "nothing left to do" as ``{0, 4}`` converges; one that also wants to
 know whether the defect was ever present accepts ``{1, 4}``.
 """
@@ -676,7 +680,27 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_STAMP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
 def _quarantine_dir(root: Path, stamp: str) -> Path:
+    # ⛔ A STAMP BECOMES A PATH SEGMENT, so it is validated before it is joined.
+    # Unvalidated, one flag produced three failures (all measured, #14986 cycle
+    # 8): a NESTED stamp (`run/2026-12-02`) wrote a quarantine the no-stamp
+    # `--verify` cannot even enumerate (it reads direct children of `.dedupe/`),
+    # so `--verify` exited 0 over bytes it never opened; the recovery hint printed
+    # `target.name`, which is only the LAST segment, so the documented `--restore`
+    # failed on its first try; and an ABSOLUTE stamp escaped the substrate
+    # (`Path('/x')` semantics), left a stray directory outside it, and raised an
+    # uncaught `ValueError` from `relative_to` — a traceback with interpreter exit
+    # 1, i.e. `EXIT_REDUNDANT`, so a crash read as "a session was written twice".
+    if not _STAMP_RE.fullmatch(stamp):
+        raise RuntimeError(
+            f"stamp {stamp!r} is not a quarantine name — use letters, digits, "
+            f"'.', '_' or '-' with no path separator (a nested or absolute "
+            f"stamp writes a quarantine outside {QUARANTINE_DIRNAME}/, which "
+            f"`--verify` cannot enumerate and the printed `--restore` hint "
+            f"cannot resolve)")
     return root / QUARANTINE_DIRNAME / stamp
 
 
@@ -800,14 +824,52 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
                 f"unrecoverably (#3870). Re-run the purge; the appended records "
                 f"will be measured and this file will be settled again."
             )
-        _publish(entry.path, kept_bytes, mode=stat.S_IMODE(unchanged.st_mode))
-        # Preserve the ORIGINAL mtime: a rewritten settled day must not read as
-        # freshly written to `tools/seal_session_events.py`, whose settle gate
-        # would then refuse to seal it for another grace window.  And preserve
-        # the MODE: a 0600 day file that becomes 0644 turns captured
-        # conversations world-readable, which is the one metadata change a
-        # dedupe must not make.
-        os.utime(entry.path, (unchanged.st_atime, unchanged.st_mtime))
+        # ⛔ OPEN THE DESCRIPTOR BEFORE THE REPLACE.  `rename(2)` swaps the
+        # DIRECTORY ENTRY: a descriptor opened afterwards sees the NEW inode, so
+        # the concurrent writer's bytes would be invisible.  Opened BEFORE it, the
+        # descriptor keeps referring to the inode being superseded — which is
+        # exactly where those bytes land.  See `_reconcile_appended_tail`.
+        try:
+            src_fd = os.open(entry.path, os.O_RDONLY)
+        except OSError as exc:
+            raise RuntimeError(
+                f"{entry.path.name}: cannot hold the file open across the "
+                f"publish, so a concurrent append could not be recovered — "
+                f"refusing: {exc}") from exc
+        try:
+            st0 = os.fstat(src_fd)
+            if st0.st_ino != unchanged.st_ino or st0.st_size < entry.size:
+                raise RuntimeError(
+                    f"{entry.path.name}: replaced or truncated after the change "
+                    f"test — refusing, because what would be published is not "
+                    f"the file this run measured")
+            _publish(entry.path, kept_bytes, mode=stat.S_IMODE(unchanged.st_mode))
+            # Preserve the ORIGINAL mtime: a rewritten settled day must not read
+            # as freshly written to `tools/seal_session_events.py`, whose settle
+            # gate would then refuse to seal it for another grace window.  And
+            # preserve the MODE: a 0600 day file that becomes 0644 turns captured
+            # conversations world-readable, which is the one metadata change a
+            # dedupe must not make.
+            os.utime(entry.path, (unchanged.st_atime, unchanged.st_mtime))
+            # ⛔ THE WINDOW AFTER THE CHANGE TEST IS CLOSED BY RECOVERY, NOT BY
+            # DETECTION.  `_unchanged_stat` runs once, and between it and
+            # `os.replace` sits the whole of `_publish` (temp write, fsync,
+            # rename), so an append landing there was still destroyed by the
+            # replace — and invisible to every counter, including
+            # `_assert_nothing_lost`, whose reads both postdate the loss
+            # (measured: the unique record gone, absent from the quarantine, the
+            # manifest asserting the day was fully accounted for, and the run
+            # reporting success).  Holding the descriptor is the only complete
+            # answer; the records it takes back legitimately make the post-run
+            # set GROW, which the set-based falsifier already allows.
+            recovered = _reconcile_appended_tail(entry.path, src_fd, entry.size)
+        finally:
+            os.close(src_fd)
+        if recovered:
+            notes.append(
+                f"{entry.path.name}: recovered {recovered} byte(s) a concurrent "
+                f"writer appended during the purge — they are back on disk and "
+                f"were not part of what this run measured")
         notes.append(f"{entry.path.name}: kept {len(entry.keep)} "
                      f"dropped {len(entry.drop)}")
 
@@ -933,6 +995,44 @@ def _publish(path: Path, data: bytes, *, mode: int | None = None) -> None:
         os.fsync(directory)
     finally:
         os.close(directory)
+
+
+def _reconcile_appended_tail(path: Path, src_fd: int, offset: int) -> int:
+    """Put back whatever a concurrent writer appended to the inode we replaced.
+
+    ⛔ WHY A DESCRIPTOR AND NOT A SECOND `stat`.  `rename(2)` swaps the directory
+    entry and leaves open descriptors referring to the OLD inode (man2: *"Open
+    file descriptors for oldpath are also unaffected"*).  So `src_fd`, opened
+    before ``_publish``, is the only handle on the bytes a backfill / peer
+    `--restore` / second lane wrote between this run's read and the replace.
+    `stat`ing the PATH after the replace can never see them — the path now names
+    the rewrite.
+
+    Every byte after ``offset`` (the exact number of bytes this run read) is
+    appended verbatim: a torn half-line must stay a torn half-line, which is the
+    same rule the rest of this tool applies to unparsable bytes — interpreting it
+    is what dropped such records in the first place.
+
+    The mtime is deliberately NOT restored after a recovery: the file DID change
+    now, so it must read as live and wait out another settle-grace window before
+    any future run rewrites it.
+
+    Returns the number of bytes recovered (0 when nothing was appended).
+    """
+    try:
+        st = os.fstat(src_fd)
+    except OSError:                                        # pragma: no cover
+        return 0
+    if st.st_size <= offset:
+        return 0
+    tail = os.pread(src_fd, st.st_size - offset, offset)
+    if not tail:
+        return 0
+    with open(path, "ab") as fh:
+        fh.write(tail)
+        fh.flush()
+        os.fsync(fh.fileno())
+    return len(tail)
 
 
 def _assert_nothing_lost(before: Report, after: Report) -> None:
@@ -1147,7 +1247,7 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
         orphans = _unindexed_members(stamp_dir, [])
         if not orphans:
             return [], []
-        return [], [f"{manifest_path} lists no rows"] + orphans
+        return [], [f"{manifest_path} lists no rows", *orphans]
     rows = [row for row in raw if isinstance(row, dict)]
     problems: list[str] = []
     if len(rows) != len(raw):

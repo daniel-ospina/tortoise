@@ -1603,7 +1603,7 @@ def test_the_rewrite_refuses_a_line_that_reached_neither_list(tmp_path, monkeypa
     # set-based falsifier ("distinct capture(s) vanished").  Deleting BOTH is what
     # this row exists to make loud.
     with pytest.raises(RuntimeError,
-                       match="partition does not cover|distinct capture\\(s\\) vanished"):
+                       match=r"partition does not cover|distinct capture\(s\) vanished"):
         dedupe.apply(root, today=TODAY, stamp="lost")
 
 
@@ -1633,3 +1633,114 @@ def test_check_reports_reclaimable_bytes_separately_from_all_repeats(tmp_path):
     assert report.redundant_bytes > report.redundant_bytes_in_plain, (
         "the fixture must exercise both populations, or the row is vacuous")
     assert report.redundant_bytes_in_plain > 0
+
+
+def test_an_append_inside_the_publish_window_is_recovered(tmp_path, monkeypatch):
+    """Review cycle 8, P1 — the residual no path-based check can close.
+
+    `_unchanged_stat` runs ONCE, and between it and `os.replace` sits the whole of
+    `_publish` (temp write, fsync, rename).  An append landing there was destroyed
+    by the replace and invisible to every counter, `_assert_nothing_lost`
+    included — both of its reads postdate the loss.  Measured: the unique record
+    gone, absent from the quarantine, the manifest asserting the day was fully
+    accounted for, and the run reporting success.
+
+    The fix holds a descriptor on the inode the replace supersedes (`rename(2)`
+    leaves open descriptors on the OLD inode) and appends back every byte written
+    after this run's read.  So the property pinned here is RECOVERY, not refusal:
+    after a mid-publish append the record is ON DISK and the run still succeeds.
+
+    Mutation: return 0 from `_reconcile_appended_tail` (or open `src_fd` after
+    `_publish`) and the appended record disappears.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    late = json.dumps(_record("late", _turns(2, "mid"))).encode() + b"\n"
+
+    real_replace = os.replace
+
+    def replace_after_a_peer_appends(src, dst, **kwargs):
+        # the concurrent writer lands AFTER the change test, BEFORE the swap
+        if str(dst) == str(day):
+            with open(dst, "ab") as fh:
+                fh.write(late)
+        return real_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace_after_a_peer_appends)
+    _b, _a, target, notes = dedupe.apply(root, today=TODAY, stamp="window")
+    assert target is not None
+    assert late in day.read_bytes(), (
+        "a record appended inside the publish window was destroyed by the "
+        "replace — the one loss #3870 forbids")
+    assert any("recovered" in note for note in notes), notes
+    assert dedupe.measure(root, today=TODAY).distinct_keys == 2, (
+        "the recovered record is on disk but not measurable — it was appended as "
+        "bytes nobody will read")
+
+
+def test_a_nested_or_absolute_stamp_cannot_escape_the_substrate(tmp_path):
+    """Review cycle 8, P2 — a stamp is a PATH SEGMENT and was joined unchecked.
+
+    Three failures came from one flag (all measured): a NESTED stamp wrote a
+    quarantine the no-stamp `--verify` cannot enumerate (it reads direct children
+    of `.dedupe/`), so `--verify` exited 0 over bytes it never opened; the
+    recovery hint printed `target.name` (the LAST segment), so the documented
+    `--restore` failed on its first try; and an ABSOLUTE stamp escaped the
+    substrate, left a stray directory outside it, and raised an uncaught
+    `ValueError` — traceback, interpreter exit 1 == `EXIT_REDUNDANT`, i.e. a crash
+    reported as "a session was written twice".
+
+    Mutation: drop the `_STAMP_RE` check in `_quarantine_dir` and every assertion
+    below fails.  (An EMPTY `--stamp` is NOT a traversal: `apply` reads it as "use
+    the default stamp", which is documented behaviour.)
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    escaped = tmp_path / "escaped"
+    for bad in ("run/2026-12-02", str(escaped), "..", "a\\b"):
+        code = dedupe.main(["--root", str(root), "--apply", "--stamp", bad,
+                            "--today", TODAY.isoformat()])
+        assert code == dedupe.EXIT_ERROR, f"{bad!r} was accepted as a stamp"
+    assert not escaped.exists(), "an absolute stamp wrote OUTSIDE the substrate"
+    assert not (root / ".dedupe" / "run").exists(), (
+        "a nested stamp created a quarantine the no-stamp verify cannot see")
+    assert dedupe.main(["--root", str(root), "--restore", "a/b"]) == (
+        dedupe.EXIT_ERROR)
+
+
+def test_the_check_verdict_quotes_only_the_bytes_it_can_reclaim(
+        tmp_path, capsys):
+    """Pins the `redundant_bytes_in_plain` fix: the verdict used to pair the
+    RECLAIMABLE count with the TOTAL redundant bytes, so a box holding an
+    archive-only repeat beside one reclaimable copy was told it could free ~94x
+    the payload it actually could (measured: "1 reclaimable record(s) — 10216
+    bytes" over a 108-byte reclaim).
+
+    Mutation: print `report.redundant_bytes` in the verdict and the figure jumps
+    to the archive-only repeat's size while the count stays 1.
+    """
+    root = tmp_path / "session-events"
+    (root / "archive").mkdir(parents=True)
+    big = _record("archived", _turns(2, "x" * 400))
+    with gzip.open(root / "archive" / "2026-11-01.jsonl.gz", "wb") as fh:
+        for _ in range(2):          # BOTH copies sealed ⇒ nothing to reclaim
+            fh.write(json.dumps(big).encode() + b"\n")
+    plain = _record("reclaimable", _turns(2))
+    _write_day(root, date(2026, 11, 29), [plain])
+    _write_day(root, date(2026, 11, 30), [plain])
+
+    code = dedupe.main(["--root", str(root), "--check", "--today",
+                        TODAY.isoformat()])
+    err = capsys.readouterr().err
+    assert code == dedupe.EXIT_REDUNDANT, err
+    expected = len(json.dumps(plain).encode() + b"\n")
+    assert f"{expected} bytes" in err, (
+        f"the verdict did not quote the reclaimable payload ({expected} bytes): "
+        f"{err}")
+    report = dedupe.measure(root, today=TODAY)
+    assert report.redundant_bytes_in_plain == expected, report.render("measure")
+    assert report.redundant_bytes > report.redundant_bytes_in_plain, (
+        "fixture produced no archive-only repeat, so this row would prove nothing")
