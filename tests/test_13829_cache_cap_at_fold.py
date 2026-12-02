@@ -674,10 +674,10 @@ _DECLARING_SITES = {
     # — one write, one published verdict, one consumer.
     ("tortoise_diary_write", "_diary_write"): "True",
     # `sdk._assess_source` creates exactly ONE Point per call through the same
-    # `_create_point` (`sdk.py:62280`) — the door's ONE write, and therefore its
+    # `_create_point` (`sdk.py:62409`) — the door's ONE write, and therefore its
     # ONE consumer. The `outdated` sweep that follows has NO consumer at all
     # (#14891 review rounds 6-7): it is a raw projection `SET p.outdated = true`
-    # (`sdk.py:62300`) plus `_emit_event`/`_mark_dirty`/`_invalidate_*`, never
+    # (`sdk.py:62429`) plus `_emit_event`/`_mark_dirty`/`_invalidate_*`, never
     # `_update_point` — which DOES consume a published verdict at its top
     # (`sdk.py:23495`, #13835). ⛔ "Update" is not a synonym for "no consumer",
     # and "the sweep would spend the verdict" is not a reason either: one write,
@@ -1611,8 +1611,8 @@ def test_assess_source_has_one_write_one_consumer_and_the_sweep_is_not_a_consume
     UPDATE **does** consume: `_update_point` takes the published verdict at its
     top (`sdk.py:23495`, #13835). (2) *"the sweep's consumer would spend the
     verdict the fold above it needs"* — the sweep has NO consumer: the verdict is
-    spent inside `_create_point` (`sdk.py:62280`), and the sweep that follows is a
-    raw projection `SET p.outdated = true` (`sdk.py:62300`) plus
+    spent inside `_create_point` (`sdk.py:62409`), and the sweep that follows is a
+    raw projection `SET p.outdated = true` (`sdk.py:62429`) plus
     `_emit_event`/`_mark_dirty`/`_invalidate_*`.
 
     What is actually TRUE, and what a future lane would break by "tidying" this
@@ -1760,7 +1760,7 @@ def test_a_prop_named_like_the_guard_s_internals_is_still_just_a_prop(monkeypatc
     class body (the compiler mangles it) and UNSAFE here: this is module scope, and
     the canonical door forwards caller data as `**props` — `mcp_server.
     tortoise_create_entity` calls `create_entity(…, **(props or {}))
-    (mcp_server.py:7194)`. So `props={"__original": "v"}` bound the caller's STRING
+    (mcp_server.py:6500)`. So `props={"__original": "v"}` bound the caller's STRING
     where the callable was expected and the door refused the write with
     `'str' object is not callable` — a write it served before the guard existed.
     The fix closes the original over in a per-call factory instead, so there is no
