@@ -783,16 +783,20 @@ def _pi_override_matches(pattern: str, subject: str) -> bool | object:
     return False
 
 
-#: The `../` form of a builtin's baseDir-relative subject exists ONLY for the PROJECT
-#: list (`baseDir = <cwd>/.pi`). Offering `../builtin:<name>` to the global list made a
-#: global `+../builtin:mcp` an EXACT force-include there, so
-#: `["+../builtin:mcp", "!builtin:mcp"]` read ENABLED while pi leaves the builtin
-#: DISABLED (measured with pi's own functions) — a false green, the #14904 direction.
-#: The GLOBAL list's relative subject is a DIFFERENT string — `<cwd>/builtin:<name>`
-#: relative to the AGENT dir — and it IS computable; see
-#: :func:`_pi_builtin_cwd_subject`. Not offering it was itself a false CREDIT (round 22,
-#: P1): a global exclusion that matches it disabled the builtin in pi while this module
-#: credited it.
+#: The `../` form of a builtin's baseDir-relative subject is the PROJECT list's
+#: (`baseDir = <cwd>/.pi`). ⛔ `_pi_builtin_subjects(project=False)` must NOT return it as a
+#: FIXED member: offering it to the global list unconditionally made a global
+#: `+../builtin:mcp` an EXACT force-include on every box, so `["+../builtin:mcp",
+#: "!builtin:mcp"]` read ENABLED while pi leaves the builtin DISABLED (measured with pi's
+#: own functions) — a false green, the #14904 direction.
+#: The GLOBAL list's relative subject is `<cwd>/builtin:<name>` relative to the AGENT dir
+#: and it IS computable (`_pi_builtin_cwd_subject`); not computing it was itself a false
+#: CREDIT (round 22, P1). ⛔ THE TWO STRINGS CAN COINCIDE: at `cwd = dirname(agentDir)`
+#: (e.g. `~/.pi` for `~/.pi/agent`) the computed global subject IS `../builtin:mcp`, the
+#: project spelling — and there pi force-includes it too, so the verdict is right. What
+#: was wrong was offering it UNCONDITIONALLY, not its appearing at the cwd where it is
+#: true (round 25 review, P2).
+_PI_PROJECT_SUBJECTS_EXTRA: tuple[str, ...] = ("..",)
 _PI_PROJECT_SUBJECTS_EXTRA: tuple[str, ...] = ("..",)
 
 
@@ -812,10 +816,15 @@ def _pi_builtin_subjects(name: str, *, project: bool = True) -> tuple[str, ...]:
     `~/.pi/agent/mcp.json` on a box where pi loads no MCP loader (#14904 through the arm
     that claims to have closed it).
 
-    ⛔ THAT SECOND SUBJECT IS FOR THE PROJECT LIST ONLY (`project=True`). The GLOBAL
-    list's `rel` is a DIFFERENT string — `<cwd>/builtin:<name>` relative to the AGENT
-    dir — not `../builtin:<name>`; offering the project spelling there would let a global
-    `+../builtin:mcp` FORCE-INCLUDE a builtin pi has excluded (a false green).
+    ⛔ THAT SECOND SUBJECT IS THE PROJECT LIST'S (`project=True`), and it is offered to the
+    GLOBAL list only when the COMPUTED subject happens to equal it. The global `rel` is
+    `<cwd>/builtin:<name>` relative to the AGENT dir; offering the project spelling to
+    the global list UNCONDITIONALLY would let a global `+../builtin:mcp` FORCE-INCLUDE a
+    builtin pi has excluded on every box (a false green). ⛔ THEY COINCIDE AT
+    `cwd = dirname(agentDir)` — `~/.pi` for `~/.pi/agent` — where the global subject IS
+    `../builtin:mcp`; pi force-includes it there too, so the answer is correct in that
+    case and the objection above is about the unconditional form, not about that cwd
+    (round 25 review, P2).
 
     ⛔ THE GLOBAL RELATIVE SUBJECT IS NOT UNCOMPUTABLE, AND TREATING IT AS UNCOMPUTABLE
     WAS A FALSE CREDIT (round 22, P1). `_pi_builtin_cwd_subject` derives it from the

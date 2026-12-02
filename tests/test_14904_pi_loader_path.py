@@ -278,9 +278,12 @@ def test_the_PROJECT_subject_set_is_the_parent_stepping_form():
     claimed one that did not exist). The PROJECT list's `baseDir` is `<cwd>/.pi`, so its
     relative subject is `../builtin:<name>`: a `+../builtin:mcp` there is an EXACT
     force-include and a `-../builtin:mcp` an exact force-exclude. The GLOBAL list must
-    NOT be offered that spelling — its own relative subject is computed by
-    `_pi_builtin_cwd_subject`, and handing it the project spelling made a global
-    `+../builtin:mcp` force-include a builtin pi leaves excluded (a false green).
+    NOT be offered that spelling UNCONDITIONALLY — its own relative subject is computed by
+    `_pi_builtin_cwd_subject`, and handing it the project spelling on every box made a
+    global `+../builtin:mcp` force-include a builtin pi leaves excluded (a false green).
+    ⛔ The two sets DO coincide at `cwd = dirname(agentDir)` (e.g. `~/.pi`), where the
+    computed global subject is `../builtin:mcp` — and pi force-includes it there too, so
+    that case is correct rather than the bug this pin exists for (round 25 review, P2).
     """
     assert mcp_selfcheck._pi_builtin_subjects("builtin:mcp", project=True) == (
         "builtin:mcp", "../builtin:mcp")
