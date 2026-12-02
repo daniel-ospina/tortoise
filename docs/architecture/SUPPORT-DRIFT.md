@@ -464,11 +464,13 @@ Stated here rather than discovered in the middle of a build:
 
 | # | question | why it decides the design | state |
 |---|---|---|---|
-| **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** |
+| **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** — **NOT blocking**: without it the reading is taken as `since_basis: "first-observation"` (§4.5.1), and only the stronger "since you committed" sentence is lost |
 | **2** | Is the **chain** actually written — segment → painpoint → feature? | If extraction does not emit those `IMPL` links, the fall cannot propagate and the feature case is unbuildable **regardless of this design**. §7 **cannot** measure it on the corpus we have — see the right-hand column; a chain corpus is the follow-up | **unmeasured** — and the `#14592` corpus has no segment or painpoint at all, so a **new corpus** is required |
 
-⚠️ **Both are measurements, not design choices, and neither is expensive to take.** If either comes back *no*,
-this document is still correct and still blocked: the next issue is an **extraction** issue, not this one. Writing
+⚠️ **Both are measurements, not design choices, and neither is expensive to take.** A *no* on **item 2** leaves
+this document correct and **blocked**: the next issue is an **extraction** issue, not this one. A *no* on **item 1**
+does **not** block — §4.5.1 takes the reading as `since_basis: "first-observation"` — it removes only the
+commitment-time sentence. Writing
 the design as though both were true is how a lane spends a month building a reader over a chain nobody wrote.
 
 ---
@@ -981,7 +983,7 @@ and §4.2 records that too, because the log is inclusive).
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
-    "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§2.5.1)
+    "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§4.5.1; verdicts §2.5.1)
     // `masked` is OMITTED on this line — it is present iff `basis` is "partial"
     //   (§4.5.1's `masked[]`, same rule: the links whose message leg was masked,
     //   `link: "back-message"`, §2.5.1 item 3).
