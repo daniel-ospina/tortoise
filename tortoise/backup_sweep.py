@@ -1226,7 +1226,17 @@ def _backup_graph(
 
     prior = read_graph_state(storage, org_id, graph_id)
     prev_node_count = int(prior.get("node_count") or 0)
-    prev_label_counts: dict[str, int] = prior.get("label_counts") or {}
+    # `state.json` is operator-writable and `read_graph_state` does not type-check,
+    # so a TRUTHY non-dict here (a string, a list) is a real input shape. Left
+    # unguarded it reaches `_check_per_label_drift`'s `.items()` and raises out of
+    # the sweep, and per-graph isolation turns EVERY sweep of that graph into
+    # `status: error` with no state write — a graph that never backs up again
+    # (review P3). Normalise it to "no baseline census": the guard then has
+    # nothing to compare, which is the conservative reading of a value the code
+    # cannot interpret.
+    prev_label_counts_raw = prior.get("label_counts")
+    prev_label_counts: dict[str, int] = (
+        prev_label_counts_raw if isinstance(prev_label_counts_raw, dict) else {})
 
     # ── #12136: WHICH content definition produced the baseline census this
     # sweep is about to compare against. Stamped on every accepted run and
@@ -1237,14 +1247,20 @@ def _backup_graph(
     # `definition_changed = False`: the stamp must never license a RETROACTIVE
     # migration, only make forward changes detectable. ──
     baseline_provenance = prior.get(_LABEL_COUNTS_PROVENANCE_KEY)
-    if not isinstance(baseline_provenance, dict):
-        # A stamp that is not a dict (corrupt or hand-repaired state) reads as
-        # LEGACY — absent provenance — which is the conservative meaning: it
-        # licenses no migration. Without this guard `.get` below would raise out
-        # of the sweep and turn EVERY sweep of that graph into `status: error`
-        # (fail-closed, per-graph isolated, but a graph that never backs up
-        # again). Review P3; the sibling `prev_label_counts` uses the same
-        # defensive shape.
+    # ⛔ "Usable" means a dict carrying a NON-EMPTY STRING digest, not merely a
+    # truthy value (review P3). `bool(stamp) and stamp.get("digest") != digest`
+    # would read `{"digest": None}` (or a missing/int digest) as a DIFFERENT
+    # definition and grant the blanket reprieve — the opposite of the
+    # conservative meaning, over a possibly real loss. Anything that is not a
+    # usable stamp is normalised to `{}` = LEGACY (absent provenance), which
+    # licenses no migration. The same guard keeps `.get` below from raising out
+    # of the sweep on a non-dict stamp, which per-graph isolation would turn into
+    # `status: error` on every sweep of that graph.
+    if not (
+        isinstance(baseline_provenance, dict)
+        and isinstance(baseline_provenance.get("digest"), str)
+        and baseline_provenance["digest"]
+    ):
         baseline_provenance = {}
     provenance = _label_counts_provenance()
     definition_changed = (

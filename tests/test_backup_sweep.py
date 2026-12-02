@@ -1557,19 +1557,17 @@ def test_sweep_stamps_label_counts_provenance(shared_proj):
             state[backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"]
 
 
-def test_sweep_non_dict_provenance_reads_as_legacy(shared_proj):
-    """#12136 (review P3): a stamp that is not a dict must read as LEGACY, not
-    raise out of the sweep.
+def test_sweep_unusable_provenance_stamp_reads_as_legacy(shared_proj):
+    """#12136 (review P3): a stamp the code cannot USE must read as LEGACY —
+    never grant the blanket definition-change reprieve.
 
-    `state.json` is an operator-writable artifact, so a hand-repaired or corrupt
-    `label_counts_provenance` (a string, a list) is a real input shape. Calling
-    `.get` on it would raise BEFORE the dump, so every sweep of that graph would
-    return `status: error` and it would never back up again — and the correct
-    reading is the conservative one the absence of a stamp already has: unknown
-    definition, no migration licensed, compare normally. Whence the breach below
-    is migrated on the STRUCTURAL path (the unstamped route), and
-    `label_drift_provenance_changed` — which needs a stamp to compare — is
-    absent.
+    A DICT with no usable digest (`{"digest": None}`, `{"digest": 0}`,
+    `{"predicate": …}`) is TRUTHY, so a bare `bool(stamp)` test reads it as a
+    DIFFERENT definition and grants the whole-breach-set reprieve: the archive
+    is kept but the baseline is re-established OVER a possible real loss. It must
+    instead resolve to "no provenance": the breach below is then migrated on the
+    STRUCTURAL path (the unstamped route) and `label_drift_provenance_changed` —
+    which needs a comparable digest — is absent.
     """
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
@@ -1582,6 +1580,41 @@ def test_sweep_non_dict_provenance_reads_as_legacy(shared_proj):
             json.dumps({
                 "node_count": 1,
                 "label_counts": {"Point": 1, "EpMeta": 1},
+                backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: {"digest": None},
+                "updated_at": "2000-01-01T00:00:00+00:00",
+            }).encode(),
+        )
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert set(org_res["label_drift_structural_migrated"]) == {"EpMeta"}, org_res
+        assert "label_drift_provenance_changed" not in org_res, org_res
+
+
+def test_sweep_non_dict_state_fields_do_not_error(shared_proj):
+    """#12136 (review P3): a truthy NON-DICT in either state field must not raise
+    out of the sweep.
+
+    `state.json` is operator-writable and `read_graph_state` does not type-check,
+    so `label_counts_provenance` and `label_counts` can be a string or a list.
+    Unhandled they raise BEFORE the dump (`.get` / `.items()`), and per-graph
+    isolation turns EVERY sweep of that graph into `status: error` with no state
+    write — a graph that never backs up again. Both are normalised instead: the
+    stamp to "no provenance", the census to "no baseline census" (so the
+    per-label guard has nothing to compare, which is all it can honestly do).
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(
+            _graph_state_key("team_x", "default"),
+            json.dumps({
+                "node_count": 1,
+                "label_counts": [1],
                 backup_sweep._LABEL_COUNTS_PROVENANCE_KEY: "not-a-dict",
                 "updated_at": "2000-01-01T00:00:00+00:00",
             }).encode(),
@@ -1590,8 +1623,11 @@ def test_sweep_non_dict_provenance_reads_as_legacy(shared_proj):
                                config=_config())
         org_res = res["results"]["team_x"]
         assert org_res["status"] == "backed_up", org_res
-        assert set(org_res["label_drift_structural_migrated"]) == {"EpMeta"}
         assert "label_drift_provenance_changed" not in org_res, org_res
+        # The accepted sweep still re-stamps, so the defect cannot persist.
+        assert read_graph_state(store, "team_x", "default")[
+            backup_sweep._LABEL_COUNTS_PROVENANCE_KEY]["digest"] == \
+            backup_sweep._label_counts_provenance()["digest"]
 
 
 def test_sweep_definition_change_reestablishes_the_baseline_once(shared_proj):
