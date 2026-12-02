@@ -4376,6 +4376,14 @@ assert_contains "$OUT" "eligibility scope: UNKNOWN (watcher not demonstrably liv
   "129. … and the reason names the liveness gate"
 assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' \
   "129. … so BOTH tenants stay asserted (fail-open)"
+# #14981 round-5 review F4: `SCOPED_OUT_COUNT` is 0 on every UNSCOPED run, so
+# printing it on the summary line states a classification the run never read —
+# the "unknown reads as zero" shape this block refuses for the pool counts. The
+# scope verdict, not the counter, decides which note is printed.
+assert_not_contains "$OUT" "0 outside the sweep's eligible set" \
+  "129. … the summary never prints an unread scope as '0 outside'"
+assert_contains "$OUT" "scope UNKNOWN, so the whole pool is asserted (nothing out of scope)" \
+  "129. … it names the scope as UNKNOWN on the same line as the counts"
 # (b) a watcher that reports a real boolean but no measurable age is the same
 # case: an unknown age is not a recent one.
 reset_case
@@ -4394,8 +4402,8 @@ assert_match "$(cat "$LOG")" 'GH POST .*/issues .*\[DR\] POOL_STALE — 2 team' 
 # null age (fails the age halves), so dropping just the `running == true` conjunct
 # left every assertion green (measured, round-4 mutation sweep). It is load-bearing:
 # `age_minutes` is the LAST POLL's age, so a thread that died 10 minutes ago reports
-# running:false with age_minutes:10 — inside the 240m bound — and without this half
-# its frozen `not_eligible` labels would be trusted for up to four hours, silently
+# running:false with age_minutes:10 — inside the 30m bound — and without this half
+# its frozen `not_eligible` labels would be trusted for up to half an hour, silently
 # un-asserting a paying org on the one leg built to survive an app fault.
 reset_case
 export R2_TEAMS=$'backups/teamA/\tbackups/teamB/'

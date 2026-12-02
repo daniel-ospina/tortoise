@@ -140,11 +140,11 @@ orgs in the same run, so **at least 49 of them were outside the eligible set**
 (at most 28 of any 77 can be eligible when the census is 28). That is a FLOOR
 from the census, not a partition; a second, independent source — intersecting
 the driver's list with the open per-tenant `[DR] STALE` issues, which the
-watcher files per eligible org — puts 31 of the 77 in the eligible population
-and 46 outside it, with its own unknown bias. The 31-vs-28 gap is
-eligibility drift between the sweep's census and the watcher's polls plus the
-per-kind recovery window: a watcher RESOLVES an org's `STALE` once it reads the
-org `not_eligible` (§`STALE` below), and every DR kind is held for
+watcher files per eligible org — accounts for 31 of the 77, at most 28 of which
+can be currently eligible, so it cannot supply an exact partition either. The
+31-vs-28 gap is eligibility drift between the sweep's census and the watcher's
+polls plus the per-kind recovery window: a watcher RESOLVES an org's `STALE`
+once it reads the org `not_eligible` (§`STALE` below), and every DR kind is held for
 `ALERT_RECOVERY_STREAKS` polls before it clears, so a filing reopened between
 polls can still be open for an org the latest poll calls ineligible. So
 `POOL_MEASURED_FRESH` could never hold and `resolve_global`'s recovery window

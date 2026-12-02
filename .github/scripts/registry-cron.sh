@@ -41,7 +41,8 @@
 #      the WATCHER's now, cleared by ITS next positive reachability read;
 #      `resolve_global` refuses a watcher-owned kind); WATCHER_DOWN on a fresh
 #      watcher heartbeat; SWEEP_NO_COVERAGE on a run that actually backed up;
-#      POOL_STALE on a WHOLE-POOL measured-fresh reading held for its declared
+#      POOL_STALE on a WHOLE DR-COVERED POOL measured-fresh reading held for its
+#      declared
 #      recovery window (N consecutive runs; #4994, generalized per kind by
 #      #3146 — see `recovery_streak_for`)
 set -euo pipefail
@@ -58,7 +59,8 @@ DRIVER_DOWN_MIN="${BACKUP_DRIVER_DOWN_THRESHOLD_MIN:-240}"
 # whether `per_team` is fresh enough to trust (#14981 review F1). One /status
 # payload is read twice in a run, and the same watcher must not be "not
 # reporting" to one leg and "demonstrably alive AND recent" to the other. The
-# daemon polls every 600 s (backup_watcher.py:1537), so 30 is 3 missed polls —
+# daemon polls every 600 s (backup_watcher.py:1763, `interval_seconds`), so 30
+# is 3 missed polls —
 # the conventional 2-3x heartbeat "suspect" threshold. Deliberately NOT
 # DRIVER_DOWN_MIN (240 = 24 missed polls), which bounds a different question:
 # "has a sweep landed inside the driver-down window".
@@ -1500,10 +1502,20 @@ fi
 # Review P3: and NEVER print the counts as a measurement when the pool was not
 # measured — an all-zero line from a skipped leg is the "unknown reads as empty"
 # shape R2_LIST_OK exists to prevent.
+# #14981 review F4: `SCOPED_OUT_COUNT` stays 0 on every run whose scope probe did
+# NOT confirm a population, so printing it unconditionally reports a
+# classification the run never read — the same "unknown reads as zero" shape this
+# block already refuses for the pool counts, and the reason the note is computed
+# from the scope verdict instead of from the counter.
+if [ "$SCOPE_TRUSTED" = "1" ]; then
+  POOL_SCOPE_NOTE="${SCOPED_OUT_COUNT} outside the sweep's eligible set (not DR-covered, not asserted)"
+else
+  POOL_SCOPE_NOTE="scope UNKNOWN, so the whole pool is asserted (nothing out of scope)"
+fi
 if [ "$R2_OK" = "1" ] && [ "$R2_LIST_OK" = "1" ]; then
-  log "pool: ${R2_TEAM_COUNT} prefix(es) measured, ${SCOPED_OUT_COUNT} outside the sweep's eligible set (not DR-covered, not asserted), ${STALE_TEAM_COUNT} asserted stale (> ${STALE_MIN}m)"
+  log "pool: ${R2_TEAM_COUNT} prefix(es) measured, ${POOL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale (> ${STALE_MIN}m)"
 elif [ "$R2_OK" = "1" ]; then
-  log "pool: PARTIAL (R2_LIST_OK=0) — ${R2_TEAM_COUNT} prefix(es) reached, ${SCOPED_OUT_COUNT} outside the sweep's eligible set, ${STALE_TEAM_COUNT} asserted stale; pool freshness UNKNOWN"
+  log "pool: PARTIAL (R2_LIST_OK=0) — ${R2_TEAM_COUNT} prefix(es) reached, ${POOL_SCOPE_NOTE}, ${STALE_TEAM_COUNT} asserted stale; pool freshness UNKNOWN"
 else
   log "pool: NOT MEASURED (R2_OK=0) — freshness UNKNOWN, which is not an empty pool"
 fi
