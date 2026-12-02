@@ -1483,8 +1483,10 @@ _S1_LOCATORS: tuple[tuple[str, int, str, str], ...] = (
     # ⛔ AND A FIFTH TIME, from this follow-up: its comment rewordings are a net
     # **+17** ABOVE all three rows (on top of the #8722 +49 above), so
     # `21272`/`21715`/`22157` became `21289`/`21732`/`22174`.
-    # ⛔ AND A SIXTH, from this branch's OWN `projection` edit: the §17.1 durability
-    # sentence rewritten for #14907 stage 6 above all three rows (`+5/-2`, net `+3`),
+    # ⛔ AND A SIXTH, from this branch's OWN `projection` edit: the `fork`-mutability
+    # sentence in `_rebuild_all_replay`'s `# ── Onboarding state snapshot (#4641) ──`
+    # block (the one containing "a lost change is a wrong checklist"), rewritten for
+    # #14907 stage 6 above all three rows (`+5/-2`, net `+3`),
     # so `21289`/`21732`/`22174` are `21292`/`21735`/`22177` here — the rows below
     # and `docs/research/2026-11-13-12298-m3-fts-leg/research-brief.md` §1 moved
     # together, which is the two-carriers rule the #8722 hop above states. Still
