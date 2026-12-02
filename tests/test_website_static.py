@@ -4577,7 +4577,15 @@ class TestProductRootMarkerContract:
             prev = fetch[0][start - 1] if start else " "
             nxt = fetch[0][end] if end < len(fetch[0]) else " "
             if prev.isspace() and nxt.isspace():
-                return " "
+                inner = match.group(0)[1:-1]
+                # A QUOTED NUMBER is a cosmetic spelling of the same argument:
+                # `set -- --max-time "20" url` expands exactly like
+                # `--max-time 20 url`. Blanking it red-flagged a correct line
+                # (the class this pin was already fixed once for, on the
+                # separator side: a one-space class false-REDDED `-m  20`).
+                # Anything that is not a bare number stays blanked, which is
+                # what keeps the quoted `grep -oP '…'` pattern out of the count.
+                return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
             return match.group(0)[1:-1]
 
         argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, fetch[0])
