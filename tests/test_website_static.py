@@ -3345,8 +3345,9 @@ def _deploy_preflight_step() -> dict:
     `_deploy_preflight_body` is a text slice, and a slice can only see what is
     written in one order: a `continue-on-error:` or `if:` written AFTER the
     `run:` block is a SIBLING KEY of the same step — valid YAML, honoured by
-    Actions (this workflow already does it: the `env:` block at
-    `deploy-pages.yml:1028` sits after its step's `run:` at :1013) — and a
+    Actions (this workflow already does it: the `served_skills_parity` step's
+    `env:` key sits after its `run:`, and so does `Run legal pages E2E suite`'s)
+    — and a
     `split("run:", 1)[0]` cannot see it. Parsing removes placement from the
     question, so a defuser cannot be hidden by where it is typed.
     """
@@ -3711,7 +3712,7 @@ class TestProductRootMarkerContract:
             "could stay perfect while the export is commented out or sent to "
             "/dev/null, and the tortoise-host half would then skip green — the "
             "same disarmed-preflight shape as #8605.")
-        # (5) EVERY `::error::` arm must EXIT NON-ZERO — not just the marker one.
+        # (5) EVERY fail-closed arm must BOTH emit `::error::` AND EXIT NON-ZERO.
         # The step has four fail-closed arms (product URL not 200, marker miss,
         # hop answers a wrong/3xx/4xx status, hop's 301 target wrong). Neutering
         # the PRODUCT-URL arm alone is the same false PASS: the step announces an
@@ -3719,18 +3720,59 @@ class TestProductRootMarkerContract:
         # and the deploy's own product page is asserted by nothing. Pinning only
         # the marker arm left that one undetected (measured: `exit 1` → `exit 0`
         # on the product-URL arm passed the whole pin).
+        #
+        # ⛔ EACH ARM IS ANCHORED BY A PHRASE FROM ITS OWN MESSAGE, and the
+        # `::error::` test is applied AT that anchor. The earlier form built the
+        # scan from `"::error::" in line` instead: a downgrade to `::warning::`
+        # then removed the arm from the scan altogether, so the pin reported green
+        # over an arm that certified nothing. Measured by mutation on the
+        # committed step — the hop-status arm AND the hop-location arm (the gate's
+        # ONLY deduction) both downgraded to `::warning::` + `exit 0` left ALL
+        # SEVEN pins in this class green. Anchoring on the message makes a
+        # downgrade a red instead of a silent gap.
         arm_lines_code = code.splitlines()
-        error_at = [i for i, ln in enumerate(arm_lines_code) if "::error::" in ln]
-        assert error_at, (
-            "the `Host preflight` step emits no `::error::` at all — every "
-            "fail-closed arm was removed or downgraded")
-        for i in error_at:
+        arm_anchors = (
+            ("product URL not 200",
+             "after 3 attempts — the canonical product URL"),
+            ("product root-marker missing",
+             "without the product root-marker"),
+            ("hop answered a wrong/3xx/4xx status",
+             "instead of the 301 fixture — this is treated as the deployed map"),
+            ("hop's 301 target wrong",
+             "answers 301 but redirects to"),
+        )
+        for arm_name, anchor in arm_anchors:
+            at = next(
+                (i for i, ln in enumerate(arm_lines_code) if anchor in ln), None)
+            assert at is not None, (
+                f"the `Host preflight` step has no arm matching {arm_name!r} — "
+                f"its message anchor {anchor!r} is gone. This pin reads the arm's "
+                "VERDICT off that message, so a deleted arm (or a rewritten one) "
+                "must be a red here, not a silently unchecked gap.")
+            assert "::error::" in arm_lines_code[at], (
+                f"the {arm_name!r} arm no longer emits `::error::` at its "
+                "message line — it was downgraded to `::warning::`, so GitHub "
+                "annotates and the step continues: `TORTISE_HOST_CHECK=1` is "
+                "never written, the tortoise-host half skips green and nothing "
+                "else fetches the product URL — the #8605 false PASS on that arm.")
+            # ⛔ THE VERDICT IS READ TO THE ARM'S OWN TERMINATOR, never a fixed
+            # window, and it is read INSIDE the loop so every arm is graded. A
+            # window of N lines is wrong in both directions: an `exit 1` legitimately
+            # sits a comment or two below its message (a correct edit then reds), and
+            # a REMOVED `exit 1` can have the NEXT arm's `exit 1` fall inside the
+            # window (a broken arm then greens). The arm ends at its enclosing
+            # `fi` / `;;` / `esac`.
+            window = arm_lines_code[at:
+                next((j for j in range(at, len(arm_lines_code))
+                      if re.fullmatch(
+                          r"\s*(fi|;;|esac)\s*(#.*)?", arm_lines_code[j])),
+                     len(arm_lines_code)) + 1]
             assert any(
                 # `exit 1` alone, or a `case` arm's `exit 1 ;;`.
-                re.fullmatch(r"exit\s+1\s*(;;)?", arm_lines_code[j].strip())
-                for j in range(i, min(i + 3, len(arm_lines_code)))), (
-                "an `::error::` arm in the `Host preflight` step does not exit "
-                f"non-zero:\n{arm_lines_code[i]}\n"
+                re.fullmatch(r"exit\s+1\s*(;;)?", ln.strip()) for ln in window), (
+                f"the {arm_name!r} arm emits `::error::` but never exits "
+                "non-zero before its terminator:\n"
+                + "\n".join(window) + "\n"
                 "GitHub annotates the error and the step continues, so "
                 "TORTISE_HOST_CHECK=1 is never written, the tortoise-host half "
                 "skips green and nothing else fetches the product URL — the "

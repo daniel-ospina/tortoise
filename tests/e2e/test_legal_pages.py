@@ -174,10 +174,12 @@ TORTISE_HOST_CHECK = os.environ.get("TORTISE_HOST_CHECK") == "1"
 #      for this exact string before exporting `TORTISE_HOST_CHECK=1`. Its
 #      STALE shapes (no answer, a `200` from an older deployment, a `5xx`) only
 #      `::warning::` and skip the host-map comparison. The OTHER shapes are
-#      `::error::`: a wrong 301 target, a non-301 3xx, a 4xx. ⛔ That set is
-#      CLOSED — a complement framing (this comment said "ANY OTHER ANSWER" until
-#      a review cycle caught it) is false, because the three stale shapes are
-#      themselves "other answers" and the gate does not red them. The canonical
+#      `::error::` as a CATCH-ALL, not a list of two: a wrong 301 target, and
+#      EVERY OTHER STATUS — a non-301 3xx, a 4xx, and any 1xx or any 2xx that is
+#      not `200`. ⛔ That set is CLOSED — a complement framing (this comment said
+#      "ANY OTHER ANSWER" until a review cycle caught it) is false, because the
+#      three stale shapes are themselves "other answers" and the gate does not
+#      red them. The canonical
 #      product URL's own `200` + marker is asserted BEFORE the hop is probed, so
 #      its misses (not `200` after bounded retries, or a missing marker) red for
 #      a different reason: they are THIS deploy's artifact, not the host map.

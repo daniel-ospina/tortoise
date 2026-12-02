@@ -1549,8 +1549,13 @@ jobs:
       #     `200`, and it belongs to its apex `/privacy` poll, not to this host
       #     (whose preflight there is a `dig` CNAME check plus a root-marker
       #     curl);
-      #   - the OTHER shapes are `::error::` + exit 1: a `301` onto the wrong
-      #     target, and a non-301 3xx / a 4xx. ⛔ THIS SET IS CLOSED, and the
+      #   - the OTHER shapes are `::error::` + exit 1, and the split is stated as
+      #     a CATCH-ALL rather than an enumeration of two: a `301` onto the wrong
+      #     target, and EVERY OTHER STATUS — a non-301 3xx, a 4xx, and any 1xx or
+      #     any 2xx that is not `200` (`case`'s `*)` arm catches all of them).
+      #     ⛔ Stating the set as two named shapes was one shape short and read as
+      #     closed: a `204`/`206`/`1xx` reds the job and was named nowhere (a
+      #     review finding of this change). ⛔ THIS SET IS CLOSED, and the
       #     earlier wording ("ANY OTHER ANSWER") was false — the three stale
       #     shapes above ARE other answers, and they are warn+skip at two
       #     different constructs: NO ANSWER at the `if` above, and `200` / `5xx`
