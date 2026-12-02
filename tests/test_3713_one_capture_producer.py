@@ -23,6 +23,7 @@ import gzip
 import importlib.util
 import json
 import os
+import stat
 import sys
 import time
 from datetime import date
@@ -742,11 +743,11 @@ def test_the_manifest_leads_the_destruction(tmp_path, monkeypatch):
     real_publish = dedupe._publish
     calls = {"n": 0}
 
-    def flaky(path, data):
+    def flaky(path, data, **kwargs):
         calls["n"] += 1
         if calls["n"] == 2:
             raise OSError(28, "No space left on device")
-        real_publish(path, data)
+        real_publish(path, data, **kwargs)
 
     monkeypatch.setattr(dedupe, "_publish", flaky)
     with pytest.raises(OSError):
@@ -853,8 +854,8 @@ def test_an_abort_leaves_the_row_for_the_file_it_published(tmp_path, monkeypatch
 
     real_publish = dedupe._publish
 
-    def boom(path, data):
-        real_publish(path, data)
+    def boom(path, data, **kwargs):
+        real_publish(path, data, **kwargs)
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(dedupe, "_publish", boom)
@@ -1094,3 +1095,139 @@ def test_the_whole_created_quarantine_chain_is_fsynced(tmp_path, monkeypatch):
         "the .dedupe directory itself was never fsynced, so the stamp's dirent "
         f"is unproven: {synced}")
     assert os.path.realpath(str(root / ".dedupe" / "chain")) in synced
+
+
+def test_apply_refuses_when_the_day_file_changed_after_it_was_read(
+        tmp_path, monkeypatch):
+    """Review P1 — the one finding in this round that loses a UNIQUE record.
+
+    `plan` decides what to drop from ONE read, and the settle-grace gate is
+    evaluated there — so it says "no writer was on this file a moment ago", not
+    "no writer is on it now".  A writer that appends between the read and the
+    publish was previously destroyed outright: the appended record is in neither
+    `keep` nor `drop`, so it never reaches the quarantine, and
+    `_assert_nothing_lost` cannot see it because both of its reads postdate the
+    loss.  Observed before the fix: the day file left empty, the record absent
+    from the quarantine, and the run reporting success.
+
+    Mutation: drop the `_unchanged_stat` check in `apply` and this row's `apply`
+    returns normally with the appended line gone.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    late = json.dumps(_record("backfilled", _turns(2, "late"))).encode() + b"\n"
+
+    real_write_manifest = dedupe._write_manifest
+
+    def write_manifest_then_a_peer_appends(target, manifest):
+        real_write_manifest(target, manifest)
+        with open(day, "ab") as fh:      # a backfill / peer restore / 2nd lane
+            fh.write(late)
+
+    monkeypatch.setattr(dedupe, "_write_manifest",
+                        write_manifest_then_a_peer_appends)
+    with pytest.raises(RuntimeError, match="changed while the purge was reading"):
+        dedupe.apply(root, today=TODAY, stamp="race")
+
+    assert late in day.read_bytes(), (
+        "the record appended between the read and the publish was destroyed — a "
+        "unique capture lost with nothing naming it")
+
+
+def test_the_quarantine_fsync_covers_the_gzip_trailer(tmp_path, monkeypatch):
+    """Review P2 — the fsync used to sit INSIDE the `GzipFile` `with` block, and
+    `GzipFile.close()` is what writes the final deflate block, the CRC32 and the
+    ISIZE.  So the bytes that make the member readable were written AFTER the
+    fsync, while the day file's destruction that follows is durable: a crash
+    leaves a `.dropped.gz` `--restore` refuses on the sha mismatch.
+
+    The existing order row cannot see this — it only records that *an* fsync
+    happened on a gz fd before the day replace.  This row samples the fd's size
+    AT each fsync and requires it to equal the file's final size.
+
+    Mutation: move the fsync back inside the `with` (or `fh.flush()` only) and
+    the sizes differ by the 10-byte trailer.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+
+    synced_at: dict[str, int] = {}
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        try:
+            path = _fd_path(fd)
+            size = os.fstat(fd).st_size
+        except OSError:                                    # pragma: no cover
+            return real_fsync(fd)
+        if path.endswith(".dropped.gz"):
+            synced_at[path] = max(synced_at.get(path, 0), size)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="trailer")
+    assert target is not None
+    assert synced_at, "the quarantine was never fsynced at all"
+    for path, synced in synced_at.items():
+        final = os.stat(path).st_size
+        assert synced == final, (
+            f"{path} was fsynced at {synced} of {final} bytes — "
+            f"{final - synced} byte(s) (the gzip trailer) were written after "
+            f"the fsync, so a crash can leave a quarantine `--restore` refuses")
+
+
+def test_a_non_object_manifest_is_an_error_not_a_traceback(tmp_path):
+    """Review P2 — `json.loads` succeeded, so every `manifest.get(...)` site was
+    reached with a list/str/int and raised AttributeError, which is not in
+    `main`'s handler: it escaped as a traceback and the interpreter exited 1 —
+    and 1 is `EXIT_REDUNDANT`, so a caller reading the documented {1, 4} contract
+    read a crash as "a session was written twice".
+
+    Mutation: delete the `isinstance(manifest, dict)` guards and every
+    assertion below becomes a traceback / exit 1.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="junk")
+    assert target is not None
+    (target / "manifest.json").write_text("[]", encoding="utf-8")
+
+    ok, message = dedupe.verify(root, "junk", today=TODAY)
+    assert not ok, "verify called a non-object manifest a reversible purge"
+    assert "not a manifest object" in message
+    assert dedupe.main(["--root", str(root), "--verify", "--stamp", "junk",
+                        "--today", TODAY.isoformat()]) == dedupe.EXIT_VERIFY_FAILED
+    # the no-stamp sweep must refuse it too, not read it as an empty quarantine
+    ok, message = dedupe.verify(root, today=TODAY)
+    assert not ok and "not a manifest object" in message
+
+    problem = dedupe.restore(root, "junk")
+    assert problem and "not a manifest object" in problem
+    assert dedupe.main(["--root", str(root), "--restore", "junk"]) == (
+        dedupe.EXIT_ERROR), "restore's documented EXIT_ERROR was not delivered"
+
+
+def test_apply_preserves_the_day_files_mode(tmp_path):
+    """Review P2 — `_publish` created its temp with the default mode and
+    `os.replace`d it over the day file, so a 0600 day file became 0644: captured
+    conversations made world-readable by a "non-destructive" purge.  The
+    substrate is type-2 user data (#3870); widening its read permissions is the
+    one metadata change a dedupe must not make, and no other check compares it.
+
+    Mutation: drop `mode=stat.S_IMODE(...)` from the `_publish` call and the mode
+    becomes 0644 (subject to umask).
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    day = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    os.chmod(day, 0o600)
+
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="mode")
+    assert target is not None
+    mode = stat.S_IMODE(day.stat().st_mode)
+    assert mode == 0o600, (
+        f"the purge widened a 0600 day file to {oct(mode)} — captured "
+        f"conversations became readable by every user on the box")

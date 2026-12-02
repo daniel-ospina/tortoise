@@ -113,6 +113,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -297,6 +298,55 @@ def read_lines(path: Path) -> list[Line]:
             continue
         out.append(Line(raw=raw, record=parsed if isinstance(parsed, dict) else None))
     return out
+
+
+def _stat_or_none(path: Path) -> os.stat_result | None:
+    """The file's stat, or ``None`` when it cannot be read.
+
+    ``None`` is a first-class answer: ``_unchanged_stat`` treats it as CHANGED
+    (fail closed), so an unverifiable day file is never published over.
+    """
+    try:
+        return path.stat()
+    except OSError:
+        return None
+
+
+def _unchanged_stat(path: Path, before: os.stat_result | None,
+                    size: int) -> os.stat_result | None:
+    """The CURRENT stat when the file is provably unchanged since it was read.
+
+    ⛔ WHY THIS EXISTS (review P1).  ``plan`` decides which lines to drop from
+    ONE read, and ``apply`` then REPLACES the file with the kept bytes of that
+    read.  The settle-grace gate is evaluated once, in ``plan`` — it says "no
+    writer was on this file a moment ago", not "no writer is on it now".  A
+    writer that appends between the two (a backfill, a peer ``--restore``, a
+    second lane on the same box) therefore lost that append OUTRIGHT: it was
+    never read, so it is in neither ``keep`` nor ``drop``, it is not in the
+    quarantine, and ``_assert_nothing_lost`` cannot see it because both of its
+    reads postdate the loss.  Observed: a unique record appended mid-apply, a
+    day file left empty, the record absent from the quarantine, and a run that
+    reported success.
+
+    The shape is ``tools/seal_session_events.py``'s ``_changed_since`` (the
+    sibling destructive tool on this same substrate, which guards BOTH before
+    its publish and before its unlink): identity + size + mtime cover the
+    stat→replace window, and ``size != before.st_size`` covers the
+    stat→read window.  FAIL CLOSED — an unverifiable source counts as changed.
+
+    Returns the stat so ONE syscall answers validation, the mode to preserve and
+    the timestamps to restore; ``None`` means REFUSE.
+    """
+    if before is None:
+        return None
+    now = _stat_or_none(path)
+    if now is None:
+        return None
+    unchanged = (now.st_ino == before.st_ino
+                 and now.st_size == before.st_size
+                 and now.st_mtime_ns == before.st_mtime_ns
+                 and size == before.st_size)
+    return now if unchanged else None
 
 
 #: ``plain`` = settled and rewritable; ``deferred`` = today, or modified inside
@@ -548,6 +598,12 @@ class FilePlan:
     path: Path
     keep: list[Line] = field(default_factory=list)
     drop: list[Line] = field(default_factory=list)
+    #: The file's stat taken immediately BEFORE it was read, and the number of
+    #: bytes that read actually produced.  Together they are the ONLY evidence
+    #: that the bytes this plan decided on are still the bytes on disk when
+    #: ``apply`` publishes over them — see ``_unchanged_stat``.
+    before: os.stat_result | None = None
+    size: int = 0
 
     @property
     def touches(self) -> bool:
@@ -569,8 +625,11 @@ def plan(root: Path, *, today: date | None = None,
                 seen.add(fp)
     plans: list[FilePlan] = []
     for path in plain_day_files(root, today=today, now=now):
-        entry = FilePlan(path=path)
-        for line in read_lines(path):
+        before = _stat_or_none(path)
+        lines = read_lines(path)
+        entry = FilePlan(path=path, before=before,
+                         size=sum(len(line.raw) for line in lines))
+        for line in lines:
             fp = line.fingerprint
             # An unparsable / id-less line is never dropped: it cannot be proven
             # redundant, and the substrate is the only copy of it.
@@ -692,12 +751,28 @@ def apply(root: Path, *, stamp: str | None = None, today: date | None = None,
             "dropped_line_sha256": [_sha256(line.raw) for line in entry.drop],
         })
         _write_manifest(target, manifest)
-        stat = entry.path.stat()
-        _publish(entry.path, kept_bytes)
+        # ⛔ THE CHANGE TEST RUNS BEFORE THE PUBLISH.  Everything above was
+        # decided from a read that happened in `plan`; publishing `kept_bytes`
+        # over a file that grew since then destroys the appended records without
+        # quarantining them, and no later counter can notice.  `unchanged` is
+        # also the stat whose mode and timestamps the publish must carry over.
+        unchanged = _unchanged_stat(entry.path, entry.before, entry.size)
+        if unchanged is None:
+            raise RuntimeError(
+                f"{entry.path.name}: changed while the purge was reading it — "
+                f"refusing. Anything appended after the read is not in the "
+                f"quarantine, so replacing the file would destroy it "
+                f"unrecoverably (#3870). Re-run the purge; the appended records "
+                f"will be measured and this file will be settled again."
+            )
+        _publish(entry.path, kept_bytes, mode=stat.S_IMODE(unchanged.st_mode))
         # Preserve the ORIGINAL mtime: a rewritten settled day must not read as
         # freshly written to `tools/seal_session_events.py`, whose settle gate
-        # would then refuse to seal it for another grace window.
-        os.utime(entry.path, (stat.st_atime, stat.st_mtime))
+        # would then refuse to seal it for another grace window.  And preserve
+        # the MODE: a 0600 day file that becomes 0644 turns captured
+        # conversations world-readable, which is the one metadata change a
+        # dedupe must not make.
+        os.utime(entry.path, (unchanged.st_atime, unchanged.st_mtime))
         notes.append(f"{entry.path.name}: kept {len(entry.keep)} "
                      f"dropped {len(entry.drop)}")
 
@@ -717,9 +792,18 @@ def _write_quarantine(path: Path, data: bytes) -> None:
     would be unrecoverable. Measured with `strace`: the gz fd carried no fsync at
     all, and the stamp directory was never synced.
     """
-    with open(path, "wb") as raw_fh, gzip.GzipFile(fileobj=raw_fh, mode="wb") as fh:
-        fh.write(data)
-        fh.flush()
+    with open(path, "wb") as raw_fh:
+        with gzip.GzipFile(fileobj=raw_fh, mode="wb") as fh:
+            fh.write(data)
+        # ⛔ THE FSYNC MUST FOLLOW THE `with`, NOT SIT INSIDE IT.  `GzipFile`
+        # writes the final deflate block, the CRC32 and the ISIZE on CLOSE, so an
+        # fsync taken inside the `with` covers everything EXCEPT the last bytes —
+        # and the day file's destruction that follows is durable.  A crash then
+        # leaves a `.dropped.gz` with no trailer: `--restore` refuses on the sha
+        # mismatch, which is exactly the failure this docstring says it prevents.
+        # Measured before the fix: 52 bytes at the fsync point, 62 after close.
+        # (`seal_session_events.py` sidesteps this by `gzip.compress`-ing a whole
+        # member first; either shape is correct, this one keeps one pass.)
         raw_fh.flush()
         os.fsync(raw_fh.fileno())
 
@@ -778,7 +862,7 @@ def _split_kept(data: bytes) -> list[bytes]:
     return data.splitlines(keepends=True)
 
 
-def _publish(path: Path, data: bytes) -> None:
+def _publish(path: Path, data: bytes, *, mode: int | None = None) -> None:
     """Atomically replace ``path`` with ``data`` on a NEW INODE.
 
     ⛔ The new inode is a SAFETY property, not an implementation detail: the
@@ -788,9 +872,18 @@ def _publish(path: Path, data: bytes) -> None:
     skip every record behind a dropped one — a silent capture loss.  The price is
     a re-read of the day, which is a re-POST the server upserts on
     ``session_id``.
+
+    ⛔ ``mode`` is the ORIGINAL file's mode and it is applied BEFORE the bytes are
+    written: `open(tmp, "wb")` would otherwise create the replacement `0666 &
+    ~umask` (0644 in practice), so a 0600 day file — captured conversations —
+    became world-readable after a "non-destructive" purge.  Observed: 0o600 in,
+    0o644 out.  ``os.replace`` carries the temp's mode onto the day file, so
+    fixing it here is what makes the purge metadata-preserving.
     """
     tmp = path.with_name(f".{path.name}.dedupe-{os.getpid()}.tmp")
     with open(tmp, "wb") as fh:
+        if mode is not None:
+            os.fchmod(fh.fileno(), mode)
         fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
@@ -846,6 +939,15 @@ def restore(root: Path, stamp: str) -> str | None:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return f"cannot read {manifest_path}: {exc}"
+    # ⛔ A manifest that PARSES but is not an object (`[]`, `"x"`, `3`) crashed
+    # both `--verify` and `--restore` with an AttributeError — which is not in
+    # `main`'s handler, so it escaped as a traceback with interpreter exit 1, and
+    # 1 is `EXIT_REDUNDANT`: a caller reading the documented {1, 4} contract saw
+    # "a session was written twice" for a crash. The files-list check below was
+    # already here; the is-a-dict check it needs was not.
+    if not isinstance(manifest, dict):
+        return (f"{manifest_path} is not a manifest object "
+                f"(got {type(manifest).__name__}) — its rows cannot be read")
     files = manifest.get("files")
     if not isinstance(files, list):
         return f"{manifest_path} has no 'files' list — nothing to restore"
@@ -977,6 +1079,10 @@ def quarantine_problems(root: Path, stamp: str | None = None) -> list[str]:
         except (OSError, json.JSONDecodeError) as exc:
             problems.append(f"cannot read {manifest_path}: {exc}")
             continue
+        if not isinstance(manifest, dict):
+            problems.append(f"{manifest_path} is not a manifest object "
+                            f"(got {type(manifest).__name__})")
+            continue
         for row in manifest.get("files") or []:
             if not isinstance(row, dict):
                 continue
@@ -1037,6 +1143,10 @@ def verify(root: Path, stamp: str | None = None, *,
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return False, f"cannot read {manifest_path}: {exc}"
+    if not isinstance(manifest, dict):
+        return False, (f"{manifest_path} is not a manifest object "
+                       f"(got {type(manifest).__name__}) — the purge cannot be "
+                       f"proven reversible")
     present: set[tuple[str, str]] = set()
     sealed: set[tuple[str, str]] = set()
     # ⛔ EVERY day file, deferred ones included.  A kept copy can legitimately sit
