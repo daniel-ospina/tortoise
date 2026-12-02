@@ -1797,6 +1797,31 @@ def test_sweep_unparsable_state_object_is_reported(shared_proj, caplog):
             {"Point": 1}
 
 
+def test_coerce_state_fields_reject_bools_and_none():
+    """#12136 (review P3): a bool is not a count in EITHER field.
+
+    `int(True) == 1`, so `{"Point": true}` slipped past the census coercion as a
+    usable baseline of 1 — compared silently, with no "is not readable" record —
+    while the sibling `node_count` helper rejected bools explicitly. Both now
+    agree, and the shape is pinned directly (no sweep needed).
+    """
+    from tortoise.backup_sweep import (
+        _coerce_state_count,
+        _coerce_state_label_counts,
+    )
+
+    assert _coerce_state_label_counts({"Point": True}) == ({}, False)
+    assert _coerce_state_label_counts({"Point": False}) == ({}, False)
+    assert _coerce_state_label_counts({"Point": None}) == ({}, False)
+    assert _coerce_state_count(True) == (0, False)
+    assert _coerce_state_count(False) == (0, False)
+    assert _coerce_state_count(None) == (0, False)
+    # …while the shapes that DO encode a count stay usable.
+    assert _coerce_state_count(0) == (0, True)
+    assert _coerce_state_count("42") == (42, True)
+    assert _coerce_state_label_counts({"Point": "10"}) == ({"Point": 10}, True)
+
+
 def test_state_object_exists_mirrors_the_baseline_read_order():
     """#12136 (review P2): the presence probe must ask exactly what
     `read_graph_state` reads.

@@ -606,6 +606,11 @@ def _coerce_state_label_counts(value: Any) -> tuple[dict[str, int], bool]:
         return {}, False
     counts: dict[str, int] = {}
     for label, count in value.items():
+        if isinstance(count, bool) or count is None:
+            # Mirrors `_coerce_state_count`: a bool coerces to 1/0 SILENTLY, so
+            # `{"Point": true}` would otherwise be compared as a genuine baseline
+            # of 1 with no warning at all (#12136 review P3).
+            return {}, False
         try:
             coerced = int(count)
         except (TypeError, ValueError, OverflowError):

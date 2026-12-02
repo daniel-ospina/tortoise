@@ -1052,8 +1052,8 @@ change.
   narrowing (suppress only what the change itself explains, advance the baseline
   AND raise the rest) is tracked in #14956.
 A baseline whose `state.json` is **not readable** — an unparsable object, a
-non-dict `node_count`/`label_counts`, or non-numeric / negative / `Infinity`
-counts — is *coerced* rather than raised on: `node_count` reads as 0 and an
+non-dict `node_count`/`label_counts`, or non-numeric / bool / negative /
+`Infinity` counts — is *coerced* rather than raised on: `node_count` reads as 0 and an
 unreadable census as no census, because a raise makes that graph return
 `status: error` on **every** sweep with no state write (a graph that never backs
 up again). This is a **one-sweep blind spot, not a repair**: with no usable
