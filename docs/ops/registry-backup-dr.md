@@ -1113,13 +1113,14 @@ first), so a content-`Meta` wipe in this shape is **masked by design**. The
 sweep therefore logs a WARNING naming the shape (`POSSIBLY MASKED`) on the
 `steady-0` path — the one path where nothing accuses — so grep for it and
 re-baseline if the graph ever held a keyless `Meta`. ⚠️ **A corrupt
-`state.json` is only overwritten by an ACCEPTED sweep, and BOTH fire arms
-return before the state write**: the 0-node arm (`empty_skipped` also returns
-there) AND the #661 per-label fire. So the object survives, and an incident
-from either arm repeats hourly, deleting each run's fresh archive, until an
-operator re-baselines. Only a sweep that reaches the state write — non-empty,
-no breach — heals it; if a non-empty graph's coerced census still breaches a
-label, re-baseline rather than waiting for a self-heal that cannot happen.
+`state.json` is only overwritten by an ACCEPTED sweep, and EVERY fire arm
+returns before the state write**: the 0-node arm (`empty_skipped` also returns
+there), the overall `>50%` arm, and the #661 per-label fire. So the object
+survives, and an incident from any arm repeats hourly, deleting each run's
+fresh archive, until an operator re-baselines. A sweep reaches the state write
+only when it is non-empty, breaches nothing, AND its #2319 mirror leg did not
+abandon the run — if any of those fails, re-baseline rather than waiting for a
+self-heal that cannot happen.
 The sweep logs a WARNING naming the
 org/graph, both raw values **and the dropped labels**, so a coerced baseline is
 visible in the app log rather than looking like a clean acceptance — grep it
