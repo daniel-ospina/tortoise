@@ -4878,9 +4878,9 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     it cannot be told from a complete one — the loss this alias exists to avoid, and the
     #8447 §1 shape this tool's users would otherwise walk into.
 
-    Note: passes include_retracted=True to preserve this tool's pre-#888 behavior
-    (raw tag results incl. tombstones); the container's `mode="tag"` default excludes
-    retracted points.
+    Note: reads the ACCESSOR, which returns the RAW tag population (tombstones
+    included) — no `include_retracted=` is passed, and the container's `mode="tag"`
+    default would exclude retracted points.
 
     #10602: `limit` is passed explicitly because this alias's whole purpose is the
     RAW, complete tag result set. Without it the bound in the container would silently
@@ -4894,13 +4894,13 @@ def tortoise_query_points_by_tag(tag: str) -> list[dict]:
     truncation.
 
     ⛔ #11609 lane P12: the body used to delegate to `tortoise_query`, which that lane
-    ARCHIVED; it now delegates to the container METHOD its `RETIRED_USE_INSTEAD` pointer
-    names (`TortoiseSDK.search_knowledge(mode="tag")`) and unwraps the page, because this
-    signature's callers were promised a bare list. ⛔ It calls the SDK method rather than
-    the MCP handler: the handler is FastMCP-wrapped, so calling it returns a `ToolResult`
-    (measured: `structured_content={'result': [...]}`, `meta.fastmcp.wrap_result=True`) and
-    this alias would then answer a client twice-wrapped — the shape the two
-    `test_..._alias_delegates` pins exist to catch.
+    ARCHIVED; it now reads the ACCESSOR its `RETIRED_USE_INSTEAD` pointer's `mode="tag"`
+    arm reads (`_query_points_by_tag`), then slices and totals the list itself, because
+    this signature's callers were promised a bare list. ⛔ The accessor rather than the
+    container METHOD: the container answers a page ({results, total, hasMore}) that this
+    signature would have to unwrap, and an alias whose declared `sdk_method`/`risk="read"`
+    does not advertise the container must not be routed through it (#4122, #4337) — the
+    shape the two `test_..._alias_delegates` pins exist to catch.
     """
     # ⛔ The ACCESSOR, not the container — see the note on `tortoise_paginated_query`
     # above (the declared `sdk_method`, and #4122). This alias's contract is the RAW tag
