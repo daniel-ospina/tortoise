@@ -3118,9 +3118,11 @@ def test_org_level_errors_reach_the_persisted_rollup(shared_proj, monkeypatch):
                            config=_config())
     assert res["results"]["team_x"]["status"] == "backed_up", res["results"]
     assert res["results"]["team_y"]["status"] == "error"
-    # The headline is deliberately NOT degraded by an org-level failure (see the
-    # `status` gate's comment); this pins that choice so it cannot drift quietly
-    # while `errors` says otherwise.
+    # The headline is deliberately NOT degraded by an org-level failure — the
+    # claim is stated at the `status` gate itself (`backup_sweep.py`, "#12136
+    # (review P2 — the decision, stated where the gate is)"), so this test's
+    # docstring does not need to carry the argument: it pins the choice so it
+    # cannot drift quietly while `errors` says otherwise.
     assert res["status"] == "backed_up", res["status"]
     assert res["graph_totals"] == {"attempted": 1, "backed_up": 1,
                                    "errors": 1, "org_errors": 1,
@@ -3187,6 +3189,11 @@ def test_org_scope_failures_never_displace_a_graph_cause_from_the_cap(
     # R3: a per-graph entry keeps its shape — no `scope` key, `graph_id` present.
     assert "scope" not in graph_entries[0], graph_entries[0]
     assert graph_entries[0]["org_id"] == "team_x"
+    # #12136 review P3: the cap is a PERSISTENCE bound only, so the returned
+    # list is the persisted sequence, uncapped — one run, one order.
+    returned = res["graph_failures"]
+    assert len(returned) == 25, len(returned)
+    assert returned[:20] == persisted, returned[:20]
 
 
 def test_clean_sweep_rollup_shape_is_unchanged(shared_proj):

@@ -2683,6 +2683,12 @@ def run_backup_sweep(
                     org_failure["error_kind"] = res["error_kind"]
                 if res.get("resolution"):
                     org_failure["resolution"] = True
+                # NO `streak`, deliberately (#12136 review P3): streaks are
+                # keyed `org:graph` and an org-level failure never reached a
+                # graph. Minting a synthetic graph id to give it one would put
+                # a unit that cannot fail that way into the per-graph map, so a
+                # chronic per-org failure is read from the recurrence of its
+                # `scope: "org"` entry across runs, not from a count here.
                 graph_failures.append(org_failure)
             continue  # resolution/error results carry no graph map
         graphs_attempted += len(org_graphs)
@@ -2734,6 +2740,25 @@ def run_backup_sweep(
         # ratio is recoverable from the object rather than from a code comment;
         # conditional, so a clean run keeps the historical shape exactly.
         graph_totals["orgs_attempted"] = len(results)
+    # ⛔ SCOPE-AWARE ORDER (#12136 review P2): an org-level entry is
+    # high-cardinality — one per failed org — so in result order a partial
+    # control-plane failure fills all 20 persisted slots and pushes EVERY
+    # per-graph cause out. That is the one place a per-graph error survives
+    # (`_backup_graph`'s error paths return without logging), so losing it
+    # loses the cause everywhere. Measured on this PR's own measured shape plus
+    # one real graph failure: the old order persisted 20 org entries and no
+    # graph cause; graph causes now sort first, so a graph failure can never be
+    # displaced by org failures. The clean-run shape is untouched (both lists
+    # empty).
+    #
+    # ONE order for both copies (#12136 review P3): the cap is a PERSISTENCE
+    # bound (`[:20]` below), not part of the order, so the returned list is the
+    # same sequence uncapped — one run never publishes two orders of the same
+    # entries.
+    ordered_failures = (
+        [f for f in graph_failures if f.get("scope") != "org"]
+        + [f for f in graph_failures if f.get("scope") == "org"]
+    )
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
         _write_json(
             storage, OPS_STATE_KEY,
@@ -2744,21 +2769,7 @@ def run_backup_sweep(
                 "source": resolved_source,  # #2823: which control plane
                 "last_run_source": resolved_source,  # the same run, by definition
                 "graph_totals": graph_totals,
-                "graph_failures": (
-                    # ⛔ SCOPE-AWARE ORDER BEFORE THE CAP (#12136 review P2): an
-                    # org-level entry is high-cardinality — one per failed org —
-                    # so in result order a partial control-plane failure fills all
-                    # 20 slots and pushes EVERY per-graph cause out. That is the
-                    # one place a per-graph error survives (`_backup_graph`'s error
-                    # paths return without logging), so losing it loses the cause
-                    # everywhere. Measured on this PR's own measured shape plus one
-                    # real graph failure: the old order persisted 20 org entries
-                    # and no graph cause; graph causes now sort first, so a
-                    # graph failure can never be displaced by org failures. The
-                    # clean-run shape is untouched (both lists empty).
-                    [f for f in graph_failures if f.get("scope") != "org"]
-                    + [f for f in graph_failures if f.get("scope") == "org"]
-                )[:20],
+                "graph_failures": ordered_failures[:20],
                 "graph_error_streaks": streaks,
             },
         )
@@ -2770,6 +2781,14 @@ def run_backup_sweep(
     # but a run where any ACTIVE graph errored is degraded — never a bare
     # "backed_up". (Custom-only failures with a failing default already
     # read no_work via the org surface; graph_totals carries the detail.)
+    #
+    # #12136 (review P2 — the decision, stated where the gate is): this
+    # headline is a GRAPH-health signal, and it is deliberately NOT moved by an
+    # ORG-level failure. Org scope is surfaced where an operator reads counts —
+    # `graph_totals.errors` (failed units, graph OR org), `graph_totals.
+    # org_errors`, and `graph_failures[].scope == "org"` — not by re-labelling
+    # a run whose graphs backed up. Pinned by
+    # tests/test_backup_sweep.py::test_org_level_errors_reach_the_persisted_rollup.
     status = "backed_up" if backed_up else "no_work"
     if graph_errors and backed_up:
         status = "degraded"
@@ -2778,7 +2797,7 @@ def run_backup_sweep(
         "teams_backed_up": backed_up,
         "source": resolved_source,
         "graph_totals": graph_totals,
-        "graph_failures": graph_failures,
+        "graph_failures": ordered_failures,
         "graph_error_streaks": streaks,
         "results": results,
         "incidents": incidents,
