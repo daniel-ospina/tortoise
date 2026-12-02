@@ -46,8 +46,11 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 // fail-closed default in cycle 4, the dialog CONTRACT and the shared prop bundle
 // in cycle 5). EXCEPT the THREE raw readers named below, which need raw source
 // for a stated reason — if that number ever changes, change this sentence:
-//   * `doneBranch()` — it bounds itself on the `⛔ ARCHIVED` marker, which IS
-//     comment text; stripping first would delete the bound;
+//   * `doneBranch()` — its BOUND is the `⛔ ARCHIVED` marker, which IS comment
+//     text (stripping first would delete it). Its CONTENT is graded through
+//     `doneCode()` below, which IS stripped — the bound and the claim are two
+//     different things, and grading the content raw was a false pass (#14960
+//     cycle 6: a commented-out `← Back` left the whole suite green);
 //   * the negative scan `assert.doesNotMatch(src, /of 4:/)` — raw is the
 //     fail-closed side there (a comment containing `of 4:` trips it);
 //   * `parseModule(src)` — that one is an AST, not a text match: a JSX comment
@@ -58,7 +61,7 @@ const mainCode = stripComments(src)
 // never red one and green the other. Whitespace-tolerant on purpose: prettier
 // wrapping the attributes onto separate lines is a benign rewrite and used to
 // red `gridSlice()` with the grid intact (#14960 cycle 5).
-const GRID_OPEN = /<ul\s+className="integrations-grid"[^>]*\baria-label="Memory sources"/
+const GRID_OPEN = /<ul\b[^>]*\bclassName="integrations-grid"[^>]*\baria-label="Memory sources"/
 const indexCss = readFileSync(join(here, 'index.css'), 'utf8')
 
 // The live wizard's step-3 branch (the Data-sources screen) up to the next
@@ -88,6 +91,16 @@ function doneBranch() {
     'the ARCHIVED rollback marker must follow the live done branch — refusing a slice to EOF')
   return src.slice(start, end)
 }
+
+// ⛔ THE BOUND IS RAW, THE CONTENT IS NOT (#14960 cycle 6). `doneBranch`'s end
+// anchor IS the `⛔ ARCHIVED` comment, so stripping inside it would delete the
+// bound — but every assertion made over its CONTENT is a claim about an element
+// (the `← Back` button, the back-to-grid affordance), and a JSX comment quoting
+// that button satisfied the raw slice: measured, replacing the live button with
+// `{/* <button …>← Back</button> */}` left this file 16/16 and the whole static
+// suite 1206/1206 GREEN with no Back control rendered. So the content is graded
+// through this.
+const doneCode = () => stripComments(doneBranch())
 
 test('#3513: the Data-sources step is index 3 and done is index 4', () => {
   assert.equal(WIZARD_STEPS.length, 5)
@@ -140,17 +153,17 @@ test('#3513: the done step Back handler lands on the grid (index 3), not connect
   // button, so the slice must exclude it — otherwise this assertion passes on
   // the archived copy alone and the live handler is unpinned (review P2).
   assert.doesNotMatch(branch, /⛔ ARCHIVED/, 'the done slice must exclude the dead rollback render')
-  assert.match(branch, /onClick=\{\(\) => setWizardStep\(3\)\}>← Back<\/button>/,
+  assert.match(doneCode(), /onClick=\{\(\) => setWizardStep\(3\)\}>← Back<\/button>/,
     'Back from done must land on the Data-sources step so the renumber cannot re-fire the advance')
-  assert.doesNotMatch(branch, /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
+  assert.doesNotMatch(doneCode(), /onClick=\{\(\) => setWizardStep\(2\)\}>← Back<\/button>/,
     'the done step must not Back into connect')
 })
 
 test('#3513: done names the incomplete GitHub setup and offers the grid again', () => {
-  const branch = doneBranch()
-  assert.match(branch, /!githubConnected && \(/, 'the incomplete-setup variant is gated on the unconnected org')
-  assert.match(branch, /GitHub was not connected/, 'it names what did not finish')
-  assert.match(branch, /Back to sources/, 'and carries a back-to-grid affordance')
+  const code = doneCode()
+  assert.match(code, /!githubConnected && \(/, 'the incomplete-setup variant is gated on the unconnected org')
+  assert.match(code, /GitHub was not connected/, 'it names what did not finish')
+  assert.match(code, /Back to sources/, 'and carries a back-to-grid affordance')
 })
 
 test('#3513: the sr-only announcement no longer hardcodes the step count', () => {
@@ -160,8 +173,11 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   // Whitespace-tolerant on purpose (#14960 cycle 4): the exact single-line form
   // reddened a prettier reflow and an added `aria-atomic="true"`, i.e. it graded
   // SPELLING. The mount pins 40 lines below tolerate both; so does this.
+  // …and attribute-ORDER-tolerant (#14960 cycle 6): `aria-atomic="true"` inserted
+  // in the MIDDLE reddened the previous form, while appending it did not — an
+  // asymmetry that graded spelling rather than the region.
   assert.match(mainCode,
-    /<span\s+className="sr-only"\s+role="status"\s+aria-live="polite"[^>]*>\s*\{wizardStepAnnounce\}\s*<\/span>/,
+    /<span\b[^>]*\bclassName="sr-only"[^>]*\brole="status"[^>]*\baria-live="polite"[^>]*>\s*\{wizardStepAnnounce\}\s*<\/span>/,
     'the sr-only region still renders the announced string')
 })
 
@@ -225,9 +241,16 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // ⛔ `mainCode`: these three are ELEMENT-BEHAVIOUR literals (JSX attributes),
   // and a JSX comment quoting the dialog satisfied the raw form while the tree
   // rendered none of it (#14960 cycle 5).
-  assert.match(mainCode, /role="dialog"/, 'role=dialog')
-  assert.match(mainCode, /aria-modal="true"/, 'aria-modal')
-  assert.match(mainCode, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
+  // ⛔ PINNED TO THE ELEMENT (#14960 cycle 6): `main.jsx` renders SEVEN dialogs, so a
+  // file-wide `/role="dialog"/` was satisfied by any of the other six — deleting the
+  // integration modal's own attributes left this row green. The slice starts at its
+  // class and covers the opening tag.
+  const modalAt = mainCode.indexOf('className="integration-modal"')
+  assert.ok(modalAt > -1, 'the coming-soon dialog must still carry its class')
+  const modalTag = mainCode.slice(modalAt, mainCode.indexOf('>', modalAt) + 1)
+  assert.match(modalTag, /role="dialog"/, 'role=dialog')
+  assert.match(modalTag, /aria-modal="true"/, 'aria-modal')
+  assert.match(modalTag, /aria-labelledby="integration-modal-title"/, 'labelled by the heading')
   // #8670: the handler now dispatches Tab (containment) AND Escape. The
   // Escape branch is unchanged in behaviour — closeComingSoon still runs on it —
   // and the `else if` keeps Tab from falling through to it.
