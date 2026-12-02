@@ -280,14 +280,25 @@ class _WriterProgress:
                 return self._q.get(timeout=self.bound_s)
             except queue.Empty:
                 self._fail(f"no progress for {self.bound_s:g}s — a hang, not slowness")
+        if self.startup_s != self.bound_s:
+            try:
+                return self._q.get(timeout=self.startup_s)
+            except queue.Empty:
+                self._fail(
+                    "no first line within the start-up allowance — a child that "
+                    "cannot start is not a hang",
+                    note=f"start-up allowance {self.startup_s:g}s",
+                )
+        # Default callers (the real `_spawn_writer` children) did NOT separate
+        # the two, and their first silent interval is not start-up alone: it
+        # also covers the child's first WRITE (the module's own `_spawn_writer`
+        # note — `WROTE` is printed only after the write is applied). So keep
+        # #10045's own diagnostic here rather than asserting "not a hang" about
+        # an interval that a wedged write can produce.
         try:
-            return self._q.get(timeout=self.startup_s)
+            return self._q.get(timeout=self.bound_s)
         except queue.Empty:
-            self._fail(
-                "no first line within the start-up allowance — a child that "
-                "cannot start is not a hang",
-                note=f"start-up allowance {self.startup_s:g}s",
-            )
+            self._fail(f"no progress for {self.bound_s:g}s — a hang, not slowness")
 
     def next_line(self):
         """The child's next stdout line; fails if it stays silent too long."""
@@ -621,46 +632,67 @@ def test_a_slow_starting_writer_is_not_a_hang_but_a_silent_one_still_is():
         f"margin over the measured start-up ({measured_worst_startup_s:g}s) — a "
         "loaded host would trip its own allowance, which is the false red this "
         "seam exists to remove (#10045)")
+    # The REAL writers' default must also clear that floor: `startup_s` falls
+    # back to `bound_s` there, so a drift of the default below the start-up cost
+    # re-arms the identical false red at every `_spawn_writer` site with no test
+    # noticing. (Their child is heavier than the fake one — it also boots
+    # redislite and a graph — so this is a FLOOR, not a target.)
+    assert 3 * measured_worst_startup_s <= _WRITER_PROGRESS_BOUND_S, (
+        f"_WRITER_PROGRESS_BOUND_S={_WRITER_PROGRESS_BOUND_S:g}s no longer"
+        f" clears 3x the measured start-up ({measured_worst_startup_s:g}s); the"
+        " real writers keep the first-read default, so this reds their legs too")
     workflow = (Path(__file__).resolve().parent.parent
                 / ".github" / "workflows" / "python-ci.yml")
     declared = "\n".join(line.split("#", 1)[0]
                         for line in workflow.read_text().splitlines())
     per_test = {int(n) for n in re.findall(r"--timeout=(\d+)", declared)}
     assert per_test, "the workflow declares no per-test --timeout= at all"
-    # TWO start-up reads in this test (one per arm) plus ~4 s of sleeps: the
-    # allowance must leave the whole test far inside the harness's kill, or a
-    # start-up hang returns as the unattributable pytest-timeout #10045 is about.
+    # TWO start-up reads in this test (one per arm) plus ~4 s of sleeps, and the
+    # whole worst case must fit a THIRD of the harness's per-test kill — a
+    # start-up hang has to be reported by name, with the pytest-timeout left as
+    # a backstop rather than the reporter (#10045). A bare `2S + 15 < timeout`
+    # would not do: it passes for any S up to ~142 s, i.e. it would bless the
+    # very value this pin exists to reject.
     worst_case_s = 2 * _FAKE_WRITER_STARTUP_S + 15
-    assert worst_case_s < min(per_test), (
+    assert 3 * worst_case_s <= min(per_test), (
         f"this test's worst case is {worst_case_s:g}s "
-        f"(2 start-up allowances x {_FAKE_WRITER_STARTUP_S:g}s + 15s of sleeps) "
-        f"against a per-test --timeout= of {min(per_test)}s")
+        f"(2 start-up allowances x {_FAKE_WRITER_STARTUP_S:g}s + 15s of sleeps), "
+        f"more than a third of the per-test --timeout= of {min(per_test)}s — a "
+        "start-up hang would land as an unattributable pytest-timeout")
 
     # THE DEFECT WAS A CALL SITE, so the sites are pinned by source: a
     # helper-only pin cannot see a caller that drops the argument (the same
-    # doctrine as `test_the_writer_death_test_bounds_every_wait`). Every
-    # explicit sub-second fake-writer bound — 0.5 s and 0.6 s today — must pass
-    # the allowance, or the child's start-up is charged to its cadence again.
+    # doctrine as `test_the_writer_death_test_bounds_every_wait`). The rule is
+    # deliberately not "bound_s is a small literal" — the site that actually
+    # reddened `test-carve-out (b)` passes `bound_s=bound`, a NAME, and a
+    # literal-only filter would skip it (measured: round-2 review, confidence
+    # 92), nor "the child is a `_spawn_writer`" — the real-writer sites pass the
+    # child in a variable. So EVERY call names both bounds; the real-writer ones
+    # name the 40 s default explicitly, which keeps them on the generic
+    # "a hang, not slowness" diagnostic (start-up and the first write share
+    # that interval there).
     tree = ast.parse(Path(__file__).read_text())
-    tight_sites = []
+    sites = []
     for call in ast.walk(tree):
         if not (isinstance(call, ast.Call)
                 and getattr(call.func, "id", None) == "_WriterProgress"):
             continue
         kw = {k.arg: k.value for k in call.keywords if k.arg}
-        bound = kw.get("bound_s")
-        if not (isinstance(bound, ast.Constant)
-                and isinstance(bound.value, (int, float))
-                and bound.value < 1.0):
-            continue  # the real writers' 40 s default already absorbs start-up
-        tight_sites.append(call.lineno)
+        assert len(kw) == len(call.keywords), (
+            f"line {call.lineno}: a `**kwargs` spread hides this call's bound "
+            "from the pin — write the keywords out")
         assert "startup_s" in kw, (
-            f"line {call.lineno}: a sub-second per-line bound {bound.value:g}s "
-            "still bounds the child's FIRST read, so start-up is charged to "
-            "cadence again — the #10045 false red this seam removes")
-    assert tight_sites, (
-        "found no explicit sub-second `bound_s=` call site — this pin would "
-        "pass vacuously")
+            f"line {call.lineno}: this `_WriterProgress` does not name "
+            "`startup_s`, so its FIRST read bounds the child's start-up by the "
+            "cadence bound again — the #10045 false red this seam removes")
+        assert not (isinstance(kw["startup_s"], ast.Constant)
+                    and kw["startup_s"].value is None), (
+            f"line {call.lineno}: `startup_s=None` falls back to `bound_s`, "
+            "which IS the defect — name the allowance")
+        sites.append(call.lineno)
+    assert len(sites) >= 6, (
+        f"the site pin found {len(sites)} `_WriterProgress` call(s) — the file "
+        "has fakes plus real writers, so this pin would pass vacuously")
 
     slow_start = _fake_writer(lines=2, gap=0.0, start_sleep=1.5)
     seen = _WriterProgress(slow_start, "slow starter", bound_s=0.6,
@@ -813,7 +845,8 @@ def test_a_writer_child_carries_a_vector_without_loading_the_model(monkeypatch):
     canonical = _canonical_path()
     monkeypatch.setenv("TORTOISE_DB_PATH", canonical)
     seen = _WriterProgress(_spawn_writer(canonical, 0, writes=2),
-                           "vector writer w0").drain()
+                           "vector writer w0",
+                           startup_s=_WRITER_PROGRESS_BOUND_S).drain()
     assert "EMBEDDER none\n" in seen, (
         "the writer child loaded the embedding model — a cold load is back in "
         f"the child's critical path (#10914). lines seen: {seen!r}")
@@ -1150,7 +1183,8 @@ def test_writer_death_keys_survive_reconnect(monkeypatch):
     # `_WRITER_PROGRESS_BOUND_S` for the boundary measurement (#10045).
     for i in (0, 1, 3, 4):
         w = _spawn_writer(canonical, i, writes=10)
-        seen = _WriterProgress(w, f"survivor w{i}").drain()
+        seen = _WriterProgress(w, f"survivor w{i}",
+                               startup_s=_WRITER_PROGRESS_BOUND_S).drain()
         wrote = [ln for ln in seen if ln.startswith("WROTE")]
         assert len(wrote) == 10, f"survivor w{i} reported {len(wrote)} writes: {seen!r}"
         time.sleep(1)  # stagger so each persists before the next
@@ -1166,7 +1200,8 @@ def test_writer_death_keys_survive_reconnect(monkeypatch):
     # until pytest's own 300 s timeout and left the leg unattributable
     # (#10045).
     k = _spawn_writer(canonical, 2, writes=10)
-    prog = _WriterProgress(k, "killed writer w2")
+    prog = _WriterProgress(k, "killed writer w2",
+                           startup_s=_WRITER_PROGRESS_BOUND_S)
     first = prog.next_line()
     assert first.startswith("WROTE"), f"expected a completed write before the kill, got {first!r}"
     os.killpg(k.pid, signal.SIGKILL)
