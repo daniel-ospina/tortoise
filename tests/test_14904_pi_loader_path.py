@@ -711,7 +711,19 @@ def test_a_value_pi_REJECTS_is_a_DOWN_not_a_green(project, tmp_path, monkeypatch
         ("toolExposure", {"x": "nope"}), ("toolExposure", "direct"),
         ("description", 7), ("args", "nope"), ("cwd", 5),
         ("env", {"A": 1}), ("type", "sse"),
+        # ⛔ `null` IS PRESENT TO pi (round 6, P1). Every pi guard is
+        # `x !== undefined`, which `null` satisfies, while a `.get(...)` /
+        # `is not None` mirror read it as ABSENT and graded the entry as live. `null`
+        # is what any serializer emits for an unset optional field.
+        ("type", None),
+        ("args", None),
     ]
+    # ⛔ `null` IS PRESENT TO pi (round 6, P1): every pi guard is `x !== undefined`,
+    # which `null` satisfies, while a `.get(...)` / `is not None` mirror read it as
+    # ABSENT and graded the entry as live. `null` is what any serializer emits for an
+    # unset optional field. These are on a STDIO entry because `type`/`args` are the
+    # fields pi validates on that branch — `oauth` only exists on the http branch and
+    # is covered by the oauth arm below.
     for field, bad in cases:
         entry = harness_onboard.bridge_entry(harness="pi", loader="pi-builtin")
         entry[field] = bad
@@ -1842,6 +1854,16 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
         # `onboard` wraps `check` in a boundary, so the run died with a traceback
         # instead of reporting `entry-invalid`.
         {"oauth": {"callbackUrl": "http://localhost:8O08/callback"}},
+        # ⛔ A NUMERIC HOST THAT IS NOT A VALID IPv4 IS A URL `new URL()` THROWS ON
+        # (round 6, P2) — the mirror graded both VALID, a false PASS.
+        {"url": "http://999.1.1.1/mcp"},
+        {"url": "http://1.2.3.4.5/mcp"},
+        # …and the `null` shapes, on the branch where `oauth` is validated at all.
+        {"oauth": None},
+        {"oauth": {"callbackPort": None}},
+        {"oauth": {"callbackUrl": None}},
+        {"oauth": {"clientRegistration": None}},
+        {"oauth": {"authServerMetadataUrl": None}},
     ]
     for extra in rejected:
         entry = {**base, **extra}
@@ -1873,6 +1895,22 @@ def test_every_mcp_OAUTH_rule_pi_rejects_is_a_DOWN_the_verifier_sees(
         {"url": "http://[::1]:8000/mcp", "auth": {"provider": "p"}},
         {"url": "http://LOCALHOST:8000/mcp", "auth": {"provider": "p"}},
         {"url": "http://u:p@localhost:8000/mcp", "auth": {"provider": "p"}},
+        # ⛔ WHATWG CANONICALISATION (round 6, P2): `new URL` rewrites the numeric
+        # shorthands to `127.0.0.1`, compresses IPv6 to `::1`, suppresses the scheme's
+        # default port, and treats `\\` as a path separator. Comparing the RAW
+        # `urlsplit` values graded every one of these `entry-invalid` — false DOWNs on
+        # configs pi connects.
+        {"url": "http://127.1/mcp", "auth": {"provider": "p"}},
+        {"url": "http://0x7f.0.0.1/mcp", "auth": {"provider": "p"}},
+        {"url": "http://0177.0.0.1/mcp", "auth": {"provider": "p"}},
+        {"url": "http://2130706433/mcp", "auth": {"provider": "p"}},
+        {"url": "http://[0:0:0:0:0:0:0:1]:8000/mcp", "auth": {"provider": "p"}},
+        {"url": "http://localhost:80/mcp", "auth": {"provider": "p"}},
+        {"url": "https://example.test:8080\\mcp"},
+        {"url": "https://example.test/mcp",
+         "oauth": {"callbackUrl": "http://localhost:80/callback",
+                   "callbackPort": 8080}},
+        {"url": "https://example.test/mcp", "oauth": {"callbackPort": 8080.0}},
     ]
     for extra in legal:
         entry = {**base, **extra}

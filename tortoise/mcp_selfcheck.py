@@ -41,11 +41,13 @@ DESIGN CONSTRAINTS (stated, because each one is a way this could silently rot):
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import os
 import re
 import shutil
 import urllib.parse
+from collections import namedtuple
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1215,6 +1217,82 @@ def _also_consulted(source: str | None, read: list[str]) -> str:
     return f" (also consulted: {', '.join(others)})" if others else ""
 
 
+#: `new URL(url)`'s view of the parts this module asks about. A plain namedtuple is
+#: enough — the only consumer is the loopback/port comparison, and returning the raw
+#: `urlsplit` result was what made `127.1` and a suppressed `:80` disagree with pi.
+_UrlParts = namedtuple(
+    "_UrlParts", "scheme hostname port path query fragment")
+
+
+def _canonical_host(hostname: str) -> str:
+    """`new URL(...).hostname` for the shapes a loopback test cares about.
+
+    ⛔ JS CANONICALISES AN IPv4 HOST AND PYTHON DOES NOT (round 6, P2). pi compares
+    `new URL(url).hostname` to `["localhost", "127.0.0.1", "[::1]"]`; the WHATWG parser
+    rewrites the numeric shorthands first, so `127.1`, `0x7f.0.0.1`, `0177.0.0.1` and
+    `2130706433` are ALL `127.0.0.1` there. Comparing the raw split graded every one of
+    them `entry-invalid` for a config pi connects.
+    """
+    host = hostname.lower()
+    if host == "localhost":
+        return host
+    if ":" in host:
+        # `new URL` serialises IPv6 compressed and `urlsplit` strips the brackets
+        # already, so the comparison tuple is the bare `::1`: returning the bracketed
+        # spelling made every IPv6 loopback a false DOWN (round 6, P2).
+        try:
+            packed = ipaddress.IPv6Address(host).packed
+        except ValueError:
+            return host
+        return "::1" if packed == ipaddress.IPv6Address("::1").packed else host
+    # ⛔ A NUMERIC-LOOKING HOST THAT IS NOT A VALID IPv4 IS a URL `new URL()` THROWS
+    # ON (round 6, P2): `http://999.1.1.1/mcp` and `http://1.2.3.4.5/mcp` were graded
+    # VALID here and REJECTED by pi — a false PASS on the class this module exists to
+    # close. `None` means "not a host pi accepts".
+    labels = host.split(".")
+    numeric = [_ipv4_label(label) for label in labels]
+    if not all(n is not None for n in numeric):
+        # A domain name (or a mixed host). WHATWG only fails a MIXED host when its
+        # LAST label parses as a number — `abc.1` throws, `abc.def` does not.
+        if numeric[-1] is not None:
+            return None
+        return host
+    numbers = numeric
+    if len(numbers) > 4:
+        return None
+    if any(n < 0 for n in numbers):
+        return None
+    if len(numbers) == 1:
+        if numbers[0] > 0xFFFFFFFF:
+            return None
+        value = numbers[0]
+        return ".".join(str((value >> shift) & 0xFF)
+                        for shift in (24, 16, 8, 0))
+    if not all(n < 256 for n in numbers[:-1]):
+        return None
+    if numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    head = numbers[:-1]
+    tail = numbers[-1]
+    octets = head + [((tail >> shift) & 0xFF)
+                     for shift in range(8 * (4 - len(head) - 1), -1, -8)]
+    return ".".join(str(o) for o in octets) if len(octets) == 4 else None
+
+
+def _ipv4_label(label: str) -> int | None:
+    """One WHATWG IPv4 part: decimal, `0x` hex, or a leading-`0` octal value."""
+    if label.startswith("0x"):
+        digits, base = label[2:] or "0", 16
+    elif len(label) > 1 and label.startswith("0"):
+        digits, base = label[1:] or "0", 8
+    else:
+        digits, base = label, 10
+    try:
+        return int(digits, base)
+    except ValueError:
+        return None
+
+
 def _js_falsy(value: object) -> bool:
     """JS truthiness for the values a JSON config can carry.
 
@@ -1233,6 +1311,10 @@ def _js_falsy(value: object) -> bool:
     if isinstance(value, (int, float)):
         return value == 0 or value != value          # 0, -0, NaN
     return False
+
+
+#: The ABSENT sentinel: `None` is a VALUE pi validates (`x !== undefined`).
+_MISSING = object()
 
 
 def _entry_validation_error(entry: dict) -> str | None:
@@ -1295,6 +1377,11 @@ def _entry_validation_error(entry: dict) -> str | None:
         """
         if not isinstance(value, str):
             return None
+        # ⛔ A BACKSLASH IS A PATH SEPARATOR for a special scheme in WHATWG
+        # (`new URL("https://h:8080\\mcp")` keeps port 8080 and path `/mcp`);
+        # `urlsplit` leaves it in the netloc, where it made `.port` raise — a false
+        # DOWN on a URL pi accepts (round 6, P2).
+        value = value.replace("\\", "/")
         try:
             parts = urllib.parse.urlsplit(value)
         except ValueError:
@@ -1316,12 +1403,28 @@ def _entry_validation_error(entry: dict) -> str | None:
         if any(ch.isspace() for ch in netloc):
             return None          # `new URL("https:// example.test")` throws
         try:
-            # `.port` raises ValueError on a non-numeric or out-of-range port; the
-            # value itself is not needed here, only the parse.
-            _ = parts.port
+            port = parts.port    # raises ValueError on a non-numeric/out-of-range port
         except ValueError:
             return None
-        return parts
+        # ⛔ THE HOST AND THE PORT ARE `new URL()`'s, NOT THE RAW SPLIT'S (round 6, P2).
+        # pi compares `new URL(url).hostname` and the parsed `.port`, and JS
+        # canonicalises both. Measured (node), all of these are pi-ACCEPTED and were
+        # graded `entry-invalid` by the raw comparison — false DOWNs, the direction
+        # this module calls the worse error:
+        #   `http://127.1/mcp` → 127.0.0.1, `http://0x7f.0.0.1/mcp` → 127.0.0.1,
+        #   `http://0177.0.0.1/mcp` → 127.0.0.1, `http://2130706433/mcp` → 127.0.0.1,
+        #   `http://[0:0:0:0:0:0:0:1]:8000/mcp` → [::1], and
+        #   `http://localhost:80/callback` → port "" (the scheme default is suppressed,
+        #   so pi's `if (urlPort && …)` never compares it).
+        default_port = {"http": 80, "https": 443}.get(parts.scheme.lower())
+        canonical = _canonical_host(parts.hostname)
+        if canonical is None:
+            return None          # a numeric host `new URL()` refuses
+        return _UrlParts(
+            scheme=parts.scheme.lower(),
+            hostname=canonical,
+            port=None if port == default_port else port,
+            path=parts.path, query=parts.query, fragment=parts.fragment)
 
     def _loopback_redirect(value: object) -> bool:
         """pi's `isLoopbackRedirectUri`: http, a loopback host, no query, no fragment."""
@@ -1343,7 +1446,13 @@ def _entry_validation_error(entry: dict) -> str | None:
         refused the entry with `oauth.callbackPort must be a port number` and never
         called `servers.set`. That is #14904's tool-less agent, one pi rule over.
         """
-        if value is None:
+        # ⛔ `null` IS PRESENT TO pi, AND ABSENT TO `.get()` (round 6, P1). Every pi
+        # guard is `x !== undefined`, which `null` SATISFIES — so `"oauth": null`,
+        # `{"oauth": {"callbackPort": null}}` and `{"args": null}` are all entries pi
+        # DROPS, while a `.get(...)`/`is not None` mirror read them as absent and
+        # graded the config as live. `_MISSING` is the absent sentinel; `None` is a
+        # real value that fails its rule.
+        if value is _MISSING:
             return None
         if not isinstance(value, dict):
             return "oauth must be an object"
@@ -1353,13 +1462,19 @@ def _entry_validation_error(entry: dict) -> str | None:
         if "clientName" in value and not (
                 isinstance(value["clientName"], str) and value["clientName"].strip()):
             return "oauth.clientName must be a non-empty string"
-        port = value.get("callbackPort")
-        if port is not None and (
-                not isinstance(port, int) or isinstance(port, bool)
-                or not 1 <= port <= 65535):
-            return "oauth.callbackPort must be a port number"
-        callback = value.get("callbackUrl")
-        if callback is not None:
+        if "callbackPort" in value:
+            port = value["callbackPort"]
+            # ⛔ `Number.isInteger(8080.0)` IS TRUE (round 6, P2): JSON `8080.0`
+            # arrives as a Python float, and an `isinstance(port, int)` test graded a
+            # working config `entry-invalid` — a false block, the direction this
+            # module calls the worse error.
+            if (not isinstance(port, (int, float)) or isinstance(port, bool)
+                    or not float(port).is_integer() or not 1 <= port <= 65535):
+                return "oauth.callbackPort must be a port number"
+        else:
+            port = None
+        if "callbackUrl" in value:
+            callback = value["callbackUrl"]
             if not _loopback_redirect(callback):
                 return ("oauth.callbackUrl must be an http URI on localhost, "
                         "127.0.0.1, or [::1] without query or fragment")
@@ -1370,15 +1485,14 @@ def _entry_validation_error(entry: dict) -> str | None:
             # and `onboard` down with a ValueError traceback instead of grading
             # `entry-invalid`. A VERDICT, never a traceback, is this module's
             # deliverable, and neither command wraps `check` in a boundary.
-            try:
-                callback_port = urllib.parse.urlsplit(callback).port
-            except ValueError:
-                return ("oauth.callbackUrl must be an http URI on localhost, "
-                        "127.0.0.1, or [::1] without query or fragment")
+            parts_cb = _url_parts(callback)
+            callback_port = parts_cb.port if parts_cb is not None else None
             if callback_port and port is not None and callback_port != port:
                 return "oauth.callbackUrl and oauth.callbackPort name different ports"
-        registration = value.get("clientRegistration")
-        if registration is not None and registration != "dcr":
+        else:
+            callback = None
+        registration = value.get("clientRegistration", _MISSING)
+        if registration is not _MISSING and registration != "dcr":
             if registration != "cimd":
                 return 'oauth.clientRegistration must be "dcr" or "cimd"'
             if "clientId" in value or "clientName" in value:
@@ -1389,8 +1503,8 @@ def _entry_validation_error(entry: dict) -> str | None:
                 if parts.hostname == "::1" or parts.path != "/callback":
                     return ('oauth.clientRegistration "cimd" requires oauth.callbackUrl '
                             'on localhost or 127.0.0.1 with path /callback')
-        metadata = value.get("authServerMetadataUrl")
-        if metadata is not None:
+        metadata = value.get("authServerMetadataUrl", _MISSING)
+        if metadata is not _MISSING:
             parts = _url_parts(metadata)
             if parts is None or not (
                     parts.scheme.lower() == "https"
@@ -1400,7 +1514,7 @@ def _entry_validation_error(entry: dict) -> str | None:
                         "localhost, 127.0.0.1, or [::1]")
         return None
 
-    kind = entry.get("type")
+    kind = entry.get("type", _MISSING)
     if "exposure" in entry and not _exposure(entry["exposure"]):
         return "exposure must be one of codemode, deferred, direct, hidden"
     if "toolExposure" in entry:
@@ -1420,7 +1534,8 @@ def _entry_validation_error(entry: dict) -> str | None:
     if kind == "sse":
         return "legacy SSE transport is not supported; use the streamable HTTP URL"
     url_value = entry.get("url")
-    if isinstance(url_value, str) and kind in (None, "http", "streamable-http"):
+    if isinstance(url_value, str) and (
+            kind is _MISSING or kind in ("http", "streamable-http")):
         # ⛔ A PARSE, NOT A PREFIX TEST (round 5, P1): `startswith(("http://",
         # "https://"))` accepted `https://` and `https://:8000/mcp`, which pi's
         # `URL.canParse` REFUSES — an entry pi DROPS graded as loadable — and rejected
@@ -1430,7 +1545,7 @@ def _entry_validation_error(entry: dict) -> str | None:
             return "url must be an http or https URL"
         if "headers" in entry and not _string_record(entry["headers"]):
             return "headers must map names to strings"
-        oauth = _oauth_error(entry.get("oauth"))
+        oauth = _oauth_error(entry.get("oauth", _MISSING))
         if oauth is not None:
             return oauth
         if "auth" in entry:
@@ -1452,11 +1567,12 @@ def _entry_validation_error(entry: dict) -> str | None:
                         "127.0.0.1, or [::1]")
         return None
     command = entry.get("command")
-    if isinstance(command, str) and kind in (None, "stdio"):
-        args = entry.get("args")
-        if args is not None and not (
-                isinstance(args, list) and all(isinstance(a, str) for a in args)):
-            return "args must be an array of strings"
+    if isinstance(command, str) and (kind is _MISSING or kind == "stdio"):
+        if "args" in entry:
+            args = entry["args"]
+            if not (isinstance(args, list)
+                    and all(isinstance(a, str) for a in args)):
+                return "args must be an array of strings"
         if "env" in entry and not _string_record(entry["env"]):
             return "env must map names to strings"
         if "cwd" in entry and not isinstance(entry["cwd"], str):
