@@ -200,7 +200,7 @@ def _strip_noise(statement: str) -> str:
 READERS: tuple[dict[str, Any], ...] = (
     {
         "file": "tortoise/event_store.py",
-        "line": "992",
+        "line": "1066",
         "reader": "read_after",
         "snippets": ("MATCH (e:GraphEvent) WHERE e.seq > $after",
                      "RETURN properties(e) ORDER BY e.seq ASC LIMIT $limit"),
@@ -213,7 +213,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "801",
+        "line": "813",
         "reader": "append_event (dedupe pre-check)",
         "snippets": ("MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",),
         "min_occurrences": 2,
@@ -225,7 +225,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "816",
+        "line": "828",
         "reader": "append_event (the write)",
         "snippets": ("CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, ",
                      "event_id:$event_id, payload:$payload})"),
@@ -280,7 +280,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "879",
+        "line": "953",
         "reader": "_event_row_exists",
         "snippets": ("MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)",),
         "min_occurrences": 2,
@@ -292,7 +292,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1117",
+        "line": "1191",
         "reader": "purge_expired",
         "snippets": ("MATCH (n:GraphEvent) WHERE n.ts < $cutoff",
                      "WITH n LIMIT 10000 DETACH DELETE n RETURN count(*)"),
@@ -302,7 +302,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1131",
+        "line": "1205",
         "reader": "purge_overflow (count)",
         "snippets": ("MATCH (n:GraphEvent) RETURN count(n)",),
         "needs": "a whole-label count",
@@ -311,7 +311,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1141",
+        "line": "1215",
         "reader": "purge_overflow (delete)",
         "snippets": ("MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
                      "DETACH DELETE n RETURN count(*)"),
@@ -330,7 +330,7 @@ READERS: tuple[dict[str, Any], ...] = (
     },
     {
         "file": "tortoise/event_store.py",
-        "line": "1192",
+        "line": "1266",
         "reader": "_refresh_first_seq",
         "snippets": ("OPTIONAL MATCH (e:GraphEvent)",),
         "needs": "aggregate (min) computed inside an RMW on :GraphEventMeta",

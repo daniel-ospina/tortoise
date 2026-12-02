@@ -1699,6 +1699,11 @@ def test_a_floorable_graph_total_is_refused_rather_than_converted():
     # bool arm is asserted on its own so the wording cannot drift back to the false one.
     assert "a `bool` is refused" in er.compare(
         graph, [dict(row) for row in graph], graph_total=True)["reason"]
+    # ⛔ AND THE ARM THAT IS NEITHER A BOOL NOR A NUMBER AT ALL (round-3 review, P3):
+    # `_seq` refuses an unparseable value too, so the message must name a cause that
+    # applies to it rather than only the bool and the fractional ones.
+    assert "not a number at all" in er.compare(
+        graph, [dict(row) for row in graph], graph_total="two")["reason"]
     # …and a total that IS a whole number still has to agree with the walk, or the
     # walk cannot claim it reached the end (the leg above).
     assert er.compare(graph, [dict(row) for row in graph],
@@ -1821,10 +1826,19 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
     # migration's own `COMMENT ON TABLE … IS '… PK is the STORE''s identity …'` contains
     # the words a key declaration is spelled with, so deleting the real PK, FK, RLS
     # enablement AND `idx_graph_event_seq` and pasting those four phrases into that one
-    # comment left the whole file green (measured: 48 passed, 4 skipped). `ddl` therefore
-    # drops literals as well, which can only make the five assertions below STRONGER — a
-    # literal containing `unique` can no longer false-red the prohibition either.
+    # comment left the whole file green (measured: 48 passed, 4 skipped). The four
+    # POSITIVE assertions below ("is this form declared?") therefore read `ddl`, where
+    # prose cannot satisfy them.
     ddl = _strip_sql_literals(_strip_sql_comments(sql)).lower()
+    # ⛔ AND THE ONE PROHIBITION NEEDS THE OPPOSITE VIEW (round-3 review, P2). Dropping
+    # literals BLINDERS a prohibition instead of strengthening it, because this migration
+    # issues real DDL through `EXECUTE '…'` inside its `DO $$ … $$` blocks:
+    # `EXECUTE 'CREATE UNIQUE INDEX … ON public.graph_event (org_id, graph_id, seq)'` sits
+    # in a literal, and the stripped view could not see it — measured: the whole file
+    # stayed GREEN (49 passed, 4 skipped) with that index added to the app-role block.
+    # So "is this form declared ANYWHERE?" reads the literal-KEEPING view, where an
+    # executed body cannot hide. Comments are stripped from BOTH.
+    executed = _strip_sql_comments(sql).lower()
     assert "primary key (org_id, graph_id, event_id)" in ddl, (
         "the record home's identity is `(org_id, graph_id, event_id)` — the STORE's key, "
         f"and it must be declared as DDL, not merely named in a comment: {ddl!r}")
@@ -1842,10 +1856,10 @@ def test_the_migration_declares_the_key_contract_the_store_actually_keeps():
     # pin names: the mirror refusing a row its authority holds (the graph itself admits
     # a duplicated `(seq, event_id)`). The PRIMARY KEY is this table's ONLY key, so ANY
     # second uniqueness declaration is the error, whatever order it is spelled in.
-    assert "unique" not in ddl, (
+    assert "unique" not in executed, (
         "the record home declares uniqueness somewhere other than its PRIMARY KEY — "
         "`seq` must not be unique (the graph does not enforce that, and the mirror must "
-        f"not refuse a row its authority holds): {ddl!r}")
+        f"not refuse a row its authority holds): {executed!r}")
     for index in ("idx_graph_event_seq", "idx_graph_event_type_seq", "idx_graph_event_ts"):
         assert index in ddl, f"{index} is the ordered scan the census found"
     assert "enable row level security" in ddl, "a record table without RLS is a hole"
@@ -2043,6 +2057,23 @@ def test_the_literal_strip_removes_bodies_and_keeps_the_tokens_apart():
     # or a backslash that appears inside them.
     assert "begin null" not in _strip_sql_literals("DO $$ BEGIN NULL; END $$;").lower()
     assert "x" not in _strip_sql_literals(r"SELECT E'a\'x';").lower()
+
+
+def test_the_unique_prohibition_reads_the_literal_keeping_view():
+    """A PROHIBITION must not be scanned where `EXECUTE '…'` bodies are invisible.
+
+    ⛔ THE TWO VIEWS EXIST FOR OPPOSITE REASONS (round-3 review, P2). A positive
+    assertion ("is this form declared?") needs prose to be invisible, so it reads the
+    literal-stripped view. A prohibition ("is this form declared ANYWHERE?") needs
+    EXECUTED BODIES to be visible, so it reads the literal-keeping one. This migration
+    issues its DDL through `EXECUTE '…'` inside `DO $$ … $$` blocks, so a
+    literal-dropping scan of the prohibition let a real
+    `CREATE UNIQUE INDEX … (org_id, graph_id, seq)` through WITH THE FILE GREEN (measured:
+    49 passed, 4 skipped) — the coverage hole the prohibition exists to catch.
+    """
+    source = "DO $$ BEGIN EXECUTE 'CREATE UNIQUE INDEX i ON t (a)'; END $$;"
+    assert "unique" in _strip_sql_comments(source).lower()
+    assert "unique" not in _strip_sql_literals(_strip_sql_comments(source)).lower()
 
 
 def test_a_block_comment_is_whitespace_so_the_tokens_around_it_do_not_merge():

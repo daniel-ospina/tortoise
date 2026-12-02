@@ -2,7 +2,7 @@
   "readers": [
     {
       "file": "tortoise/event_store.py",
-      "line": "992",
+      "line": "1066",
       "reader": "read_after",
       "snippets": [
         "MATCH (e:GraphEvent) WHERE e.seq > $after",
@@ -14,7 +14,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "801",
+      "line": "813",
       "reader": "append_event (dedupe pre-check)",
       "snippets": [
         "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)"
@@ -26,7 +26,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "816",
+      "line": "828",
       "reader": "append_event (the write)",
       "snippets": [
         "CREATE (e:GraphEvent {seq:$seq, ts:$ts, type:$type, ",
@@ -72,7 +72,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "879",
+      "line": "953",
       "reader": "_event_row_exists",
       "snippets": [
         "MATCH (e:GraphEvent {event_id:$id}) RETURN count(e)"
@@ -84,7 +84,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1117",
+      "line": "1191",
       "reader": "purge_expired",
       "snippets": [
         "MATCH (n:GraphEvent) WHERE n.ts < $cutoff",
@@ -96,7 +96,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1131",
+      "line": "1205",
       "reader": "purge_overflow (count)",
       "snippets": [
         "MATCH (n:GraphEvent) RETURN count(n)"
@@ -107,7 +107,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1141",
+      "line": "1215",
       "reader": "purge_overflow (delete)",
       "snippets": [
         "MATCH (n:GraphEvent) WITH n ORDER BY n.seq ASC LIMIT $overflow",
@@ -130,7 +130,7 @@
     },
     {
       "file": "tortoise/event_store.py",
-      "line": "1192",
+      "line": "1266",
       "reader": "_refresh_first_seq",
       "snippets": [
         "OPTIONAL MATCH (e:GraphEvent)"
