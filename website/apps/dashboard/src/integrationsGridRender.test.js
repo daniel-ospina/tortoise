@@ -232,9 +232,21 @@ function gridOpening() {
   const grids = jsxElementsNamed(mainAst(), 'ul').filter(({ node }) => {
     const opening = node.openingElement
     return hasClass(node, 'integrations-grid')
+      && !overriddenAfter(node, 'className')
       && staticAttributeValue(opening, 'aria-label') === 'Memory sources'
   })
   return grids.length === 1 ? grids[0].node : undefined
+}
+
+// ⛔ THE CLASS SELECTOR IS ITSELF SPREAD-OVERRIDABLE (#14960 review P2):
+// `staticClassName()` reads the last `className` ATTRIBUTE, so
+// `<span className="sr-only" {...{ className: 'not-sr-only' }} …>` selects as
+// `.sr-only` while the runtime class is the spread's — the status region stops
+// being visually hidden with the row GREEN, and the same shape defeats the dialog
+// and grid selectors. `overriddenAfter(element, 'className')` is the refusal, and
+// every selector that uses `hasClass()` must apply it.
+function classNameIsStable(element) {
+  return !overriddenAfter(element, 'className')
 }
 
 // Does the element's className carry `name` as one of its TOKENS? Exact equality
@@ -398,6 +410,8 @@ function dialogNode() {
   const dialogs = jsxElementsWhere((node) => hasClass(node, 'integration-modal'))
   assert.equal(dialogs.length, 1,
     'exactly one `.integration-modal` element must carry the coming-soon dialog contract')
+  assert.ok(classNameIsStable(dialogs[0]),
+    'no spread may FOLLOW the dialog\'s `className` — a later spread wins at runtime, so the selector would name a class the element does not have')
   return dialogs[0]
 }
 
@@ -553,6 +567,7 @@ test('#3513: the sr-only announcement no longer hardcodes the step count', () =>
   // the caller's to assert.
   const announcements = jsxElementsWhere((node) =>
     hasClass(node, 'sr-only')
+      && classNameIsStable(node)
       && mainCode.slice(node.start, node.end).includes('{wizardStepAnnounce}'))
   assert.equal(announcements.length, 1,
     "exactly one `.sr-only` region renders `{wizardStepAnnounce}`")
@@ -633,6 +648,18 @@ test('#3513: every tile is a real button with a state-bearing aria-label and no 
   const tiles = jsxElementsWhere(
     (node) => namedAttributes(node, 'data-integration-key').length > 0, gridOpening())
   assert.ok(tiles.length > 0, 'the grid renders tiles — elements carrying `data-integration-key`')
+  // ⛔ THE TILES ARE THE ONE PINNED ELEMENT THAT CARRIED NO SPREAD GUARD (#14960
+  // review P1): every other pinned element refuses a spread that follows a pinned
+  // attribute, and these could not — `disabled` is ABSENT by contract, so
+  // `overriddenAfter(tile, 'disabled')` returns early and can never fire. A tile
+  // needs no spread at all, so any spread is refused outright. Measured:
+  // `{...{ disabled: true }}` before `aria-expanded` left this row and the whole
+  // static suite 1206/0 GREEN with every tile disabled — i.e. the click that IS
+  // the demand signal was dead.
+  for (const tile of tiles) {
+    assert.equal(tile.openingElement.attributes.filter((a) => a.type === 'JSXSpreadAttribute').length, 0,
+      'a tile carries NO spread — a spread can inject `disabled` or override `aria-label`, and neither is visible to a named-attribute read')
+  }
   // ⛔ THE ATTRIBUTES OF THE TILE ITSELF, not a slice of its SUBTREE (#14960
   // review P1): `mainCode.slice(tile.start, tile.end)` includes the children, so
   // moving `aria-label` onto the tile's `<span className="integration-tile-body">`
@@ -739,7 +766,7 @@ test('#3513: the coming-soon dialog carries the pinned modal contract', () => {
   // (#14960 review P2): a braced body on separate lines is behaviour-identical and
   // reddened this row. Same intent the Escape pin states above.
   assert.match(handlerBody,
-    /if \(e\.key === 'Tab'\)\s*\{\s*if \(containTabFocus\(e\.currentTarget,\s*\{\s*shiftKey: e\.shiftKey\s*\}\)\)\s*e\.preventDefault\(\)\s*\}?/,
+    /if \(e\.key === 'Tab'\)\s*\{\s*if \(containTabFocus\(e\.currentTarget,\s*\{\s*shiftKey: e\.shiftKey\s*\}\)\)\s*\{?\s*e\.preventDefault\(\)\s*\}?\s*\}?/,
     'Tab/Shift+Tab wrap inside the dialog (#8670, the #2577 containment set)')
   // The Close button is a CHILD of the dialog, so this pin needs the SUBTREE —
   // and it reads `autoFocus` as an ATTRIBUTE of the element that owns the ref,
@@ -827,7 +854,7 @@ test('#3513: the grid order is a prop, never the array literal', () => {
   // that prop is the wizard mount's alone, and the archived mount does not spread
   // the bundle at all.
   // ⛔ NOT "overrides no `order`" (#14960 review P2): an explicit, behaviour-
-  // IDENTICAL `order={DATA_SOURCES_ORDER}` (the bundle at `main.jsx:9721` already
+  // IDENTICAL `order={DATA_SOURCES_ORDER}` (the `memorySourcesProps` bundle already
   // sets that) reddened this row with `found 0` — a message false about the tree,
   // and inconsistent with the `surface` allowance immediately below. Any explicit
   // prop is now checked by VALUE, not by absence.
