@@ -1491,8 +1491,11 @@ jobs:
       # way the counts above are scoped: that is a statement about the runs NAMED
       # here and the 13 named in the shape-set rationale above — NOT about "every
       # run since the inversion". A universal would be a number nothing measured:
-      # 41 `Deploy Landing Pages` runs exist since #12031 merged
-      # (2026-11-12T05:27Z), 8 were shape-sampled, and at least one of the rest
+      # 41 `Deploy Landing Pages` runs exist AFTER the merge's own run
+      # (#12031 merged 2026-11-12T05:27Z; its own run 43161496707 was created
+      # 05:27:21Z, so the cutoff is `> 05:27:21Z` — 42 including it, which is
+      # why the cutoff is stated rather than left to the reader), 8 were
+      # shape-sampled, and at least one of the rest
       # (44537817282, `cancelled`) carries no `verify-legal` job at all, so
       # nothing about it could have been "measured identical".
       #

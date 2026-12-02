@@ -4245,6 +4245,91 @@ class TestProductRootMarkerContract:
             "$CANONICAL_PRODUCT_URL. A literal there can drift from the URL "
             "whose 200 + marker this step actually fetched.")
 
+    def test_no_guarded_operand_can_be_forced_by_an_inserted_line(self):
+        """Every guarded operand is what its PROBE wrote — not what a line forced.
+
+        (9) and (8c) above grade the CONDITION and the ARM. Both survive a line
+        inserted between the probe and the check that FORCES the operand the
+        condition reads, because the condition keeps its exact text and the
+        message and `exit 1` adjacency stay intact. Measured on the committed
+        step, with every other pin green (0 of 7 red):
+
+          * `TARGET_CODE=200` inserted after the retry loop — the product-URL
+            guard passes whatever the fetch answered, so a deploy that shipped
+            without its product page reds nothing;
+          * `HOP_CODE=301` inserted before the `case` — a retired-direction host
+            takes the certifying arm;
+          * `HOP_LOC="$CANONICAL_PRODUCT_URL"` inserted before the compare — the
+            one-hop Location check passes whatever the host redirected to, and
+            `TORTISE_HOST_CHECK=1` is exported over a wrong host map;
+          * `C=…; P="200"` inserted before the poll's condition — the poll
+            certifies every deploy on attempt 1.
+
+        The shapes are not exotic: `|| true` on a guarded `if` was the reflex
+        this very file documents twice, and a forced operand is the same class.
+        Assert the ASSIGNMENT FORMS, so a second writer of any of these names is
+        a red rather than a silently stronger tree. Each of these variables is
+        written by exactly one probe (plus, for `TARGET_CODE`, its empty
+        initialiser), so the count is the pin.
+        """
+        code_lines = [
+            ln.strip() for ln in _deploy_preflight_body().splitlines()]
+        poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
+        poll_lines = [ln.strip() for ln in poll_run.splitlines()
+                      if not ln.lstrip().startswith("#")]
+
+        def assignments(lines: list[str], name: str) -> list[str]:
+            """Every line that ASSIGNS `name` (never `NAMEPREFIX...`)."""
+            return [ln for ln in lines if re.match(rf"{name}=", ln)]
+
+        target = assignments(code_lines, "TARGET_CODE")
+        assert len(target) == 2, (
+            "the `Host preflight` step assigns `TARGET_CODE` on "
+            f"{len(target)} line(s): {target}. It must be written exactly twice "
+            "— the empty initialiser and the curl probe — so that nothing can "
+            "set it to a passing value after the fetch. A forced "
+            "`TARGET_CODE=200` makes the product-URL guard true for a deploy "
+            "that answered nothing, while its `::error::`/`exit 1` arm stays "
+            "intact for the arm pins to read (measured: green with every other "
+            "pin in this class).")
+        assert target[0] == 'TARGET_CODE=""', (
+            "the first `TARGET_CODE` assignment is not the empty initialiser: "
+            f"{target[0]!r}")
+        assert target[1].startswith("TARGET_CODE=$(curl"), (
+            "the second `TARGET_CODE` assignment is not the curl probe: "
+            f"{target[1]!r}. A literal there is the probe's answer replaced by "
+            "a value nothing measured.")
+
+        hop = assignments(code_lines, "HOP")
+        assert len(hop) == 1 and hop[0].startswith("HOP=$(curl"), (
+            "the `Host preflight` step assigns `HOP` on "
+            f"{len(hop)} line(s): {hop}. It must be written exactly once, by "
+            "the tortoise-host curl probe — a second assignment is a forced "
+            "answer.")
+
+        for name, expected in (("HOP_CODE", 'HOP_CODE="${HOP%% *}"'),
+                               ("HOP_LOC", 'HOP_LOC="${HOP#* }"')):
+            got = assignments(code_lines, name)
+            assert got == [expected], (
+                f"the `Host preflight` step assigns `{name}` on {len(got)} "
+                f"line(s): {got}. It must be written exactly once, as "
+                f"`{expected}` — the parameter expansion of `$HOP`. A literal "
+                f"(`{name}=301`, `{name}=\"$CANONICAL_PRODUCT_URL\"`) forces "
+                "the value the `case`/Location check reads, so the host map "
+                "passes whatever the host actually answered (measured: green "
+                "with every other pin in this class).")
+
+        for name in ("C", "P", "T"):
+            got = assignments(poll_lines, name)
+            assert len(got) == 1 and got[0].startswith(f"{name}=$(curl"), (
+                f"the `Poll deploy completion` step assigns `{name}` on "
+                f"{len(got)} line(s): {got}. It must be written exactly once, "
+                "inside the loop, by its own curl probe. A second assignment "
+                "between the probes and the success condition forces the "
+                "operand, so the poll certifies a deploy it never confirmed "
+                "(measured: `C=…; P=\"200\"` inserted above the condition was "
+                "green with every other pin in this class).")
+
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
         marker = _product_root_marker()
