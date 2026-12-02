@@ -40,7 +40,13 @@
 // source unchanged when there are no comments, where this module throws. So the
 // split is a property, not an accident, and #3102 owns unifying all THREE
 // strippers (this one, `testSupport.js::stripComments`, and
-// `wizardArchived.test.js::stripCommentsExact` — which is this same algorithm).
+// `wizardArchived.test.js::stripCommentsExact`). That third one is the NEAREST
+// sibling — parser ranges, blanked rather than deleted, throws on an empty list —
+// and it differs in exactly one respect that a unification must decide: it keeps
+// the newlines inside a range (`/[^\n]/g`), so its output keeps the file's LINE
+// structure, while this module blanks the whole range and its line count
+// collapses. Both are length-preserving; only the BYTE OFFSETS are this module's
+// contract, so a caller that slices by line wants the other one.
 import { parseModule } from './wizardRenderedCopy.js'
 
 /**

@@ -672,8 +672,10 @@ def test_cli_rejects_an_unknown_harness(cli):
             f"not accept it and then fail (or worse, install it)")
     # ⛔ THE ACCEPTED SET IS THE LIBRARY'S SET, BY INTROSPECTION — the derived loop
     # above cannot see a name that is in NEITHER table. `CAPTURE_SEAM -
-    # RECORD_SEAMS` is `{openclaw}` today, and `devin` — which the `install`
-    # parser 60 lines above accepts — is in neither, so adding `devin` to
+    # RECORD_SEAMS` is `{openclaw}` today, and `devin` is in neither — while the
+    # `install` parser DOES accept it (`tortoise/__main__.py`: install's `choices`
+    # list, ~60 lines above its `record` parser — not in this test module) — so
+    # adding `devin` to
     # `record --harness` left all 40 tests green while `record on` then failed at
     # RUNTIME ("no capture seam for harness 'devin'"), i.e. exactly the defect this
     # test's docstring names. argparse renders its choice set in `--help`, so the
