@@ -124,6 +124,10 @@ version: 1
 # The ONE historical fact about THIS clause that is kept is the movement THIS diff caused, because it
 # is re-measurable on this very tree: delete the `test_13192_consent_bookkeeping.py` row from `core`
 # and the verb re-emits
+# The ONE historical fact that is kept is the movement THIS diff caused, because it is re-measurable on
+# this very tree: revert BOTH rows this diff adds (`core` and `tier1` — deleting only the `core` one
+# moves NOTHING, because `fast_pool()` is the UNION of the surfaces, so the `tier1` registration keeps
+# the file in the pool on its own) and the verb re-emits
 # `six at 790.9 / six at 791.0`, the emission this branch's base (`6311c4056d`) carries — so this
 # registration is the LAST movement, which is the only ordering claim made here. A carried figure is the class
 # `test_the_fast_shards_header_block_states_the_measured_emission` exists to red. ⛔ THE FIGURES ABOVE ARE A RE-MEASUREMENT ON THIS REBASED TREE with
