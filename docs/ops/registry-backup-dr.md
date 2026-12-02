@@ -264,11 +264,20 @@ became eligible after that cached set is labelled `not_eligible` with nothing
 looking stale.
 
 Mechanism (ii) is **CLOSED here**, and it needed no producer redesign: the flag
-already existed on `_last_status` (`:927`) and in the R2 heartbeat (`:967`) and
-was simply never published, so the fix was two lines plus a gate — `/status`'s
-`watcher` block carries `eligible_degraded` (`hosted_api.py`, from
-`_last_status`, the SAME object `per_team` comes from) and this gate requires
-it, so a cached set fails OPEN. That is option 2 of #14984.
+already existed on `_last_status` (`backup_watcher.py`'s
+`status["eligible_degraded"] = self._eligible_degraded`) and in the R2 heartbeat
+(`"eligible_degraded": self._eligible_degraded` in the uploaded payload) and was
+simply never published. The fix was two lines plus a gate: `/status`'s `watcher`
+block carries `eligible_degraded` (`hosted_api.py`, from `_last_status`, the SAME
+object `per_team` comes from) and this gate requires it, so a cached set fails
+OPEN. That is option 2 of #14984.
+
+⛔ Both of those are cited by NAME, not by line. This sentence used to carry two
+bare line continuations for those two sites; an edit above the targets shifted
+both by +8, so each named a neighbouring comment instead — the rot class the
+section above records, reproducing on the artifact it was fixed on one commit
+earlier. The two sites are assignment statements, so they can be named instead
+of numbered, and then nothing can move them.
 
 Mechanism (i) is the residual this issue still owns, and no gate above can see
 it: a truncated page raises nothing, so no flag is set and the surviving orgs
