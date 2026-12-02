@@ -20,7 +20,8 @@ aboutObjects: SUPPORT-DRIFT.md, support drift, commitment support, consequence c
 > they weigh timing, relationships, appetite and things this graph does not hold. So *"your decision disagrees
 > with your evidence"* is the **normal** state, not an anomaly, and a product built on that sentence would be
 > wrong most of the time and would read as the tool scolding you. The only honest claim is the narrow one:
-> **the support for this has moved since you committed.**
+> **the support for this has moved since you committed** — and, while every reading today
+> carries `since_basis: "first-observation"`, the honest form is *"since we first observed it"* (§4.5.1).
 >
 > The file was renamed to match its real subject. The old path is recorded here, and the rename is relayed on
 > `#14404` — so a lane or a reader holding the old path finds the right document. ⚠️ No stub file exists at the old
@@ -338,6 +339,121 @@ What is missing is exactly two things, and neither is a new mechanism:
 2. **Nobody compares "what it rests on now" against "what it rested on when we committed".** That comparison is
    the whole product.
 
+#### 2.5.1 ⛔ The three preconditions for the chain to propagate at all — **measured, not assumed**
+
+*"The confidence falls automatically"* is true **only** when all three of these hold. They are stated because each
+one can silently defeat the chain, and a silently-defeated chain is this feature's worst failure mode: the reading
+says *"nothing moved"* while the business changed.
+
+1. **Neither end may be ENDED — or DRAFT.** A node whose status is in the terminal vocabulary (`superseded`,
+   `retracted`, …), or whose `outdated` is set, or `isClosed`, or whose `pipelineSlot` is terminal, is **dead for
+   EP** — and the mechanism is worse than exclusion: `ep.py`'s own comment says *"a flag-dead input shows status
+   'live' but is **EP-dead**"*, and the consequence is not one uniform "dropped": the strip can skip the factor
+   (`degenerate` when it leaves fewer than two inputs of a factor that had at least two, or `source_stripped`
+   when the dead node held a non-mutual operator's source slot — recorded in `_last_skipped_factors` **and**
+   logged as a warning that names the ending), or leave it to **run** on its survivors (a strip leaving two or
+   more, **except** when the stripped node held the `idx:0` slot of a non-mutual operator — the `source_stripped`
+   arm above is tested FIRST and wins, `ep.py:2349-2352` against the `elif` at `ep.py:2370`, which is why the source
+   says *"a **bidirectional** operator that merely DEGRADES (3+ inputs → 2) … still runs"*, `ep.py:1407-1409`), with
+   **no record and no log line at all**. (Below two inputs,
+   nothing is priced either way — `_update_factor` returns.) ⛔ **Draft is the same silence arriving through a
+   second condition rather than an ending**: the participation test is `not is_terminal and (status != "draft" or
+   include_draft) and not is_operator_shaped` (`ep.py:2308-2310`) with `include_draft` defaulting to `False`
+   (`ep.py:1977`), so a **draft** input degenerates a 2-input operator exactly as a terminal one does — and draft
+   is precisely the state an extraction write produces (`#14934`). ⛔ **And on a direct edge the loss is total:**
+   the endpoint is filtered out in Cypher (`_live_only`, `ep.py:2005-2008`, applied as a WHERE predicate at
+   `ep.py:2102`), so nothing is logged, nothing is recorded, and the edge is never returned — a stronger silence
+   than the operator path, which is why the reading must report the finding rather than infer health from the
+   absence of a record. ⛔ **And for an ENDED OPERATOR there is no strip to record at all, one stage earlier than the
+   case above:** Batch 1's discovery `WHERE` drops it (`live_o`, `ep.py:2005`, `ep.py:2024-2028`) before any
+   factor is assembled, so it never enters `op_info`, Batch 2 never reads its inputs (`WHERE o.id IN $ids`,
+   `ep.py:2246-2248`), no `degenerate` or `source_stripped` branch is reached, and there is **no
+   `_last_skipped_factors` record and no warning**. ⚠️ **An ended TARGET is NOT that case, and this item must not
+   claim it is:** Batch 1's `live_c` filters an *(operator, affected-claim) pair* — an ended claim never reaches
+   `$ids` at all (`ep.py:1480-1484`) — while Batch 2 re-reads **every** input of a discovered operator with **no
+   status predicate** (`epistemic_disjunction` is label-only, `ep.py:2246-2253`), deliberately, so the strip can
+   name the ending; it is then stripped in Python (`ep.py:2308-2310`). What differs is *where* the ending is
+   named — and it is named **only when its operator is discovered at all**: an ended target of a discovered
+   operator reaches the strip and is named — `degenerate` when the strip leaves fewer than two participants
+   (`ep.py:2370`), `source_stripped` when it held a directional operator's `idx:0` slot (`ep.py:2349-2352`) —
+   **with** a warning. ⛔ **But an operator whose only affected claim is the ended one is never discovered**
+   (Batch 1 gates the pair on `live_c`, `ep.py:2024-2028`; Batch 2 reads only *discovered* operators,
+   `ep.py:2265`), so that target's ending reaches no strip and is named **nowhere** — the same silence as the
+   ended-operator case, and the affected-set BFS cannot traverse the dead node either. And an
+   ended target whose strip leaves two or more participants is exactly as silent as the operator case (the
+   paragraph above). **Among operator-mediated factors, an ending reaches the strip only when its operator is
+   discovered; otherwise it is named nowhere** — and a direct edge's ended endpoint reaches no strip either,
+   which is the *stronger* silence
+   described above, not a weaker one. So the propagation does not
+   merely stop — **it stops silently, and the node keeps reporting a plausible status**. ⛔ **This bites the case
+   that matters most:** the commitment-state family this
+   model gives lifecycle to (`strategy`/`plan`/`goal`/`target`) is the family whose nodes **go EP-dead once
+   ended** — so a dead **operator** in the middle of a chain freezes the fall with no record at all, and a
+   superseded **goal** freezes it too, recorded as `degenerate` only when its strip leaves fewer than two
+   participants (the paragraph above). ⚠️ **Narrowing it to these kinds would
+   be wrong in the other direction too:** the vocabulary this arm applies is the **Point** family's
+   (`ep.py:2292-2295`, `live.py:97-98`), so a `retracted`/`superseded` `:Point` input is equally EP-dead — the
+   check must read the ending axes on **every** node in the chain, not on the Objects alone. A reader must therefore
+   treat *"an ended node sits in this chain"* as a **finding** (`basis: "unknown-chain"`), never as *"nothing
+   moved"*.
+2. **The arrow must be wired as the SOURCE, and must flow the right way.** An `IMPL` is operator-mediated and
+   **directional**: `(source)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[:IMPL]->(target)`. Inputs are
+   ordered by `idx`, so `input_ids[0]` **is** the source — a segment wired at any other index is not refused, it is
+   simply a **target**, and the forward message then originates from whatever sits at `idx 0`. What *is* refused is
+   the repair: when the `idx:0` end is stripped (draft, terminal, or operator-shaped), the direction is **not**
+   bidirectional, and **every** input edge carries an `idx`, the `source_stripped` guard drops the whole factor
+   rather than renumber a live target into the source slot and invert the arrow (`ep.py:2348-2369`). ⛔ **All
+   three qualifiers are load-bearing.** A mutual `<->` operator — `IMPL`'s absent-direction default, the shape a
+   bare `sdk._create_operator("IMPL", src, targets)` writes (`create_operator` is **retired** on the SDK surface —
+   `sdk_retired.py:249` → `link_entities` — and the private writer, `sdk.py:29295-29299`, is what actually lands
+   it) — has no direction to invert and simply renumbers 2-of-3 live
+   inputs: it runs, with **no record at all**. And **one** legacy `idx`-less input edge stands the guard down
+   entirely, so the factor RUNS with a survivor renumbered into the source slot (`audit.py`'s measured note: 3
+   confidences, no skip record) — the silent inversion the guard exists to prevent, on exactly the pre-existing
+   graphs this section addresses. ⛔ **And the `direction` token must itself carry the chain**, because its two
+   remaining values are the strongest silences here: `-` contributes **nothing** — not even a skipped-factor record
+   — (`ep.py:1186-1196`, `live.py:1571`), and `<-` swaps the slots so flow runs `idx 1 → idx 0`. Both are reachable
+   from an ordinary extraction write: `_direction_from_semantics` maps the neutral `related` / `transacts` to `-`
+   and `produces` to `<-` (`sdk.py:32494-32512`). Finally a **direct** `:Object`→`:Object` `IMPL` edge needs no
+   operator at all — it is a binary factor of its own (`ep.py:2050-2063`), provided both endpoints are
+   non-operators with `op_type IS NULL` (the strict `_non_op` predicate, `ep.py:2087-2088`) and both are live. So
+   *"I linked them"* is not sufficient — and it is not uniformly insufficient either: **an operator-mediated link
+   must be the operator's `source_id` with a `direction` that carries the chain, while a direct link has no source
+   slot to pin at all — its direction comes from the edge and defaults to bidirectional.**
+3. **Level-matching is symmetric in the potential but direction-gated in the message.** `phi_impl =
+   exp(-w·(c_a − c_b)²)` pulls the target toward the source's **level** — which §3.5 already uses to explain why a
+   `Beta(1,1)` source drags a 0.9 target *down*. The factor charges **both** corners, so a strong downstream node
+   also pushes a weakened upstream one back **up** — **but only where a back-message may flow**: `->` is forward
+   only, `<-` backward only, `<->` and an **absent** direction both ways, `-` neither (`direction_flows`,
+   `live.py:1561-1578`). So a one-way chain does **not** damp the fall from its strong end and a bidirectional one
+   does; *"the feature's confidence fell"* is therefore a **measurement**, not a deduction, and **which** of the
+   two you get is a property of the wiring. This is why it must be measured rather than inferred — and the
+   measurement belongs to the **D4 corpus** (§2.6 item 2), **not** to §7, whose nine steps measure the
+   option-ranking case only and state explicitly that the chain case is not demonstrated there.
+
+**Each precondition carries a verdict, and two of them are different kinds of non-health.** Items 1 and 2 are
+checked **first and dominate**: if either is **violated**, `basis` is `unknown-chain` and `state` is `unknown`,
+whatever item
+3 would say; item 3's report is emitted only when both are clean. ⛔ **The overlap is the ordinary case, not an
+edge one** — item 1's own example (a superseded `goal`) sits on a chain whose arrows are one-way extraction
+defaults (item 3's case), so a rule without a precedence order loses whichever requirement the implementer checked
+second.
+
+The verdicts, and why each is not the healthy one: **items 1 or 2 → `basis: "unknown-chain"`**, because the
+reading cannot name the link that should have moved — either no factor ran at all, or propagation ran **without**
+the dead input (the runs-on-survivors arm), or into the **wrong slot** — a link wired below the source slot, or a
+`<-` link, whose flow runs `idx 1 → idx 0`. **Item 3 → `basis:
+"partial"` with a populated `masked[]`**: the numbers *were* taken, so reporting them as healthy (`measured`) is
+precisely the false sentence, and the masked links must be named rather than implied.
+
+⛔ **A fully defeated chain emits no `CommitmentSupportMoved` line at all**, and that is a property of §4.2's
+recording rule rather than of this section: a line is written only when the sweep produced a **change**, and a chain
+in which **no factor ran at all** produces none. Giving such a chain a log line is a change to §4.2's recording
+rule, not a wording fix. ⚠️ **But "no factor ran" is NOT the same as "item 1 or 2 is violated":** the
+runs-on-survivors arm and the wrong-slot arm both move a number, so they *do* emit a line — and because items 1–2
+dominate item 3, that line's `basis` is `unknown-chain`, not `partial`. `partial` is the narrower case: every link
+was read and items 1–2 are both clean, and only item 3's back-message was masked.
+
 The unit of the product is therefore **`(commitment, the link in its chain that moved)`** — not *"option B now
 leads"*. Same machinery, much larger surface: it applies to features, goals, architectures, vendors, plans and
 requirements, not only to choices between named alternatives.
@@ -348,11 +464,13 @@ Stated here rather than discovered in the middle of a build:
 
 | # | question | why it decides the design | state |
 |---|---|---|---|
-| **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** |
+| **1** | Do commitments carry a usable *"when we committed"* date in real graphs? | *"It has moved since"* is unsayable without a baseline. `validFrom` exists (`docs/ONTOLOGY.md` §4.7) but is written by the date-carrying paths only — **a plan or roadmap item's date is unmeasured** | **unmeasured** — **NOT blocking**: without it the reading is taken as `since_basis: "first-observation"` (§4.5.1), and only the stronger "since you committed" sentence is lost |
 | **2** | Is the **chain** actually written — segment → painpoint → feature? | If extraction does not emit those `IMPL` links, the fall cannot propagate and the feature case is unbuildable **regardless of this design**. §7 **cannot** measure it on the corpus we have — see the right-hand column; a chain corpus is the follow-up | **unmeasured** — and the `#14592` corpus has no segment or painpoint at all, so a **new corpus** is required |
 
-⚠️ **Both are measurements, not design choices, and neither is expensive to take.** If either comes back *no*,
-this document is still correct and still blocked: the next issue is an **extraction** issue, not this one. Writing
+⚠️ **Both are measurements, not design choices, and neither is expensive to take.** A *no* on **item 2** leaves
+this document correct and **blocked**: the next issue is an **extraction** issue, not this one. A *no* on **item 1**
+does **not** block — §4.5.1 takes the reading as `since_basis: "first-observation"` — it removes only the
+commitment-time sentence. Writing
 the design as though both were true is how a lane spends a month building a reader over a chain nobody wrote.
 
 ---
@@ -757,18 +875,64 @@ here; whether it arrives automatically on every read or only on request is §4.5
 
 ```jsonc
 "support": {
-  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the derivation rule is NOT yet
-                                                                        //   specified; recorded as an open finding on `#14404`
-                                                                        //   (a band or a branch chosen here would be a design
-                                                                        //   decision, not a wording fix).
+  "state":  "moved-against" | "moved-for" | "within-noise" | "unknown",   // DERIVED — the BAND that separates
+                                                                        //   moved-for / within-noise / moved-against is
+                                                                        //   NOT yet specified (an open finding on #14404;
+                                                                        //   choosing one here would be a design decision,
+                                                                        //   not a wording fix). The TWO non-band branches are decided:
+                                                                        //   `basis: "unknown-chain"` => `state: "unknown"` (§2.5.1 forces
+                                                                        //   it), and `basis: "baseline-only"` => `state: "unknown"` too
+                                                                        //   (nothing was measured, so no band exists). Neither is a band.
   "since":  "2026-03-14",                      // when the commitment was made (or first observed)
+  "since_basis": "commitment" | "first-observation",   // what "since" dates — see below, and it is never
+                                                       //   upgraded to "commitment" after the fact
   "moved":  -0.42,                             // the change in this node's confidence since "since"
   "chain": [                                    // the link that moved, and what it moved through
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:feature", "mean_then": 0.82, "mean_now": 0.31},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerProblem", "mean_then": 0.79, "mean_now": 0.28},
     {"id": "pt_…", "label": "Object", "kind": "product-strategy:customerSegment", "mean_then": 0.88, "mean_now": 0.22}
   ],
-  "basis":  "measured" | "partial" | "baseline-only"   // what the numbers actually rest on (§4.2's ep_state rules)
+  "basis":  "measured" | "partial" | "baseline-only" | "unknown-chain"   // what the numbers rest on:
+                                                                         //   measured      — every link in `chain[]` was read, §2.5.1 items 1
+                                                                         //                   and 2 are both CLEAN, and item 3 is clean too
+                                                                         //                   (no masked leg);
+                                                                         //   partial       — every link was read and items 1–2 are both
+                                                                         //                   clean, but at least one link's message leg was
+                                                                         //                   masked (see `masked[]`, §2.5.1 item 3);
+                                                                         //   baseline-only — nothing to compare: no stored baseline to diff
+                                                                         //                   against (§4.4), or §2.6 **item 2** came back no
+                                                                         //                   (the chain is not written — nothing to read).
+                                                                         //                   ⛔ NOT "no commitment date": a missing date is
+                                                                         //                   `since_basis: "first-observation"` — a reading we
+                                                                         //                   DO take, and §6's own fixture is that line;
+                                                                         //   unknown-chain — §2.5.1 item 1 or item 2 is VIOLATED: a dead or
+                                                                         //                   draft node sits in this chain; or the link is
+                                                                         //                   not wired from the source slot (`input_ids[0]`);
+                                                                         //                   or it is inert (`-`) or reversed (`<-`). The moved
+                                                                         //                   number is then untrustworthy EVEN WHEN a factor ran
+                                                                         //                   on its survivors. Only a chain in which NO factor ran
+                                                                         //                   emits no `CommitmentSupportMoved` line at all.
+                                                                         //                   FORCES `state: "unknown"`, never
+                                                                         //                   `within-noise` (the "nothing moved" reading
+                                                                         //                   §2.5.1 forbids). A constraint on the
+                                                                         //                   derivation, not the band, which stays
+                                                                         //                   `#14404`'s open decision.
+                                                                         //   ⛔ The four are evaluated IN THIS ORDER, first match wins, because
+                                                                         //   they can overlap — a fresh graph has no stored baseline AND may
+                                                                         //   hold a dead node, and `unknown-chain` must win there (a finding,
+                                                                         //   never "not measured"):
+                                                                         //     1. §2.5.1 item 1 or item 2 violated   => "unknown-chain"
+                                                                         //     2. nothing to compare (no stored baseline, or the chain is not
+                                                                         //        written — §2.6 item 2)            => "baseline-only"
+                                                                         //     3. at least one back-message masked   => "partial"
+                                                                         //     4. otherwise                          => "measured"
+                                                                         //   `measured` and `partial` both REQUIRE a stored baseline: `chain[]`
+                                                                         //   rows carry `mean_then`, so with no baseline nothing was read.
+  "masked": [{"id": "pt_…", "link": "back-message"}]   // present iff `basis` is "partial": the links whose message
+                                                      //   leg was masked. `link` is `back-message` (§2.5.1 item 3) and
+                                                      //   nothing else: an item 1 `dead-input` or an item 2
+                                                      //   `direction` mask forces `unknown-chain` (items 1–2
+                                                      //   dominate), so neither can appear here.
 }
 ```
 
@@ -780,9 +944,27 @@ not anybody subscribed to anything** — it is a property of the answer, not a m
 
 **Cost, stated honestly.** It is a read-time computation over the commit's chain. That is **not** free, and it is
 why the numbers are carried in the read rather than recomputed per node: the chain is walked once per
-sweep, and the field is a lookup. ⚠️ If the measurement in §2.6 comes back *no* (no date, no chain), the field
+sweep, and the field is a lookup.
+
+**Baseline honesty — `since_basis` is decided here, not escalated.** `since_basis` is not a compromise; it is the
+only honest form of the field, and the requirement decides it. The value asked for is *"agents don't build on the
+consequences of assumptions no longer true"*. That is impossible without a reading at the moment the commitment
+was made, so the baseline must be a reading taken **when the commitment was made**. `since_basis` is therefore tied
+to the **emission site**, never guessed from timing: `"commitment"` **iff** the `CommitmentSupportObserved` line
+was emitted by the commitment's own creation path — a trigger §6 must list — and `"first-observation"` otherwise.
+⛔ **As specified today, §6's `CommitmentSupportObserved` triggers are *first sighting*, *membership change*,
+*unreadable baseline* and *previous leader no longer rankable* — none of which is "when the commitment is
+created"** — so until that trigger exists **every reading is `"first-observation"`**, and the schema's first value
+is declared **unreachable-for-now** rather than assumed. Never infer `"commitment"` from proximity in time, and
+never label the observation window "commitment": reporting movement that happened *before we ever looked* as
+movement *since the commitment* is the false sentence this whole reframe exists to remove, and it is invisible to a
+reader. This is a technical consequence of the requirement, it is additive, it contradicts no recorded ruling, and
+the fallback is honest rather than silent.
+
+⚠️ If the measurement in §2.6 **item 2** comes back *no* (the chain is not written), `support`
 degrades to `basis: "baseline-only"` — **and it must say so rather than omit itself**, because an absent field
-reads as *"support is fine"*, which is the one inference this must never license.
+reads as *"support is fine"*, which is the one inference this must never license. (§2.6 **item 1** — a missing
+commitment date — is NOT this case: that is `since_basis: "first-observation"`, a reading we do take.)
 
 #### 4.5.2 Secondary: the log
 
@@ -800,10 +982,11 @@ alert**, never alert-first.
 
 | ✗ not this | ✓ this |
 |---|---|
-| *"your decision was wrong"* | *"the support for this has moved since you committed"* |
+| *"your decision was wrong"* | *"the support for this has moved since you committed"* — **only** when `since_basis: "commitment"`; under `"first-observation"` (every reading today, §4.5.1) the honest form is *"the support for this has moved since we first observed it on <since>"* |
 | *"this decision reverses"* | *"the evidence behind it has weakened"* |
 | *"you should have done B"* | *"the link that moved is the customer segment; the feature rests on it"* |
-| silence, when support is unknown | *"support: baseline-only — we have not measured this"* |
+| silence, when there is nothing to compare (`basis: baseline-only`) | *"support: baseline-only — we have not measured this"* |
+| silence, when the chain cannot carry a reading (`basis: unknown-chain`) | *"support: unknown — this chain has a link that does not carry the reading (an ended or draft node, a link not wired from the source slot, or a `-`/`<-` link), so it cannot tell you what moved"* |
 
 **Why the left column is forbidden.** People and agents decide against their evidence routinely, on grounds this
 graph does not hold — timing, relationships, appetite, a customer favour. A system that called that "wrong" would
@@ -922,7 +1105,10 @@ and §4.2 records that too, because the log is inclusive).
     "since_basis":     "first-observation",   // or "commitment" — §4.5.1: never claim what you cannot know
     "moved":           -0.42,
     "chain": [{"id": "pt_…", "label": "Object", "mean_then": 0.88, "mean_now": 0.22}],
-    "basis":           "measured",   // one of: measured | partial | baseline-only (§4.5.1)
+    "basis":           "measured",   // one of: measured | partial | baseline-only | unknown-chain (§4.5.1; verdicts §2.5.1)
+    // `masked` is OMITTED on this line — it is present iff `basis` is "partial"
+    //   (§4.5.1's `masked[]`, same rule: the links whose message leg was masked,
+    //   `link: "back-message"`, §2.5.1 item 3).
     "as_of":         "2026-03-05T09:14:02Z",
     "sweep_id":      "<dream pass id>",
     "baseline":      false,
