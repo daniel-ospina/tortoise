@@ -120,7 +120,11 @@
 // would leave them working and would blank a decoy; they need no exemption. The
 // in-place mechanism that could close the literal hole is
 // `jsxSourceProbe.js::extractAll` (masks literal BODIES, drops a match that STARTS
-// inside one); it is not adopted here because of the four anchors above.
+// inside one); it is not adopted here because of the FIVE anchors above — the four
+// `id="settings-…-heading"` pins AND `cardsBlock`'s `CARDS_OPEN`. (Dropping
+// `CARDS_OPEN` from that set is not a detail: a lane that exempts only the four
+// adopts the mask and reds `assert.ok(open > -1)` in `cardsBlock` with the markup
+// intact.)
 //
 // ⛔ AND THE LITERAL HOLE HAS NO BEHAVIOURAL COVER TODAY. `captureRowsDom.test.jsx`
 // renders `HarnessStatusCard` with fabricated props, mentions `MemorySources`
