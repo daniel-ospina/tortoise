@@ -148,13 +148,16 @@ version: 1
 # `tests/test_5058_provider_silent_cost.py` (#5058, `core`/`api`/`eval`) from `main`'s own merge
 # rather than from this lane, beside this block's earlier row
 # `tests/test_14691_noise_evidence.py` (the T1–T5 noise bundle, `core`).
-# ⛔ NO WEIGHT IS QUOTED FOR ANY OF THEM, for the same reason the `carry` sentence below gives: each
-# of these rows EXCEPT `tests/test_5058_provider_silent_cost.py` was at the flat
+# ⛔ NO SWEEP-MEASURED WEIGHT IS QUOTED FOR ANY OF THEM, for the same reason the `carry` sentence
+# below gives: each of these rows EXCEPT `tests/test_5058_provider_silent_cost.py` was at the flat
 # `DEFAULT_FAST_WEIGHT` when this sentence was written and the 2026-11-30 sweep gave it a measured
 # reading, so a `flat 2.0 s` beside such a name was true on the sweep's parent and false on the
 # sweep. ⛔ THAT ONE ROW IS THE EXCEPTION AND IS STILL AT THE FLAT DEFAULT — the refresher has not
 # replaced it yet, because no push-to-main sweep has included the file, so its `2.0` is the header
-# default rather than a reading. What is claimed here is REGISTRATION and PROVENANCE, which a sweep
+# default rather than a reading, and it is named as the DEFAULT rather than quoted as a measurement
+# `_carry_row_claims` could grade (it does not: measured, that arm never sees the row, so mutating
+# the figure leaves every `fast_shards` arm green — which is exactly why no such figure is offered
+# as a reading anywhere in this block). What is claimed here is REGISTRATION and PROVENANCE, which a sweep
 # cannot move.
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
