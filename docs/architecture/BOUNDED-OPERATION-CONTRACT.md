@@ -150,7 +150,7 @@ failure mode this document exists to prevent is exactly "we audited the instance
 ### 2a. Why the remaining SILENT surfaces are parked, not fixed
 
 All six return a **bare list** *on the arm or the route the census measured* — the qualifier is
-load-bearing for one of the six: `tortoise_query` is censused here on its **`text=` arm**, which returns
+load-bearing for one of the six: `tortoise_query` is censused here on its **`text=` arm**, which returned
 `tortoise_fts_query`'s bare list, while its *structural* arm (`text=None`) is a different surface that
 does not always return a list (see the ⚠️ above), so the parked set is the arm, not the whole tool. Each
 sits behind a published surface, so there is no non-breaking place to put an incompleteness marker:
@@ -165,9 +165,10 @@ Surface Approval*). `tortoise_search` is the third of the same class — it was 
 (`tortoise/tool_registry.py::TOOL_REGISTRY`) and is now **retired into `search_knowledge`**
 (#11609), so the row above measures the SDK lane it delegates to — and the manifest's own note calls its
 list→object change *"an MCP Surface Approval decision"* (`config/surface-manifest.yml` →
-`response_fields[tortoise_search].truncated`). `tortoise_query` is the fourth: an MCP tool
-(`tortoise/tool_registry.py::TOOL_REGISTRY`, still live) whose `text=` arm returns
-`tortoise_fts_query`'s bare list. So the four are recorded here as:
+`response_fields[tortoise_search].truncated`). `tortoise_query` was the fourth: an MCP tool that #11609 lane P12 **ARCHIVED**
+(`archive/mcp-tools/b12-last-three/tortoise_query.py`), whose `text=` arm returned
+`tortoise_fts_query`'s bare list — that accessor is still live and still SILENT, so the
+row above keeps measuring it. So the four were recorded here as:
 
 > **NEEDS-APPROVAL(`tortoise_list_batches`, `tortoise_suggest_entry_points`, `tortoise_search`,
 > `tortoise_query`)** —
@@ -188,9 +189,9 @@ which has moved in one half:
   this document's own line — *wrapping a list in an object is the return-type change; adding a
   field to an object body is not* — a marker can now ride those envelopes **additively**, so the
   "a marker here IS a return-shape change" reason no longer holds for the retired MCP doors. The
-  same is not true of `tortoise_query(text=…)`, which is **still a live door** returning
-  `tortoise_fts_query`'s bare list, and it is the one row where the original reason stands
-  unchanged.
+  same is not true of the `tortoise_query(text=…)` arm, which lane P12 **ARCHIVED** with no
+  live container at this head: it returned `tortoise_fts_query`'s bare list, and it is the
+  one row where the original reason stands unchanged — with no live door left to carry it.
 - ⛔ **No marker was added here, and this note does not authorise one.** Whether the envelope
   carries `truncated`/`total_available` is a product decision on the live containers, owned by the
   census (#8447 / #11062) — the re-measure is recorded so the next lane derives it instead of
@@ -211,7 +212,7 @@ surfaces — `tortoise_search` (`tortoise/mcp_server.py::tortoise_search`) *and*
 `tortoise_query(text=…)` (the archived handler, `archive/mcp-tools/b12-last-three/tortoise_query.py`), the second of which §6's
 sentence does not name. §1's own bullet list parks the whole `#13/#14` list-shaped
 set (*"a field cannot ride a list, and wrapping one is a declared return-type change = an **MCP/SDK
-surface decision (owner-only)**"*), so `tortoise_query` sits under the same class rule; it is censused
+surface decision (owner-only)**"*), so `tortoise_query` sat under the same class rule; it is censused
 here as **SILENT** rather than left off the table on the strength of a sentence that names only two of
 the three.
 
@@ -320,7 +321,8 @@ A marker is only an instrument if a caller can act on it. Therefore:
   — asserted by
   `tests/test_8447_truncation_marker.py::TestTheCensusNamesItsEvidenceHome::test_every_test_the_contract_doc_names_exists`.
   Still **SILENT**: the list-shaped surfaces in §2a
-  (`tortoise_search`, `tortoise_query(text=…)`, selfhost `GET /search`, selfhost `GET /points`,
+  (`tortoise_search` and `tortoise_query(text=…)` — both ARCHIVED since, their SDK lanes still
+  SILENT with no live door to carry them — selfhost `GET /search`, selfhost `GET /points`,
   `list_batches`, `suggest_entry_points`) — all six of that section's SILENT surfaces, and every
   one of them needs a return-shape decision, not a marker. `tortoise_query` is the one this
   parenthetical used to drop, which re-opened the gap §2a exists to close.
