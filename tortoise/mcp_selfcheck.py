@@ -345,9 +345,16 @@ def _pi_agent_dir() -> Path:
     if env == "~":
         return Path.home()
     if env.startswith("~/"):
-        return Path.home() / env[2:]
+        # ⛔ lstrip, because pi's `join(home, normalized.slice(2))` CONCATENATES. A
+        # `~/` value whose remainder is itself absolute (`~//tmp/x`) made
+        # `Path.home() / "/tmp/x"` discard the home and return `/tmp/x` — a directory pi
+        # never reads — while the gate accepted it and `onboard` reported OK, exit 0.
+        return Path.home() / env[2:].lstrip("/")
     if _pi_agent_dir_is_known():
-        return Path(env)
+        # ⛔ pi normalises lexically (`join`/`resolvePath`) and never consults the
+        # filesystem, so `/tmp/a/../b` is `b`'s sibling there; `normpath` answers the same
+        # without the kernel resolving a symlink on the way.
+        return Path(os.path.normpath(env))
     # ⛔ NOT REPRODUCIBLE → NOT USED. pi's `getAgentDir` expands ONLY `~` and `~/…`
     # (`normalizePath`), converts `file://` through `fileURLToPath`, leaves `~user` literal
     # and resolves anything relative against the PROCESS CWD — three different rules this

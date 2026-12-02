@@ -1493,7 +1493,7 @@ def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
             f"`{value}` is not a shape we resolve, so nothing may be written")
 
     # The shapes we DO reproduce all remain creditable.
-    for value in ("", "~", "~/sub", str(tmp_path / "abs-agent")):
+    for value in ("", "~", "~/sub", "~//sub", str(tmp_path / "abs-agent")):
         if value:
             monkeypatch.setenv("PI_CODING_AGENT_DIR", value)
         else:
@@ -1501,3 +1501,8 @@ def test_an_AGENT_DIR_SHAPE_we_cannot_reproduce_credits_NO_loader(
         assert mcp_selfcheck._pi_agent_dir_is_known() is True, value
         assert [ld.name for ld in mcp_selfcheck.active_loaders("pi", project)] == [
             "pi-builtin"], value
+
+    # ⛔ `~//x` CONCATENATES in pi (`join(home, "//x")` → `<home>/x`); a naive
+    # `home / "/x"` discards the home and writes to `/x`, which pi never reads.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~//sub")
+    assert mcp_selfcheck._pi_agent_dir() == Path.home() / "sub"
