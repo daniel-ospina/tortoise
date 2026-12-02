@@ -60,10 +60,11 @@ const src = readFileSync(join(here, 'main.jsx'), 'utf8')
 //     selected and guarded off the element, never off its spelling (the Settings
 //     mount included — see `settingsMounts` below);
 //   * the dialog's `onKeyDown` HANDLER BODY (its Tab-containment and Escape
-//     branches) and the `.sr-only` region's `{wizardStepAnnounce}` CHILD — both
-//     assert CODE/TEXT INSIDE an element rather than an attribute's value, so
-//     there is no scalar to read off the AST. Every ATTRIBUTE around them is read
-//     off the element (cycle 8), and so is the Close button's `autoFocus`; the
+//     branches) — it asserts CODE INSIDE an element rather than an attribute's
+//     value, so there is no scalar to read off the AST. Every ATTRIBUTE around it is
+//     read off the element (cycle 8), and so is the Close button's `autoFocus`; the
+//     `.sr-only` region's `{wizardStepAnnounce}` CHILD is now AST-decided too
+//     (`announcedExprs()`), so it is NOT in this list; the
 //     handler's own REACHABILITY (an early `return` in its body) is not graded by
 //     any static read and belongs to the executed covers named at the end of this
 //     header, not to this file;
@@ -795,6 +796,7 @@ function staticValue(node) {
       if (node.name === 'NaN') return NaN
       return DEAD_CONST_NAMES.has(node.name) ? false : UNKNOWN
     case 'UnaryExpression': {
+      if (node.operator === 'void') return undefined
       if (node.operator !== '!') return UNKNOWN
       const v = staticValue(node.argument)
       return v === UNKNOWN ? UNKNOWN : !v
@@ -812,6 +814,12 @@ function staticValue(node) {
       if (l === UNKNOWN || r === UNKNOWN) return UNKNOWN
       if (node.operator === '===') return l === r
       if (node.operator === '!==') return l !== r
+      // Relational operators on two statically-known operands (#14960 review P3):
+      // `{1 > 2 && (…)}` folded UNKNOWN and certified a dead child as live.
+      if (node.operator === '>') return l > r
+      if (node.operator === '<') return l < r
+      if (node.operator === '>=') return l >= r
+      if (node.operator === '<=') return l <= r
       return UNKNOWN
     }
     default: return UNKNOWN
@@ -823,26 +831,22 @@ function staticTruth(node) {
   return v === UNKNOWN ? null : Boolean(v)
 }
 
-// ⛔ EVERY SPELLING OF DEATH, since a dead `&&`, a dead `? :` and a dead 
-// `? :` MIRROR all render nothing equally (#14960 review P2). For a ternary the
-// live arm depends on the test's static truthiness, and containment is by SPAN —
-// dead means "not inside the arm that runs".
-//
-// DECLARED RESIDUAL: a dead `if (…)`/early-return ancestor is NOT refused (a static
-// read cannot tell which statement list executes), and neither is a dead guard
-// hidden inside a helper. The mount pins certify the WIRING; reachability of the
-// enclosing function is the executed lanes' job.
 // ⛔ EVERY SPELLING OF DEATH, since a dead `&&`, a dead `||`, and a dead `? :` in
 // EITHER direction all render nothing equally (#14960 review P2): `{true || (…)}`
 // short-circuits to `true` — which React renders as nothing — and was 16/0 GREEN on
-// all three live mounts while the last commit folded only `&&`. For a ternary the
+// all three live mounts while an earlier commit folded only `&&`. For a ternary the
 // live arm depends on the test's static truthiness, and containment is by SPAN —
 // dead means "not inside the arm that runs".
 //
-// DECLARED RESIDUAL: a dead `if (…)`/early-return ancestor is NOT refused (a static
-// read cannot tell which statement list executes), and neither is a dead guard
-// hidden inside a helper. The mount pins certify the WIRING; reachability of the
-// enclosing function is the executed lanes' job.
+// DECLARED RESIDUAL — three shapes, named so the boundary is a decision and not a
+// surprise: (a) a dead `if (…)`/early-return ANCESTOR is not refused, because a
+// static read cannot tell which statement list executes; (b) a dead guard hidden
+// inside a helper is not refused; (c) any EXPRESSION FORM `staticValue()` does not
+// model — a member read (`WIZARD_STEPS.length === 9`), a call, `typeof` — folds to
+// UNKNOWN and therefore certifies as LIVE, which is the deliberate fail-open
+// direction: a wrong fold would refuse a correct edit. The mount pins certify the
+// WIRING; reachability of the enclosing function and the truth of an arbitrary
+// expression are the executed lanes' job.
 function staticallyDead(node, ancestors) {
   return ancestors.some((a) => {
     if (a.type === 'LogicalExpression' && a.operator === '&&') return staticTruth(a.left) === false
