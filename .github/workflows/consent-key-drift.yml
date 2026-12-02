@@ -277,7 +277,7 @@ jobs:
               # same reason a failed search is: a skipped resolve closes nothing
               # (fail-closed), so no issue is claimed resolved.
               if ! errf="$(mktemp)"; then
-                echo "::warning::could not create a temp file for the ledger's stderr — the ledger resolve for '$1' was SKIPPED; it closes nothing, so nothing here claims the issue is resolved (#13192)" >&2
+                echo "::warning::could not create a temp file for the ledger's stderr — the ledger resolve for '$1' was SKIPPED; it closes nothing, so nothing here claims the issue is resolved (#13192)" >&2 || true
                 return 0
               fi
               bash .github/scripts/auto-file-issue.sh resolve \
@@ -371,7 +371,7 @@ jobs:
               # search failure, and the next one folded the refused/unconfirmed
               # close into "still OPEN" — both mis-describe at least one real exit.
               if [ "$rc" -ne 0 ]; then
-                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE the close leaves the issue OPEN with nothing claimed resolved (a transient search fault is retried by the next green tick; a missing token or gh/jq is NOT, and neither is a PATCH refused on PERMISSIONS — the substrate discards that HTTP status, so fix the credential rather than waiting — every tick fails those the same way until they are fixed), a close whose RESPONSE did not confirm it leaves the state UNVERIFIED (if the PATCH landed it is CLOSED and no later tick writes the record), and a failure AFTER a close leaves it CLOSED with the RECORD defective — either the resolution note was never POSTED (write it by hand) or it exists and only its AUTHOR is unverified (write nothing) (#13192)" >&2
+                echo "::warning::the '$1' ledger could not be resolved (exit ${rc}) — the drift reading itself is GREEN (rc=0/AGREE); a failure BEFORE the close leaves the issue OPEN with nothing claimed resolved (a transient search fault is retried by the next green tick; a missing token or gh/jq is NOT, and neither is a PATCH refused on PERMISSIONS — the substrate discards that HTTP status, so fix the credential rather than waiting — every tick fails those the same way until they are fixed), a close whose RESPONSE did not confirm it leaves the state UNVERIFIED (if the PATCH landed it is CLOSED and no later tick writes the record), and a failure AFTER a close leaves it CLOSED with the RECORD defective — either the resolution note was never POSTED (write it by hand) or it exists and only its AUTHOR is unverified (write nothing) (#13192)" >&2 || true
               fi
               return 0
             }
