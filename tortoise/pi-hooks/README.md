@@ -414,6 +414,15 @@ The producer decision, stated once so a later lane does not re-litigate it:
   is structural, not a setting. `tests/test_capture_install.py`'s
   `test_pi_install_leaves_exactly_one_registered_capture_producer` reads that
   through the loader's OWN rule, not an exact path.
+  **⛔ The residual, stated rather than glossed:** the guard runs when
+  *Tortoise's* installer runs, and agent-infra's farm is idempotent — it
+  re-materialises `reflect-hook.ts` on a bootstrap (the one-shot-guard-vs-
+  idempotent-farm finding this issue opened with). So "retired" holds from an
+  install until the next farm sync, and the next install re-asserts it. Tortoise
+  cannot stop a file it does not own from being written; the cross-repo fix is
+  agent-infra#1671 (reduce both recorders to the shim) and the loader-rule
+  tripwire is tortoise#14724. **This PR adds no third guard** — the owner
+  rejected one, and a guard here would be the symptom-fix, not the fix.
 * **What follows for `session-events/`: the WRITER goes, the DATA stays.**
   `reflect-hook` was the substrate's only writer, so retiring it makes this
   directory stop growing — and it stays exactly where it is. Every record keeps

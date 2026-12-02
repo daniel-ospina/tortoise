@@ -328,7 +328,11 @@ class Report:
 
     def render(self, label: str) -> str:
         return "\n".join([
-            f"{label}: files={self.files} records={self.records} bytes={self.bytes}",
+            # `files` is the SETTLED PLAIN set the run may rewrite; `records`
+            # and `bytes` cover everything measured (the sealed archive
+            # included), so the two counts are labelled rather than assumed.
+            f"{label}: settled plain files={self.files} "
+            f"records={self.records} bytes={self.bytes}",
             f"  distinct session_ids = {self.distinct_sessions}",
             f"  distinct (session_id, turns) = {self.distinct_keys}",
             f"  redundant records = {self.redundant_records} "
@@ -805,7 +809,9 @@ def main(argv: list[str] | None = None) -> int:
         if problem:
             print(problem, file=sys.stderr)
             return EXIT_ERROR
-        print(f"restored {args.restore} (records already present were skipped)")
+        print(f"restore {args.restore} complete (records already present were "
+              f"skipped — a restore must not re-create the duplication it "
+              f"removed)")
         return EXIT_OK
     except (OSError, RuntimeError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
