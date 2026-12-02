@@ -1688,9 +1688,17 @@ jobs:
           # product.html directly (`644a1558f0^`), and the runs
           # sampled either side of that inversion log `tortoise:200` before it and
           # `tortoise:301` after it. A REDIRECT
-          # status is therefore NOT propagation: a 3xx carrying a Location cannot be
-          # produced by a stale CNAME, it is the DEPLOYED MAP, so it fails closed on
-          # the same rule as a wrong target. (A 5xx is an edge/gateway failure rather
+          # status is likewise NOT propagation — but that is a fail-closed
+          # JUDGEMENT with an accepted false-red risk, NOT a deduction: a stale
+          # target CAN answer a non-301 3xx with a Location (Pages
+          # canonicalisation — measured on the legacy project this file names:
+          # `/index.html` → `308 → /`, `/docs/` → `308 → /docs`), it just has never
+          # been observed at the probed path `/`, which answers `200` on both
+          # named targets. ⛔ An earlier version of this sentence claimed the 3xx
+          # half was deduction because "a redirect carrying a Location cannot be
+          # produced by a stale CNAME"; that premise is refuted by the measurement
+          # just above, and the `*)` arm below fail-closes for the judgement
+          # reason, not that one. (A 5xx is an edge/gateway failure rather
           # than the map's answer, so it keeps #677's warn+skip.) ⛔ The shape
           # set (no answer, a 200 from an older deploy, or a 5xx edge failure) is
           # THIS GATE'S judgement, not the decision's text. #677 names no status
