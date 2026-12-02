@@ -3187,10 +3187,13 @@ class TestMonospaceStackRendersAsAMonoFace:
 # CLOSED: the three stale shapes above are themselves "other answers" and they
 # warn+skip, so a complement framing (this comment said "Any OTHER answer" until
 # a review cycle caught it) asserts the opposite of what the gate does. ⛔ The two
-# halves do NOT share a reason,
-# and this comment asserted they did until a review cycle caught it (#14966): a
-# non-301 3xx carries the deployed map, because a redirect carries a `Location`
-# a stale CNAME cannot produce; a 4xx is a fail-closed JUDGEMENT with an accepted
+# halves do NOT share a reason.
+# ⛔ ONLY A WRONG-TARGET 301 IS DEDUCTION. This comment called the 3xx half
+# deduction too, on the ground that "a redirect carries a `Location` a stale
+# CNAME cannot produce" — measured false (#14966 review): Cloudflare-Pages
+# canonicalisation answers a stale target's paths with 3xx and a Location (the
+# legacy project the workflow names emits `GET /index.html → 308 → …/`). Both the
+# 3xx and the 4xx are therefore fail-closed JUDGEMENTS with an accepted
 # false-red risk — a stale CNAME onto a Pages project with no root document could
 # answer 4xx, which is an UNMEASURED hypothesis (no completed run has ever logged
 # one; the one legacy target the workflow names answers `200`, i.e. the warn arm),
@@ -3598,14 +3601,27 @@ class TestProductRootMarkerContract:
         assert gidx is not None, (
             "this pin cannot find the marker `if grep -qF …` line, so it cannot "
             "read the miss arm's verdict")
+        # ⛔ THE CLOSING `fi` IS FOUND AT THE `if`'s OWN INDENT, and the exits are
+        # matched as WHOLE STATEMENTS. Two measured holes in the earlier
+        # first-`fi` / substring form (both directions, review findings):
+        #   - FALSE PASS: a nested `if [ -n "$STRICT" ]; then exit 1; fi` inside
+        #     the miss arm closes the slice early, the stray `exit 1` satisfies a
+        #     substring test, and the arm's real `exit 0` sits outside the slice —
+        #     so the pin read GREEN over a body that warn-and-continues.
+        #   - FALSE RED: `fi  # end of marker check` (an annotated close) and an
+        #     `echo` payload containing the words "warn + exit 0" both redded an
+        #     arm that still exits 1 — payload prose is not a comment, so the
+        #     comment-strip above cannot help.
+        indent = len(arm_lines[gidx]) - len(arm_lines[gidx].lstrip())
         close_at = next(
             (i for i in range(gidx + 1, len(arm_lines))
-             if arm_lines[i].strip() == "fi"), None)
+             if re.fullmatch(r" {0,%d}fi\s*(#.*)?" % indent, arm_lines[i])), None)
         assert close_at is not None, (
-            "the marker `if grep -qF …` has no closing `fi` — an unreadable miss "
-            "arm is not a passing one")
+            "the marker `if grep -qF …` has no closing `fi` at its own indent — "
+            "an unreadable miss arm is not a passing one")
         miss_arm = "\n".join(arm_lines[gidx:close_at + 1])
-        assert "exit 1" in miss_arm, (
+        exits = set(re.findall(r"(?m)^\s*exit ([01])\s*(?:;.*)?$", miss_arm))
+        assert "1" in exits, (
             "the product-page marker miss no longer exits non-zero:\n"
             f"{miss_arm}\n"
             "A warn-and-continue there re-creates the #8605 false PASS: the "
@@ -3613,7 +3629,7 @@ class TestProductRootMarkerContract:
             "green, and nothing else in the job fetches the product URL — so a "
             "deploy that shipped a missing or marker-less product page reds "
             "nothing.")
-        assert "exit 0" not in miss_arm, (
+        assert "0" not in exits, (
             "the product-page marker miss carries an `exit 0`:\n"
             f"{miss_arm}\n"
             "That is the #677 propagation arm's answer; it must not be the "

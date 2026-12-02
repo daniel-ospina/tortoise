@@ -1541,12 +1541,19 @@ jobs:
       #     in the `case` below (this sentence said "the `case` below" for all
       #     three until a review cycle caught it — the `case` never sees the
       #     no-answer arm). A complement framing claimed exactly what the code
-      #     refutes (the stub matrix exits 0 on `200`, `5xx` and `000`). ⛔ The 3xx
-      #     and 4xx halves do NOT share a proof, and an earlier version of this
-      #     comment said they did:
-      #     a 3xx carries a `Location` that a stale CNAME cannot produce, so
-      #     refusing it is deduction; a 4xx is a JUDGEMENT with an ACCEPTED
-      #     FALSE-RED RISK. ⛔ The 4xx half is an UNMEASURED HYPOTHESIS, not a
+      #     refutes (the stub matrix exits 0 on `200`, `5xx` and `000`). ⛔ ONLY
+      #     THE WRONG-TARGET 301 IS DEDUCTION; the 3xx and the 4xx are BOTH
+      #     JUDGEMENTS with an ACCEPTED FALSE-RED RISK, and an earlier version of
+      #     this comment claimed the 3xx half was deduction because "a redirect
+      #     carries a `Location` a stale CNAME cannot produce". Measured, that
+      #     premise is false: Cloudflare-Pages canonicalisation answers a stale
+      #     target's paths with 3xx and a Location (the legacy project named
+      #     below emits `GET /index.html → 308 → …/`, `GET /docs/ → 308 →
+      #     …/docs`). What saves the 3xx arm today is narrower — the probed path
+      #     `/` answers `200` on both named targets, measured, and no sampled run
+      #     has logged a non-301 3xx at it — so it is a fail-closed default of
+      #     the SAME class as the 4xx, not a proof. ⛔ The 4xx half is an
+      #     UNMEASURED HYPOTHESIS, not a
       #     citation: a stale CNAME onto a Pages project with no root document
       #     COULD answer 4xx, and no such answer has ever been observed — the one
       #     legacy target this file names (`tortoise-landing-v2`, the stale
@@ -1692,7 +1699,7 @@ jobs:
               exit 0 ;;
             301) ;;  # the fixture this step certifies — checked below
             *)
-              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — this is treated as the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, a 200 from an older deploy, or a 5xx edge failure — is this gate's own measured judgement, not the decision's text). ⛔ A non-301 3xx cannot be propagation (a redirect carries a Location a stale CNAME cannot produce); a 4xx CAN be, so refusing it is a fail-closed default with an accepted false-red risk — a deployed 403/404 at this fixture URL is a real defect and warn+skip would be the #8605 false PASS"
+              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — this is treated as the deployed map, not a stale subdomain (#677 rules a stale subdomain must not red this job; which ANSWERS count as stale — no answer, a 200 from an older deploy, or a 5xx edge failure — is this gate's own measured judgement, not the decision's text). ⛔ Both the non-301 3xx and the 4xx halves are fail-closed DEFAULTS with an accepted false-red risk, not deductions: a stale target CAN answer 3xx with a Location (Pages canonicalisation — measured on the legacy project) and can answer 4xx, though neither has ever been logged at this path; only a wrong-target 301 is deduction. A deployed 403/404 at this fixture URL is a real defect and warn+skip there would be the #8605 false PASS"
               exit 1 ;;
           esac
           if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then
