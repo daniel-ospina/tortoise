@@ -685,8 +685,17 @@ def test_the_page_bound_is_the_feeds_own_number_not_a_second_literal():
     Two literals would let the two doors disagree about what a full page is, which
     is how a short page gets read as "drained" (#8447) — and nothing pinned them
     together, so the drift would have been latent until a cutover lane paged both.
+
+    ⛔ IDENTITY, NOT EQUALITY (round-26 review, P3). The first cut asserted
+    `er.MAX_PAGE is event_store.MAX_PAGE or er.MAX_PAGE == event_store.MAX_PAGE`, whose
+    second arm makes the whole expression `==`: a re-typed `MAX_PAGE = 1000` in this
+    module passed it (`False True`, measured), which is exactly the second source of
+    truth the docstring says is pinned out. An `int` from another module is not the same
+    object, so `is` is the arm that observes a literal.
     """
-    assert er.MAX_PAGE is event_store.MAX_PAGE or er.MAX_PAGE == event_store.MAX_PAGE
+    assert er.MAX_PAGE is event_store.MAX_PAGE, (
+        "the record door re-typed the feed's page bound instead of importing it — "
+        f"two objects where the graph door owns exactly one: {er.MAX_PAGE!r}")
     assert er.MAX_PAGE == 1000, "the feed's declared bound moved — re-derive this pin"
 
 
@@ -1194,18 +1203,32 @@ def test_a_record_only_row_publishes_the_retention_reading_and_a_gap_does_not():
     # review, P2).
     assert "run `record_span`" not in reading, reading
     assert "graph_min_seq" in reading, reading
-    # ⛔ NEITHER PURGE PATH'S CLAUSE WAS PINNED, AND NOW BOTH ARE (round-25 review, P3):
-    # deleting the `purge_overflow` direction or the whole `purge_expired` caveat left
-    # the suite green (`46 passed, 4 skipped`), including the claim the round-2 P2 fix
-    # exists to state — that a `ts` purge CAN leave an absence above `graph_min_seq`,
-    # which is why `seq` is the WEAKER signal there and not a tie-breaker. Substring
-    # pins on purpose: the wording may be re-cut, these two claims may not be dropped.
+    # ⛔ NEITHER PURGE PATH'S CLAUSE WAS PINNED, AND PARTS OF THEM STILL WERE NOT
+    # (round-25 review, P3; round-26 review, P2). Pinning the PATH NAMES alone was not
+    # enough: keeping `` `purge_overflow` / `ORDER BY seq ASC` `` and dropping the
+    # conclusion it is named for (`46 passed, 4 skipped`, measured), or keeping
+    # `` `purge_expired` deletes on `ts` `` and dropping THAT conclusion, both left the
+    # suite green — including the claim the round-2 P2 fix exists to state, that a `ts`
+    # purge CAN leave an absence above `graph_min_seq`, which is why `seq` is the WEAKER
+    # signal there and not a tie-breaker. So the CONCLUSIONS are pinned, not their
+    # subjects: what each path can produce, and that the weaker signal is not a
+    # tie-breaker. ⚠️ The `(N)` interpolation is pinned elsewhere — `purged_prefix`
+    # asserts the rendered `graph_min_seq` (5)` — so a WHOLE-clause deletion reds there;
+    # it is the conclusion-within-the-clause that this block protects.
     assert "purge_overflow" in reading and "ORDER BY seq ASC" in reading, (
         "the reading must say WHAT `purge_overflow` produces (it deletes the OLDEST), "
         f"or the `seq` test loses the half it is sharp for: {reading}")
+    assert "not something THAT path produces" in reading, (
+        "the reading must state the CONCLUSION, not just the path: an absence above "
+        f"`graph_min_seq` is not what `purge_overflow` produces: {reading}")
     assert "purge_expired" in reading and "deletes on `ts`" in reading, (
         "the reading must say that `purge_expired` deletes on `ts` — without it the "
         f"`seq` test reads as a tie-breaker it is not: {reading}")
+    assert "CAN leave an absence above `graph_min_seq`" in reading, (
+        "the reading must state that a `ts` purge CAN leave a hole above the "
+        f"watermark — that is the whole point of naming `ts`: {reading}")
+    assert "weaker signal, never the tie-breaker" in reading, (
+        f"the reading must not let `seq` read as a tie-breaker: {reading}")
 
     # ⛔ WHAT WAS ACTUALLY UNPINNED, MEASURED RATHER THAN PARAPHRASED (review round 24,
     # P2/P3). ⚠️ The pre-round-23 tree did NOT short-circuit everywhere — `permuted`,
