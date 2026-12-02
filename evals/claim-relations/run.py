@@ -46,7 +46,30 @@ CONSTRAINTS = {
         unit="seat", capacity_by_unit={"seat": "person"})],
     "pick_one": [ConstraintSpec(
         id="one-pick-per-slot", kind="singleOwner", on="decision:pick")],
+    # ⛔ `budget_100` was ADMITTED and never DEFINED (#14978 review F6):
+    # `cases.json:83` labels `conflict-006` with it and `cases.json:13` names it as
+    # legal, but `CONSTRAINTS.get("budget_100", ())` returned `()` — so the case whose
+    # `why` says *"one budget, 130%"* was decided by the IMPLICIT share rule and never
+    # exercised the declared rule it claims to test. A label naming a rule that does
+    # not exist is a false PASS in the eval that is itself the evidence artifact.
+    "budget_100": [ConstraintSpec(
+        id="budget-100", kind="sumBound", on="team:budget", bound=100,
+        unit="pct", comparator="<=", scope=("period",))],
 }
+
+#: ⛔ A LABEL NAMING A RULE THAT DOES NOT EXIST IS A FALSE PASS (#14978 review F6).
+#: `conflict-006` names `budget_100`; before this guard, `CONSTRAINTS.get(...)`
+#: returned `()` and the case fell through to the IMPLICIT share rule — still scored
+#: `conflict`, so the score never noticed the declared rule it claims to test was
+#: absent. The harness refuses to run on a label it cannot resolve, which is the
+#: fail-closed form: an unexercised declaration must redden, never quietly pass.
+_UNRESOLVED = {str(c.get("constraint")) for c in CASES["items"]
+               if c.get("constraint")} - set(CONSTRAINTS) - {"none"}
+if _UNRESOLVED:
+    raise SystemExit(
+        "claim-relations: cases name constraint(s) this harness does not define: "
+        f"{sorted(_UNRESOLVED)} — the case would be decided by the implicit rule "
+        "and the declared rule it claims to test would never run")
 
 
 def change_word(a: str, b: str) -> bool:

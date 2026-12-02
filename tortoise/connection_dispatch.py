@@ -1397,6 +1397,36 @@ def _scopes_from_groups(groups: Mapping[Any, Sequence[dict]],
     return scopes
 
 
+def _constraint_units(content: str, declared_units: set[str],
+                      quantities: Callable[[str], Sequence[Any]] | None = None) -> set[str]:
+    """The declared units this row's quantities may be pooled under.
+
+    ``quantities`` is the caller's own extraction seam (the same defensive import
+    `nand_candidates` uses), passed in rather than re-imported so the two cannot
+    diverge on a tree where the import fails.
+
+    ⛔ A SHARE POOLS BY POOL, NOT BY `pct` (#14978 review F1). A percentage carries
+    `pct:<pool>`, and the declared `sumBound` requires a STATED pool that both sides
+    share — so grouping every bare percentage under `constraint:pct` manufactured
+    candidate pairs the arithmetic leg can only hold. Two stated shares of ONE pool
+    still group together; two shares of different pools no longer do.
+    """
+    if quantities is None:
+        return set()
+    found: set[str] = set()
+    for quantity in quantities(content):
+        base = quantity.unit.split(":", 1)[0]
+        if base not in declared_units:
+            continue
+        if base == "pct":
+            if ":" not in quantity.unit:
+                continue
+            found.add(quantity.unit)
+        else:
+            found.add(base)
+    return found
+
+
 def nand_candidates(embed_list: Mapping,
                     entities: Sequence[Mapping],
                     *, constraints: Sequence[Any] | None = None) -> list[dict]:
@@ -1444,10 +1474,8 @@ def nand_candidates(embed_list: Mapping,
                  if getattr(c, "kind", "") == "sumBound" and getattr(c, "unit", None)}
         groups: dict[str, list[dict]] = {}
         for row in rows:
-            found = {q.unit.split(":", 1)[0] for q in _quantities(row["content"])}
-            if found & units:
-                for unit in sorted(found & units):
-                    groups.setdefault(f"constraint:{unit}", []).append(row)
+            for unit in sorted(_constraint_units(row["content"], units, _quantities)):
+                groups.setdefault(f"constraint:{unit}", []).append(row)
         scopes.extend(_scopes_from_groups(groups, generator="shared_constraint"))
 
     # ── generator 2: today's exact-entity-set scope ────────────────────────
@@ -1476,6 +1504,14 @@ def nand_candidates(embed_list: Mapping,
         for i, a in enumerate(assertions):
             for b in assertions[i + 1:]:
                 if a["section"] == b["section"] and a["index"] == b["index"]:
+                    continue
+                # ⛔ TWO ROWS CARRYING ONE SENTENCE ARE NOT A PAIR (#14978 review F4).
+                # Duplicate ingestion is exactly how that shape arrives, and the
+                # arithmetic leg read it as two shares (`60% + 60% = 120%`) and wrote
+                # a node NAND-ed with itself. `check_pair` refuses it too, at the
+                # authority; skipping it here keeps it out of the truncation budget
+                # as well, so a duplicate cannot crowd out a real candidate.
+                if str(a.get("content")) == str(b.get("content")):
                     continue
                 key = frozenset((str(a.get("content")), str(b.get("content"))))
                 if key in seen:
@@ -1985,7 +2021,21 @@ def dispatch_connections(
         from .declared_constraints import declared_constraints as _declared_rules
     except Exception:
         _declared_rules = None  # type: ignore[assignment]
-    constraints = _declared_rules() if _declared_rules is not None else None
+    # ⛔ THE CALL IS GUARDED, NOT ONLY THE IMPORT (#14978 review F5). It sat outside
+    # every try, so a raise inside the loader propagated to the caller — and this
+    # function's docstring promises the opposite ("never raises: a dispatch failure
+    # must not lose a capture"). One pack typo therefore lost the dispatch for every
+    # capture. A failure here is the documented `None`: the catalog could not be read.
+    constraints = None
+    if _declared_rules is not None:
+        try:
+            constraints = _declared_rules()
+        except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+            warnings.append(
+                "connection dispatch: the packs' declared business constraints "
+                f"could not be read ({type(exc).__name__}: {exc}) — the arithmetic "
+                "leg ran with the implicit share rule only, and any pack-declared "
+                "sum/exclusivity rule was NOT checked")
     if constraints is None:
         warnings.append(
             "connection dispatch: the packs' declared business constraints could "

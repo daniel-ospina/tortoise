@@ -21,8 +21,7 @@ run_weaken.py          mechanism D (two legs)
 common.py              one Jev call shape, one scorer, two failure classes
 repeat.py              run the headline legs N times (Jev is not deterministic)
 score.py               aggregate table over everything under res/
-res/                   every run's rows + summary, as measured
-AGENT-B.md             the report: inventory, design, labels, results, seam recommendation
+res/                   a RUN's output (written by the runners, not committed)
 ```
 
 ## Running it
@@ -67,7 +66,8 @@ the text (and the span, for entities), `want`, `why` (the one-sentence defence),
    the false-assertion and false-abstention counts and reported separately — taking the other
    defensible answer is not an error, and scoring it as one is how a suite gets tuned to its author.
 5. **A label whose declared home does not exist is marked as such in `source_of_truth`** rather than
-   quietly mapped. `budgetCommitment` and `policyStandard` are the live cases (see AGENT-B.md §1.4).
+   quietly mapped. `budgetCommitment` and `policyStandard` are the live cases — each item carries its
+   own `source_of_truth`, so the marking travels with the label.
 6. **The scorer counts two failure classes apart**, because they cost different things:
    *false assertion* (a positive decision where the label is `nothing` — the fragility cost) and
    *false abstention* (`nothing` where the label is a clear positive — the uselessness cost).
@@ -75,8 +75,10 @@ the text (and the span, for entities), `want`, `why` (the one-sentence defence),
 
 ## Current measured state
 
-See AGENT-B.md §4 for the full table, per-leg contrast and variance. Headline, over 2–5 passes per
-leg (`repeat.py`):
+Headline, over 2–5 passes per leg (`repeat.py`). ⛔ There is no committed report to point at: the
+per-leg contrast and the variance come from RE-RUNNING `repeat.py` and reading the rows it writes to
+`res/` (a run's output, not an artifact of this directory). The figures below are the committed
+reading; re-derive them rather than trusting them.
 
 | section | best leg | result | false assertion | false abstention |
 |---|---|---|---|---|

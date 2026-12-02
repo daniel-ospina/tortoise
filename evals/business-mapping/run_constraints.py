@@ -16,6 +16,13 @@ The constraints are NOT per item: they are a pack (evals/03-constraints.json →
 mechanism resolves each statement's pool/group from `aliases`. Resolution is the graph's job in
 production; here it is simulated so the eval runs offline, and resolution accuracy is printed so the
 simulation cannot silently carry the result.
+
+⛔ THIS HARNESS IS A PROTOTYPE AND ITS GRAMMAR IS A SUPERSET OF WHAT SHIPS (#14978 review F3/F6).
+The shipped engine (`tortoise/declared_constraints.py`) declares four kinds and ONE scope — `period`
+— because the others could not be computed: `currency` and `status` were accepted and never honoured,
+so they are REFUSED at load there. The `incompatible` kind below is likewise this eval's proposal.
+A figure from this harness is evidence about the grammar it prices, never about what the product
+enforces; `claim-relations/` is the suite that exercises the shipped legs.
 """
 # ruff: noqa: UP031 — harness output is `%`-formatted on purpose; style only.
 from __future__ import annotations

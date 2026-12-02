@@ -195,9 +195,43 @@ class ConstraintVerdict:
         }
 
 
+#: A thousands-separated integer (optionally with a decimal tail): `1,234`,
+#: `1,234,567`, `1,234.5`. A comma here is a GROUP separator, never a decimal point.
+_THOUSANDS = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+
+#: The one shape where a comma IS the decimal point: a bare run of digits with one or
+#: two digits after it (`60,5`). Three digits after the comma is a GROUP (`1,234`), so
+#: the two cannot be confused.
+_DECIMAL_COMMA = re.compile(r"^\d+,\d{1,2}$")
+
+
 def _num(raw: str) -> Fraction | None:
+    """The exact number a token states, or ``None`` when it is ambiguous.
+
+    ⛔ A THOUSANDS SEPARATOR IS NOT A DECIMAL POINT (#14978 review F2). The first cut
+    replaced every ``,`` with ``.``, so ``"1,234 people"`` read as **1.234 people** —
+    a silently wrong quantity that moved capacity verdicts in both directions
+    (``"2,500 people"`` against a 1,000-seat licence read 2.5 and abstained where it
+    should fire). The doctrine two paragraphs up is that a mis-parsed number is worse
+    than an abstention, so the ambiguous shapes REFUSE rather than pick a reading:
+
+    * both ``,`` and ``.`` present — the comma can only be a group separator;
+    * ``\d{1,3}(,\d{3})+`` — a group separator;
+    * ``\d+,\d{1,2}`` — a decimal comma (the European spelling);
+    * any other comma (``1,23,4``, ``1,2345``) — ``None``, because both readings are
+      defensible and this module does not guess.
+    """
+    text = raw.strip()
+    if "," in text and "." in text:
+        text = text.replace(",", "")
+    elif _THOUSANDS.match(text):
+        text = text.replace(",", "")
+    elif _DECIMAL_COMMA.match(text):
+        text = text.replace(",", ".")
+    elif "," in text:
+        return None
     try:
-        return Fraction(raw.replace(",", "."))
+        return Fraction(text)
     except (ValueError, ZeroDivisionError):
         return None
 
@@ -328,6 +362,14 @@ def check_pair(a: str, b: str, *,
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return None
+    # ⛔ A SENTENCE IS NOT INCOMPATIBLE WITH ITSELF (#14978 review F4). Duplicate
+    # ingestion is exactly when two rows carry ONE sentence, and the arithmetic leg
+    # happily read it as two shares and returned `60% + 60% = 120% of one budget` —
+    # a node NAND-ed with itself, which `ranking.py` records as pathological. The
+    # gate is here, at the authority, so every caller inherits it; the candidate
+    # source skips the pair too, so it does not even reach triage.
+    if a == b:
+        return None
     allowed = None if kinds is None else frozenset(str(k) for k in kinds)
     qa, qb = extract_quantities(a), extract_quantities(b)
     if not qa and not qb:
@@ -380,6 +422,24 @@ def check_pair(a: str, b: str, *,
     return None
 
 
+def _sum_term(quantities: Sequence[Quantity], unit: str) -> Quantity | None:
+    """The ONE quantity a side contributes to a ``sumBound`` in ``unit``.
+
+    ⛔ AMBIGUITY ABSTAINS, and a share without a pool is ambiguous (#14978 review
+    F1). Two quantities of the same unit on one side ("60% of the budget and 70% of
+    the budget") could be one claim's two terms or two different claims, and the
+    module cannot tell; a bare percentage names no pool, so it is not evidence about
+    any particular whole — the same rule the implicit leg applies at ``:345``.
+    """
+    found = [q for q in quantities if q.unit.split(":", 1)[0] == unit]
+    if len(found) != 1:
+        return None
+    quantity = found[0]
+    if unit == "pct" and ":" not in quantity.unit:
+        return None
+    return quantity
+
+
 def _declared_verdict(spec: Any, a: str, b: str,
                       qa: Sequence[Quantity], qb: Sequence[Quantity],
                       ) -> ConstraintVerdict | None:
@@ -401,18 +461,25 @@ def _declared_verdict(spec: Any, a: str, b: str,
             return None
         if "period" in scope and not _period_ok(a, b, aware=True)[0]:
             return None
-        if "currency" in scope:
-            # A currency scope means the two amounts must be in ONE currency; a
-            # Quantity carries its unit, so a mismatch is already a mismatch.
-            units_a = {q.unit.split(":", 1)[0] for q in qa}
-            units_b = {q.unit.split(":", 1)[0] for q in qb}
-            if unit in units_a and unit in units_b and not (units_a & units_b):
-                return None
-        left = [q for q in qa if q.unit == unit]
-        right = [q for q in qb if q.unit == unit]
-        if not left or not right:
+        # ⛔ POOL DISCIPLINE, mirrored from the implicit share leg (#14978 review F1).
+        # The first cut matched quantities with `q.unit == unit`, and a percentage
+        # carries `pct:<pool>` when a pool is stated — so the DECLARED leg could only
+        # ever see UNSTATED-pool percentages, exactly the ones the implicit leg
+        # refuses because two bare percentages are not evidence of one whole. Measured
+        # at `f4f76e7372`: *"Revenue grew 60%"* beside *"Costs fell 50%"* minted
+        # `sumBound 60 + 50 = 110 pct`, a fabricated conflict reachable from the
+        # product write path, while two shares of one stated pool never reached the
+        # declared rule at all. The scope note `currency` was removed with it: money
+        # is `value_normalizer`'s contract and this module extracts no
+        # currency-bearing quantity, so no quantity could ever carry one.
+        left = _sum_term(qa, unit)
+        right = _sum_term(qb, unit)
+        if left is None or right is None:
             return None
-        total = left[0].value + right[0].value
+        if left.unit != right.unit:
+            # two different pools, or a pool on one side only: never one whole
+            return None
+        total = left.value + right.value
         ceiling = Fraction(str(bound))
         over = total > ceiling if comparator == "<=" else total >= ceiling
         if not over:
@@ -420,10 +487,10 @@ def _declared_verdict(spec: Any, a: str, b: str,
         op = "<=" if comparator == "<=" else "<"
         return ConstraintVerdict(
             kind="sumBound", constraint_id=str(getattr(spec, "id", "")),
-            expression=(f"{_fmt(left[0].value)} + {_fmt(right[0].value)} = "
+            expression=(f"{_fmt(left.value)} + {_fmt(right.value)} = "
                         f"{_fmt(total)} {unit}, and the bound is {op} "
                         f"{_fmt(ceiling)} {unit}"),
-            terms=(left[0], right[0]), bound=ceiling, unit=unit,
+            terms=(left, right), bound=ceiling, unit=unit,
             period=_period_ok(a, b, aware=True)[1])
 
     if kind == "capacity":

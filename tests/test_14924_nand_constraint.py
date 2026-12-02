@@ -8,6 +8,8 @@ pack can extend with no code change.
 """
 from __future__ import annotations
 
+import re
+from fractions import Fraction
 from types import SimpleNamespace
 
 import pytest
@@ -412,3 +414,135 @@ class TestPacksDeclareTheBusinessRules:
             "this checkout or the loader symbol regressed; a silent None here turns "
             "every declared business rule off while every gate stays green")
         assert isinstance(loaded, list), type(loaded)
+
+
+# ── the second review's findings: the defects the fix rounds had to carry ──
+class TestTheSecondReviewFindings:
+    """Each arm below re-tests a defect measured at `f4f76e7372`, with the pre-fix
+    reading quoted so a regression is recognisable rather than merely red."""
+
+    def test_a_declared_bound_never_fires_on_two_unrelated_bare_percentages(self) -> None:
+        """F1 HIGH — the fabricated-conflict class, reintroduced by the DECLARED leg.
+
+        Pre-fix: ``check_pair("Revenue grew 60%.", "Costs fell 50%", [SUMBOUND])``
+        returned ``sumBound 60 + 50 = 110 pct``. The declared leg matched `q.unit ==
+        "pct"`, and a percentage with a STATED pool carries `pct:<pool>` — so it could
+        only ever see the unstated-pool percentages the implicit leg refuses, and two
+        bare percentages are shares of different wholes. Reachable from the product
+        write path, so it wrote a NAND between unrelated statements and moved EP.
+        """
+        assert check_pair("Revenue grew 60%.", "Costs fell 50%.",
+                          constraints=[SUMBOUND]) is None
+
+    def test_a_declared_bound_fires_on_a_stated_pool_and_names_its_own_rule(self) -> None:
+        """F1, the other direction — the same unit-match inversion left the declared
+        rule UNREACHABLE on a stated pool, so a pack's own bound could never decide.
+
+        ⛔ The fixture bound is BELOW 100 on purpose. The implicit share rule is a
+        tautology of the unit and runs first, so a declared bound can only be
+        observed where the tautology abstains (70 % of one pool is not over 100) and
+        the declaration is what makes the pair impossible. A pack cannot relax the
+        tautology — 130 % of one whole is impossible whatever a pack says — so the
+        declared leg's observable job is the TIGHTER bound.
+        """
+        tight = ConstraintSpec(id="allocation-targets", kind="sumBound",
+                               on="portfolio:allocationTarget", bound=50, unit="pct",
+                               comparator="<=", scope=("period",))
+        verdict = check_pair("Fund A takes 40% of the 2027 budget.",
+                             "Fund B takes 30% of the 2027 budget.",
+                             constraints=[tight])
+        assert verdict is not None, (
+            "a declared bound below the implicit 100 must decide — otherwise a pack "
+            "can declare a rule that never fires")
+        assert verdict.constraint_id == "allocation-targets", verdict
+
+    def test_a_thousands_separator_is_not_a_decimal_point(self) -> None:
+        """F2 — pre-fix ``_num`` replaced every ``,`` with ``.``, so
+        ``"1,234 people need access"`` read as **1.234 people**."""
+        assert extract_quantities("1,234 people need access")[0].value == 1234
+        assert extract_quantities("2,500 people")[0].value == 2500
+        # a decimal comma is still the European spelling it looks like
+        assert extract_quantities("60,5 % of the budget")[0].value == Fraction(121, 2)
+        # …and a shape where both readings are defensible REFUSES to decide
+        assert extract_quantities("1,2345 people") == []
+
+    def test_a_thousands_separated_demand_exceeds_a_declared_capacity(self) -> None:
+        """F2's product consequence: pre-fix ``2,500 people`` read as 2.5, so a
+        1,000-seat licence ABSTAINED where it should fire."""
+        verdict = check_pair("The vendor licence is 1,000 seats.",
+                             "2,500 people need access.",
+                             constraints=[CAPACITY])
+        assert verdict is not None, (
+            "a thousands-separated demand must not be read as a fraction — that "
+            "turns a decidable over-capacity claim into a silent abstention")
+        assert "2500" in verdict.expression.replace(",", ""), verdict.expression
+
+    def test_a_currency_scope_is_refused_because_nothing_can_honour_it(self) -> None:
+        """F3 — the guard was UNSATISFIABLE: `unit in units_a and unit in units_b`
+        makes `units_a & units_b` non-empty, so `not (...)` was always False, and it
+        could not be repaired because money is `value_normalizer`'s contract and this
+        module extracts no currency-bearing quantity. Refused at load, with the
+        reason, in the same way `status` was."""
+        errors = validate_constraint_rows([{
+            "id": "x", "type": "sumBound", "on": "a:b", "unit": "pct",
+            "bound": 100, "scope": ["currency"]}], "dev")
+        assert errors and "refused" in errors[0], errors
+        assert "value_normalizer" in errors[0], errors
+
+    def test_an_identical_sentence_is_never_a_contradiction(self) -> None:
+        """F4 — pre-fix, two rows carrying ONE sentence produced
+        ``60% + 60% = 120% of one budget`` and `writes_nand` accepted it: a node
+        NAND-ed with itself, the shape `ranking.py` records as pathological.
+        Duplicate ingestion is exactly how that pair arrives."""
+        sentence = "Fund A takes 60% of the budget."
+        assert check_pair(sentence, sentence) is None
+
+    def test_a_duplicate_row_is_not_even_a_candidate(self) -> None:
+        """F4 at the source: the pair is skipped before it can consume a slot in the
+        truncation budget, so a duplicate cannot crowd out a real candidate."""
+        sentence = "Fund A takes 60% of the budget."
+        batch = _batch(sentence, sentence)
+        pairs = [(a["content"], b["content"])
+                 for scope in nand_candidates(batch, [{"name": "acme", "kind": ""}])
+                 for i, a in enumerate(scope["assertions"])
+                 for b in scope["assertions"][i + 1:]]
+        assert (sentence, sentence) not in pairs
+
+    def test_a_non_numeric_bound_is_a_load_error_and_never_a_raise(self) -> None:
+        """F5 — pre-fix ``bound: "abc"`` passed validation, then
+        ``float("abc")`` raised inside `_specs_from_rows`, which sits outside
+        `declared_constraints()`'s try — and `dispatch_connections` promises it never
+        raises, so one pack typo lost the dispatch for every capture."""
+        rows = [{"id": "x", "type": "sumBound", "on": "budget", "unit": "pct",
+                 "bound": "abc"}]
+        errors = validate_constraint_rows(rows, "tpl")
+        assert errors and "must be a number" in errors[0], errors
+        # a registry that reached the leg WITHOUT validation skips the row instead
+        catalog = SimpleNamespace(packs={"p": SimpleNamespace(
+            namespace="tpl", constraints=rows)})
+        assert declared_constraints(catalog) == [], (
+            "a malformed row must be SKIPPED, never raised — the caller is a "
+            "capture path whose contract is 'never raises'")
+
+    def test_a_malformed_pack_cannot_take_the_dispatch_down(self) -> None:
+        """F5's product half: the loader call itself is guarded, not only its import.
+
+        Pre-fix, `_declared_rules()` sat outside every `try` in
+        `dispatch_connections`, so a raise propagated to the caller — the opposite of
+        the docstring's \"never raises: a dispatch failure must not lose a capture\".
+        """
+        import tortoise.connection_dispatch as dispatch
+        import tortoise.declared_constraints as dc
+
+        original = dc.declared_constraints
+        try:
+            dc.declared_constraints = lambda *_a, **_k: (_ for _ in ()).throw(
+                RuntimeError("pack catalog exploded"))
+            result = dispatch.dispatch_connections(_batch(
+                "The battery is replaceable.", "The battery is not replaceable."))
+        finally:
+            dc.declared_constraints = original
+        assert isinstance(result, dict), (
+            "a malformed pack must degrade the arithmetic leg, not lose the capture")
+        assert any("declared business constraints" in w
+                   for w in result.get("warnings", [])), result.get("warnings")

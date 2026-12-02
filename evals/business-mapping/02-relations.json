@@ -19,7 +19,7 @@
   "core predicates": "ONTOLOGY \u00a73.9 'Valid Predicate Vocabulary (code)' \u2014 16 predicates, enforced in _create_edge",
   "pack predicates": "packs/*/manifest.yaml `ontology.relations[].predicate`, with declared fromKind/toKind/mechanism/semantics/cardinality/nearMisses",
   "dir": "ONTOLOGY \u00a73.6 (Subject\u2194Subject: memberOf = member\u2192org; hasMember = org\u2192member; ownedBy/managedBy = Entity\u2192Subject), \u00a73.7 (Object\u2194Object: hasPart = whole\u2192part, `<->`), \u00a73.8 (performs = Subject\u2192Event, uses = Event\u2192Object), and each pack's declared fromKind/toKind",
-  "card": "the same pack declaration: `cardinality:` on the relation. Validated at load (pack_registry.VALID_CARDINALITIES) and carried by PackRegistry.list_relations(), but NOT enforced on write and not consumed by extraction \u2014 see AGENT-B.md \u00a75",
+  "card": "the same pack declaration: `cardinality:` on the relation. Validated at load (pack_registry.VALID_CARDINALITIES) and carried by PackRegistry.list_relations(), but NOT enforced on write and not consumed by extraction \u2014 see `packs/_template/manifest.yaml`",
   "near": "the packs' declared `relations[].nearMisses` (pm:assignedTo, pm:blocks, pm:partOfSprint, portfolio:constrainedBy/boundedBy/marks) plus the pairs the ontology distinguishes by endpoint kind (memberOf Subject\u2192Subject vs hasPart Object\u2192Object) plus the ownedBy/managedBy RACI split in \u00a73.6"
  },
  "bands": {

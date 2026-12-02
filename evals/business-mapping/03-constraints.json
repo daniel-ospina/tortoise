@@ -1,7 +1,7 @@
 {
  "eval": "biz-constraints",
  "title": "Business-logic constraints \u2014 do two statements about one business conflict?",
- "description": "Pairs of statements drawn from different sources, sharing no wording in most cases. The relation between them is decided by a DECLARED business-logic constraint plus arithmetic over the statements' quantities, not by vocabulary. Every item names the constraint that governs it, in the declaration grammar this repo proposes (AGENT-B.md \u00a75): `capacity`, `sumBound`, `singleOwner`, `exclusive`, `incompatible` \u2014 plus the scope guards (`period`, `currency`, `status`, `group`) that say when a constraint does NOT apply. Roughly half the items MUST NOT conflict: they are the discriminating half, because a mechanism that fires on the shape of the numbers rather than on the arithmetic is worse than one that abstains. Several cases appear in two wordings, and several appear twice with only a quantity changed so that the conflict/non-conflict boundary is the only variable.",
+ "description": "Pairs of statements drawn from different sources, sharing no wording in most cases. The relation between them is decided by a DECLARED business-logic constraint plus arithmetic over the statements' quantities, not by vocabulary. Every item names the constraint that governs it, in the declaration grammar this repo proposes: `capacity`, `sumBound`, `singleOwner`, `exclusive`, `incompatible` \u2014 plus the scope guards (`period`, `currency`, `status`, `group`) that say when a constraint does NOT apply. Roughly half the items MUST NOT conflict: they are the discriminating half, because a mechanism that fires on the shape of the numbers rather than on the arithmetic is worse than one that abstains. Several cases appear in two wordings, and several appear twice with only a quantity changed so that the conflict/non-conflict boundary is the only variable.",
  "question": "Given two statements and the constraints a pack declares, is there a business-logic reason they cannot both be true \u2014 or nothing follows?",
  "failure_means": "A false conflict is the expensive one: it moves belief on a pair nobody contested, and a business reader who has to adjudicate invented contradictions stops reading the contradictions. A missed conflict is the product failing at the one thing only it can do \u2014 connecting facts from different sources that share an entity and a limit but no wording. Marking a legitimate update (same author, 'now') as a conflict is a third, quieter failure: it turns a state change into a dispute. The specific classes below are the ones a business actually has: an over-subscribed licence, a person over-committed in time, one budget claimed twice, allocation targets above 100%, one account with two owners, a mandate versus a holding, and an approved headcount versus a hiring plan.",
  "label_schema": {
@@ -10,7 +10,7 @@
   "nothing": "nothing follows: different scope (period, currency, group, lifecycle), different aspect, different precision, a restatement, or insufficient information to decide"
  },
  "source_of_truth": {
-  "constraint declarations": "the grammar proposed in AGENT-B.md \u00a75, expressed here as data on each item. Cardinality (`one_to_one`/`many_to_one`) and `semantics: mutuallyExclusive` are the two existing declaration keys that come closest; neither expresses a bound over a sum or a pool \u2014 see \u00a75.2",
+  "constraint declarations": "the grammar this eval proposes, expressed here as data on each item. Cardinality (`one_to_one`/`many_to_one`) and `semantics: mutuallyExclusive` are the two existing declaration keys that come closest; neither expresses a bound over a sum or a pool",
   "quantity arithmetic": "CONVERGENCE \u00a7'the split legs': quantities plus a shared pool plus a limit decide in CODE; the model only says what is shared and what the quantity is. Never a model verdict.",
   "replacement guards": "DESIGN-RECORD \u00a71: replacement needs the same author AND a change word; different authors never replace; options never conflict",
   "no conflict across periods": "CONVERGENCE \u00a7'a period guard': two different periods never compete (Q1 vs Q2 measured as a false conflict before the guard)",
@@ -766,7 +766,7 @@
  ],
  "pack": {
   "id": "pack:biz-core",
-  "note": "A declared constraint set, in the grammar AGENT-B.md \u00a75 recommends. This block is the PACK: it is data, it is not per-item, and the mechanism must resolve each statement to a pool/group in it. Entity resolution is the graph's job, simulated here by `aliases` so the eval is runnable offline.",
+  "note": "A declared constraint set, in the grammar this eval proposes. This block is the PACK: it is data, it is not per-item, and the mechanism must resolve each statement to a pool/group in it. Entity resolution is the graph's job, simulated here by `aliases` so the eval is runnable offline.",
   "constraints": [
    {
     "id": "licence",

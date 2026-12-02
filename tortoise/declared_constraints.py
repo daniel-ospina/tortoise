@@ -86,7 +86,24 @@ _COMPARATORS = ("<=", "<")
 #: observable, which is the "accepted but not implemented" hazard this module's own
 #: docstring says is worse than a refusal. It is refused at load until something
 #: computes it.
-_SCOPES = ("period", "currency")
+#: ⛔ `currency` went the same way (#14978 review F3). Its guard was UNSATISFIABLE —
+#: `unit in units_a and unit in units_b and not (units_a & units_b)` can never be
+#: true, because the first two conjuncts make the intersection non-empty — so it read
+#: as a cross-currency veto and was none. It cannot be repaired into a real one
+#: either: money stays `value_normalizer`'s contract, this module extracts no
+#: currency-bearing quantity, so `units_a`/`units_b` are never currency sets. A scope
+#: nothing can honour is refused at load, exactly as `status` was, and
+#: `validate_constraint_rows` names the reason to the pack author.
+_SCOPES = ("period",)
+
+#: A scope a pack may plausibly reach for that the engine CANNOT honour, with the
+#: reason. Refused at load with the reason attached rather than reported as merely
+#: unknown, so the author learns why instead of guessing at a spelling.
+_REFUSED_SCOPES: dict[str, str] = {
+    "currency": ("money quantities are `value_normalizer`'s contract and this module "
+                 "extracts none, so no declared rule could ever compare two "
+                 "currencies — the scope would be a rule nothing computes"),
+}
 
 #: The one constraint that needs no declaration, because it is not a business rule
 #: but a tautology of the unit: two PERCENTAGES of the same pool are shares of one
@@ -169,6 +186,8 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
         if kind == "sumBound":
             if row.get("bound") is None:
                 errors.append(f"{where}: `sumBound` needs `bound`")
+            else:
+                errors.extend(_bound_errors(row.get("bound"), where, "sumBound"))
             if not str(row.get("unit") or "").strip():
                 errors.append(f"{where}: `sumBound` needs `unit`")
             comp = str(row.get("comparator") or "<=").strip()
@@ -177,6 +196,8 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
         if kind == "capacity":
             if row.get("bound") is None:
                 errors.append(f"{where}: `capacity` needs `bound`")
+            else:
+                errors.extend(_bound_errors(row.get("bound"), where, "capacity"))
             if not str(row.get("unit") or "").strip():
                 errors.append(f"{where}: `capacity` needs `unit`")
             mapped = row.get("capacityByUnit")
@@ -185,10 +206,30 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
         scope = row.get("scope")
         if scope is not None:
             values = [scope] if isinstance(scope, str) else list(scope)
-            unknown = [s for s in values if str(s) not in _SCOPES]
-            if unknown:
-                errors.append(f"{where}: unknown scope {unknown} — one of {list(_SCOPES)}")
+            for s in values:
+                name = str(s)
+                if name in _REFUSED_SCOPES:
+                    errors.append(
+                        f"{where}: scope {name!r} is refused — {_REFUSED_SCOPES[name]}. "
+                        f"The honoured scopes are {list(_SCOPES)}")
+                elif name not in _SCOPES:
+                    errors.append(f"{where}: unknown scope {[name]} — one of {list(_SCOPES)}")
     return errors
+
+
+def _bound_errors(bound: Any, where: str, kind: str) -> list[str]:
+    """A ``bound`` the arithmetic can actually use, or the reason it cannot.
+
+    ⛔ `"abc"` passed the first cut's `is None` check and then raised
+    ``ValueError: could not convert string to float`` inside `_specs_from_rows`,
+    which sits OUTSIDE `declared_constraints()`'s try — so a pack typo took the whole
+    connection dispatch down instead of failing the load (#14978 review F5).
+    """
+    try:
+        float(bound)
+    except (TypeError, ValueError):
+        return [f"{where}: `{kind}` `bound` must be a number, got {bound!r}"]
+    return []
 
 
 def _specs_from_rows(rows: Sequence[Mapping], namespace: str) -> list[ConstraintSpec]:
@@ -203,6 +244,17 @@ def _specs_from_rows(rows: Sequence[Mapping], namespace: str) -> list[Constraint
             # is skipped rather than half-applied.
             continue
         bound = row.get("bound")
+        if bound is not None:
+            try:
+                bound = float(bound)
+            except (TypeError, ValueError):
+                # ⛔ A BAD ROW IS SKIPPED, NOT RAISED (#14978 review F5). `float("abc")`
+                # used to propagate out of `declared_constraints()` and out of
+                # `dispatch_connections()`, whose docstring promises it never raises —
+                # so one pack typo lost the connection dispatch for EVERY capture.
+                # Validation refuses this at load (that is the loud path); this skip is
+                # for a registry that reaches the leg without passing it.
+                continue
         scope = row.get("scope")
         scope_values = ((str(scope),) if isinstance(scope, str)
                         else tuple(str(s) for s in (scope or ())))
@@ -214,7 +266,7 @@ def _specs_from_rows(rows: Sequence[Mapping], namespace: str) -> list[Constraint
             kind=kind,
             on=on,
             pack=namespace,
-            bound=float(bound) if bound is not None else None,
+            bound=bound,
             unit=(str(row["unit"]).strip() if row.get("unit") else None),
             comparator=str(row.get("comparator") or "<=").strip(),
             scope=scope_values,
