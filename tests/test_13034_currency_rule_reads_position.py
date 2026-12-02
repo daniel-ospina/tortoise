@@ -1233,6 +1233,30 @@ class _Scope:
         return scope
 
 
+def _vocabulary_marker(name: str) -> ast.AST:
+    """A binding node that DENOTES the vocabulary itself.
+
+    A plain ``from … import TERMINAL_EXCLUDED_STATUSES`` binds the name to the
+    vocabulary, and it has to be RECORDED, because ``symtable`` marks the name
+    local in every block that imports it: an unrecorded import resolves to "a
+    local this resolver does not model" and reads as NOT the vocabulary
+    everywhere except the MODULE block, where `_name_is_vocabulary`'s
+    literal-spelling fallback happens to apply. Leaving it unrecorded therefore
+    made every function-local plain import invisible — `tortoise/
+    fallback_snapshot.py:838`'s lazy import is a live one, and it answers
+    currency from the WORD alone (review round 1 of this branch, P1).
+
+    The value cannot be an `ast.Name` of the same spelling: that binding is
+    self-referential, `_resolves_bound`'s cycle guard refuses it, and the
+    population of the real tree collapses from 6 rows to 1 (MEASURED). It cannot
+    be a shadow either — that is the same collapse. An `ast.Attribute` whose
+    `attr` is a vocabulary name is the shape `_resolves_to_vocabulary` already
+    answers True for whatever the receiver, so the marker needs no new arm.
+    """
+    return ast.Attribute(value=ast.Constant(value=None), attr=name,
+                         ctx=ast.Load())
+
+
 def _scope_tree(tree: ast.AST, source: str,
                 filename: str) -> dict[int, _Scope]:
     """``id(ast scope node) -> _Scope``, AST in lockstep with ``symtable``.
@@ -1322,12 +1346,29 @@ def _scope_tree(tree: ast.AST, source: str,
             symbol = owner.block.lookup(target.id)
         except KeyError:
             symbol = None
-        if (symbol is not None and symbol.is_global()
-                and owner.block.get_type() != "module"):
-            # A `global`-declared binding IS a binding of the module scope: the
-            # function writes the module's name, not a local one. Recording it
-            # here is what makes `global TERMS; TERMS = {'live'}` resolve.
-            owner = module
+        if symbol is not None and owner.block.get_type() != "module":
+            if symbol.is_global():
+                # A `global`-declared binding IS a binding of the module scope:
+                # the function writes the module's name, not a local one.
+                # Recording it here is what makes
+                # `global TERMS; TERMS = {'live'}` resolve.
+                owner = module
+            else:
+                # ⛔ A `nonlocal`/`free` binding writes the ENCLOSING function's
+                # name, and the read for such a name SKIPS this block outward,
+                # so a value left here is never read: the stale binding in the
+                # parent survives. MEASURED both directions before this climb
+                # (review round 1 of this branch, P3) — `nonlocal TERMS;
+                # TERMS = VOCAB` reported nothing though the runtime value IS the
+                # vocabulary, and the mirror image reported a row for a name the
+                # runtime had rebound away from it.
+                while (owner.parent is not None and symbol is not None
+                       and (symbol.is_free() or symbol.is_nonlocal())):
+                    owner = owner.parent
+                    try:
+                        symbol = owner.block.lookup(target.id)
+                    except KeyError:
+                        symbol = None
         owner.bindings[target.id] = value
 
     def _record_shadow(target: ast.AST, scope: _Scope) -> None:
@@ -1341,14 +1382,40 @@ def _scope_tree(tree: ast.AST, source: str,
         kept returning the stale alias (review round 1 of this fix, P2).
         """
         for name in ast.walk(target):
-            if isinstance(name, ast.Name):
+            if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                # ⛔ STORE context ONLY. `ast.walk` over a target also yields the
+                # LOAD names inside it — `SEEN[TERMINAL_EXCLUDED_STATUSES] = 3`
+                # yields the subscript's index — and recording those shadowed the
+                # vocabulary ITSELF, in the MODULE scope, so every other function
+                # in the module stopped reporting. MEASURED (review round 5, P2):
+                # that module went from one correct row to `[]`.
                 _record(name, ast.Constant(value=None), scope)
 
-    def _binding_scope(scope: _Scope) -> _Scope:
-        """Where a walrus binds: the nearest scope that is not an inlined
-        comprehension (PEP 572 — a walrus inside a comprehension binds in the
-        CONTAINING scope, and `symtable` reports it there as free/nonlocal)."""
-        while scope.synthetic and scope.parent is not None:
+    def _binding_scope(scope: _Scope, name: str = "") -> _Scope:
+        """Where a walrus binds: the scope that ACTUALLY binds the name.
+
+        Two climbs, because PEP 572's rule is "the containing scope" and there
+        are two ways a comprehension is not it:
+
+        * an INLINED comprehension (PEP 709, `synthetic`) has no block at all;
+        * a GENERATOR expression DOES have one, and reports the walrus target
+          `free`/`nonlocal` — so climbing on `synthetic` alone recorded the
+          binding in the genexpr's own `_Scope`, and the later read fell through
+          to "a local this resolver does not model" = not the vocabulary.
+          MEASURED (review round 3, P1):
+          `gen = ((T := VOCAB) for _ in [1]); list(gen); return status in T`
+          reported nothing, though `decide.T` is the vocabulary.
+        """
+        while scope.parent is not None:
+            if scope.synthetic:
+                scope = scope.parent
+                continue
+            try:
+                symbol = scope.block.lookup(name)
+            except KeyError:
+                break
+            if not (symbol.is_free() or symbol.is_nonlocal()):
+                break
             scope = scope.parent
         return scope
 
@@ -1445,13 +1512,20 @@ def _scope_tree(tree: ast.AST, source: str,
                 scope,
             )
         elif isinstance(node, ast.NamedExpr):
-            _record(node.target, node.value, _binding_scope(scope))
+            _record(node.target, node.value,
+                    _binding_scope(scope, getattr(node.target, "id", "")))
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if alias.name in _VOCABULARY_NAMES and alias.asname:
-                    _record(ast.Name(id=alias.asname, ctx=ast.Store()),
-                            ast.Name(id=alias.name, ctx=ast.Load()),
-                            scope)
+                if alias.name in _VOCABULARY_NAMES:
+                    # ⛔ A plain `from … import TERMINAL_EXCLUDED_STATUSES` binds
+                    # the vocabulary and MUST be recorded as such — see
+                    # `_vocabulary_marker` for why neither a same-spelled Name nor
+                    # a shadow works (both made the import hide itself) and why
+                    # recording NOTHING is not the answer either (a function-local
+                    # import then reported zero rows).
+                    _record(ast.Name(id=alias.asname or alias.name,
+                                     ctx=ast.Store()),
+                            _vocabulary_marker(alias.name), scope)
                 elif alias.name != "*":
                     _record_shadow(
                         ast.Name(id=alias.asname or alias.name,
@@ -1469,6 +1543,18 @@ def _scope_tree(tree: ast.AST, source: str,
                              ctx=ast.Store()), scope)
         elif isinstance(node, ast.ExceptHandler) and node.name:
             _record_shadow(ast.Name(id=node.name, ctx=ast.Store()), scope)
+        elif isinstance(node, ast.TypeAlias):
+            # PEP 695 `type TERMS = ...` binds a name the way `def` does.
+            _record_shadow(node.name, scope)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            # A CAPTURE pattern binds its name; unmodelled here at module scope the
+            # earlier alias survived, which is a FALSE BLOCK — MEASURED (review
+            # round 4, P2): `case TERMS:` then `status in TERMS` was reported.
+            if node.name:
+                _record_shadow(
+                    ast.Name(id=node.name, ctx=ast.Store()), scope)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            _record_shadow(ast.Name(id=node.rest, ctx=ast.Store()), scope)
         for child in ast.iter_child_nodes(node):
             _visit(child, scope)
 
@@ -1496,8 +1582,17 @@ def _resolves_to_vocabulary(node: ast.AST, scope: _Scope,
     `{*VOCAB}`, `[OTHER, VOCAB]`), a comprehension's ELEMENTS *and* its
     ITERABLES (the `DictComp` iterable was the arm a round-6 cut missed), and a
     METHOD-CALL derivation (`dict.fromkeys(VOCAB)`, `VOCAB.union({'x'})`) —
-    whose receiver is checked too, so an unrecognised `foo(VOCAB)` over-reports
-    rather than failing open. `seen` bounds a self-referential binding.
+    whose receiver and arguments are both checked, so `mod.foo(VOCAB)`
+    over-reports rather than failing open. ⛔ A `Call` through a BARE NAME
+    (`T = _norm(VOCAB)`) is NOT followed UNLESS it is one of the CONTAINER
+    WRAPPERS the `Call` arm below whitelists (`set`/`frozenset`/`sorted`/
+    `list`/`tuple`), whose first argument IS followed — otherwise it is
+    `_scope_tree`'s stated "unmodelled value" residual and reads as not the
+    vocabulary. ⛔ Both halves are load-bearing: an earlier cut claimed the
+    over-report held for EVERY call (false for bare names), and the cut that
+    replaced it claimed bare names are NEVER followed (false for the five
+    wrappers) — review rounds 3 and 4, P2. `seen` bounds a self-referential
+    binding.
     """
     if isinstance(node, ast.Name):
         return _name_is_vocabulary(node.id, scope, scopes, seen)
@@ -1562,9 +1657,47 @@ def _name_is_vocabulary(name: str, scope: _Scope,
     above; a name bound locally to something this resolver cannot see is NOT the
     vocabulary (never "assume alias" — that direction filled the register with
     rows nobody could justify).
+
+    ⛔ THE LITERAL SPELLING IS THE FALLBACK, NOT THE FIRST TEST (review round 2
+    of this fix, P2). Returning True on `name in _VOCABULARY_NAMES` before any
+    lookup made a PARAMETER or a local merely NAMED like the vocabulary count as
+    the vocabulary — MEASURED: `def decide(status, TERMINAL_EXCLUDED_STATUSES):
+    return status in TERMINAL_EXCLUDED_STATUSES` reported a membership, which
+    contradicts this file's own rule that a parameter is never the vocabulary and
+    is a false block with no honest escape. So the walk answers first, and the
+    spelling only decides when the name is bound NOWHERE (`_resolves_name`
+    returns None) — which is the ordinary `from … import TERMINAL_EXCLUDED_STATUSES`
+    case; a plain import now RECORDS that binding (`_vocabulary_marker`), and an
+    import left unrecorded in a local block was the fail-open this branch had to
+    fix.
+
+    ⛔ CONSEQUENCE, stated rather than left to be discovered later: a module that
+    DEFINES the vocabulary (`tortoise/live.py:114` binds
+    `TERMINAL_EXCLUDED_STATUSES` to a literal tuple) binds the name to something
+    that is not itself the vocabulary, so resolve-first answers False and that
+    module's own word-axis reads are NOT reported — MEASURED:
+    `live.ending_axes` :229 and `live.terminal_row_marker` :718, two rows a
+    spelling-first cut reported. That is why `live.py` is not in
+    `_MEMBERSHIP_CENSUS_MODULES`; adding it later would report 0 rows for those
+    two sites (which is the right answer inside the module that DEFINES the word
+    axis and exists to compose it), not the two a spelling-first cut demanded.
     """
-    if name in _VOCABULARY_NAMES:
-        return True
+    resolved = _resolves_name(name, scope, scopes, seen)
+    if resolved is not None:
+        return resolved
+    return name in _VOCABULARY_NAMES
+
+
+def _resolves_name(name: str, scope: _Scope,
+                   scopes: dict[int, _Scope],
+                   seen: tuple[int, ...]) -> bool | None:
+    """True/False for a bound name; None when it is bound in NO enclosing scope.
+
+    The three-way answer is what lets `_name_is_vocabulary` distinguish "bound to
+    something that is not the vocabulary" (False — the shadow wins) from "not
+    bound here at all" (None), where the literal spelling of the vocabulary is
+    the correct answer.
+    """
     module = scope.module()
     current: _Scope | None = scope
     while current is not None:
@@ -1591,20 +1724,26 @@ def _name_is_vocabulary(name: str, scope: _Scope,
             current = current.parent
             continue
         if block.get_type() == "module":
-            return _resolves_bound(current.bindings.get(name), current,
-                                   scopes, seen)
+            bound = current.bindings.get(name)
+            if bound is None:
+                return None
+            return _resolves_bound(bound, current, scopes, seen)
         if symbol.is_global():
-            return _resolves_bound(module.bindings.get(name), module,
-                                   scopes, seen)
+            bound = module.bindings.get(name)
+            if bound is None:
+                return None
+            return _resolves_bound(bound, module, scopes, seen)
         if symbol.is_free():
             current = current.parent
             continue
         # A binding of THIS block: its value if we recorded one, else a local
         # this resolver does not model (`for`/`with`/`except` target, a nested
         # `def`/`class` name, a `del`) — which is not the vocabulary.
-        return _resolves_bound(current.bindings.get(name), current, scopes,
-                              seen)
-    return False
+        bound = current.bindings.get(name)
+        if bound is None:
+            return False
+        return _resolves_bound(bound, current, scopes, seen)
+    return None
 
 
 def _resolves_bound(bound: ast.AST | None, scope: _Scope,
@@ -1624,9 +1763,11 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     or wrapped in `set(...)`) is a currency answer spelled inline. A call that
     PASSES the vocabulary as an argument (`_is_lifecycle_word(status, VOCAB)`)
     is deliberately not this shape — and ⛔ NO census in this repo grades that
-    family: the keyword census' `_PREDICATE_NAMES` holds only
-    `is_terminal_status`, so `_is_lifecycle_word` and `ending_axes` itself are
-    unwatched. Its live instances include `sdk._stored_ending` (:6769-6782) and
+    family: the keyword census' `_PREDICATE_NAMES` holds that ONE predicate in
+    both spellings (`is_terminal_status`, `_is_terminal_status`), so
+    `_is_lifecycle_word` and `ending_axes` itself are unwatched. Its live
+    instances include `sdk.py:6770` (inside `_refuse_inconsistent_goal_ending`,
+    after the nested `_status_restated_by_an_echo` helper) and
     `indexer/github_indexer.py:372`, left unconverted deliberately (#13450
     residual); an earlier cut of this docstring routed them to the keyword
     census, which was FALSE.
@@ -1638,8 +1779,14 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     string and the binding is a dict entry, so neither the AST walk nor the
     `rg` deck resolves it — two such sites existed in `sdk.py` and BOTH were
     converted to the shared predicate by #13450 (the `ep_dirty` persist WHERE and
-    its `_hydrate_dirty_roots` read), which is why the shape is now only a
-    residual rather than a live gap. The `_hydrate_dirty_roots` half is pinned
+    its `_hydrate_dirty_roots` read), so the shape is gone from `sdk.py` — and it
+    SURVIVES outside the censused modules: `tortoise/goal_judgement.py:1352`
+    (`live_judgements` / `latest_judgement`) still binds the vocabulary through a
+    `$terminal` query parameter and reads no position axis. That file belongs to
+    #14796, so this is an OPEN residual of this census, not a closed one — an
+    earlier cut of this paragraph called the shape "only a residual rather than a
+    live gap", which was false at that head (review round 3, P2). The
+    `_hydrate_dirty_roots` half is pinned
     behaviourally in `test_13450_ep_position_axis_participation.py`
     (`test_a_position_ended_dirty_row_is_not_hydrated`) precisely because this
     census is blind to it.
@@ -1648,7 +1795,7 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     through the interpreter's own `symtable`, so a parameter, a `for`/`with`
     target, a comprehension target, a class-body name used from a method, or a
     `global` rebind each resolve the way Python resolves them — see that
-    function's docstring for the two measured residuals.
+    function's docstring for the three measured residuals.
     """
     source = Path(path).read_text(encoding="utf-8")
     tree = ast.parse(source)
@@ -1661,7 +1808,25 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
                              ast.ClassDef)):
             stack.append(node.name)
             inner = scopes[id(node)]
-            for child in ast.iter_child_nodes(node):
+            # ⛔ Evaluated in the ENCLOSING scope, never in the body's — the same
+            # rule `_scope_tree` applies, and this arm must mirror it or the two
+            # disagree: MEASURED, a Compare in a decorator / default / annotation
+            # / base class was resolved against the def's own bindings and lost
+            # (review round 2 of this fix, P2).
+            enclosing: list[ast.AST] = [
+                *node.decorator_list,
+                *getattr(node, "type_params", ()),
+            ]
+            if isinstance(node, ast.ClassDef):
+                enclosing.extend(node.bases)
+                enclosing.extend(node.keywords)
+            else:
+                enclosing.append(node.args)
+                if node.returns is not None:
+                    enclosing.append(node.returns)
+            for child in enclosing:
+                _visit(child, scope)
+            for child in node.body:
                 _visit(child, inner)
             stack.pop()
             return
@@ -1677,13 +1842,22 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
             _visit(node.body, inner)
             return
         if type(node) in _COMPREHENSION_BLOCKS:
+            # ⛔ `ast.iter_child_nodes` over a comprehension yields the elt and the
+            # `ast.comprehension` nodes — NEVER the `iter` expression, so testing
+            # `child is node.generators[0].iter` is dead code that silently lost
+            # every Compare in a first iterable (MEASURED, review round 2, P1).
+            # Mirror `_scope_tree`'s generator loop instead.
             inner = scopes.get(id(node), scope)
-            for child in ast.iter_child_nodes(node):
-                if node.generators and child is node.generators[0].iter:
-                    # The first iterable runs in the ENCLOSING scope.
-                    _visit(child, scope)
-                else:
-                    _visit(child, inner)
+            for index, generator in enumerate(node.generators):
+                _visit(generator.iter, scope if index == 0 else inner)
+                _visit(generator.target, inner)
+                for condition in generator.ifs:
+                    _visit(condition, inner)
+            if isinstance(node, ast.DictComp):
+                _visit(node.key, inner)
+                _visit(node.value, inner)
+            else:
+                _visit(node.elt, inner)
             return
         if isinstance(node, ast.Compare):
             for op, comp in zip(node.ops, node.comparators, strict=True):
@@ -1958,6 +2132,39 @@ class TestNoModuleSpellsAVocabularyMembership:
                 "a form other than `Assign` must still resolve to the "
                 "vocabulary it was bound to")
 
+        # ⛔ A Compare in a comprehension's FIRST ITERABLE, and in a DEF-TIME
+        # position (default / decorator / annotation / base class): both run in
+        # the ENCLOSING scope. The first-cut arm tested
+        # `child is node.generators[0].iter` while iterating `iter_child_nodes`,
+        # which yields the `ast.comprehension` node — never the iter expression —
+        # so the branch was DEAD and every such Compare was lost (review round 2).
+        for label, source, fragment in (
+            ("comprehension first iterable",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "def decide(status):\n"
+             "    return any([x for TERMS in (status in TERMS,)])\n",
+             "status in TERMS"),
+            ("default argument (def-time, enclosing scope)",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "def handler(status, flag=('retracted' in TERMS)):\n"
+             "    TERMS = {'live'}\n"
+             "    return status in TERMS\n",
+             "'retracted' in TERMS"),
+            ("base class (def-time, enclosing scope)",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "def factory(value):\n"
+             "    return dict\n"
+             "class K(factory('retracted' in TERMS)):\n"
+             "    TERMS = {'live'}\n",
+             "'retracted' in TERMS"),
+        ):
+            shape = tmp_path / f"scratch_enclosing_{abs(hash(label))}.py"
+            shape.write_text(source, encoding="utf-8")
+            hits = _vocabulary_memberships(str(shape))
+            assert len(hits) == 1 and fragment in hits[0][2], (
+                f"a Compare in a {label} was lost — it evaluates in the "
+                f"ENCLOSING scope, not the def's own bindings; got {hits!r}")
+
         # ⛔ AND THE SHAPES A FIRST CUT OF THIS FIX REGRESSED OR STILL MISSED
         # (review round 1 of the fix: 1 P1 lockstep regression, 1 P1 unused
         # lambda scope, 3 P2 unmodelled expressions). Each is MEASURED here, so a
@@ -1976,6 +2183,13 @@ class TestNoModuleSpellsAVocabularyMembership:
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as T\n"
              "def decide(status, items):\n"
              "    return [T for T in sorted(items, key=lambda x: status in T)]\n",
+             "status in T"),
+            ("walrus inside a generator expression",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "def decide(status):\n"
+             "    gen = ((T := TERMINAL_EXCLUDED_STATUSES) for _ in [1])\n"
+             "    list(gen)\n"
+             "    return status in T\n",
              "status in T"),
             ("walrus in a lambda body",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
@@ -2005,6 +2219,52 @@ class TestNoModuleSpellsAVocabularyMembership:
             assert len(hits) == 1 and fragment in hits[0][2], (
                 f"a {label} defeated the census — got {hits!r}; expected one "
                 f"membership containing {fragment!r}")
+
+        # ⛔ A PLAIN IMPORT IN A LOCAL SCOPE, and a `nonlocal` WRITE of the
+        # vocabulary. Both MEASURED as zero rows before this arm (review round 1
+        # of this branch, P1 + P3): `symtable` marks an imported name local in
+        # the block that imports it, so recording the plain import as NOTHING
+        # answered only at MODULE scope, where the literal-spelling fallback
+        # happens to apply — and a `nonlocal` binding was recorded in the INNER
+        # block while the read skips outward, so the parent's stale value won.
+        # `tortoise/fallback_snapshot.py:838` is a live function-local plain
+        # import that answers currency from the WORD alone.
+        for label, source, statement in (
+            ("function-local plain import",
+             "def decide(status):\n"
+             "    from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "    return status in TERMINAL_EXCLUDED_STATUSES\n",
+             "status in TERMINAL_EXCLUDED_STATUSES"),
+            ("nested function's own plain import",
+             "def decide(status):\n"
+             "    def inner(s):\n"
+             "        from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "        return s in TERMINAL_EXCLUDED_STATUSES\n"
+             "    return inner(status)\n",
+             "s in TERMINAL_EXCLUDED_STATUSES"),
+            ("class-body plain import read in its own scope",
+             "class K:\n"
+             "    from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "    ok = 'live' in TERMINAL_EXCLUDED_STATUSES\n",
+             "'live' in TERMINAL_EXCLUDED_STATUSES"),
+            ("nonlocal write of the vocabulary",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "def decide(status):\n"
+             "    TERMS = {'live'}\n"
+             "    def inner(s):\n"
+             "        nonlocal TERMS\n"
+             "        TERMS = TERMINAL_EXCLUDED_STATUSES\n"
+             "        return s in TERMS\n"
+             "    return inner(status)\n",
+             "s in TERMS"),
+        ):
+            local = tmp_path / f"scratch_local_binding_{abs(hash(label))}.py"
+            local.write_text(source, encoding="utf-8")
+            hits = _vocabulary_memberships(str(local))
+            assert len(hits) == 1 and statement in hits[0][2], (
+                f"a {label} was not seen — {label} binds the name to the "
+                f"vocabulary in the block that READS it, so the membership is "
+                f"a word-only currency answer; got {hits!r}")
 
     def test_a_REBOUND_alias_is_not_the_vocabulary(self, tmp_path):
         """The OTHER direction: a name resolves the way Python binds it.
@@ -2139,6 +2399,11 @@ class TestNoModuleSpellsAVocabularyMembership:
              "\n"
              "def decide(status):\n"
              "    return status in T\n"),
+            ("parameter literally named like the vocabulary",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "\n"
+             "def decide(status, TERMINAL_EXCLUDED_STATUSES):\n"
+             "    return status in TERMINAL_EXCLUDED_STATUSES\n"),
             ("augassign that intersects the vocabulary",
              "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as VOCAB\n"
              "T = set(VOCAB)\n"
@@ -2146,6 +2411,20 @@ class TestNoModuleSpellsAVocabularyMembership:
              "\n"
              "def decide(status):\n"
              "    return status in T\n"),
+            # ⛔ The MIRROR of the `nonlocal` write pinned as a fail-open in
+            # `test_the_census_sees_a_vocabulary_membership`: the enclosing
+            # binding IS the vocabulary and the nested function rebinds it away,
+            # so the read is NOT against the vocabulary. MEASURED as a false row
+            # before the climb (review round 1 of this branch, P3).
+            ("nonlocal rebind away from the vocabulary",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "def decide(status):\n"
+             "    TERMS = TERMINAL_EXCLUDED_STATUSES\n"
+             "    def inner(s):\n"
+             "        nonlocal TERMS\n"
+             "        TERMS = {'live'}\n"
+             "        return s in TERMS\n"
+             "    return inner(status)\n"),
         ):
             shadow = tmp_path / f"scratch_shadow2_{abs(hash(label))}.py"
             shadow.write_text(source, encoding="utf-8")
@@ -2154,14 +2433,95 @@ class TestNoModuleSpellsAVocabularyMembership:
                 "is not the vocabulary, and the only escape from this false "
                 "block is a register entry with a reason that is not true")
 
+    def test_a_CAPTURE_pattern_shadows_the_alias(self, tmp_path):
+        """The round-4 arms, PINNED — they were code-only and could be deleted.
+
+        A `match` capture, a starred capture, a `**rest` capture and a PEP 695
+        `type X = ...` each bind a name; without a shadow record the module-level
+        alias survived and the membership was reported as the vocabulary —
+        MEASURED as three false rows before the arms existed (review round 5, P2:
+        the arms were the only thing carrying that behaviour and nothing asserted
+        it, so a later cut could delete them and stay green).
+        """
+        cases = {
+            "match capture": (
+                "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+                "rows = [1]\n"
+                "match rows:\n"
+                "    case TERMS:\n"
+                "        pass\n"
+                "def decide(status):\n"
+                "    return status in TERMS\n"),
+            "starred capture": (
+                "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as REST\n"
+                "rows = [1]\n"
+                "match rows:\n"
+                "    case [*REST]:\n"
+                "        pass\n"
+                "def decide(status):\n"
+                "    return status in REST\n"),
+            "mapping rest capture": (
+                "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TAIL\n"
+                "rows = {}\n"
+                "match rows:\n"
+                "    case {**TAIL}:\n"
+                "        pass\n"
+                "def decide(status):\n"
+                "    return status in TAIL\n"),
+            "type alias": (
+                "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as U\n"
+                "type U = frozenset({\"live\"})\n"
+                "def decide(status):\n"
+                "    return status in U\n"),
+        }
+        for label, source in cases.items():
+            shape = tmp_path / f"scratch_capture_{abs(hash(label))}.py"
+            shape.write_text(source, encoding="utf-8")
+            assert _vocabulary_memberships(str(shape)) == [], (
+                f"a {label} binding left the earlier alias in place — the "
+                "membership is not against the vocabulary")
+
+    def test_a_LOAD_name_inside_a_target_is_not_a_binding(self, tmp_path):
+        """A subscript/attribute target's INDEX is a read, not a binding.
+
+        MEASURED before this pin (review round 5, P2): the shadow walk recorded
+        every `ast.Name` in a target, so `SEEN[TERMINAL_EXCLUDED_STATUSES] = 3`
+        shadowed the vocabulary ITSELF — and `_record`'s `global` arm put that
+        shadow in the MODULE scope, blinding every other function in the module.
+        """
+        for label, source, fragment in (
+            ("plain import",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES\n"
+             "SEEN = {}\n"
+             "SEEN[TERMINAL_EXCLUDED_STATUSES] = 3\n"
+             "def decide(status):\n"
+             "    return status in TERMINAL_EXCLUDED_STATUSES\n",
+             "status in TERMINAL_EXCLUDED_STATUSES"),
+            ("renamed alias",
+             "from tortoise.live import TERMINAL_EXCLUDED_STATUSES as TERMS\n"
+             "COUNTS = {}\n"
+             "COUNTS[TERMS] = 1\n"
+             "def decide(status):\n"
+             "    return status in TERMS\n",
+             "status in TERMS"),
+        ):
+            shape = tmp_path / f"scratch_load_{abs(hash(label))}.py"
+            shape.write_text(source, encoding="utf-8")
+            hits = _vocabulary_memberships(str(shape))
+            assert len(hits) == 1 and fragment in hits[0][2], (
+                f"a Load-context name inside an assignment target ({label}) was "
+                f"recorded as a binding and blinded the census; got {hits!r}")
+
     def test_a_vocabulary_PASSED_as_an_argument_is_not_this_census(self, tmp_path):
         """The declared boundary, asserted rather than described.
 
         `_is_lifecycle_word(status, TERMINAL_EXCLUDED_STATUSES)` is a call whose
         SECOND ARGUMENT is the vocabulary; it is not a membership. Counting it
         here would flood the register with rows this issue does not own. ⛔ It is
-        NOT graded elsewhere either — the keyword census' `_PREDICATE_NAMES` holds
-        `is_terminal_status` only — so this boundary is a STATED GAP, not a
+        NOT graded elsewhere either — the keyword census' `_PREDICATE_NAMES`
+        holds that ONE predicate in BOTH spellings (`is_terminal_status`,
+        `_is_terminal_status`) and neither is in this family — so this
+        boundary is a STATED GAP, not a
         hand-off (review round 4).
         """
         scratch = tmp_path / "scratch_lifecycle_call.py"
