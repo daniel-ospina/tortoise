@@ -234,7 +234,8 @@ def test_a_parent_stepping_token_disables_the_builtin(token, tmp_path, monkeypat
     subject set is the basename plus `<cwd>/builtin:<name>` — NOT the project list's
     `../builtin:mcp`. The disable here comes from the documented abstention
     (`_pi_override_spans_parent`: a token that steps out of its base directory may
-    match at a cwd this module cannot know, and undecided is never evidence the
+    match a subject computed at a SESSION cwd `onboard` cannot know — the module
+    computes only the cwd it runs in — and undecided is never evidence the
     builtin runs), NOT from a match.
 
     ⛔ MEASURED with pi's own bundled minimatch (v10, and identical with `{dot:true}`):
@@ -252,8 +253,13 @@ def test_a_parent_stepping_token_disables_the_builtin(token, tmp_path, monkeypat
     correction-of-the-correction is recorded here because a `⚠️ CORRECTED` marker
     records that the text CHANGED, never that the change was right (#14933 round 22).
 
-    The project-list measurement (`../builtin:mcp`, where all four DO match) is a
-    DIFFERENT list and is pinned by the project fixtures below.
+    The project-list measurement (`../builtin:mcp`) is a DIFFERENT list: it is pinned by
+    `test_the_PROJECT_subject_set_is_the_parent_stepping_form` below, and — unlike these
+    four — its `+`/`-` spelling of that subject is an EXACT match rather than an
+    abstention. ⛔ AN EARLIER CUT SAID "where all four DO match … pinned by the project
+    fixtures below": there is no fixture that writes a `../` token into a project
+    settings file, and only `+../builtin:mcp` would distinguish the two arms at all
+    (round 24 review, P2).
 
     ⛔ `_pi_builtin_cwd_subject` does not make this list's answer cwd-INDEPENDENT: the
     global subject is a function of where the session starts, exactly as it is for pi.
@@ -263,6 +269,23 @@ def test_a_parent_stepping_token_disables_the_builtin(token, tmp_path, monkeypat
         json.dumps({"extensions": [token]}), encoding="utf-8")
     assert mcp_selfcheck.pi_builtin_mcp_enabled() is False
     assert mcp_selfcheck.active_loaders("pi") == ()
+
+
+def test_the_PROJECT_subject_set_is_the_parent_stepping_form():
+    """The two lists' BUILTIN subject sets, which is what the round-22/23 prose cites.
+
+    ⛔ THIS IS THE PIN THE SIBLING DOCSTRINGS REFER TO (round 24 review, P2 — they
+    claimed one that did not exist). The PROJECT list's `baseDir` is `<cwd>/.pi`, so its
+    relative subject is `../builtin:<name>`: a `+../builtin:mcp` there is an EXACT
+    force-include and a `-../builtin:mcp` an exact force-exclude. The GLOBAL list must
+    NOT be offered that spelling — its own relative subject is computed by
+    `_pi_builtin_cwd_subject`, and handing it the project spelling made a global
+    `+../builtin:mcp` force-include a builtin pi leaves excluded (a false green).
+    """
+    assert mcp_selfcheck._pi_builtin_subjects("builtin:mcp", project=True) == (
+        "builtin:mcp", "../builtin:mcp")
+    assert mcp_selfcheck._pi_builtin_subjects("builtin:mcp", project=False) == (
+        "builtin:mcp",)
 
 
 def test_a_benign_exclusion_still_leaves_the_builtin_enabled(tmp_path, monkeypatch):

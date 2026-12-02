@@ -815,17 +815,23 @@ def _pi_builtin_subjects(name: str, *, project: bool = True) -> tuple[str, ...]:
     ⛔ THAT SECOND SUBJECT IS FOR THE PROJECT LIST ONLY (`project=True`). The GLOBAL
     list's `rel` is a DIFFERENT string — `<cwd>/builtin:<name>` relative to the AGENT
     dir — not `../builtin:<name>`; offering the project spelling there would let a global
-    `+../builtin:mcp` FORCE-INCLUDE a builtin pi has excluded (a false green). A
-    `..`-bearing token in the global list therefore does not match an exact subject: an
-    EXCLUSION goes through `_pi_override_spans_parent` and DISABLES (undecided is never
-    evidence the builtin runs), and a `+`/`-` answers `_UNDECIDED`.
+    `+../builtin:mcp` FORCE-INCLUDE a builtin pi has excluded (a false green).
 
     ⛔ THE GLOBAL RELATIVE SUBJECT IS NOT UNCOMPUTABLE, AND TREATING IT AS UNCOMPUTABLE
     WAS A FALSE CREDIT (round 22, P1). `_pi_builtin_cwd_subject` derives it from the
-    process cwd and the agent dir, exactly as `path.relative` does; it is appended to the
-    global candidate set by :func:`_pi_builtin_state`. This docstring said the agent dir
-    "is not resolved here" — it is (`_pi_agent_dir()`), which is what made the omission
-    look principled instead of blind.
+    process cwd and the agent dir, exactly as `path.relative` does; `_pi_builtin_state`
+    appends it to the global candidate set. This docstring said the agent dir "is not
+    resolved here" — it is (`_pi_agent_dir()`), which is what made the omission look
+    principled instead of blind.
+
+    ⛔ SO A `..`-BEARING TOKEN *CAN* NOW MATCH AN EXACT GLOBAL SUBJECT (round 24, P2).
+    When the computed subject itself steps out — `cwd=/home/u`, agent dir
+    `/home/u/.pi/agent` gives `../../builtin:mcp` — a global `+../../builtin:mcp` is an
+    EXACT force-include and a `-../../builtin:mcp` an exact force-exclude, decided by
+    membership, NOT `_UNDECIDED`. MEASURED: this module answers `True`/`False`, and pi
+    answers the same through `matchesAnyExactPattern`/`isEnabledByOverrides`. The
+    abstention belongs to a `..` token that does NOT equal the computed subject — it may
+    match at a session cwd this process cannot know.
     """
     return (name, f"../{name}") if project else (name,)
 
@@ -864,10 +870,13 @@ def _pi_override_spans_parent(subject: str) -> bool:
     """Does this token step out of its base directory (`..` as a path component)?
 
     ⛔ THE GLOBAL LIST'S baseDir IS THE AGENT DIR, whose relative subject for a builtin
-    is `<agentDir> -> <cwd>/builtin:mcp` — a function of the session's cwd that this
-    module cannot compute. A token that steps out of its base directory MAY match it, so
-    it is UNDECIDED rather than unmatched: for an exclusion, undecided is not evidence
-    the builtin runs.
+    is `<cwd>/builtin:<name>` RELATIVE TO THAT AGENT DIR — a function of the SESSION's
+    cwd, which this process does not know. `_pi_builtin_cwd_subject` computes it for the
+    cwd `onboard` runs in, and that covers the common box (a session started where the
+    install was run). It cannot cover a session started ANYWHERE ELSE: a token that steps
+    out of its base directory MAY match a subject computed at some other cwd, so when it
+    does not equal the computed subject it is UNDECIDED rather than unmatched. For an
+    exclusion, undecided is not evidence the builtin runs — the fail-closed direction.
     """
     return any(part == ".." for part in subject.replace("\\", "/").split("/"))
 
