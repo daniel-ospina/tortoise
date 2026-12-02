@@ -1729,8 +1729,10 @@ def test_sweep_absent_baseline_does_not_warn_about_corruption(shared_proj, caplo
             [r.getMessage() for r in caplog.records]
 
 
-def test_sweep_negative_census_entry_is_dropped_loudly(shared_proj, caplog):
-    """#12136 (review P3): a NEGATIVE census entry is corrupt, not a baseline.
+@pytest.mark.parametrize("bad_count", [-1, 0])
+def test_sweep_nonpositive_census_entry_is_dropped_loudly(
+        shared_proj, caplog, bad_count):
+    """#12136 (review P3): a NON-POSITIVE census entry is corrupt, not a baseline.
 
     `query_label_counts` only ever emits counts > 0, so a negative entry cannot
     be real — and keeping it made `_check_per_label_drift` skip that label
@@ -1738,6 +1740,10 @@ def test_sweep_negative_census_entry_is_dropped_loudly(shared_proj, caplog):
     spot the coercion exists to make visible. Dropping the whole census routes it
     through the same WARNING as any other unusable baseline, and the accepted
     sweep re-stamps a clean one.
+
+    Both boundary values are pinned (`-1` and `0`): the rule is `<= 0`, and a
+    mutation to `< 0` would reinstate the silent skip for the LIKELIEST corrupt
+    shape — an out-of-band writer emitting `dict.get(label, 0)`.
     """
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
@@ -1749,7 +1755,7 @@ def test_sweep_negative_census_entry_is_dropped_loudly(shared_proj, caplog):
             _graph_state_key("team_x", "default"),
             json.dumps({
                 "node_count": 1,
-                "label_counts": {"Point": -1},
+                "label_counts": {"Point": bad_count},
                 "updated_at": "2000-01-01T00:00:00+00:00",
             }).encode(),
         )
@@ -1759,6 +1765,34 @@ def test_sweep_negative_census_entry_is_dropped_loudly(shared_proj, caplog):
         assert res["results"]["team_x"]["status"] == "backed_up"
         assert [r for r in caplog.records if "is not readable" in r.getMessage()], \
             "a corrupt census must be reported, not silently un-compared"
+        assert read_graph_state(store, "team_x", "default")["label_counts"] == \
+            {"Point": 1}
+
+
+def test_sweep_unparsable_state_object_is_reported(shared_proj, caplog):
+    """#12136 (review P3): PRESENT-but-unparsable state must not look like "no
+    baseline yet".
+
+    `_read_json` collapses a truncated/partial `state.json` (and a non-dict top
+    level) to `{}`, exactly as it does an absent one, so the field-level
+    present-ness gate cannot see it — and a partial write is the most plausible
+    real corruption there is. The sweep must still say so, because it runs the
+    guards blind on that sweep.
+    """
+    with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
+        if shared_proj is None:
+            return
+        proj = _make_env(None, shared_proj)
+        store = MemoryStorage()
+        reg = proj.db.select_graph(_REGISTRY_GRAPH)
+        store.upload(_graph_state_key("team_x", "default"), b"{")
+        caplog.set_level("WARNING")
+        res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
+                               config=_config())
+        org_res = res["results"]["team_x"]
+        assert org_res["status"] == "backed_up", org_res
+        assert [r for r in caplog.records if "is not readable" in r.getMessage()], \
+            "a corrupt state object must be reported, not read as 'no baseline'"
         assert read_graph_state(store, "team_x", "default")["label_counts"] == \
             {"Point": 1}
 

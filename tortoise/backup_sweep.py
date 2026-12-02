@@ -831,6 +831,34 @@ def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
     return out
 
 
+def _state_object_exists(storage, org_id: str, graph_id: str) -> bool:
+    """Whether a baseline ``state.json`` EXISTS for this graph, readable or not.
+
+    :func:`_read_json` collapses EVERY unreadable shape to ``{}`` — an absent
+    key (``KeyError``), malformed/truncated JSON (``ValueError``), a non-dict top
+    level — so the sweep cannot tell "this org has no baseline yet" from "this
+    org's baseline is CORRUPT", and the difference is the whole diagnostic: a new
+    org legitimately has none (silence), while a truncated or partial write runs
+    the guards blind and must be reported (#12136 review P3). A successful
+    download means PRESENT even when the bytes will not parse.
+
+    ⚠️ Only the presence is probed here; the parse is :func:`_read_json`'s, so
+    the two can never disagree about WHICH keys form the baseline — this mirrors
+    :func:`read_graph_state`'s graph-then-org-legacy order.
+    """
+    for key in (_graph_state_key(org_id, graph_id),
+                f"{_TEAM_STATE_PREFIX}{org_id}/state.json"):
+        try:
+            storage.download(key)
+        except KeyError:
+            continue
+        except Exception:
+            # A storage error is not proof of absence: report rather than guess.
+            return True
+        return True
+    return False
+
+
 def _read_json(storage, key: str) -> dict[str, Any]:
     try:
         parsed = json.loads(storage.download(key))
@@ -1308,9 +1336,25 @@ def _backup_graph(
     # never acquires a baseline to stop warning about. That is log noise on clean
     # runs, and it dilutes the very grep the runbook tells operators to trust
     # (#12136 review P3).
-    if (("node_count" in prior and prev_node_count != prior["node_count"])
-            or ("label_counts" in prior
-                and prev_label_counts != prior["label_counts"])):
+    unusable_fields = (
+        ("node_count" in prior and prev_node_count != prior["node_count"])
+        or ("label_counts" in prior
+            and prev_label_counts != prior["label_counts"]))
+    if not unusable_fields and not prior and _state_object_exists(
+            storage, org_id, graph_id):
+        # ⛔ PRESENT BUT UNPARSABLE is the OTHER corruption shape, and the
+        # field-level gate above cannot see it: `_read_json` returns `{}` for a
+        # truncated/partial `state.json` and for a non-dict top level, exactly as
+        # it does for an absent one. Without this branch the most plausible real
+        # corruption (a partial write) would run the guards blind with no signal
+        # at all — and the runbook tells operators this line IS the signal.
+        logger.warning(
+            "baseline state for %s/%s is not readable (the state object exists "
+            "but does not parse as a JSON object) — coerced to no baseline; the "
+            "baseline guards do not compare on THIS sweep, and the accepted "
+            "sweep overwrites it with a clean census, so a drop landing in this "
+            "sweep is NOT accused", org_id, graph_id)
+    elif unusable_fields:
         # ⚠️ LOUD, because the coercion is a one-sweep BLIND SPOT, not a repair:
         # with `prev_label_counts` dropped the per-label guard does not run at
         # all, and an accepted sweep re-stamps the post-drop census — so a drop
