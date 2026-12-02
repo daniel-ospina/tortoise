@@ -317,10 +317,31 @@ def unnegated_state_terms(text: str, terms: str = _STATE_TERMS) -> list[str]:
 
 
 def _reddening_annotations(done: subprocess.CompletedProcess) -> list[str]:
-    """Workflow commands in EITHER stream that would annotate a run as an ERROR."""
-    return [ln for ln in _streams(done).splitlines()
-            if ln.lstrip().startswith("::")
-            and not ln.lstrip().startswith(_benign_headings)]
+    """Workflow commands in EITHER stream that would annotate a run as an ERROR.
+
+    ⛔ TWO SYNTAXES REACH THE RUNNER, NOT ONE (#14969 review round 22, P2). Modelling
+    only `::` is how this helper shared the workflow comment's blind spot. The runner
+    tries the legacy form when V2 declines:
+
+        if (!ActionCommand.TryParseV2(input, …) &&
+            !ActionCommand.TryParse(input, …)) return false;
+
+    and `ActionCommand.TryParse` finds its prefix ANYWHERE in the line —
+    `int prefixIndex = message.IndexOf(Prefix);` with `Prefix = "##["`. So a mid-line
+    `##[error]` annotates the run exactly as a leading `::error::` does, and the
+    `[ledger]` marker (which only defeats V2) does not stop it. Verified against
+    `src/Runner.Common/ActionCommand.cs`.
+    """
+    offenders: list[str] = []
+    for ln in _streams(done).splitlines():
+        stripped = ln.lstrip()
+        if stripped.startswith("::") and not stripped.startswith(_benign_headings):
+            offenders.append(ln)
+        elif "##[error]" in ln:
+            # The legacy parser accepts a registered command name ANYWHERE in the line;
+            # `##[warning]`/`##[notice]` do not redden, `##[error]` does.
+            offenders.append(ln)
+    return offenders
 
 
 def _stub(tmp_path: Path, exit_code: int) -> tuple[Path, Path]:
@@ -1657,6 +1678,83 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert not _reddening_annotations(done), (
             "a bare CR before `::error::` survived the `[ledger]` marker, so the "
             "diagnostic annotates the GREEN run it was meant to explain: "
+            f"{_reddening_annotations(done)!r}")
+
+    def test_a_substrate_line_with_no_trailing_newline_still_reaches_the_log(
+            self, tmp_path):
+        r"""An unterminated FINAL stderr line must not be silently dropped.
+
+        ⛔ THIS PINS A GUARD THAT WAS ALREADY ARGUED FOR IN PROSE (#14969 review
+        round 22, P2). `consent-key-drift.yml` calls `|| [ -n "$line" ]`
+        "IS LOAD-BEARING", and states a measurement against
+        `first reason\nlast reason with NO trailing newline` — but nothing executable
+        graded it, so deleting the guard left every check green. That is the exact
+        defect this file's own rule forbids: *a comment that says 'measured' is not a
+        pin; the table is the same measurement, executable.*
+
+        Latent today (`af_err` uses `echo`, which terminates its line), which is the
+        same class as the CR and `mktemp` pins above — and the diff exists so the
+        reason SURVIVES as evidence, so losing the last line to a missing newline is
+        the failure this arm is for.
+
+        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing
+        `printf 'first reason\nlast reason'`. MUTANT: reduce the loop head to
+        `while IFS= read -r line` — this pin then loses `last reason` and fails.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        end = script.index("\n  }\n", start) + len("\n  }\n")
+        fn = script[start:end]
+        sub = tmp_path / ".github" / "scripts"
+        sub.mkdir(parents=True)
+        (sub / "auto-file-issue.sh").write_text(
+            "#!/bin/sh\nprintf 'first reason\\nlast reason' >&2\nexit 1\n",
+            encoding="utf-8")
+        done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
+                     cwd=tmp_path, env={})
+        assert done.returncode == 0, done.stderr
+        streams = _streams(done)
+        for reason in ("first reason", "last reason"):
+            assert reason in streams, (
+                f"the substrate diagnostic {reason!r} is in NEITHER stream — a bare "
+                f"`while read` DROPS a final line that carries no trailing newline, "
+                f"so the only reason the ledger failed was lost: {streams!r}")
+
+    def test_a_legacy_bracket_error_prefix_is_neutralised(self, tmp_path):
+        """The runner's LEGACY parser finds `##[` anywhere, so the marker is not enough.
+
+        ⛔ THE `[ledger]` MARKER DEFEATS ONE OF TWO SYNTAXES (#14969 review round 22,
+        P2). `ActionCommand.TryParseV2` requires the `::` prefix after trimming, but
+        when it declines the runner falls back to `ActionCommand.TryParse`, which does
+        `int prefixIndex = message.IndexOf(Prefix);` with `Prefix = "##["` — i.e. the
+        prefix is accepted MID-LINE. A captured stderr line carrying `##[error]`
+        therefore annotates the green run regardless of the marker. Verified against
+        `src/Runner.Common/ActionCommand.cs`.
+
+        Driven on the EXTRACTED `resolve_ledger` against a stub substrate writing
+        `##[error]MARK legacy boom`. MUTANT: delete `line=${line//'##['/'# #['}` —
+        `_reddening_annotations` (which now models BOTH parsers) sees `##[error]` and
+        fails.
+        """
+        script = _script()
+        start = script.index("resolve_ledger() {")
+        end = script.index("\n  }\n", start) + len("\n  }\n")
+        fn = script[start:end]
+        sub = tmp_path / ".github" / "scripts"
+        sub.mkdir(parents=True)
+        (sub / "auto-file-issue.sh").write_text(
+            "#!/bin/sh\nprintf '##[error]MARK legacy boom\\n' >&2\nexit 1\n",
+            encoding="utf-8")
+        done = _bash("set -e\n" + fn + '\nresolve_ledger "title" "why"\n',
+                     cwd=tmp_path, env={})
+        assert done.returncode == 0, done.stderr
+        assert "legacy boom" in _streams(done), (
+            f"the substrate's legacy-prefixed diagnostic was dropped rather than "
+            f"marked inert: {_streams(done)!r}")
+        assert not _reddening_annotations(done), (
+            "a legacy `##[error]` survived to annotate the GREEN run it was meant to "
+            "explain — the marker only defeats the `::` syntax, and the runner's "
+            "second parser matches `##[` at ANY offset: "
             f"{_reddening_annotations(done)!r}")
 
 
