@@ -1300,8 +1300,12 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
                    manifest: object) -> tuple[list[dict], list[str]]:
     """The manifest's rows, plus every problem with its SHAPE.
 
-    ⛔ ONE loader, because the shape rules are the same in `restore`,
-    `quarantine_problems` and `verify`, and they drifted (review P1/P2).
+    ⛔ ONE loader for `quarantine_problems` and `verify` (the two branches that
+    read drops and therefore drifted — review P1/P2).  `restore` carries its own
+    inline copy and does NOT call this: it restores from the quarantined BYTES
+    rather than from the fingerprints, so a damaged fingerprint list cannot make
+    it restore the wrong records.  That divergence is a recorded residual, not a
+    claim that the three agree.
 
     A `files` that is absent, empty or not a list is a PROBLEM, never "nothing
     to check":
@@ -1378,17 +1382,54 @@ def _manifest_rows(stamp_dir: Path, manifest_path: Path,
     # fingerprints stays legitimate (nothing to name).
     for row in rows:
         dropped = row.get("dropped_fingerprints")
+        claimed = row.get("dropped")
+        line_hashes = row.get("dropped_line_sha256")
         if dropped is not None and not isinstance(dropped, list):
             problems.append(
                 f"{manifest_path}: a row's dropped_fingerprints is not a list "
                 f"(got {type(dropped).__name__})")
             continue
-        claimed = row.get("dropped")
-        if not dropped and isinstance(claimed, int) and claimed > 0:
+        # ⛔ THE COUNT IS WITNESSED TWICE, AND THE TWO WITNESSES DIFFER IN KIND
+        # (review P2, cycle 12 — the first cut graded only emptiness, so a row
+        # whose drop information was gone entirely still certified a purge over
+        # ZERO examined captures).  `dropped_line_sha256` is a LIST comprehension
+        # — one entry per dropped line — so its length EQUALS `dropped` and can be
+        # compared exactly.  `dropped_fingerprints` is a SET comprehension, so
+        # duplicate lines (one record written three times: the first kept, the
+        # rest dropped) COLLAPSE into one entry and `len(...) <= dropped`.  That
+        # is MEASURED on a healthy manifest (dropped=2, len(fingerprints)=1), so
+        # comparing the set's length to `dropped` would REFUSE a legitimate index
+        # — the one failure this loader must not produce.  The per-line witness is
+        # therefore graded exactly, and the fingerprint set only for whether it
+        # exists when something WAS dropped, and for naming more than the count
+        # (which no healthy manifest can do).
+        if isinstance(line_hashes, list):
+            if isinstance(claimed, int) and len(line_hashes) != claimed:
+                problems.append(
+                    f"{manifest_path}: a row states dropped={claimed} but its "
+                    f"dropped_line_sha256 names {len(line_hashes)} line(s) — the "
+                    f"per-line witness disagrees with the count")
+            elif not isinstance(claimed, int) and line_hashes:
+                # The count is gone but the per-line witness survives, so recover
+                # the count from it rather than reading the row as "dropped none".
+                claimed = len(line_hashes)
+        # ⛔ A ROW THAT NAMES A QUARANTINE MEMBER DID DROP SOMETHING: `apply` only
+        # visits a plan with `touches` (`bool(self.drop)`) and writes the member
+        # first, so the member's presence is a witness that survives the removal
+        # of BOTH count fields.  This is what closes the "drop information gone
+        # entirely" arm; the positive `dropped` count is kept as a second witness.
+        wants_names = bool(row.get("quarantine")) or (
+            isinstance(claimed, int) and claimed > 0)
+        if wants_names and not dropped:
             problems.append(
-                f"{manifest_path}: a row states dropped={claimed} but names no "
+                f"{manifest_path}: a row dropped record(s) but names no "
                 f"dropped_fingerprints, so `--verify` would examine ZERO "
                 f"captures and still certify the purge reversible")
+        if isinstance(claimed, int) and isinstance(dropped, list) and len(dropped) > claimed:
+            problems.append(
+                f"{manifest_path}: a row names {len(dropped)} dropped "
+                f"fingerprint(s) but states dropped={claimed} — more names than "
+                f"the count allows")
     problems.extend(_unindexed_members(stamp_dir, rows))
     return rows, problems
 

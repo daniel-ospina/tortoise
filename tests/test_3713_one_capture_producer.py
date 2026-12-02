@@ -1706,6 +1706,72 @@ def test_a_row_that_states_dropped_but_names_none_absent_field(tmp_path):
     assert not ok, f"verify passed an index with no dropped names at all: {message}"
 
 
+def test_a_legitimate_duplicate_collapse_is_not_refused(tmp_path):
+    """Review P2, cycle 12 — the FALSE-BLOCK guard for the arm beside it.
+
+    `dropped_fingerprints` is built by a SET comprehension, so duplicate lines
+    collapse: one record written three times keeps the first and drops the other
+    two, and the row reads `dropped=2` with `len(dropped_fingerprints)=1`.
+    Measured on a healthy manifest.  A reviewer proposed grading that length
+    against `dropped`, which would refuse every index carrying a repeated record —
+    the one failure this loader must not produce.  The count is therefore graded
+    against `dropped_line_sha256`, which IS a list (one entry per dropped line and
+    so exactly `dropped`), and the fingerprint set only for emptiness.
+
+    Mutation: grade `len(dropped_fingerprints)` against `dropped` and this row
+    reds on a healthy quarantine.
+    """
+    root = tmp_path / "session-events"
+    one = _record("a", _turns(2))
+    _write_day(root, date(2026, 11, 29), [one, one, one])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="tf")
+    assert target is not None
+    row = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["files"][0]
+    assert row["dropped"] == 2, row
+    assert len(row["dropped_fingerprints"]) == 1, row
+    assert len(row["dropped_line_sha256"]) == 2, row
+
+    ok, message = dedupe.verify(root, "tf", today=TODAY)
+    assert ok, f"verify refused a HEALTHY quarantine over collapsed duplicates: {message}"
+    assert dedupe.quarantine_problems(root) == [], dedupe.quarantine_problems(root)
+
+
+def test_a_row_with_no_drop_information_at_all_is_not_certified(tmp_path):
+    """Review P2, cycle 12.  The cycle-11 arm graded EMPTINESS against the
+    `dropped` count, so a row stripped of BOTH drop fields still examined zero
+    captures and certified the purge reversible — the same false PASS one layer
+    down.  Two independent witnesses survive that removal: `quarantine` (apply
+    writes a member only for a plan with `touches`) and `dropped_line_sha256`
+    (one entry per dropped line).
+
+    Mutation: drop the `wants_names` arm and this row reports ok=True / rc 0 over
+    a row whose record now resolves nowhere.
+    """
+    root = tmp_path / "session-events"
+    _write_day(root, date(2026, 11, 29), [_record("a", _turns(2))])
+    kept_path = _write_day(root, date(2026, 11, 30), [_record("a", _turns(2))])
+    _b, _a, target, _ = dedupe.apply(root, today=TODAY, stamp="tf")
+    assert target is not None
+    manifest_path = target / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    row = manifest["files"][0]
+    assert row["quarantine"] and row["dropped_line_sha256"], row
+    del row["dropped_fingerprints"]
+    del row["dropped"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    kept_path.unlink()
+
+    ok, message = dedupe.verify(root, "tf", today=TODAY)
+    assert not ok, (
+        "verify certified a purge reversible from a row with NO drop information "
+        f"at all: {message}")
+    rc = dedupe.main(["--root", str(root), "--verify", "--stamp", "tf",
+                      "--today", TODAY.isoformat()])
+    assert rc == dedupe.EXIT_VERIFY_FAILED, f"expected EXIT_VERIFY_FAILED (3), got {rc}"
+    problems = dedupe.quarantine_problems(root)
+    assert any("dropped" in p for p in problems), problems
+
+
 def test_a_day_name_with_a_trailing_newline_is_refused(tmp_path):
     """Review P2, cycle 10.  `_DAY_FILE_RE` was anchored with `$`, which in Python
     also matches BEFORE a trailing newline, so the `restore` day-name guard
