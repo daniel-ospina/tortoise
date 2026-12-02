@@ -768,6 +768,13 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert _am is not None, (
             f"the AFTER-close arm is no longer identifiable in the warning: {after[0]!r}")
         text = _plain(after[0])[_am.end():]
+        #: ⛔ THE FRONTED STATE MUST NOT CONTRADICT THE ONE THIS ARM OWES (#14969 review
+        #: round 27, P2). The negative check below grades the OPEN family, which does not
+        #: include `unverified`, so `with the state UNVERIFIED, a failure AFTER a close
+        #: leaves it CLOSED …` — a self-contradiction — passed. `unverified` CANNOT be
+        #: graded on the whole window: `only its AUTHOR is unverified` is a CORRECT part of
+        #: this arm's text, and grading it there would refuse the live warning. It is
+        #: graded on the INTRODUCER only, where nothing true says it.
         #: the same window, extended to what introduces the arm — but BOUNDED AT THE
         #: PREVIOUS CLAUSE BOUNDARY (#14969 review round 26, P1). The bare lookbehind
         #: reached the AT arm's own `(if the PATCH landed it is CLOSED …)` 59 characters
@@ -776,8 +783,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #: measured). `)`/`;`/`—` are the file's own strong boundaries (`_CLAUSE_BREAK`).
         _pfx = _plain(after[0])[:_am.start()]
         _cut = max(_pfx.rfind(")"), _pfx.rfind(";"), _pfx.rfind("—"))
-        _text_state = (_pfx[max(_cut + 1, len(_pfx) - _FRONTING_WINDOW):]
-                       + _plain(after[0])[_am.start():])
+        _fronting = _pfx[max(_cut + 1, len(_pfx) - _FRONTING_WINDOW):]
+        _text_state = _fronting + _plain(after[0])[_am.start():]
+        assert not unnegated_state_terms(_fronting, r"unverif\w*|unconfirm\w*|uncertain"), (
+            "the clause INTRODUCING the AFTER arm states a different state than the one a "
+            "landed close leaves (UNVERIFIED/UNCONFIRMED) — the close LANDED here, so this "
+            f"arm may state CLOSED and nothing else: {_fronting!r}")
         # ⛔ THE AFTER ARM MUST NOT CLAIM A STATE EITHER (#14969 review round 18, P1).
         # Every other arm was graded for this — the AT segment, its bracket forms, the
         # skip arm — and the AFTER arm was graded only on its record/remedy families, so
@@ -960,6 +971,19 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         #:     are kept beside the patterns. Closing it needs the workflow to emit a
         #:     structured state the pin can read, not a better regex (the same conclusion
         #:     `_STATE_TERMS` records for the fold-back check).
+        #:   · THE BEFORE ARM'S PUNCTUATION. The live text separates the retryable cause from
+        #:     the non-retried ones with `;`. Re-punctuating that SAME sentence with
+        #:     `, but` / `, and` / `, while` / `, whereas` / `, however` / `, though` /
+        #:     `, so` / `, yet` / `, which means` — nine ordinary copy-edits — puts the
+        #:     SECOND cause's own denial (`a missing token or gh/jq is NOT`) inside the
+        #:     promise's sentence, and the polarity scan then calls a correct warning a
+        #:     contradiction (measured, all nine). Declared rather than fixed: the filter
+        #:     that would exempt it (a denial whose subject is the arm's own cause) was
+        #:     written and MEASURED in round 27, and it let `… next green tick — which will
+        #:     not happen` through — a denial of the PROMISE itself, the miss this pin
+        #:     exists to catch. One boundary set cannot be both tight enough for the dash
+        #:     and loose enough for the coordinator; the same trade the `;` vs `,` note
+        #:     above records, and the same trigger to revisit (a state the CODE emits).
         #:   · PRESENCE, NOT EXHAUSTION. A clause ADDED beside the two remedies
         #:     (`the drift reading itself is RED`, `… so no action`) is not refused; only
         #:     the arms' own content is graded.
@@ -1247,8 +1271,9 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # fronted `CLOSED` belongs to the AFTER arm but sits BEFORE this arm's end
         # delimiter, so grading it here reported the AT arm as claiming CLOSED (measured).
         # Trimmed only in that exact introducing shape, and only at the tail.
-        at = re.sub(r",\s*(?:and\s*,\s*)?(?:with|given)\s+(?:the|its)\s+state\b[^,—;]*$",
-                    "", tail[0])
+        at = re.sub(
+            r"(?:[,;.—]|\.)\s*(?:and\s*,?\s*)?(?:with|given)\s+(?:the|its)\s+state\b[^,;.—]*$",
+            "", tail[0])
         #: ⛔ the AT arm's state claim may be FRONTED before its label (#14969 review
         #: round 25, P1): `the state is left UNVERIFIED by a close whose RESPONSE did not
         #: confirm it` was ungraded (measured). `head[0]` holds the preceding text, and
