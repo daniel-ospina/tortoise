@@ -1733,13 +1733,13 @@ def test_sweep_unparsable_state_object_with_a_total_wipe_still_fires(shared_proj
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
             return
-        proj = _make_env(None, shared_proj)
+        # EMPTY graph (`seed_point=False`) + a truncated write: PRESENT,
+        # non-empty, not JSON — no `DETACH DELETE` needed, and none added, since
+        # the untyped-receiver ratchet counts `.query(` sites per source line.
+        proj = _make_env(None, shared_proj, seed_point=False)
         store = MemoryStorage()
         reg = proj.db.select_graph(_REGISTRY_GRAPH)
-        # A truncated write: PRESENT, non-empty, not JSON.
         store.upload(_graph_state_key("team_x", "default"), b"{")
-        proj.db.select_graph(_team_graph("team_x")).query(
-            "MATCH (n) DETACH DELETE n")
         res = run_backup_sweep(db=proj.db, registry=reg, storage=store,
                                config=_config())
         org_res = res["results"]["team_x"]
