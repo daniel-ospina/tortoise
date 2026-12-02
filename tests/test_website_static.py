@@ -4207,10 +4207,15 @@ class TestProductRootMarkerContract:
         # silent — measured GREEN — which is exactly the hole this assertion
         # exists for. The exit count scans the JOINED case body, not per line,
         # so an INLINE arm (`3?? ) echo …; exit 0 ;;`) is counted too.
+        # ⛔ AND SPACE AROUND THE `|` IS FORMATTING TOO: `200 | 5??)` is the same
+        # label as `200|5??)` (bash-verified), and a pattern requiring the pipe to
+        # abut both words read it as a MISSING `200|5??` arm — measured 1 failed,
+        # 9 passed on a shell-identical re-spacing, the false-RED class this PR
+        # exists to remove. Normalise the pipe's padding before comparing.
         labels = {
-            m.group(1)
+            re.sub(r"\s*\|\s*", "|", m.group(1)).strip()
             for ln in arm_lines[case_at + 1:esac_at]
-            if (m := re.match(r"^([^\s)]*(?:\|[^\s)]*)*)\s*\)",
+            if (m := re.match(r"^([^\s)]*(?:\s*\|\s*[^\s)]*)*)\s*\)",
                               _strip_shell_comment(ln.strip())))
         }
         assert labels == {"200|5??", "301", "*"}, (
@@ -4490,11 +4495,13 @@ class TestProductRootMarkerContract:
         # Each is one line in the guarded file, none touches a message or an
         # `exit`, and each restores the #8605 false PASS — the same argument as
         # every pin above, so they are pinned the same way: by the literal.
-        # A trailing `# …` is a COMMENT, not part of the literal (same rule as
-        # every other pin in this class): grading the raw text redded a
-        # comment-only edit with a message about the literal being gone
-        # (measured), which tells the next author to weaken the pin.
-        attempts = re.search(r"^\s*MAX_ATTEMPTS=(\d+)\s*(?:#.*)?$", poll_code, re.M)
+        # A trailing `# …` is a COMMENT and a trailing `;` is a SEPARATOR, not part
+        # of the literal (same rule as every other pin in this class): grading the
+        # raw text redded a comment-only or `;`-only edit with a message about the
+        # literal being gone (measured), which tells the next author to weaken the
+        # pin.
+        attempts = re.search(
+            r"^\s*MAX_ATTEMPTS=(\d+)\s*;?\s*(?:#.*)?$", poll_code, re.M)
         assert attempts and int(attempts.group(1)) > 0, (
             "the `Poll deploy completion` step's `MAX_ATTEMPTS` is not a positive "
             f"integer literal (found {attempts.group(1) if attempts else None!r})."
@@ -4529,12 +4536,15 @@ class TestProductRootMarkerContract:
         # warn-label pin below): grading the raw text redded a comment-only edit
         # as a widening (measured).
         _pre_labels = [_strip_shell_comment(ln).strip() for ln in _pre]
-        # ⛔ Tolerate SPACE before the `)`, the same rule the arm-set pin in
+        # ⛔ Tolerate SPACE around the pattern, the same rule the arm-set pin in
         # `test_the_preflight_asserts_the_product_page_before_any_skip_arm`
-        # applies: `200|5?? )` is the same label to the shell, and grading the
-        # exact string redded it (measured) while that pin accepted it —
-        # contradictory verdicts inside one test for one cosmetic space.
-        assert any(re.fullmatch(r"200\|5\?\?\s*\)", ln) for ln in _pre_labels), (
+        # applies: `200|5?? )` AND `200 | 5??)` are the same label to the shell
+        # (bash-verified), and grading the exact string redded them (measured)
+        # while that pin accepted the first and — until it was fixed in the same
+        # commit — refused the second, i.e. contradictory verdicts inside one
+        # test for one cosmetic space. Both pins now normalise the same way.
+        assert any(re.fullmatch(r"200\s*\|\s*5\?\?\s*\)", ln)
+                   for ln in _pre_labels), (
             "the `Host preflight` step's warn arm no longer has the status set it "
             "was measured against — `200|5??` and nothing else. Widening it "
             "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
@@ -4568,9 +4578,13 @@ class TestProductRootMarkerContract:
         assert case_at is not None, (
             'the `Host preflight` step no longer switches on `case "$HOP_CODE" '
             'in` — the hop-status classification this pin pairs with is gone')
+        # ⛔ SPACE BEFORE THE `)` IS FORMATTING: `301 )` is the same arm as`301)`
+        # to the shell, and requiring the paren to abut the pattern redded it
+        # (measured 1 failed, 9 passed) — the same false RED the label-set pin
+        # was already fixed for.
         arm_at = next(
             (i for i in range(case_at, len(pre_lines))
-             if re.fullmatch(r"\s*301\).*", pre_lines[i])), None)
+             if re.fullmatch(r"\s*301\s*\).*", pre_lines[i])), None)
         assert arm_at is not None, (
             "the `Host preflight` step's `case` has no `301` arm — the one status "
             "it certifies")
@@ -4707,8 +4721,23 @@ class TestProductRootMarkerContract:
         for_write = re.compile(
             r"(?<![\w$])for\s+(?:" + "|".join(_guarded)
             + r")(?:\s+in\b|\s*;|\s+do\b)")
+        # ⛔ A NAMEREF WRITES ITS TARGET with no `=` on the guarded name and no
+        # `$`-expanded declaration target: measured on the committed step,
+        # `declare -n REF=P; REF=200` left ALL ten pins GREEN and forced the
+        # operand, and the same shape on `HOP_LOC`/`HOP_CODE` certifies a
+        # wrong-target 301. The guarded name is either the nameref's alias or its
+        # target, and neither spelling is visible to `assignments()`. These two
+        # steps declare NO nameref at all, so — the same rule as the read-builtin
+        # pin above — refuse the DECLARATION itself rather than chase the name.
+        # `-n` is matched inside a combined flag string (`-rn`, `-nr`) too, and
+        # the position-free form covers `declare -n` at any point in a line.
+        nameref = re.compile(
+            r"(?<![\w$])(?:declare|typeset|local)\s+(?:-\w+\s+)*-\w*n\w*\b")
         for lines, where in ((code_lines, "Host preflight"),
                              (poll_lines, "Poll deploy completion")):
+            # Joined body: a `for P` whose list starts on the NEXT line
+            # (`for P` ⏎ `in 200; do :; done`) is valid shell and forced the
+            # operand with every pin green (measured).
             hits = [m.group(0) for m in for_write.finditer(" ".join(lines))]
             assert hits == [], (
                 f"the `{where}` step binds a guarded operand as a `for` loop "
@@ -4717,6 +4746,15 @@ class TestProductRootMarkerContract:
                 "it (measured: `for P in 200; do :; done` left all 10 pins green "
                 "with the operand forced, and so did the same loop with `in 200` "
                 "on the next line).")
+            namerefs = [ln for ln in lines if nameref.search(_unquoted(ln))]
+            assert namerefs == [], (
+                f"the `{where}` step declares a NAMEREF: {namerefs}. A nameref "
+                "writes its target (or the guarded name becomes an alias for "
+                "something else) with no `=` on the guarded name, no listed "
+                "assignment builtin and no `$`-expanded target, so no pattern "
+                "above can see the write (measured: `declare -n REF=P; "
+                "REF=200` left every pin in this class green with the operand "
+                "forced). Neither step uses a nameref: assign literally.")
 
         # ⛔ A WRITE CAN BE SPELLED WITH THE NAME INSIDE A VARIABLE, and then no
         # `NAME=` pattern in this class can see it. Measured: `X=HOP_LOC;
@@ -4762,7 +4800,18 @@ class TestProductRootMarkerContract:
             `'${TARGET_CODE:-no answer}'`, and treating a read as a write would
             false-red the committed file.
             """
-            write = re.compile(rf"(?<![\w$]){name}(?::=|=)")
+            write = re.compile(
+                rf"(?<![\w$]){name}(?:\[[^\]]*\])?(?::=|=)")
+            # ⛔ A SUBSCRIPT IS THE SAME ASSIGNMENT: `HOP_LOC[0]=…` writes element 0
+            # of `HOP_LOC` and leaves the scalar read of the bare name returning
+            # that element — so it forces the operand exactly like `HOP_LOC=…`.
+            # The bare-name pattern above (`{name}(?::=|=)`) cannot see the `[`,
+            # and a review measured the hole on the committed step: measured GREEN
+            # on all ten pins, `HOP_LOC[0]="$CANONICAL_PRODUCT_URL"` certifies a
+            # wrong-target 301 with `TORTISE_HOST_CHECK=1` exported, `HOP_CODE[0]`
+            # takes the certifying arm, and `P[0]=200` / `C[0]=…` certify any deploy
+            # on attempt 1. So the subscript is optional between the name and the
+            # operator, never a way around it.
             # ⛔ The `-v` TARGET may be QUOTED: `printf -v 'P' 200` writes `P`
             # exactly like the bare form, and the unquoted-only pattern left it
             # GREEN (measured, all 10 pins passed) while forcing the operand.
@@ -4821,6 +4870,32 @@ class TestProductRootMarkerContract:
                 "operand, so the poll certifies a deploy it never confirmed "
                 "(measured: `C=…; P=\"200\"` inserted above the condition was "
                 "green with every other pin in this class).")
+
+        # ⛔ THE FILE THE DECISIVE ASSERTION READS IS PART OF THE ASSERTION.
+        # `TARGET_CODE` is only half of the product-URL guard: the other half is
+        # `grep -qF 'data-page="product"' "$ROOT_MARKER_FILE"`, and a line that
+        # WRITES that file with a known-good payload defeats the pair without
+        # touching a single guarded operand. Measured on the committed step:
+        # inserting `echo 'data-page="product"' > "$ROOT_MARKER_FILE"` after the
+        # probe left ALL ten pins GREEN while the fetched body was overwritten,
+        # so the arm that exists to red a deploy shipping a marker-less product
+        # page could never fire — the inert-enforcer false PASS.
+        # A REDIRECT is the spelling to refuse (`>`, `>>`, `tee`); the probe's own
+        # `-o "$ROOT_MARKER_FILE"` and the grep's READ are not redirections and
+        # must stay legal, which is why this grades the operator and not the
+        # name.
+        marker_writes = [
+            ln for ln in code_lines
+            if re.search(r">>?\s*\"?\$\{?ROOT_MARKER_FILE\b", ln)
+            or re.search(r"\btee\b[^\n]*\b\$\{?ROOT_MARKER_FILE\b", ln)]
+        assert marker_writes == [], (
+            "the `Host preflight` step WRITES `$ROOT_MARKER_FILE` with a "
+            f"redirection: {marker_writes}. The marker assertion reads THAT "
+            "file, so a writer can replace the fetched body with a known-good "
+            "marker and the product-page arm can never fire — the marker miss "
+            "this step exists to catch (measured: all ten pins green with the "
+            "fetched body replaced). The probe's `-o \"$ROOT_MARKER_FILE\"` is "
+            "the one legitimate writer.")
 
     def test_the_effective_date_fetch_keeps_its_own_time_bound(self):
         """The warn-only date step's `curl` carries `--max-time`, and it stays.
@@ -5109,12 +5184,42 @@ class TestProductRootMarkerContract:
             f"(found {pre_lines[_pre_loop_at]!r}; `{{1..3}}` is the same three "
             "and is accepted). One attempt reds a correct deploy on a single "
             "blip — the class this PR removes.")
-        _pre_wait_at = _only_index(
+        _only_index(
             pre_lines, r"\bsleep\s+5\b", "preflight's inter-attempt wait")
-        assert _carries("sleep 5", [_spoken_line(pre_lines[_pre_wait_at])]), (
-            "the preflight's inter-attempt wait is not `sleep 5` "
-            f"(found {pre_lines[_pre_wait_at]!r}), which is what its comment "
-            "promises ('3 attempts, 5s').")
+        # ⛔ ANCHORED TOO, and this one was not: `\bsleep\s+5\b` matches ANY
+        # line carrying the tokens, so one decoy (`if false; then sleep 5; fi`)
+        # became the graded line while the real wait was narrowed to `sleep 1` —
+        # measured GREEN. The wait that matters is the loop body's LAST
+        # statement, exactly as the poll's is, so grade it by position. The
+        # `_only_index` above still enforces that the tokens appear on exactly
+        # ONE line, so a decoy plus the real wait is a red before position is
+        # even considered.
+        _pre_done_at = _only_index(
+            pre_lines, r"^done$", "preflight's loop terminator")
+        assert _carries("sleep 5",
+                        [_spoken_line(pre_lines[_pre_done_at - 1])]), (
+            "the preflight's inter-attempt wait is not `sleep 5` as the loop "
+            f"body's last statement (found {pre_lines[_pre_done_at - 1]!r}), "
+            "which is what its comment promises ('3 attempts, 5s'). A decoy "
+            "`sleep 5` elsewhere in the step is not the wait.")
+        # ⛔ A SHADOWING DEFINITION SPENDS NOTHING WHILE THE LINE STILL READS
+        # RIGHT. `sleep() { :; }` inserted in either body leaves `sleep 30` / the
+        # wait textually intact and the retries run back-to-back (measured:
+        # GREEN). Same family as the `read`-builtin pin: the step invokes no
+        # shell function of its own, so any `sleep`/`read` definition is
+        # refused.
+        _shadowed = [
+            ln for ln in pre_lines + poll_lines
+            if re.search(
+                r"\b(?:function\s+(?:sleep|read|curl)\b"
+                r"|(?:sleep|read|curl)\s*\(\s*\)"
+                r"|alias\s+(?:sleep|read|curl)\b)", ln)]
+        assert _shadowed == [], (
+            "a step DEFINES `sleep`/`read`/`curl` as a shell function or alias: "
+            f"{_shadowed}. The pinned statements still read right while spending "
+            "nothing — `sleep() { :; }` runs the retry loop back-to-back, so the "
+            "documented ~10-minute budget is zero and a deploy that is merely "
+            "propagating reds (measured GREEN on every pin in this class).")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
