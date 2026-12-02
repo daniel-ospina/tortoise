@@ -696,12 +696,19 @@ jobs:
           # above it in a comment (`e.g. INDEXNOW_KEY = "…"`) must not be what this
           # reads. A failure here says EXTRACTOR fault — blaming the deployed site
           # would send an operator to debug a deploy that is fine.
-          # ⛔ `|| true` is REQUIRED here, not defensive noise. GitHub Actions runs a
-          # `run:` body under `bash --noprofile --norc -eo pipefail`, so a `sed | head`
-          # whose input file is absent (a failed checkout under `if: always()`) makes
-          # the PIPELINE exit 2 and `set -e` kills the step — before the
-          # `EXTRACTOR fault` diagnosis below can print, which is the one situation
-          # that diagnosis was written for.
+          # ⛔ `|| true` is REQUIRED here, not defensive noise — but NOT for the
+          # reason this comment used to give. This workflow declares no `shell:` and
+          # no `defaults:`, so its `run:` bodies execute under GitHub's DEFAULT
+          # `bash -e {0}`: the shell line its logs record is
+          # `shell: /usr/bin/bash -e {0}`, WITHOUT `pipefail` (verified on runs
+          # 46777882046 and 40916872873). Two consequences a future author must not
+          # guess at: (a) `set -e` alone cannot see a mid-pipeline failure, and (b) a
+          # pipeline's status is its LAST command's — so `sed | head` would report
+          # `head`'s 0 here, while a `sed | head` that gets a `shell: bash` /
+          # `defaults:` declaration added later would report 141 under `pipefail`.
+          # `|| true` is correct under BOTH, which is why it stays: it keeps the
+          # `EXTRACTOR fault` diagnosis below reachable in the one situation that
+          # diagnosis was written for.
           KEY=$(sed -nE 's/^export const INDEXNOW_KEY[[:space:]]*=[[:space:]]*"([A-Za-z0-9-]+)".*/\1/p' \
                   website/functions/blog/_shared/indexnow.ts 2>/dev/null | head -1 || true)
           case "$KEY" in
@@ -1603,10 +1610,27 @@ jobs:
             echo "::warning::tortoise.premiselabs.co/ did not answer ('${HOP:-no response}') — stale DNS or propagation; tortoise.* tests skipped (#657/#540: a stale subdomain never reds this job)"
             exit 0
           fi
-          if [ "$HOP_CODE" != "301" ]; then
-            echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, or a stale CNAME onto the legacy project) — tortoise.* tests skipped (#657/#540)"
-            exit 0
-          fi
+          # ⛔ ONLY TWO ANSWERS ARE PROPAGATION SIGNATURES, and the case below names
+          # them. (1) NO ANSWER. (2) A 200 from an older deployment — pre-inversion
+          # this root served product.html directly (`644a1558f0^`), and every run
+          # before the inversion logged `tortoise:200`, every run since logs
+          # `tortoise:301`; the host has never answered another shape. A REDIRECT
+          # status is therefore NOT propagation: a 3xx carrying a Location cannot be
+          # produced by a stale CNAME, it is the DEPLOYED MAP, so it fails closed on
+          # the same rule as a wrong target. (A 5xx is an edge/gateway failure rather
+          # than the map's answer, so it keeps #657/#540's warn+skip.)
+          #
+          # ⚠️ These arms now skip only the host-map COMPARISON: the product page was
+          # asserted unconditionally above, so no answer here can switch that off.
+          case "$HOP_CODE" in
+            200|5??)
+              echo "::warning::tortoise.premiselabs.co/ answered $HOP_CODE instead of the 301 fixture (a retired-direction site, a stale CNAME onto the legacy project, or an edge/gateway failure) — tortoise.* tests skipped (#657/#540)"
+              exit 0 ;;
+            301) ;;  # the fixture this step certifies — checked below
+            *)
+              echo "::error::tortoise.premiselabs.co/ answered $HOP_CODE ('$HOP_LOC') instead of the 301 fixture — a redirect or error answer is not a DNS-propagation symptom, so this is the deployed map, not a stale subdomain (#657/#540 covers no-answer and a 200 from an older deploy only)"
+              exit 1 ;;
+          esac
           if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]; then
             echo "::error::tortoise.premiselabs.co/ answers 301 but redirects to '$HOP_LOC' — the host map must land on $CANONICAL_PRODUCT_URL in ONE hop, and this host ANSWERED, so this is the deploy's map and not stale DNS"
             exit 1
