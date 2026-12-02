@@ -234,12 +234,22 @@ wrong about the next one. Every miss in the CREDIT direction is #14904 itself.
 So detection is deliberately coarse, in the ONE direction that cannot green:
 
 * `builtin:<name>` — `+`/`-` are read EXACTLY (`+builtin:mcp`, `-builtin:mcp`), project overriding
-  user, which is the spelling pi's own docs pin. A `!` token is NOT evaluated at all: pi resolves it
-  with `minimatch`, and `fnmatch` is a different dialect (`!**/*`, `!**/builtin:mcp`,
-  `!{a,b}:mcp`, `!builtin:@(mcp)` all exclude `builtin:mcp` there). Two rounds in a row found the
-  next construct it misses, so ANY `!` token leaves the builtin UNDECIDED and an undecided loader is
-  not credited — the box then has no creditable loader and the installer refuses to write, rather
-  than writing and greening a file nothing reads.
+  user, which is the spelling pi's own docs pin. ⚠️ **A `!` token IS evaluated** (narrowed in #14933's
+  review round 9; the previous cut of this bullet said it was not): it is matched against
+  `builtin:<name>` with a small minimatch translation (`**`, `**/`, `*`, `?`, braces, `@(…)`), so
+  every form pi honours — `!**`, `!*`, `!**/*`, `!**/builtin:mcp`, `!{builtin,other}:mcp`,
+  `!builtin:@(mcp)` — still decides DISABLED. The reason for the narrowing is measured: the blanket
+  rule made `{"extensions": ["!**/*.test.ts"]}` — a pattern pi's matcher cannot apply to
+  `builtin:mcp` — empty the creditable loaders, so `tortoise onboard --harness pi` refused itself
+  with a remedy the user had already satisfied. Any pattern the translator CANNOT represent
+  (`[a-z]`, `+(…)`, `*(…)`, `?(…)`, `!(…)`, a backslash) answers UNDECIDED, and undecided is never
+  credited — the installer then refuses to write, rather than writing and greening a file nothing
+  reads.
+* ⛔ **TWO PRECEDENCE RULES, NOT ONE.** The GLOBAL list is a SET (`isEnabledByOverrides`: `!`, then
+  `+`, then `-`, so `-` beats `+` whatever the order); a PROJECT list is LAST-MATCH-WINS
+  (`applyAutoloadDisabledPatterns` overwrites per matching token in array order), so
+  `["-builtin:mcp","+builtin:mcp"]` is ENABLED in a project and DISABLED in the global file. One
+  function for both was wrong in both directions.
 * an extension is credited only when pi would actually LOAD it — and any condition this module cannot
   evaluate faithfully makes it UNDECIDED, which is never credited: an extensions root carrying any
   `.gitignore`/`.ignore`/`.fdignore` rule at all (pi's `ignore` semantics exclude `**/mcp-client`, which

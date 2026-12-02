@@ -1106,8 +1106,14 @@ def test_ANY_exclusion_GLOB_leaves_NO_loader_and_refuses(
     exclude it.
     """
     home = _home_without_extension(tmp_path, monkeypatch)
+    # ⛔ HARD-CODED, never derived from `_pi_override_matches` (round 10, P1): a test
+    # that asks the implementation what it should expect cannot see the class where the
+    # implementation is WRONG. `!builtin:[a-z]cp` is the shape that exposed it — pi's
+    # minimatch applies it and the translator cannot represent `[a-z]`, so it must
+    # answer UNDECIDED and DISABLE, not "no answer" and credit.
     for glob in ("!**", "!**/*", "!**/builtin:mcp", "!{builtin,other}:mcp",
-                 "!builtin:@(mcp)"):
+                 "!builtin:@(mcp)", "!builtin:[a-z]cp", "!builtin:+(mcp)",
+                 "!m([!x])", "!builtin:*"):
         (home / ".pi" / "agent" / "settings.json").write_text(
             json.dumps({"extensions": [glob]}), encoding="utf-8")
         assert mcp_selfcheck.active_loaders("pi", project) == (), glob
@@ -2228,3 +2234,45 @@ def test_the_PROBED_verdict_still_names_the_LOADER(project, tmp_path, monkeypatc
     assert probed.loader == "pi-builtin", (
         f"the probed verdict dropped the loader: loader={probed.loader!r} "
         f"status={probed.status} line={probed.line()}")
+
+
+def test_a_PROJECT_settings_list_is_LAST_MATCH_WINS_and_the_GLOBAL_list_is_a_SET(
+        project, tmp_path, monkeypatch):
+    """pi applies TWO precedence rules, and one function for both was wrong both ways.
+
+    ⛔ MEASURED (round 10, P2). `isEnabledByOverrides` — the SET rule (`!`, then `+`, then
+    `-`, so `-` beats `+` whatever the order) — governs the GLOBAL list only
+    (`dist/core/package-manager.js`: `projectEnabled ?? isEnabledByOverrides(path,
+    globalSettings.extensions ?? [], globalBaseDir)`). A PROJECT list goes through
+    `applyAutoloadDisabledPatterns`, which OVERWRITES per matching token in ARRAY order.
+    Applying the set rule to both read `["-builtin:mcp","+builtin:mcp"]` in a trusted
+    project as DISABLED (pi: enabled — a false block) and `["+builtin:mcp","!builtin:mcp"]`
+    as ENABLED (pi: disabled — #14904 again, from the layer pi's own docs use for project
+    overrides).
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    project_settings = project / ".pi" / "settings.json"
+    project_settings.parent.mkdir(parents=True, exist_ok=True)
+    _trust_store(home, {str(Path(project).resolve()): True})
+
+    def builtin_disabled() -> bool:
+        return mcp_selfcheck.pi_builtin_mcp_enabled(Path(project)) is False
+
+    # PROJECT: last match wins.
+    project_settings.write_text(
+        json.dumps({"extensions": ["-builtin:mcp", "+builtin:mcp"]}), encoding="utf-8")
+    assert not builtin_disabled(), (
+        "a project list is last-match-wins: the trailing `+` re-enables it")
+    project_settings.write_text(
+        json.dumps({"extensions": ["+builtin:mcp", "!builtin:mcp"]}), encoding="utf-8")
+    assert builtin_disabled(), (
+        "…and a trailing `!` disables it, where the SET rule would have kept it on")
+
+    # GLOBAL: the set rule — `-` beats `+` regardless of order.
+    project_settings.unlink()
+    global_settings = home / ".pi" / "agent" / "settings.json"
+    for tokens, expected_disabled in ((["-builtin:mcp", "+builtin:mcp"], True),
+                                      (["+builtin:mcp", "-builtin:mcp"], True)):
+        global_settings.write_text(json.dumps({"extensions": tokens}),
+                                   encoding="utf-8")
+        assert builtin_disabled() is expected_disabled, tokens

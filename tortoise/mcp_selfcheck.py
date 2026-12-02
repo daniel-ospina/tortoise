@@ -649,16 +649,39 @@ def _glob_matches(subject: str, pattern: str) -> bool:
             alternatives = pattern[index + 2:close].split("|")
             out.append("(?:" + "|".join(re.escape(a) for a in alternatives) + ")")
             index = close
+        elif char in "+*?!(" and index + 1 < length and (
+                pattern[index + 1] == "(" or char == "("):
+            # An extglob this translator does not implement (`+(…)`, `*(…)`, `?(…)`,
+            # `!(…)`, or a stray `(`). UNDECIDED — never "no match".
+            return _UNDECIDED
+        elif char in "[\\":
+            # A character class or an escape. UNDECIDED, same reason.
+            return _UNDECIDED
         else:
             out.append(re.escape(char))
         index += 1
     return re.fullmatch("".join(out), subject) is not None
 
 
-def _pi_override_matches(pattern: str, subject: str) -> bool:
-    """Can a settings override pattern name this BUILTIN resource?"""
-    return any(_glob_matches(subject, alternative)
-               for alternative in _expand_braces(pattern))
+def _pi_override_matches(pattern: str, subject: str) -> bool | object:
+    """Can a settings override pattern name this BUILTIN resource?
+
+    `True`/`False`, or `_UNDECIDED` when the pattern uses a construct this translator
+    does not implement — and UNDECIDED must never CREDIT (round 10, P1). Returning plain
+    `False` there made `!builtin:[a-z]cp` — which pi's minimatch DOES apply — contribute
+    "no answer", so the builtin stayed credited and `onboard` wrote and greened a file
+    pi never opens: #14904 verbatim, through the arm R9 introduced to fix a different
+    one. MEASURED with pi's own matcher: `minimatch("builtin:mcp", "builtin:[a-z]cp")`
+    is `true`, and `isEnabledByOverrides("builtin:mcp", ["!builtin:[a-z]cp"], …)` is
+    `false`.
+    """
+    verdicts = [_glob_matches(subject, alternative)
+                for alternative in _expand_braces(pattern)]
+    if any(v is True for v in verdicts):
+        return True
+    if any(v is _UNDECIDED for v in verdicts):
+        return _UNDECIDED
+    return False
 
 
 def _pi_builtin_state(tokens: list[str], name: str) -> object:
@@ -699,8 +722,12 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
             # it is not re-prefixed here — doing that made the subject
             # `builtin:builtin:mcp`, which no pattern matched, and an explicit
             # `!builtin:mcp` read as "no answer" (a false credit).
-            if subject and _pi_override_matches(subject, name):
-                mentions = True
+            if subject:
+                verdict = _pi_override_matches(subject, name)
+                if verdict is True or verdict is _UNDECIDED:
+                    # UNDECIDED DISABLES: an exclusion we cannot evaluate is not
+                    # evidence the builtin runs.
+                    mentions = True
             continue
         if token[:1] not in ("+", "-"):
             continue
@@ -723,6 +750,39 @@ def _pi_builtin_state(tokens: list[str], name: str) -> object:
     if minus:
         return False
     return bool(plus)
+
+
+def _pi_builtin_state_last_match(tokens: list[str], name: str) -> object:
+    """pi's answer for a BUILTIN from a PROJECT settings list.
+
+    ⛔ LAST MATCH WINS HERE, and nowhere else (round 10, P2). pi evaluates a project's
+    `extensions` with `applyAutoloadDisabledPatterns`, which overwrites the map as it
+    walks the ARRAY, so `["-builtin:mcp","+builtin:mcp"]` leaves it ENABLED and
+    `["+builtin:mcp","!builtin:mcp"]` leaves it DISABLED — the opposite of
+    `isEnabledByOverrides`' set precedence, which governs the GLOBAL list only.
+    Same outcomes as :func:`_pi_builtin_state` for a single token; different for a list
+    that mentions the resource twice.
+    """
+    answer: object = None
+    for token in tokens:
+        subject = token[1:].strip()
+        if token.startswith("!"):
+            if subject:
+                verdict = _pi_override_matches(subject, name)
+                if verdict is True or verdict is _UNDECIDED:
+                    answer = False
+            continue
+        if token[:1] not in ("+", "-"):
+            continue
+        for prefix in ("./", ".\\"):
+            if subject.startswith(prefix):
+                subject = subject[len(prefix):]
+                break
+        if subject == name:
+            answer = token.startswith("+")
+        elif subject.startswith(name):
+            return _UNDECIDED
+    return answer
 
 
 def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
@@ -771,7 +831,17 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
         # (global)`): once a project pattern matched, the global credit is NOT
         # consulted. Treating an undecided project as "no answer" fell through to a
         # global `+builtin:mcp` and credited a builtin pi had disabled.
-        for state in (_pi_builtin_state(project_tokens, name),
+        # ⛔ TWO LISTS, TWO PRECEDENCE RULES (round 10, P2). The SET rule above is
+        # `isEnabledByOverrides`, which governs only the GLOBAL list
+        # (`dist/core/package-manager.js`: `projectEnabled ?? isEnabledByOverrides(path,
+        # globalSettings.extensions ?? [], globalBaseDir)`). The PROJECT answer comes
+        # from `applyAutoloadDisabledPatterns`, which OVERWRITES per matching pattern in
+        # ARRAY ORDER — last match wins. Applying the set rule to both made
+        # `["-builtin:mcp","+builtin:mcp"]` in a trusted project's settings read as
+        # DISABLED (pi: enabled — a false block) and `["+builtin:mcp","!builtin:mcp"]`
+        # read as ENABLED (pi: disabled — #14904 again, from the layer pi's own docs use
+        # for project overrides).
+        for state in (_pi_builtin_state_last_match(project_tokens, name),
                       _pi_builtin_state(global_tokens, name)):
             if state is _UNDECIDED:
                 return True
@@ -1429,8 +1499,14 @@ def _canonical_host(hostname: str, *, bracketed: bool = False) -> str | None:
     # `mcp-status` and `onboard`) down with a ValueError TRACEBACK, while pi ACCEPTS
     # that host and REJECTS `https://⒈/mcp`. WHATWG's step is an ASCII-digit test, and
     # a non-ASCII label is the declared IDNA residual's business, not this rule's.
+    # ⛔ A `0x` PREFIX IS NOT BY ITSELF A NUMBER (round 10, P2). WHATWG's
+    # ends-in-a-number is true only when the IPv4-number parse SUCCEEDS, so `0xzz`,
+    # `0xg` and `0xhost` are DOMAINS to pi — while keying on the prefix alone made them
+    # numeric, failed the radix parse and rejected the whole host: `https://0xhost/mcp`
+    # was a false `entry-invalid` on a config pi accepts (14 shapes in a 244-host sweep,
+    # 33 in a 2,520-case url fuzz, every one this class).
     ends_in_number = ((last.isascii() and last.isdigit())
-                      or last[:2].lower() == "0x")
+                      or _ipv4_label(last) is not None)
     if not ends_in_number:
         return host                  # a domain name
     numbers = [_ipv4_label(label) for label in labels]
@@ -1537,13 +1613,21 @@ def _entry_validation_error(entry: dict) -> str | None:
     stated instead is the ONE CLASS the mirror does not implement, measured at this
     head:
 
-      * **UTS46/IDNA host processing.** A host whose IDNA step pi REJECTS is accepted
-        here — measured `https://xn--<ZWSP>/mcp` and `https://a<ZWJ>b/mcp` (pi rejects,
-        this mirror returns no error). It is the same direction for any label UTS46
-        remaps or refuses. Closing it needs an IDNA implementation, which is a larger
-        change than this PR's subject and carries its own false-block risk on
-        internationalised domains, so it is declared rather than half-built. Tracked
-        on #14939.
+      * **UTS46/IDNA host processing**, in BOTH directions — the earlier cut of this
+        paragraph named only the first, which was false. pi runs the host through IDNA;
+        this mirror compares it raw, so:
+        - a host whose IDNA step pi REJECTS is ACCEPTED here — measured
+          `https://xn--<ZWSP>/mcp`, `https://a<ZWJ>b/mcp` (a false PASS, so a `--live`
+          run can green an entry pi never registered); and
+        - a label UTS46 REMAPS ONTO A LOOPBACK NAME is ACCEPTED by pi and REJECTED
+          here — measured `http://ⓛocalhost/mcp`, `http://ｌocalhost/mcp`,
+          `http://local<ZWSP>host/mcp` and `http://１２７.０.０.１/mcp`, each graded
+          `auth requires an https URL, or http on localhost …` under an `auth` entry
+          that pi connects (a false BLOCK).
+
+        Closing either needs an IDNA implementation, which is a larger change than this
+        PR's subject and carries its own false-block risk on internationalised domains,
+        so it is declared rather than half-built. Tracked on #14939.
 
     A PROJECT-scope entry carrying `auth` — which `dist/extensions/mcp/config.js`
     rejects, because a project file may not declare a credential provider — IS graded,
