@@ -235,13 +235,29 @@ jobs:
             # ⛔ INDENTING THEM IS NOT ENOUGH: the runner TRIMS LEADING WHITESPACE
             # BEFORE it matches a command (`ActionCommand.TryParseV2` does
             # `message = message.TrimStart()`), so `    ::error::…` still annotates.
-            # TWO independent defences, and they are named for what each one does:
-            # the literal `[ledger]` MARKER is what keeps the annotation inert — the
-            # emitted line is `    [ledger] …`, so after the runner trims it, it begins
-            # with `[ledger]` and never with `::` — and the `${line#::error::}` STRIP is
-            # the second, keeping the log from printing `[ledger] ::error::…` with a
-            # doubled prefix. `[ledger]` also marks the line as the substrate's own
-            # diagnostic, so the log keeps the reason and loses the annotation.
+            # THREE defences, named for what each one does. The runner accepts TWO
+            # command syntaxes at this call site, so a defence that covers only the
+            # modern one is not a defence:
+            #  1. the literal `[ledger]` MARKER keeps the ANNOTATION inert — the emitted
+            #     line is `    [ledger] …`, so after the runner trims it, it begins with
+            #     `[ledger]` and never with `::`;
+            #  2. the `${line#::error::}` STRIP keeps the LOG from printing
+            #     `[ledger] ::error::…` with a doubled prefix;
+            #  3. ⛔ the `##[` NEUTRALISATION is what makes 1 TRUE for the LEGACY syntax
+            #     too. `ActionCommandManager.TryProcessCommand` is
+            #         if (!ActionCommand.TryParseV2(input, …) &&
+            #             !ActionCommand.TryParse(input, …)) return false;
+            #     and `TryParse` locates its prefix ANYWHERE in the line —
+            #     `int prefixIndex = message.IndexOf(Prefix);` with `Prefix = "##["` —
+            #     then accepts it if the command name is registered (`error`,
+            #     `warning`, `notice` are). So a captured stderr line carrying
+            #     `##[error]` MID-LINE annotates the green run even though the marker
+            #     defeats the `::` form. Verified against the runner source
+            #     (`src/Runner.Common/ActionCommand.cs`); reachable today only by a
+            #     substrate that emits the legacy form, which `af_err`/`af_warn` do not
+            #     — but the promise below is absolute, so the stream must deserve it.
+            # `[ledger]` also marks the line as the substrate's own diagnostic, so the
+            # log keeps the reason and loses the annotation.
             # `::warning::` is passed through unchanged: on this path a warning IS a
             # warning. (`af_note` writes to STDOUT and is untouched: notices still flow.)
             resolve_ledger() { # <stable-title> <why-it-resolved>
@@ -282,6 +298,13 @@ jobs:
                   # the comment's promise is absolute ("never with `::`"), so the stream
                   # must deserve it. `${line//$'\r'/}` is a no-op on every CR-free line.
                   line=${line//$'\r'/}
+                  # ⛔ …AND NEUTRALISE THE LEGACY `##[` PREFIX (#14969 review round 22, P2).
+                  # The `[ledger]` marker defeats `::`, but the runner's SECOND parser
+                  # (`ActionCommand.TryParse`) finds `##[` at ANY offset in the line, so
+                  # a mid-line `##[error]` annotates a GREEN run marker or not. Replaced
+                  # with `# #[`, which is inert to both parsers and still readable.
+                  # A no-op on every line that carries no `##[`.
+                  line=${line//'##['/'# #['}
                   case "$line" in
                     '::warning::'*) echo "$line" >&2 ;;
                     '::error::'*)   echo "    [ledger] ${line#::error::}" >&2 ;;
