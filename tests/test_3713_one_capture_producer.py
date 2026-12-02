@@ -2876,7 +2876,7 @@ def test_the_stranded_refusal_names_the_verified_remedy(tmp_path, monkeypatch):
     # AND the substrate (the DEFAULT stamp is second-resolution, so two `--root`s
     # swept in the same second share a stamp — measured, and that is the shape that
     # silently replaced one substrate's preserved member with another's).
-    assert "session-events-stranded/wedge" in problem, (
+    assert f"session-events-stranded/{root.name}/wedge" in problem, (
         f"the remedy steers two incidents at one directory, so the second "
         f"silently overwrites the first: {problem}")
     # ⛔ ASSERT THE EXACT DESTINATION, not `str(root.parent) in problem` — that
@@ -2884,10 +2884,17 @@ def test_the_stranded_refusal_names_the_verified_remedy(tmp_path, monkeypatch):
     # (root/.dedupe/...), and `str(root.parent)` is a PREFIX of `str(root)`, so the
     # assertion passed with the substrate key removed entirely (measured). The
     # destination string is what has to be present.
-    expected_dest = f"{root.parent}/session-events-stranded/wedge"
+    expected_dest = f"{root.parent}/session-events-stranded/{root.name}/wedge"
     assert expected_dest in problem, (
         f"the remedy is not keyed on the SUBSTRATE ({expected_dest} absent), so "
         f"two roots swept in the same second share a destination: {problem}")
+    # ⛔ QUOTED: `root.parent` is arbitrary filesystem text, and unquoted a
+    # substrate under a directory with a space made `mkdir -p` read the tail as a
+    # second argument — "succeeding" while creating a stray tree in the operator's
+    # CWD, after which `mv` failed. The rendered command must quote it.
+    assert f"'{expected_dest}'" in problem, (
+        f"the rendered command interpolates an arbitrary path UNQUOTED, so a "
+        f"space breaks it and litters the CWD: {problem}")
 
 
 def test_reclaim_does_not_follow_symlinks_or_double_count_one_inode(

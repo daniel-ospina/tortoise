@@ -1455,18 +1455,30 @@ def restore(root: Path, stamp: str) -> str | None:
         # substrates swept with no `--stamp` both printed
         # `~/session-events-stranded/20261202T195154Z`, and applying each remedy
         # verbatim left ONE 129-byte file — the second silently replacing the first,
-        # no warning. `root.parent` is per-substrate by construction and sits
-        # OUTSIDE the substrate, so `--verify`/`measure` never see the vault and it
-        # stays green.
+        # no warning. The path therefore carries BOTH `root.name` AND the stamp, and
+        # ⛔ `root.parent` ALONE IS NOT PER-SUBSTRATE: it is per-parent-DIRECTORY. The
+        # default substrate is `~/.tortoise/session-events`, and the documented
+        # `TORTOISE_SESSION_EVENTS_DIR` override invites a second substrate BESIDE it
+        # (a sibling under `~/.tortoise`), which shares `root.parent` — measured: two
+        # sibling roots swept with `--stamp 2026-12-02` printed the SAME destination
+        # and the second `mv` silently replaced the first (one 138-byte file left).
+        # The vault sits OUTSIDE the substrate, so `--verify`/`measure` never see it.
+        #
+        # ⛔ AND THE PATHS ARE SINGLE-QUOTED in the rendered command. `root.parent`
+        # is arbitrary filesystem text: unquoted, a substrate under a directory with
+        # a space made `mkdir -p` treat the tail as a second ARGUMENT — it "succeeded"
+        # while creating a stray tree in the operator's CWD — and the `mv` then failed
+        # (`cannot stat '/…/My'`), a half-executed remedy the sentence calls
+        # "verified".
         return (f"{manifest_path}: {len(stranded)} quarantine member(s) are not "
                 f"named by any row, so they cannot be restored: "
                 f"{'; '.join(stranded[:3])}. "
                 f"Remedy (verified): move the unindexed member(s) OUT OF THE "
                 f"SUBSTRATE, INTO A PER-SUBSTRATE, PER-STAMP DIRECTORY — "
-                f"`mkdir -p {root.parent}/session-events-stranded/{target.name} "
-                f"&& mv <the path shown before \"has no manifest row\"> "
-                f"{root.parent}/session-events-stranded/{target.name}/` — then "
-                f"re-run "
+                f"`mkdir -p '{root.parent}/session-events-stranded/{root.name}/"
+                f"{target.name}' && mv '<the path shown before \"has no "
+                f"manifest row\">' '{root.parent}/session-events-stranded/"
+                f"{root.name}/{target.name}/'` — then re-run "
                 f"`--restore {target.name}`; the rows that ARE indexed restore, "
                 f"and the moved member keeps the bytes it holds. "
                 f"⛔ Do NOT move it to {target.parent}/: a member sitting "
