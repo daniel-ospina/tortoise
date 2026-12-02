@@ -3347,7 +3347,21 @@ def _deploy_preflight_body() -> str:
 
 
 def _deploy_workflow() -> dict:
-    """`deploy-pages.yml` as a PARSED mapping (one load, shared by the pins)."""
+    """`deploy-pages.yml` as a PARSED mapping, re-read on every call.
+
+    ⛔ NOT CACHED, and the docstring here said "one load, shared by the pins"
+    until a review measured it: there is no cache, so
+    `test_the_preflight_asserts_the_product_page_before_any_skip_arm` alone parses
+    this ~120 KB workflow **three** times (361,950 bytes) through
+    `_deploy_preflight_step()`, `_verify_legal_job()` and `_deploy_step(…)`.
+
+    A module-level cache is deliberately NOT the fix: these pins are
+    MUTATION-tested by rewriting the workflow on disk and re-running them, and a
+    cache would serve the pre-mutation parse and report the mutation green — the
+    exact false PASS the mutation testing exists to rule out. The cost is parse
+    time in a static guard that already carries a `ci-surfaces.yml` weight
+    (`config/ci-surfaces.yml:15660`, 58.0); the correctness is worth it.
+    """
     workflow = yaml.safe_load(DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8"))
     assert isinstance(workflow, dict), (
         ".github/workflows/deploy-pages.yml no longer parses as a YAML mapping")
@@ -3860,6 +3874,112 @@ class TestProductRootMarkerContract:
                 "`if … exit 1 … fi` ends the slice early while the arm's real "
                 "`exit 0` decides the job.")
 
+        # (5b) THE SELECTORS, not only the arms. (5) anchors each arm by its
+        # message and requires `::error::` + `exit 1` as its NEXT statement; that
+        # grades what an arm SAYS, never what makes it FIRE. Four one-line edits
+        # that leave every arm's message and adjacency intact were measured GREEN
+        # on the committed step (0 of the 7 pins in this class red), and each is a
+        # false PASS:
+        #   - the hop probe gains `-L` → curl follows the fixture's 301, so
+        #     `HOP_CODE` reads `200`, the `200|5??` warn arm fires, the step exits
+        #     0 and `TORTISE_HOST_CHECK=1` is never written — #8605 restored;
+        #   - the warn label widens `200|5??)` → `200|3??|5??)` → the non-301 3xx
+        #     class silently moves from `::error::` to warn+skip;
+        #   - the marker `if` gains `|| true` → the check is ALWAYS true, so a
+        #     marker-less product page passes the one assertion that exists to
+        #     catch it;
+        #   - an `exit 0` inserted immediately above the export → the export is
+        #     dead code and the tortoise half skips green forever.
+        # The export pin above says the export must be a LIVE line; these say the
+        # statements that GATE it still select the arms this step's comments
+        # describe.
+        hop_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if ln.strip().startswith("HOP=$(curl")), None)
+        assert hop_at is not None, (
+            "the `Host preflight` step no longer assigns `HOP=$(curl …` — the "
+            "tortoise-host probe moved, so the selector pins below cannot find "
+            "the line that decides which arm runs")
+        hop_probe = arm_lines[hop_at]
+        assert "tortoise.premiselabs.co/" in hop_probe, (
+            "the `HOP=` probe no longer targets `tortoise.premiselabs.co/` "
+            f"(found {hop_probe.strip()!r}), so the 301 fixture this step "
+            "certifies is no longer what it reads")
+        # `-L` as its own token AND the fused `-sL` form: curl accepts both, and
+        # the fused spelling is the one a hand-edit produces.
+        follows = any(
+            tok in ("-L", "--location")
+            or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
+            for tok in hop_probe.split())
+        assert not follows, (
+            "the tortoise-host probe follows redirects (`-L`/`--location`). "
+            "curl then lands on the fixture's 301 target and reports `200`, the "
+            "`200|5??` warn arm fires, the step exits 0 and "
+            "`TORTISE_HOST_CHECK=1` is never written — the tortoise half then "
+            "skips green while this step claims the host was verified, which is "
+            "the #8605 false PASS restored. Probe with `curl -s` (no `-L`).")
+        # The marker `if` must still HENCE its branch on grep's status. Comments
+        # are already stripped from `code`, so a `|| true` on this line is code.
+        marker_probe = arm_lines[gidx]
+        assert "|| true" not in marker_probe, (
+            "the product root-marker check is defused with `|| true` — grep's "
+            "status is discarded, the `then` branch is taken unconditionally, "
+            "and a product page carrying NO root marker passes the one "
+            "assertion that exists to catch it. That is the #8605 false PASS "
+            "with the check still spelled out on the line.")
+        assert marker_probe.rstrip().endswith("; then"), (
+            "the product root-marker `if` no longer ends in `; then` "
+            f"(found {marker_probe.strip()!r}), so it no longer branches on "
+            "grep's status")
+        case_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if ln.strip() == 'case "$HOP_CODE" in'), None)
+        assert case_at is not None, (
+            "the `Host preflight` step no longer branches on `$HOP_CODE` via "
+            '`case "$HOP_CODE" in` — the propagation split moved, so the '
+            "warn-arm label pin below cannot find it")
+        warn_at = next(
+            (i for i in range(case_at + 1, len(arm_lines))
+             if arm_lines[i].strip().endswith(")")), None)
+        assert warn_at is not None, (
+            'the `case "$HOP_CODE" in` has no pattern label — the propagation '
+            "split was emptied out")
+        assert arm_lines[warn_at].strip() == "200|5??)", (
+            "the propagation `case` no longer selects exactly `200|5??)` as its "
+            f"warn-and-skip label (found {arm_lines[warn_at].strip()!r}). "
+            "Widening it (e.g. `200|3??|5??)`) moves the non-301 3xx class out "
+            "of the `*)` fail-closed arm and into warn+skip, so a deployed 3xx "
+            "answer certifies the host. The warn set is a MEASURED shape set — "
+            "widen it only with a run id, in the step's own comment.")
+        # The EXPORT must be reachable: no step-level `exit`/`return` between the
+        # hop-location compare and the export. The compare's OWN nested `exit 1`
+        # is deeper-indented and is the arm's verdict, so indent decides.
+        loc_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if 'if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]' in ln), None)
+        assert loc_at is not None, (
+            "the `Host preflight` step no longer compares `$HOP_LOC` against "
+            "`$CANONICAL_PRODUCT_URL` — the gate's only DEDUCTION moved or was "
+            "removed, so a 301 onto the wrong target is no longer checked")
+        export_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if ln.strip() == write_line), None)
+        assert export_at is not None and export_at > loc_at, (
+            "`TORTISE_HOST_CHECK=1` is not exported AFTER the hop-location "
+            "compare, so the host-map comparison cannot gate the export")
+        loc_indent = len(arm_lines[loc_at]) - len(arm_lines[loc_at].lstrip())
+        stray = next(
+            (ln.strip() for ln in arm_lines[loc_at + 1:export_at]
+             if re.match(r"^(?:exit|return)\b", ln.strip())
+             and (len(ln) - len(ln.lstrip())) <= loc_indent), None)
+        assert stray is None, (
+            f"a step-level `{stray}` sits between the hop-location compare and "
+            "the `TORTISE_HOST_CHECK=1` export, so the export is DEAD CODE: the "
+            "step exits 0 before enabling the tortoise half, which then skips "
+            "green while every assertion above this line stays perfect. The "
+            "export pin alone cannot see this — it reads that the line exists, "
+            "not that it is reachable.")
+
         # (6) The step is not the OUTERMOST layer either. `verify-legal` carries
         # no job-level `continue-on-error` today; a truthy one is a SIBLING of
         # `runs-on:` that keeps every assertion above true while making the job
@@ -4000,6 +4120,39 @@ class TestProductRootMarkerContract:
             "statement must sit between the `for` and the `if`). A condition "
             "reading an unset variable can never match, and the poll then reds "
             "a correct deploy.")
+
+        # (8c) THE EXHAUSTION GUARD ITSELF, not only the arm it guards. (8) pins
+        # the arm's `::error::` message and its next-statement `exit 1`; (8b) pins
+        # the `break`, the probes and their order. Every one of them survives a
+        # guard that can never FIRE — measured on the committed step:
+        # `if [ "$i" -eq "$MAX_ATTEMPTS" ]` → `if [ "$i" -eq 9999 ]` left the
+        # whole pin suite green, and the loop then ENDS after 20 failed attempts
+        # without ever reaching the `::error::`/`exit 1` (now unreachable), so the
+        # step exits 0 having certified a deploy it never confirmed — a silent
+        # false PASS on a REQUIRED check, and the mirror of the `break` hole (8b)
+        # closes. The asymmetry mattered: the preflight got its equivalent pin and
+        # the poll — the step this change rewrote — did not.
+        guard_at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if ln.strip() == 'if [ "$i" -eq "$MAX_ATTEMPTS" ]; then'), None)
+        assert guard_at is not None, (
+            "the `Poll deploy completion` exhaustion guard is gone or rewritten "
+            "(expected the line `if [ \"$i\" -eq \"$MAX_ATTEMPTS\" ]; then`). "
+            "Without it the loop ends after $MAX_ATTEMPTS failed attempts "
+            "WITHOUT the `::error::`/`exit 1`, so `verify-legal` exits 0 having "
+            "certified a deploy it never confirmed. Pinning the arm's message "
+            "and its `exit 1` cannot see this: an unreachable arm keeps both.")
+        done_at = next(
+            (i for i, ln in enumerate(poll_lines) if ln.strip() == "done"), None)
+        assert done_at is not None, (
+            "the `Poll deploy completion` `for` loop has no `done` — the pin "
+            "cannot tell whether the exhaustion guard is inside the loop")
+        assert guard_at > cond_at and guard_at < done_at, (
+            "the `Poll deploy completion` exhaustion guard is outside the loop "
+            f"body (guard at {guard_at}, success condition at {cond_at}, `done` "
+            f"at {done_at}). Before the success branch it reds a deploy that "
+            "completed on the final attempt; after `done` it never runs at all.")
+
 
         # (8) The poll's SUBSTANTIVE condition, not just its failure arm. Pinning
         # the `::error::`/`exit 1` shape alone certifies that an exhausted poll
