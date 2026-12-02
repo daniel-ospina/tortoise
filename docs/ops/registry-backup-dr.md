@@ -594,9 +594,13 @@ by the same `KIND_OWNERS` rule. See
 
 **Publication redaction:** `config_error`/`storage_error`, the raw sweep body,
 the purge failure body and `last_sweep` (whose `graph_failures[]` entries are
-GRAPH- or ORG-scoped, named by `scope` — a graph entry carries `graph_id` and a
-`streak`; an org entry (#12136) carries neither, because it never reached a
-`graph` — and whose `error` carries raw exception text, with `error_kind` naming
+GRAPH- or ORG-scoped — ⛔ and the discriminator is one-sided: an ORG entry
+carries `scope: "org"` and no `graph_id`, while a GRAPH entry carries
+`graph_id` + `streak` and **no `scope` key at all**, so filter on
+`f.get("scope") == "org"` and never on `== "graph"` — that test matches
+nothing and an empty list reads as "no graph failures", the opposite of the
+truth. An org entry (#12136) has no graph because it never reached one
+— and whose `error` carries raw exception text, with `error_kind` naming
 the CAUSE CLASS when one was recognised — `transport` for a connection/parser
 teardown or a transport-class failure, absent otherwise, so **read it before
 triaging the graph's data**: `transport` means the box or the connection was the
