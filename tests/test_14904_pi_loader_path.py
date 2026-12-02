@@ -1364,3 +1364,38 @@ def test_a_named_directory_is_never_credited_through_its_CHILDREN(
     # The entry at the DIRECTORY's own level is what makes it creditable.
     (named / "index.ts").write_text("// entry\n", encoding="utf-8")
     assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+
+
+def test_PI_CODING_AGENT_DIR_is_honoured(project, tmp_path, monkeypatch):
+    """pi resolves its agent dir through `getAgentDir()`, which reads this env var.
+
+    ⛔ Hardcoding `~/.pi/agent` made the write target, the read target, the loader credit
+    and the trust store all resolve to a directory pi may not be using — and because the
+    module read its own write back, the verdict stayed non-DOWN while `pi mcp list`
+    reported "No MCP servers configured": #14904, one environment variable over.
+    """
+    home = _home_without_extension(tmp_path, monkeypatch)
+    agent = tmp_path / "elsewhere" / "pi-agent"
+    agent.mkdir(parents=True)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(agent))
+    assert mcp_selfcheck._pi_agent_dir() == agent
+
+    # The install writes into THAT directory, not the default.
+    result = harness_onboard.write_config("pi", project, scope="auto")
+    wrote = " ".join(result.wrote)
+    assert str(agent / "mcp.json") in wrote, (
+        f"the write must target pi's real agent dir: {result.wrote}")
+    assert str(home / ".pi" / "agent" / "mcp.json") not in wrote, (
+        f"the default agent dir is not what pi reads here: {result.wrote}")
+
+    # The extension roots and the trust store follow it too.
+    (agent / "extensions" / "mcp-client").mkdir(parents=True)
+    (agent / "extensions" / "mcp-client" / "index.ts").write_text("// e\n", encoding="utf-8")
+    assert mcp_selfcheck.pi_mcp_client_installed(project) is True
+    (agent / "trust.json").write_text(json.dumps({str(project.resolve()): True}),
+                                      encoding="utf-8")
+    assert mcp_selfcheck.pi_saved_project_trust(project) is True
+
+    # A `~`-rooted value is expanded, as pi expands it.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "~/elsewhere-agent")
+    assert mcp_selfcheck._pi_agent_dir() == home / "elsewhere-agent"

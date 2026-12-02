@@ -328,6 +328,33 @@ _PI_MCP_CLIENT = "mcp-client"
 _PI_BUILTIN_MCP = "builtin:mcp"
 
 
+def _pi_agent_dir() -> Path:
+    """pi's agent directory — `getAgentDir()`, not a hardcoded `~/.pi/agent`.
+
+    ⛔ pi honours `PI_CODING_AGENT_DIR` (`dist/config.js::getAgentDir`, tilde-expanded) and
+    EVERY pi surface this module touches is relative to it: `mcp.json`, the extension
+    roots, `settings.json` and `trust.json`. Hardcoding the default made the write target,
+    the read target, the loader credit and the trust store all resolve to a directory pi
+    may not be using — and because the module read its own write back, the verdict stayed
+    non-DOWN while `pi mcp list` reported "No MCP servers configured". That is #14904 one
+    environment variable over (review round 21).
+    """
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    if env:
+        expanded = env.replace("~", str(Path.home()), 1) if env.startswith("~") else env
+        return Path(expanded)
+    return Path.home() / ".pi" / "agent"
+
+
+def _resolve_layer(rel: str) -> Path:
+    """A declared layer path, with `~` expanded and pi's agent dir honoured."""
+    if rel.startswith("~/.pi/agent/"):
+        return _pi_agent_dir() / rel[len("~/.pi/agent/"):]
+    if rel.startswith("~"):
+        return Path.home() / rel[1:].lstrip("/")
+    return Path(rel)
+
+
 def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
     """pi's settings files, project first — where `extensions` enable/disable.
 
@@ -336,7 +363,7 @@ def _pi_settings_files(project_dir: Path | None) -> tuple[Path, ...]:
     counting an UNTRUSTED repo's `extensions` list let a vendored `-builtin:mcp`
     produce `no-loader` and a refused install on a box where the built-in runs.
     """
-    files = [Path.home() / ".pi" / "agent" / "settings.json"]
+    files = [_pi_agent_dir() / "settings.json"]
     if project_dir is not None:
         base = Path(project_dir).resolve()
         if pi_project_trust(base) is True:
@@ -360,8 +387,8 @@ _PI_TRUST_STORE = ("agent", "trust.json")
 
 
 def _pi_trust_path() -> Path:
-    """pi's trust store under the agent dir this box actually uses."""
-    return Path.home().joinpath(".pi", *_PI_TRUST_STORE)
+    """pi's trust store under the agent dir this box actually uses (`getAgentDir()`)."""
+    return _pi_agent_dir() / _PI_TRUST_STORE[-1]
 
 
 def pi_saved_project_trust(project_dir: Path | None) -> bool | None:
@@ -406,7 +433,7 @@ def pi_default_project_trust() -> str | None:
     no saved decision covers the directory, and a project-level value would be read
     from the very file the trust decision gates.
     """
-    path = Path.home() / ".pi" / "agent" / "settings.json"
+    path = _pi_agent_dir() / "settings.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -555,7 +582,7 @@ def _pi_extension_disabled(name: str, project_dir: Path | None) -> bool:
         otherwise: the install still works, through a loader we can prove, and no file is
         ever written for a loader we only guessed at.
     """
-    agent_dir = Path.home() / ".pi" / "agent"
+    agent_dir = _pi_agent_dir()
     global_tokens = _pi_override_tokens(agent_dir / "settings.json")
     project_tokens: list[str] = []
     if project_dir is not None:
@@ -597,7 +624,7 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
     """
     if _pi_extension_disabled(_PI_MCP_CLIENT, project_dir):
         return False
-    roots = [Path.home() / ".pi" / "agent" / "extensions"]
+    roots = [_pi_agent_dir() / "extensions"]
     if project_dir is not None:
         base = Path(project_dir).resolve()
         # ⛔ A PROJECT-VENDORED EXTENSION IS CREDITED ONLY WHEN PI WOULD LOAD IT. pi
@@ -671,7 +698,7 @@ def pi_mcp_client_installed(project_dir: Path | None = None) -> bool:
         # (`<…>/mcp-client/index.ts|index.js`, or `mcp-client.ts`); a named DIRECTORY
         # goes through the same loadable-entry test the roots scan uses, keeping the
         # one-level descent pi applies to a NAMED directory.
-        resolved = Path(entry.replace("~", str(Path.home())))
+        resolved = Path(str(_resolve_layer(entry)))
         if not names_it:
             continue
         if resolved.is_file():
@@ -1221,8 +1248,7 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
     if harness in _TOML_HARNESSES:
         # Read the TOML only to say honestly what was looked at; the entry is
         # NOT parsed (see `_TOML_HARNESSES`).
-        read = [str(Path(p.replace("~", str(Path.home())))
-                    if p.startswith("~") else project_dir / p)
+        read = [str(_resolve_layer(p)) if p.startswith("~") else str(project_dir / p)
                 for p in rels]
         read = [p for p in read if Path(p).exists()]
         return None, None, read, PROBE_UNKNOWN
@@ -1230,7 +1256,7 @@ def _read_entry_for_layers(harness: str, project_dir: Path,
     layers: list[tuple[str, dict]] = []
     for rel in rels:
         if rel.startswith("~"):
-            path = Path(rel.replace("~", str(Path.home())))
+            path = Path(str(_resolve_layer(rel)))
         else:
             path = _project_layer(project_dir, rel, walkup=walkup)
             if path is None:
@@ -1666,7 +1692,7 @@ def credentials_present(project_dir: Path | None = None) -> list[str]:
         # a self-hoster keeping the key in the project-scope store — the first
         # source this module's own docstring names — was told `no-credential`
         # with the key sitting in the file it was supposed to read.
-        path = Path(rel.replace("~", str(Path.home()))) \
+        path = Path(str(_resolve_layer(rel))) \
             if rel.startswith("~") else scope / rel
         data = _read_json(path)
         if not data:
@@ -1836,7 +1862,7 @@ def tier_origin(harness: str, tier_source: str) -> str:
         if not rel.startswith("~"):
             continue
         try:
-            if Path(rel.replace("~", str(Path.home()))).resolve() == target:
+            if Path(str(_resolve_layer(rel))).resolve() == target:
                 return f"inherited from {tier_source}"
         except OSError:                # a path we cannot resolve ranks nothing
             continue
@@ -1921,7 +1947,7 @@ def _entry_in_inactive_layer(harness: str, project_dir: Path | None
             continue
         for rel in _union_layers((loader,)):
             if rel.startswith("~"):
-                path: Path | None = Path(rel.replace("~", str(Path.home())))
+                path: Path | None = Path(str(_resolve_layer(rel)))
             else:
                 path = _project_layer(base, rel,
                                      walkup=loader.walkup_project is not False)
@@ -2091,7 +2117,7 @@ def _loader_for_source(harness: str, project_dir: Path | None,
     for loader in active_loaders(harness, base):
         for rel in _union_layers((loader,)):
             if rel.startswith("~"):
-                path: Path | None = Path(rel.replace("~", str(Path.home())))
+                path: Path | None = Path(str(_resolve_layer(rel)))
             else:
                 path = _project_layer(base, rel)
             if path is None:

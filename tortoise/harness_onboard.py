@@ -156,7 +156,7 @@ def _layer_path(harness: str, rel: str, project_dir: Path) -> Path:
     measured: `write_config("claude", <repo>/tortoise)` wrote `<repo>/.mcp.json`
     with `lazy: None` and the pi tier returned to `('lazy', '~/.pi/agent/.mcp.json')`.
     """
-    candidate = Path(rel.replace("~", str(Path.home())))
+    candidate = mcp_selfcheck._resolve_layer(rel)
     if candidate.is_absolute():
         return candidate.resolve()
     layer = mcp_selfcheck.write_layer(project_dir, rel)
@@ -536,10 +536,10 @@ def _config_path(harness: str, project_dir: Path, *,
     # reported that path as read.
     if scope == "user":
         for rel in user_rels:
-            path = Path(rel.replace("~", str(Path.home())))
+            path = mcp_selfcheck._resolve_layer(rel)
             if path.exists():
                 return path
-        return (Path(user_rels[0].replace("~", str(Path.home())))
+        return (mcp_selfcheck._resolve_layer(user_rels[0])
                 if user_rels else None)
     if not project_rels:
         # ⛔ A HARNESS WITH NO PROJECT LAYER HAS NO `project` SCOPE. There is no file
@@ -823,7 +823,7 @@ def write_config(harness: str, project_dir: Path, *, url: str | None = None,
         # table into it. `--scope project` is not a Codex concept: `config.toml` is
         # the harness's single global file.
         rels = mcp_selfcheck.HARNESS_CONFIG_PATHS.get(harness, ())
-        real = next((Path(r.replace("~", str(Path.home())))
+        real = next((mcp_selfcheck._resolve_layer(r)
                      for r in rels if r.startswith("~")), None)
         out.refusals.append(
             f"{harness}: this installer writes JSON configs only — {harness} reads "
