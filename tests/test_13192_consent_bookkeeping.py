@@ -125,7 +125,7 @@ _BASH_FN_DEF_RE = re.compile(
 #: opposite of what the matcher did.
 _BASH_FN_BRACE_NEXT_RE = re.compile(
     r"^(?:function\s+([A-Za-z_]\w*)\s*(?:\(\s*\))?|([A-Za-z_]\w*)\s*\(\s*\))"
-    r"\s*(?:#.*)?$")
+    r"\s*(?:\\\s*)?(?:#.*)?$")
 
 
 def _bash_fn_def_name(line: str) -> str | None:
@@ -476,9 +476,23 @@ def _mentions_a_ledger_resolve(text: str) -> bool:
     The step's own prose names `af_resolve` (:199, :201), so this is the spelling a future
     edit is most likely to reach for. Parameterised wrappers (`f "$@"` called with
     `resolve`) remain DISCLOSED residual — see the pin's docstring.
+
+    ⛔ AND THE SAME LIBRARY EXPOSES TWO MORE CLOSE ROUTES (#15023 review, P2 — MEASURED,
+    both certified GREEN before these tokens existed):
+
+        af_main resolve --title … --why …     ← the documented dispatch (`usage` at
+                                               :408-426 lists `file|resolve`), which the
+                                               substrate forwards INTO `af_resolve`
+        af_open_issue …; af_close_issue …     ← `af_close_issue` IS the close (:323)
+
+    Both reach through the same library-only sourcing as `af_resolve`, so neither needs
+    the deliberate obfuscation the disclosed residuals do. `af_main` is qualified by
+    `\bresolve\b` because the same dispatcher also runs `file`, which is the SAFE arm.
     """
     return ("resolve_ledger" in text
             or "af_resolve" in text
+            or "af_close_issue" in text
+            or ("af_main" in text and re.search(r"\bresolve\b", text) is not None)
             or ("auto-file-issue.sh" in text
                 and re.search(r"\bresolve\b", text) is not None))
 
@@ -3090,6 +3104,34 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
     ])
     def test_a_non_entry_point_line_is_not_recognised(self, line):
         assert _mentions_a_ledger_resolve(line) is False
+
+    #: ⛔ THE SUBSTRATE'S OTHER LIBRARY ROUTES ARE TOKENS TOO (#15023 review, P2 —
+    #: MEASURED at ba0a7380, both certified GREEN): `af_main resolve` is the documented
+    #: dispatch (`usage` lists `file|resolve`, and it forwards into `af_resolve`), and
+    #: `af_close_issue` IS the close. Both reach through the same library-only sourcing as
+    #: `af_resolve`, so neither needs obfuscation.
+    @pytest.mark.parametrize("line", [
+        'af_main resolve --title "$t" --why "$w"',
+        'af_close_issue "$n"',
+        'n="$(af_open_issue "$t")"; af_close_issue "$n"',
+    ])
+    def test_the_substrate_s_other_close_routes_are_recognised(self, line):
+        assert _mentions_a_ledger_resolve(line) is True
+
+    #: `af_main file` is the SAFE arm of the same dispatcher and must NOT count, or every
+    #: filing line outside the guard would false-red.
+    def test_the_safe_arm_of_the_dispatcher_is_not_an_entry_point(self):
+        assert _mentions_a_ledger_resolve(
+            'af_main file --title "$t" --body-file "$b"') is False
+
+    #: ⛔ A `\`-CONTINUED HEADER IS A SPELLING BASH ACCEPTS (#15023 review, P3 —
+    #: MEASURED at ba0a7380: 4 pins failed with "the step defines no `resolve_ledger`
+    #: shell function in any spelling bash accepts"). The regex anchored
+    #: `\s*(?:#.*)?$`, so `resolve_ledger() \` ⏎ `{ …` was unmatched — while the step
+    #: plainly defines it, and uses `\`-continuations on nearly every long line.
+    def test_a_continued_header_still_opens_the_definition(self):
+        assert _bash_fn_def_at(["resolve_ledger() \\", "  { # why"], 0) == (
+            "resolve_ledger", 1)
 
     #: An unreadable definition must raise an ASSERTION that names what it looked for,
     #: never a bare `StopIteration` — the traceback-blames-the-test shape this helper
