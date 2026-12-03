@@ -19604,7 +19604,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        unconditionally, which is what bash does. A `|`/`|&` never runs its
        right-hand side in THIS shell at all (every pipeline stage is a subshell),
        so that side is never graded either — and the operator continues across a
-       newline, so it is named in `_REACH_TRAILING_CONTINUATION` too.
+       newline, so it is named in `_REACH_TRAILING_CONTINUATION` too. ⛔ The
+       subshell premise has TWO halves and the walk implements one: the RIGHT
+       side is ungraded, the LEFT side is not. `{ exit 0; } | cat` cannot end
+       the step any more than `cat f | exit 0` can (bash(1) Pipelines: "Each
+       command in a multi-command pipeline … is executed in its own subshell";
+       measured, `bash -c '{ exit 0; } | cat; echo AFTER'` prints `AFTER`), yet
+       the group spelling is still reported, because the group is opened with
+       `stmt_unconditional=True` and its statements are finished BEFORE the `|`
+       is read. That is the false-RED direction and it is DECLARED below, not
+       claimed as covered (review round 3, #15024 finding 1).
 
     Out of scope, stated plainly — a static token walk is not a shell:
 
@@ -19612,6 +19621,18 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       preserved region;
     - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
       green, deliberately);
+    - the LEFT side of a pipeline when it is a `{ … }` group: `{ exit 0; } |
+      cat` cannot end the step (bash(1) Pipelines — EVERY command in a
+      pipeline runs in its own subshell; measured: `bash -c '{ exit 0; } |
+      cat; echo AFTER'` prints `AFTER`), but it IS still reported here. The
+      group opens with `stmt_unconditional=True` and its statements are finished
+      before the `|` is read, so nothing inside `finish()` can know yet.
+      Declared, NOT claimed as coverage: this is the false-RED direction (the
+      message prescribes deleting correct shell), it is PRE-EXISTING rather than
+      introduced by the newline reset, and it is the GROUP spelling only — the
+      `$( … )` and `( … )` spellings above are already ungraded. Pinned by
+      `test_a_pipeline_left_side_is_a_declared_false_red`, so a narrowing is a
+      deliberate change that updates this control and this docstring;
     - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
       `done` is measured green) — only a `do` body's first statement is graded
       (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
@@ -19712,7 +19733,7 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         # or a newline ends a command), so the first statement of a new line runs
         # on every path UNLESS the previous line ended in a short-circuit
         # operator or a pipe, which makes the next line the SAME logical
-        # statement (`A &&` \n `exit 0` runs the exit only if A succeeds).        #
+        # statement (`A &&` \n `exit 0` runs the exit only if A succeeds).
         # Restoring the flag here is load-bearing, not tidying: it is cleared by
         # `&&`/`||`/`|`/`|&` and by nothing else, the walk iterates PER LINE, and a
         # newline is not a separator token — so without this reset a fail-closed
@@ -19872,7 +19893,11 @@ class TestGatedStepsAreReachable:
     tell a maintainer to delete a fail-closed guard that is already inside an
     `if`. `_unconditional_disarms_before` lists what it declares out of scope
     (`return`, `set -e`, `if false; then … fi`, `x=$(exit 0)`, `( exit 0 )`, a
-    `do` body's second-or-later statement, and `case` arms).
+    `do` body's second-or-later statement, and `case` arms). One entry there is
+    the opposite direction, named so it is not mistaken for coverage: a `{ … }`
+    group on a pipeline's LEFT side cannot end the step either (every pipeline
+    command is a subshell) but is still graded — a declared false RED, pinned by
+    its own control below.
 
     Both directions are pinned by control bodies below, so a future tightening
     cannot reintroduce the one-line false PASS and a future loosening cannot
@@ -19905,20 +19930,23 @@ class TestGatedStepsAreReachable:
     bash — defence in depth, not the grader of record. Stated this plainly so no
     reader takes the pins for more than they are.
 
-    At this head (275 collected, 11 in this class — RE-MEASURE before quoting:
+    At this head (276 collected, 12 in this class — RE-MEASURE before quoting:
     this branch lands other lanes' pins, so the totals move) each shape below
     reds the pin it targets, measured here: `exit 0` as the poll step's first
-    statement, and `true; exit 0` in the same place → `2 failed, 273 passed`;
-    as the poll loop body's first statement → `3 failed, 272 passed`; right
-    after the marker check's `fi` → `4 failed, 271 passed`; and as the
-    preflight retry loop's first body statement → `5 failed, 270 passed`. Each
+    statement, and `true; exit 0` in the same place → `2 failed, 274 passed`;
+    as the poll loop body's first statement → `3 failed, 273 passed`; right
+    after the marker check's `fi` → `4 failed, 272 passed`; and as the
+    preflight retry loop's first body statement → `5 failed, 271 passed`. Each
     mutant reds this class's pin AND the newer driven-step pins that land
     alongside it — depth, not a double count: the numbers are suite totals.
+    (The poll-first row was re-measured at this head; the other rows' PASS
+    counts are its recorded `273/272/271/270` shifted by the one pin this class
+    has gained since, which changes no verdict.)
     Every spelling in the tokenisation rows (item 3 above) reds too: `{ exit
     0; }`, `\\exit 0`, `"exit" 0`, `ex"it" 0`, `e\\xit 0`, `echo "… #677"`
     followed by `exit 0`, and the two shapes that defeated the earlier column
     rule — one stray space, a tab, and a four-space paste. Controls that must
-    stay green, and do: a format-only backslash continuation wrap (275 passed),
+    stay green, and do: a format-only backslash continuation wrap (276 passed),
     a full re-indent of the step's `run:` block, the workflow's own `if …; then
     break; fi` reformatted onto three lines, and ordinary prose containing `}`
     or `do` — a substring rule reds the last one on a CORRECT workflow
@@ -20296,3 +20324,53 @@ class TestGatedStepsAreReachable:
                 "control and the docstring) rather than by accident — an arm "
                 "that only runs under a condition must never red a correct "
                 "workflow.")
+
+    def test_a_pipeline_left_side_is_a_declared_false_red(self):
+        """Declared, NOT claimed: a `{` group LEFT of a pipe cannot end the step.
+
+        Every command in a multi-command pipeline runs in its own subshell
+        (bash(1) Pipelines: "Each command in a multi-command pipeline … is
+        executed in its own subshell"), so `{ exit 0; } | cat` exits only the
+        subshell and the step continues — measured here: `bash -c '{ exit 0; }
+        | cat; echo AFTER'` prints `AFTER`, while the same group WITHOUT the pipe
+        does end the step. The walk still reports the `exit 0` inside the group,
+        because the group opens with `stmt_unconditional=True` and its statements
+        are finished before the `|` is read, so nothing inside `finish()` can
+        know yet.
+
+        That is the false-RED direction (the message prescribes deleting correct
+        shell), it is PRE-EXISTING rather than introduced by the newline reset,
+        and it is the GROUP spelling only — `( exit 0 ) | cat` and
+        `x=$(exit 0) | cat` are already ungraded, which is stated explicitly here
+        so the asymmetry is not re-discovered as a regression.
+
+        ⛔ This asserts the CURRENT verdict, not a desired one: it makes a
+        narrowing a deliberate change (update this control and the docstring)
+        instead of a silent behaviour drift, and it stops a later reader from
+        inferring “every stage is a subshell” means both sides are handled.
+        """
+        for before in (
+                "{ exit 0; } | cat",
+                "{ exit 0; } |& cat",
+                "{ exit 0; } |\ncat",
+                "{ echo x; exit 0; } | cat",
+        ):
+            disarms = self._reach_disarms(before)
+            assert disarms, (
+                f"{before!r} is DECLARED as the pipeline-left-side false RED in "
+                "`_unconditional_disarms_before`'s docstring and is expected to "
+                "still be reported. If it is now ungraded, the walk learned to "
+                "see the pipe — good, but make that a deliberate change: update "
+                "the docstring's residual list and this control in the same "
+                "edit, and check that no live pin depended on the grading.")
+            assert disarms[-1][1].startswith("{"), (
+                f"{before!r}: the reported statement should be the `{{` group "
+                f"itself, got {disarms!r}.")
+        # The sibling spellings bash also runs in a subshell are already green
+        # here — the asymmetry is the group opener's flag, nothing else.
+        for before in ("( exit 0 ) | cat", "x=$(exit 0) | cat"):
+            assert not self._reach_disarms(before), (
+                f"{before!r} runs in a SUBSHELL and cannot end the step, so "
+                "grading it is a false RED — the pipeline's left side is "
+                f"declared ungraded for this spelling; got "
+                f"{self._reach_disarms(before)!r}.")
