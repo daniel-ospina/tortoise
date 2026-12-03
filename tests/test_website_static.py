@@ -3320,7 +3320,7 @@ def _deploy_preflight_marker() -> str:
 
 
 def _poll_echo_lines(body: str) -> list[str]:
-    """The `echo` lines of a step body, keyed on the COMMAND, not on its spacing.
+    r"""The `echo` lines of a step body, keyed on the COMMAND, not on its spacing.
 
     `str.strip()` removes only LEADING whitespace, so the naive
     `line.strip().startswith('echo "')` key MISSES `echo  "…"` (two spaces).
@@ -3343,35 +3343,50 @@ def _poll_echo_lines(body: str) -> list[str]:
     and all six driven poll rows green. A spelling nobody uses TODAY is exactly the
     blind spot a CLOSED-SET pin exists to remove.
 
-    ⛔ THE KEY IS EVERY PRINT VERB IN A COMMAND POSITION (#15046 review rounds 8
-    and 10, each MEASURED). Keying on `'echo "'`, then on `re.match(r'echo\b')`,
-    left the same hole at two different spellings: a concluding line written as
-    `echo '…'`, as `printf '…'`, or as `[ … ] && echo '…'` was invisible to the
-    set equality, which then reported itself CLOSED while a second line printed
-    (`echo 'generation live but this commit is not yet served'` → `1 passed`;
-    `printf 'the deployment is still propagating'` → `1 passed`;
-    `[ "$i" -ge 0 ] && echo 'the deployment is still propagating'` → `1 passed`).
-    A spelling nobody uses TODAY is exactly the blind spot a CLOSED-SET pin exists
-    to remove, so the key is now the print verb in ANY command position.
+    ⛔ THE KEY IS THE WORD, NOT A LINE'S FIRST TOKEN AND NOT THE SEPARATOR CLASS
+    (#15046 review rounds 8, 10 and 11, each MEASURED). Keying on `'echo "'`, then
+    on `re.match(r'echo\b')`, then on a separator-class key
+    left the same hole at three different spellings, and every time the set
+    equality reported itself CLOSED while a second line printed:
 
-    WHAT THIS STILL CANNOT SEE, stated rather than implied, because the size of the
-    residual is the whole question. The set is bounded by a VOCABULARY, not by shell
-    semantics: any print not spelled `echo`/`printf` is out of scope — `cat <<< '…'`,
-    `logger …`, `tee <<< …` and a print reached through a variable (`M=echo; $M …`)
-    all escape it, and each was measured GREEN on this pin (the same sentence
-    written as `echo '…'` or `true; echo '…'` REDs, which is what makes the limit
-    a vocabulary boundary rather than a loose claim). Two things therefore remain
-    unconditional and do NOT rest on this enumeration: `"not yet served"` and
-    `deploy-sha:'$D'` are scanned against the whole `poll_code`, so they are caught
-    however the text is printed; and the acceptance itself reads decided state
-    (`$SHA_STATE`/`$ROUTE_STATE`), never a message. The set equality is what makes
-    a NEW operator-facing line a deliberate act — it cannot see a new line printed
-    by a verb outside the vocabulary, and this paragraph is where that is recorded.
+      `echo 'generation live but this commit is not yet served'`            → green
+      `printf 'the deployment is still propagating'`                        → green
+      `[ "$i" -ge 0 ] && echo 'the deployment is still propagating'`        → green
+      `if true; then echo 'a novel operator-facing sentence'; fi`           → green
+      `command echo '…'` / `builtin echo …` / `env echo …` / `{ echo …; }`  → green
+
+    The third column of those is why the key is no longer positional: a print verb
+    after `then`/`else`/`do`/`command`/`{` is a COMMAND POSITION that no separator
+    class enumerates, so the key is now "the WORD `echo`/`printf`", i.e. a match not
+    glued to a preceding word character (`(?<![\w$.-])`). That is the only spelling
+    dimension left, and it is closed: `echo_err`, `existing_echo=` and `my_echo` all
+    stay out because `_` is a word character.
+
+    Comments are stripped BEFORE the key is applied (`_strip_shell_comment`), because
+    a token-based key otherwise enumerates the `# echo "…"` documentation line.
+
+    WHAT THIS STILL CANNOT SEE, stated precisely, because the size of the residual is
+    the whole question. The set is bounded by a VOCABULARY *and* by TEXT: any print
+    not spelled `echo`/`printf` escapes it — `cat <<< 'a novel sentence'`,
+    `logger 'a novel sentence'`, `tee <<< '…'`, and a print reached through a
+    variable (`M=echo; $M '…'`) were each MEASURED green on this pin. So the set
+    equality is a DECLARATION DISCIPLINE for the two verbs this step uses; it is not
+    a proof that every printing line is enumerated, and a new line printed by
+    anything else is invisible to it. Two properties do NOT rest on the enumeration
+    and were measured independently: `"not yet served"` and `deploy-sha:'$D'` are
+    scanned against the whole `poll_code`, so they are caught however the text is
+    printed (measured: `cat <<< '… not yet served'` reds that scan), and the
+    acceptance itself reads decided state (`$SHA_STATE`/`$ROUTE_STATE`), never a
+    message. Residual in the other direction, stated for symmetry: the token key
+    OVER-captures `MSG="run echo later"`, a heredoc body containing `echo`, and
+    `echo=1` — all fail CLOSED (an extra entry reds the set equality), never a
+    false pass.
     """
     return [
-        line.strip() for line in body.splitlines()
-        if re.search(r'(?:^|[;&|(]|&&|\|\|)\s*(?:echo|printf)\b',
-                     " ".join(line.split()))
+        line.strip()
+        for line in body.splitlines()
+        if re.search(r"(?<![\w$.-])(?:echo|printf)\b",
+                     " ".join(_strip_shell_comment(line).split()))
     ]
 
 
@@ -5231,19 +5246,31 @@ class TestProductRootMarkerContract:
             '# echo "commented out"',
             'printf "different construct\\n"',
             "[ \"$i\" -ge 0 ] && echo 'forced by a guard'",
-            # Every COMMAND POSITION the key must recognise. Measured round 10:
-            # narrowing the separator class to `(?:^|&&)` — or dropping the
-            # trailing `\b` — left every row green, so without these probes the
-            # key could be simplified until it no longer caught the spelling the
-            # round itself was fixing.
+            # ⛔ EVERY POSITION A PRINT VERB CAN OCCUPY, each measured GREEN under a
+            # key that enumerated only some of them (rounds 10 and 11). A separator
+            # class covers `;`, `|`, `||` and `(`; it does NOT cover a verb after
+            # `then`, `command`, `builtin`, `env` or `{` — which is why the key is
+            # the WORD, not a position.
             "A=1; echo 'after a semicolon'",
             "foo | echo 'after a pipe'",
             "foo || echo 'after an or'",
             "( echo 'in a subshell'",
-            # …and these must NOT be enumerated: they are not prints, and the word
-            # boundary is what keeps a suffixed variable out of the set.
+            "if true; then echo 'after then'; fi",
+            "if false; then :; else echo 'after else'; fi",
+            "for x in 1; do echo 'inside do'; done",
+            "command echo 'through command'",
+            "builtin echo 'through builtin'",
+            "env echo 'through env'",
+            "{ echo 'inside a group'; }",
+            'x=$(echo "inside a substitution")',
+            # …and these must NOT be enumerated. `# echo …` is a COMMENT (stripped
+            # before the key), `echo_err`/`existing_echo`/`my_echo` are not the word
+            # `echo` (a preceding `_` is a word character), and the assignment's
+            # `echo` is preceded by `_` too.
+            '# echo "commented out"',
             'echo_err "suffixed, not the verb"',
             'existing_echo=assignment',
+            'my_echo "prefixed, not the verb"',
         ])
         assert _poll_echo_lines(body) == [
             'echo "one space"',
@@ -5255,12 +5282,22 @@ class TestProductRootMarkerContract:
             "foo | echo 'after a pipe'",
             "foo || echo 'after an or'",
             "( echo 'in a subshell'",
+            "if true; then echo 'after then'; fi",
+            "if false; then :; else echo 'after else'; fi",
+            "for x in 1; do echo 'inside do'; done",
+            "command echo 'through command'",
+            "builtin echo 'through builtin'",
+            "env echo 'through env'",
+            "{ echo 'inside a group'; }",
+            'x=$(echo "inside a substitution")',
         ], (
-            "the poll's `echo`-set key is whitespace-sensitive again — "
-            "`echo  \"…\"` (two spaces) is invisible to a prefix test on "
-            "`line.strip()`, and a CLOSED-SET pin that misses a line reports the "
-            "set as closed while a second concluding line prints (#15046 round 9, "
-            "measured: that line stayed at 11 passed)."
+            "the poll's closed-set KEY missed a print verb, so the set reported "
+            "itself CLOSED while a second line printed. Every spelling below was "
+            "measured GREEN under an earlier key: two spaces (round 9), a "
+            "single-quoted `echo` and a bare `printf` (round 10), and a verb after "
+            "`then`/`else`/`do`/`command`/`{` (round 11, the reason the key is now "
+            "the WORD rather than a command position). A key that misses a line is "
+            "a false PASS on a CLOSED-SET pin."
         )
 
 
