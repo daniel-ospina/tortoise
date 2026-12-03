@@ -2567,6 +2567,19 @@ def decompose(rows: list[dict], *, arm: str = "cold",
     # the same, which is what makes §1's fit-vs-composition agreement tighter.
     story = max(0.0, pc2 - s2_sys - clause)
     embed = max(0.0, pc4 - s4_sys - story - clause)
+    #: ⛔ THE BEFORE/AFTER PAIR THE PROSE PRINTS IS DERIVED, NOT COPIED. The
+    #: paragraph that explains the source-transcript subtraction used to print a
+    #: hand-copied "2,656 → 2,110" — and BOTH terms move together whenever the
+    #: corpus or the pack vocabulary does (they moved by the same ~31 tokens when
+    #: `indicator` became a core Object kind, #15118), so the regeneration left a
+    #: stale pair in the document that CONTRADICTED the solved row two lines
+    #: below it while the regenerate-the-bundle test stayed green: the literal
+    #: lived here, so every regeneration faithfully re-emitted it (#15115).
+    #: Same construction as `_per_call`, with the tail left IN.
+    pc2_with_the_tail = statistics.median([
+        r["stages"]["s2"]["prompt_tokens"] / r["stages"]["s2"]["calls"]
+        for r in docs if (r["stages"].get("s2") or {}).get("calls")])
+    story_with_the_tail = max(0.0, pc2_with_the_tail - s2_sys - clause)
     #: the median per-call tail (0 for a transcript-free corpus — which the nine
     #: affected documents above are not; see `source_transcript` in the result).
     tail_med = statistics.median(list(tails.values())) if tails else 0
@@ -2636,6 +2649,9 @@ def decompose(rows: list[dict], *, arm: str = "cold",
             "documents_with_a_tail": sum(1 for v in tails.values() if v),
             "tokens_per_call_median": tail_med,
             "tokens_per_call_max": max(tails.values()) if tails else 0,
+            #: the subtraction's own before/after pair, both derived (see above)
+            "story_with_the_tail": round(story_with_the_tail, 1),
+            "story_after_the_subtraction": round(story, 1),
         },
         "solved": {"story_tokens": round(story, 1),
                    "embed_list_tokens": round(embed, 1),
@@ -3475,8 +3491,10 @@ def render_decompose(dec: dict) -> str:
             f"{st['tokens_per_call_max']:,} tokens per call). Those tails are "
             "**subtracted per document before the medians**, so the *S1's story* "
             "row is the narrative alone — without the subtraction it books "
-            "verbatim source text as narrative (measured: 2,656 → 2,110 tokens "
-            "per S2 call). The median document carries none, which is why the "
+            "verbatim source text as narrative (measured: "
+            f"{st['story_with_the_tail']:,.0f} → "
+            f"{st['story_after_the_subtraction']:,.0f} tokens per S2 call). "
+            "The median document carries none, which is why the "
             "correction moves the row and adds no row of its own.")
         lines.append("")
     solved = dec["solved"]

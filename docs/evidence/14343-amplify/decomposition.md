@@ -40,7 +40,7 @@ arm `cold` · 50 documents · median document 5,211.0 tokens · calls/doc 3.98 (
 
 The document itself is NOT in that table: it is the fit's slope, 8,754 tokens/doc (1.68 × 5,211.0) against the fitted 11,250. S1 sends the WHOLE document once per call, and a majority of documents take a second S1 call, so the document is paid for ~2x — 34 of 50 documents here.
 
-⚠️ **9 of 50 documents carry a SOURCE TRANSCRIPT block** (S2 and S4 append it outside the template whenever the EDU text fits the 8,000-char cap; up to 1,976 tokens per call). Those tails are **subtracted per document before the medians**, so the *S1's story* row is the narrative alone — without the subtraction it books verbatim source text as narrative (measured: 2,656 → 2,110 tokens per S2 call). The median document carries none, which is why the correction moves the row and adds no row of its own.
+⚠️ **9 of 50 documents carry a SOURCE TRANSCRIPT block** (S2 and S4 append it outside the template whenever the EDU text fits the 8,000-char cap; up to 1,976 tokens per call). Those tails are **subtracted per document before the medians**, so the *S1's story* row is the narrative alone — without the subtraction it books verbatim source text as narrative (measured: 2,625 → 2,078 tokens per S2 call). The median document carries none, which is why the correction moves the row and adds no row of its own.
 
 Solved dynamic regions: the S1 story is **2,078** tokens as the later stages see it, and S2's embed list is re-serialized into S4's prompt at **12,412** tokens — 1.23× S2's own emission.
 
