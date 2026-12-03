@@ -7908,14 +7908,14 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # Generation 35 (#15002): MARKER-ONLY on the read half — the behaviour lives in
     # the capture half — but `contract_version_for("pi")` grades the PAIR as one
     # contract and answers None when the markers disagree.
-    35: "4a811c82b92d9391a8619783eb1f9a5cef61856b0bdb65bd544f3de39e7070c9",
+    35: "4e767754ec0e5b222724e52b2d1913f7d08501697a501f58415182e48409d38a",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    35, "4a811c82b92d9391a8619783eb1f9a5cef61856b0bdb65bd544f3de39e7070c9")
+    35, "4e767754ec0e5b222724e52b2d1913f7d08501697a501f58415182e48409d38a")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():
