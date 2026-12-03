@@ -1601,6 +1601,13 @@ jobs:
             # pipe exits at its first match, `echo`/`curl` then takes SIGPIPE and
             # `pipefail` makes the pipeline's status 141 — the file race the
             # preflight step documents at its own marker check.
+            # ⛔ REMOVE THE FILE FIRST (review round 3, measured): a response whose
+            # HEADERS arrive and whose body never does makes curl exit 18 while
+            # `%{http_code}` is `200`, and curl leaves an `-o` file it never wrote
+            # UNTOUCHED — so `[ "$D" = "200" ]` is true and the grep would read
+            # the PREVIOUS attempt's document. Removing the file makes that state
+            # indistinguishable from "no document", which fails closed.
+            rm -f "$SHA_BODY"
             D=$(curl -s --max-time 20 -o "$SHA_BODY" -w '%{http_code}' https://premiselabs.co/tortoise || true)
             # ⛔ ONE DECISION, ONE PLACE (review round 2, measured). The commit
             # state is computed HERE and both the acceptance and the exhaustion

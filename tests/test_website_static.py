@@ -4799,6 +4799,23 @@ class TestProductRootMarkerContract:
             f"(state at {state_at}, condition at {cond_at}, acceptance at "
             f"{acceptance_at}, break at {break_at}) — a decision computed after "
             "the condition it decides can only report, never gate")
+        remove_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip() == 'rm -f "$SHA_BODY"'), None)
+        probe_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip().startswith("D=$(curl")), None)
+        assert remove_at is not None and probe_at is not None, (
+            "the poll no longer removes `$SHA_BODY` before its commit-scoped "
+            "fetch (or no longer fetches at all). Measured round 3: a response "
+            "with headers and no body makes curl exit 18 while `%{http_code}` is "
+            "200, and curl leaves an `-o` file it never wrote UNTOUCHED — so without "
+            "the removal the grep reads the PREVIOUS attempt's document and the "
+            "poll certifies a deploy it never read.")
+        assert remove_at < probe_at, (
+            f"`rm -f \"$SHA_BODY\"` sits AFTER the fetch (remove at {remove_at}, "
+            f"probe at {probe_at}) — it then deletes the document it just fetched")
+
         assert "https://premiselabs.co/tortoise" in poll_flat, (
             "the poll's commit-scoped probe no longer reads "
             "https://premiselabs.co/tortoise — the URL is the document the "
@@ -4818,6 +4835,16 @@ class TestProductRootMarkerContract:
             "the poll's exhaustion message greps for the marker ITSELF instead of "
             "reading `$SHA_STATE` — a second decision point for the same fact, "
             "free to disagree with the acceptance above")
+        # ⛔ AND NOTHING AFTER IT (review round 3, measured): interpolating
+        # `$SHA_STATE` and then APPENDING a claim ("— so the miss is the routing
+        # contract") reproduces round 2's defect while every pin above stays
+        # green, because the appended text is neither a `grep` nor a missing
+        # variable. The line must END at the observed state.
+        assert re.search(r'\$SHA_STATE"\s*$', exhaustion_line), (
+            "the poll's exhaustion message carries text AFTER `$SHA_STATE` "
+            f"({exhaustion_line!r}). Anything appended there is a claim about "
+            "which half missed that the message did not observe — the exact shape "
+            "review round 2 measured and round 3 showed this pin still allowed.")
 
 
         # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
@@ -19273,6 +19300,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     if [ "$body" = "stale-sha" ]; then
       document='<html><body data-page="product">stub<!-- deploy-sha: 0000000000000000000000000000000000000000 --></body></html>'
     fi
+    # ⛔ THE HEADER-ONLY RESPONSE (review round 3, measured): curl reports
+    # `%{http_code}=200` and leaves an `-o` file it never wrote UNTOUCHED. This
+    # kind must therefore write NOTHING and print NOTHING, so a body that greps
+    # the previous attempt's file is caught.
+    if [ "$body" = "no-body" ]; then
+      document=""
+      body="no-body"
+    fi
     # ⛔ WHAT THIS STUB ACTUALLY DELIVERED, in a record an arm can read. $PROBE_LOG
     # is one URL per probe because arms assert its EXACT list; the ANSWER a body
     # got belongs on its own line anyway, and it is what a driven arm must
@@ -19289,14 +19324,17 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # "200 markerless" for a request whose document went to `/dev/null`, or for a
     # redirect where nothing is delivered at all (round 11, measured).
     record() {
-      if [ "$body" = "plain" ]; then
+      if [ "$body" = "plain" ] || [ "$body" = "no-body" ]; then
         printf '%s %s markerless\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
       else
         printf '%s %s marked\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
       fi
     }
     if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
-      if printf '%s' "$document" > "$out"; then
+      if [ "$body" = "no-body" ]; then
+        # 200 headers, no body: the `-o` file is left as it was.
+        :
+      elif printf '%s' "$document" > "$out"; then
         record
       else
         # Real curl: 23 = write error. Reported, never silently served.
@@ -19785,19 +19823,22 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     ) -> None:
         """The `D` arm's own gate: a `/tortoise` that answers non-200 is not accepted.
 
-        What this actually pins is `[ "$D" = "200" ]` — the status gate on the
-        commit-scoped read. That matters because `$SHA_BODY` is a FIXED path: a
-        transport failure after headers (`curl` exit 18 still reports
-        `%{http_code}=200`) leaves the PREVIOUS attempt's bytes in the file, and
-        only the status gate stands between that and a marker read from a stale
-        file. Removing `[ "$D" = "200" ]` while keeping the `grep` is a measured
-        false PASS (`rc=0`, "deploy complete" on a `/tortoise` 503).
+        What this pins is `[ "$D" = "200" ]` — the status gate on the
+        commit-scoped read. Removing it while keeping the grep is a measured false
+        PASS (`rc=0`, "deploy complete" on a `/tortoise` 503).
 
-        ⛔ SCOPE, so this docstring cannot be read for more than it is: the driven
-        stub writes its body whenever `-o` names a file, so this row does NOT
-        reproduce the stale-body state (the file holds THIS attempt's body). The
-        real hazard is real but unpinned as a `$SHA_BODY`-reuse case; what is
-        pinned is the gate that makes it harmless.
+        ⛔ SCOPE, corrected by review round 3 from a FALSE version of this very
+        docstring: the status gate does NOT protect against a stale `$SHA_BODY`.
+        Measured — a response whose headers arrive and whose body never does makes
+        curl exit 18 while `%{http_code}` is `200`, and curl leaves an `-o` file it
+        never wrote UNTOUCHED, so `D = "200"` and a grep reads the PREVIOUS
+        attempt's document. What protects is `rm -f "$SHA_BODY"` before the fetch
+        (pinned by `test_the_poll_removes_the_document_before_each_fetch`), which
+        turns that state into "no document" and fails closed. This arm's 503 is the
+        SIMPLER case: a status gate rejecting a document that WAS written.
+
+        The driven stub writes its body whenever `-o` names a file, so this row
+        does not reproduce the header-only-200 state; the seeded-file test does.
         """
         body = _deploy_step("Poll deploy completion").get("run") or ""
         unreadable = dict(self.POLL_CONTRACT)
@@ -19816,6 +19857,43 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "routing contract above` on a line whose own `/docs` was 301: "
             f"out={out[-400:]!r}")
         assert "deploy complete" not in out
+
+    def test_the_poll_removes_the_document_before_each_fetch(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ THE STALE-DOCUMENT STATE, driven (review round 3, measured P2).
+
+        `$SHA_BODY` is a FIXED path and curl does not truncate an `-o` file it
+        never wrote: a response whose HEADERS arrive and whose body never does
+        makes curl exit 18 while `%{http_code}` is `200`. So `[ "$D" = "200" ]`
+        passes and the grep reads the PREVIOUS attempt's document — a poll that
+        certifies a deploy on a response it never read. This test seeds exactly
+        that earlier document (this commit's marker) and then serves the
+        header-only 200: the poll must NOT certify.
+
+        The seeded file is written where the step's own path points
+        (`$RUNNER_TEMP/deploy-sha-probe.html`), so this is the real state and not
+        a metaphor. Without `rm -f "$SHA_BODY"` the run certifies (rc=0); with it,
+        the state is "no document" and the poll exhausts.
+        """
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        stub = dict(self.POLL_CONTRACT)
+        # 200 status, no document written — the header-only response's effect.
+        stub["https://premiselabs.co/tortoise"] = ("200", "-", "no-body")
+        (tmp_path / "seeded").mkdir()
+        (tmp_path / "seeded" / "deploy-sha-probe.html").write_text(
+            f'<html><body data-page="product">stub<!-- deploy-sha: {self.FIXTURE_SHA} --></body></html>',
+            encoding="utf-8")
+        rc, out, _env_text, _probes = self._run_step(
+            body, stub, tmp_path / "seeded")
+        assert rc != 0, (
+            "the poll certified a deploy from the PREVIOUS attempt's document: a "
+            "200 whose body never arrived left the seeded `$SHA_BODY` in place and "
+            "`[ \"$D\" = \"200\" ]` passed, so the marker it read belongs to a "
+            f"different response. out={out[-400:]!r}")
+        assert "deploy complete" not in out, (
+            f"the poll printed 'deploy complete' from a document it never read: "
+            f"out={out[-400:]!r}")
 
 
 # Bash is tokenised, not searched: `ex"it" 0`, `e\xit 0`, `{ exit 0; }` and
