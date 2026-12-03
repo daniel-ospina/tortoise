@@ -19187,7 +19187,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 # `${X#pat}`, `$((8#17))` are text, so the line keeps running), and
 # `_split_punctuation` splits shlex's punctuation RUNS so the `;` in `));` is a
 # statement separator again. Both were measured GREEN before they were fixed.
-_REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "&"}
+_REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&"}
+# A TRAILING `&&`/`||`/`|`/`|&` in the RAW code line: a legal bash continuation
+# across the newline, so the next line belongs to the SAME logical statement.
+# ⛔ Matched on the raw TEXT, not on the last TOKEN: shlex strips quotes, so the
+# ARGUMENT word in `printf '%s\n' "||"` arrives as the token `||` while bash
+# ends the statement at the newline. Keying this on tokens left the next line's
+# `exit 0` ungraded over a dead step — measured, found by review (#15024).
+# ⛔ And raw TEXT is not enough either: `grep x /dev/null \|` is an ARGUMENT
+# (bash runs what follows — measured), so the match only counts when the
+# operator is not backslash-ESCAPED. `_reach_trailing_continuation` does that
+# parity count; a bare `search` here read an escaped `\|` as a pipe and left the
+# next line ungraded (review round 2, #15024).
+_REACH_TRAILING_CONTINUATION = re.compile(r"(?:\|&|&&|\|\||\|)\s*$")
 _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
@@ -19214,7 +19226,7 @@ _REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 _REACH_WORD_START = set(" \t\n;|&()<>")
 # The characters shlex's `punctuation_chars` groups into RUNS (`));`, `((`).
 _REACH_PUNCTUATION = ";&|()"
-_REACH_PUNCTUATION_PAIRS = {";;", "&&", "||"}
+_REACH_PUNCTUATION_PAIRS = {";;", "&&", "||", "|&"}
 
 
 def _strip_bash_comment(line: str) -> str:
@@ -19404,12 +19416,51 @@ def _reach_next_statement_unconditional(
     applied to `&&`/`||`: it keeps both shapes the controls pin (`false || exit
     0`, `true && exit 0`) while un-grading the fail-closed guards
     (`[ -z "$X" ] || exit 1`).
+
+    A PIPE never runs its right-hand side in THIS shell: every stage of a
+    pipeline runs in a SUBSHELL (bash(1) Pipelines), so `cat f | exit 0` exits
+    only the subshell and the step continues — measured, `bash -c 'echo hi |
+    exit 0; echo AFTER'` prints `AFTER`. Grading it would be a false RED and
+    reading it as unconditional would be a false PASS, so it is named here.
+    `|&` (`2>&1 |`, bash(1) Pipelines) is the SAME operator with a stderr dup,
+    so it is one token here and treated identically; splitting it into `|` then
+    `&` re-graded the right-hand side and prescribed editing correct shell
+    (`cmd |& tee log`) — measured by review (#15024).
     """
     if separator == "&&":
         return _reach_constant_true(previous)
     if separator == "||":
         return _reach_constant_false(previous)
+    if separator in ("|", "|&"):
+        return False
     return True
+
+
+def _reach_trailing_continuation(code: str) -> bool:
+    r"""Whether this RAW code line ends in an operator that continues the statement.
+
+    A trailing `&&`, `||`, `|` or `|&` makes the next line part of the SAME
+    logical statement, so the walk must NOT restore "runs unconditionally" there.
+
+    ⛔ The match alone is not the answer: bash ESCAPES an operator character with
+    a backslash, and an escaped one is an ARGUMENT word — `grep x /dev/null \|`
+    runs `grep` and then the next line (measured: a script whose first line is
+    that command and whose second is `exit 0` never reaches its third; the `\|`
+    is passed as grep's PATH argument). Counting the backslashes before the
+    match settles it the way bash does: an ODD count escapes the character, an
+    EVEN count is a literal backslash followed by a real operator (`a \\| b` is
+    a pipeline). Reading the match alone exempted `\|` and `\|\|` and left the
+    next line's `exit 0` ungraded — the fail-OPEN direction, measured by review
+    (#15024).
+    """
+    match = _REACH_TRAILING_CONTINUATION.search(code)
+    if match is None:
+        return False
+    index, escapes = match.start() - 1, 0
+    while index >= 0 and code[index] == "\\":
+        escapes += 1
+        index -= 1
+    return escapes % 2 == 0
 
 
 def _reach_statement_disarms(tokens: list[str]) -> bool:
@@ -19550,7 +19601,10 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        file's own steps write, and prescribed deleting it. This is the same rule
        already applied to a `then` arm (item 2), extended to the short-circuit
        operators; `;`, `;;` and `&` keep grading the next statement
-       unconditionally, which is what bash does.
+       unconditionally, which is what bash does. A `|`/`|&` never runs its
+       right-hand side in THIS shell at all (every pipeline stage is a subshell),
+       so that side is never graded either — and the operator continues across a
+       newline, so it is named in `_REACH_TRAILING_CONTINUATION` too.
 
     Out of scope, stated plainly — a static token walk is not a shell:
 
@@ -19625,7 +19679,9 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     # Whether THIS statement is reached on every path. Set by the separator that
     # ENDED the previous one (`_reach_next_statement_unconditional`), so a
     # short-circuit with a non-constant operand marks its right-hand side
-    # conditional rather than unconditional.
+    # conditional rather than unconditional — and RESTORED at every new line,
+    # because bash's newline is a command separator (see the line-boundary reset
+    # below, #15024).
     stmt_unconditional = True
     stmt_line = 0
     disarms: dict[tuple[int, str], None] = {}
@@ -19648,8 +19704,29 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
             return stack.pop()
         return None
 
+    # Last CODE line walked, for the line-boundary reset below. The RAW text is
+    # what the reset keys on: see `_REACH_TRAILING_CONTINUATION`.
+    prev_code = ""
     for line_idx in range(k):
-        for token in _reach_tokens(lines[line_idx][1]):
+        # ⛔ bash's NEWLINE IS A COMMAND SEPARATOR (bash(1) DEFINITIONS: a blank
+        # or a newline ends a command), so the first statement of a new line runs
+        # on every path UNLESS the previous line ended in a short-circuit
+        # operator or a pipe, which makes the next line the SAME logical
+        # statement (`A &&` \n `exit 0` runs the exit only if A succeeds).        #
+        # Restoring the flag here is load-bearing, not tidying: it is cleared by
+        # `&&`/`||`/`|`/`|&` and by nothing else, the walk iterates PER LINE, and a
+        # newline is not a separator token — so without this reset a fail-closed
+        # `cmd || exit 1` guard ungraded the WHOLE REST OF THE STEP. Measured
+        # (#15024): a base-indent `exit 0` inserted after the preflight's
+        # `HOP=$(curl … || true)` line left both pins GREEN while the entire
+        # tortoise warn-half — the HOP probe, `HOP_CODE`/`HOP_LOC`, the `case`,
+        # the destination compare and the `TORTISE_HOST_CHECK=1` export — was
+        # dead. Graded on the same body one commit earlier, so this is a
+        # regression the flag introduced, not a shape it forgot.
+        if not _reach_trailing_continuation(prev_code):
+            stmt_unconditional = True
+        tokens_here = _reach_tokens(lines[line_idx][1])
+        for token in tokens_here:
             if token in _REACH_SEGMENT_SEPARATORS:
                 previous = list(stmt)
                 finish()
@@ -19762,6 +19839,10 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         # A newline ends a statement in bash too, so a line's last statement is
         # finished here rather than merging into the next line's first one.
         finish()
+        # Fed to the line-boundary reset at the top of the next iteration: only a
+        # TRAILING `&&`/`||`/`|` exempts that reset, because only then is the
+        # next line the same logical statement.
+        prev_code = lines[line_idx][1]
     finish()
     return sorted(disarms, key=lambda item: item[0])
 
@@ -19824,20 +19905,20 @@ class TestGatedStepsAreReachable:
     bash — defence in depth, not the grader of record. Stated this plainly so no
     reader takes the pins for more than they are.
 
-    At this head (274 collected, 10 in this class — RE-MEASURE before quoting:
+    At this head (275 collected, 11 in this class — RE-MEASURE before quoting:
     this branch lands other lanes' pins, so the totals move) each shape below
     reds the pin it targets, measured here: `exit 0` as the poll step's first
-    statement, and `true; exit 0` in the same place → `2 failed, 272 passed`;
-    as the poll loop body's first statement → `3 failed, 271 passed`; right
-    after the marker check's `fi` → `4 failed, 270 passed`; and as the
-    preflight retry loop's first body statement → `5 failed, 269 passed`. Each
+    statement, and `true; exit 0` in the same place → `2 failed, 273 passed`;
+    as the poll loop body's first statement → `3 failed, 272 passed`; right
+    after the marker check's `fi` → `4 failed, 271 passed`; and as the
+    preflight retry loop's first body statement → `5 failed, 270 passed`. Each
     mutant reds this class's pin AND the newer driven-step pins that land
     alongside it — depth, not a double count: the numbers are suite totals.
     Every spelling in the tokenisation rows (item 3 above) reds too: `{ exit
     0; }`, `\\exit 0`, `"exit" 0`, `ex"it" 0`, `e\\xit 0`, `echo "… #677"`
     followed by `exit 0`, and the two shapes that defeated the earlier column
     rule — one stray space, a tab, and a four-space paste. Controls that must
-    stay green, and do: a format-only backslash continuation wrap (274 passed),
+    stay green, and do: a format-only backslash continuation wrap (275 passed),
     a full re-indent of the step's `run:` block, the workflow's own `if …; then
     break; fi` reformatted onto three lines, and ordinary prose containing `}`
     or `do` — a substring rule reds the last one on a CORRECT workflow
@@ -20043,6 +20124,90 @@ class TestGatedStepsAreReachable:
                 "on a correct deploy, whose message prescribes deleting a "
                 "fail-closed guard, is the false-RED class this file's history "
                 "is made of.")
+
+    def test_a_short_circuit_guard_does_not_ungrade_the_NEXT_line(self):
+        r"""A newline ENDS a statement, so the next line's `exit 0` is unconditional.
+
+        The `stmt_unconditional` flag is cleared by a `&&`/`||` whose left side is
+        not a literal, which is correct for the guard ITSELF — but bash's newline
+        is a command separator (bash(1) DEFINITIONS: a blank or a newline ends a
+        command), and the walk iterates per line, so a flag cleared on one line
+        must not survive into the next. Measured (#15024): it did survive, and a
+        base-indent `exit 0` inserted after the `Host preflight` step's
+        `HOP=$(curl … || true)` line left this class GREEN while the whole
+        tortoise warn-half — the HOP probe, `HOP_CODE`/`HOP_LOC`, the `case`, the
+        destination compare and the `TORTISE_HOST_CHECK=1` export — was dead. The
+        helper BEFORE the ladder commit that added this flag graded that `exit 0`
+        (`10676803daf`, the attested head of #15002 — still present locally, but
+        not on `main`'s history because the ladder landed as one squash, so cite
+        it by sha rather than as `main~1`), so the flag introduced the hole rather
+        than inheriting it.
+
+        The rows are graded through a closed `if` body as well, because `fi` is a
+        statement boundary too and the flag leaked across it in the same way.
+
+        ⛔ The exemption is matched on the RAW line, not on the last TOKEN, and
+        both halves of that are pinned here: shlex strips quotes, so the ARGUMENT
+        word in `printf '%s\n' "||"` arrives as the token `||` in a line bash
+        does NOT continue — keying on tokens ungraded the next line's `exit 0`
+        and read a dead step as reachable (measured; found in review, #15024).
+        The same goes for a backslash-ESCAPED operator (`grep x \|`), which raw
+        text alone also read as a pipe. A PIPE and `|&` are exempted for the
+        opposite reason: their right-hand side runs in a SUBSHELL and can never
+        end the step, so grading `cat f |` ⏎ `exit 0` would be a false RED
+        (`bash -c 'echo hi | exit 0; echo AFTER'` prints `AFTER`).
+        """
+        for before in (
+                '[ -z "$X" ] || exit 1\nexit 0',
+                'HOP=$(curl -s "$URL" || true)\nexit 0',
+                'if [ -z "$X" ]; then\n  echo no || die\nfi\nexit 0',
+                # Row 4 shifts the reported INDEX (the blank line is dropped by
+                # `_run_code_lines`); the verdict is row 1's. Kept as an index
+                # control, not as a claim that a blank line is observable.
+                '[ -z "$X" ] || exit 1\n\nexit 0',
+                # Operator words that are ARGUMENTS, not operators: bash ends the
+                # statement at the newline, so the exit below runs on every path.
+                'printf \'%s\\n\' "||"\nexit 0',
+                'echo \\&\\&\nexit 0',
+                'echo "a &&"\nexit 0',
+                'grep x /dev/null \\|\nexit 0',
+                'printf \'%s\\n\' \\|\\|\nexit 0',
+        ):
+            disarms = self._reach_disarms(before)
+            assert disarms and disarms[-1][1] == "exit 0", (
+                f"{before!r} runs `exit 0` on its OWN line, after a completed "
+                "`||` guard — bash ends the guard's statement at the newline, so "
+                "the exit runs on every path and kills the step — but the helper "
+                "reported it as conditional: "
+                f"{disarms!r}. That is the fail-OPEN direction: the step is dead "
+                "and the pin says it is reachable.")
+        # Controls: the RESET must not be blanket. A trailing short-circuit makes
+        # the next line part of the SAME logical statement, so its right-hand side
+        # is conditional and grading it would be a false RED on correct bash.
+        for before in (
+                '[ -n "$X" ] &&\nexit 0',
+                '[ -z "$X" ] ||\nexit 1',
+                # A pipeline's right-hand side is a SUBSHELL, so it cannot end the
+                # step whether or not the newline falls before it. `|&` is the
+                # same operator with a stderr dup, and splitting it into `|` then
+                # `&` re-graded the right-hand side (review, #15024).
+                'cat /dev/null | exit 0',
+                'cat /dev/null |\nexit 0',
+                'cat /dev/null |&\nexit 0',
+                'cat /dev/null |& exit 0',
+                '[ -n "$X" ] &&\ncat /dev/null |\nexit 0',
+                # The continuation exemption survives a BLANK line between the
+                # operator and the statement: bash still reads one statement.
+                '[ -n "$X" ] &&\n\nexit 0',
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} is ONE logical statement continued across the "
+                "newline, so the exit runs only for one outcome of the left side "
+                "and must stay ungraded — the helper graded it: "
+                f"{self._reach_disarms(before)!r}.")
+        # A LITERAL left side fixes the outcome, so it stays graded across the
+        # newline exactly as it does on one line.
+        assert self._reach_disarms("true &&\nexit 0") == [(1, "exit 0")]
 
     def test_an_arm_bash_cannot_skip_is_graded(self):
         """`if true` / `while true` cannot be skipped, so an `exit` there kills it.
