@@ -10,9 +10,13 @@ Reproduce:
 ```bash
 uri="$(uv run python tools/test_lane.py uri)" || exit 1   # start a lane container
 eval "$uri"
+# ⛔ the exact inputs that produced measurement.json — `--growth-points` is what
+# makes stage B's 4 MB understatement: it is the bytes the graph gains between
+# the sweep and the refusal.
 uv run python tools/projection_eviction_shadow.py \
-    --graph sha13989 --org team-13989 --cap-mb 20 --retired-mb 45 \
-    --execute --out /tmp/shadow.json
+    --graph sha13989a --org team-13989 --cap-mb 20 --retired-mb 45 \
+    --points 8000 --hubs 200 --sources 40 \
+    --execute --shed-mb 6 --growth-points 1200 --out /tmp/shadow.json
 uv run python tools/test_lane.py down
 ```
 
@@ -77,10 +81,16 @@ would silently understate the very cap input this exists to supply").
 | **org sum** | **68** |
 | cap / hard stop | 20 / 30 |
 | org excess over the cap | **48** |
+| org excess over the stop | **38** |
 
-The excess is **larger than the whole live graph**, so `shed_target_mb` returns
-`None`: the pass deletes everything the executor allows and still refuses. That
-is the policy's entire cost with none of its benefit, on a write door.
+Both excesses are **larger than the whole live graph** (48 vs 23, and 38 vs 23),
+so `shed_target_mb` returns `None` **against either target**. That distinction is
+reported on purpose: the gate admits only while `used < refuse_at`, so a pass
+that reached the cap would also clear the stop, while a pass that could clear
+only the stop admits the write the owner cares about without leaving headroom.
+Here *neither* is reachable — the pass deletes everything the executor allows and
+still refuses. That is the policy's entire cost with none of its benefit, on a
+write door.
 
 The arithmetic is now a function rather than a hope:
 `projection_eviction.shed_target_mb(graph_mb, org_used_mb, org_target_mb)` — the
@@ -91,11 +101,16 @@ above as an explicit `None`.
 
 | deployment | ranked keys | what a pass would do |
 |---|---|---|
-| defaults (`TORTOISE_READ_LEDGER` and `TORTOISE_USAGE_SIGNAL` both unset) | **0** | "no evictable candidates left" — frees nothing |
-| instrumented (fixture fold) | 8,240 | 7,997 never-read ranked first; one 200-node pass selected |
+| defaults — measured, not assumed: `read_ledger.enabled()` **False**, `usage_signal.enabled()` **False**, `read_ledger.fold()` **0 rows** | **0** | "no evictable candidates left" — frees nothing |
+| instrumented (fixture fold) | 8,240 | 7,997 never-read ranked first; **200 would be deleted in one pass, 0 unresolvable** |
 
 **Arming the seam on a default deployment cannot free a single byte.** The
-writer of `read_ledger` runs only behind its flag, so the pool is empty.
+writer of `read_ledger` runs only behind its flag, so the pool is empty — and the
+gate proof is the predicates themselves, not a hand-built empty fold: the tool
+reads `read_ledger.enabled()`, `usage_signal.enabled()` and the real
+`read_ledger.fold()` at the moment of measurement, and records all three beside
+the count. (The first cut of this table asserted `rank(LedgerFold()) == []`, which
+is a tautology that passes with both flags ON — the review's P1.)
 
 ## E — and the sanctioned signal is not a drop-in
 

@@ -459,12 +459,28 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
 
 def stage_c_units(live_mb: float, *, cap_mb: float,
                   retired_mb: float) -> dict[str, Any]:
-    """The org budget against the per-graph pass, on the measured shape."""
+    """The org budget against the per-graph pass, on the measured shape.
+
+    ⛔ TWO REACHABILITIES ARE REPORTED, because they answer different questions
+    and a pass is admitted by the WEAKER one:
+
+    * **vs the CAP** — what leaves headroom: evicting to here means the next few
+      writes do not have to make room again.
+    * **vs the HARD STOP** — the bare minimum that stops THIS refusal: the gate
+      admits only while ``used < refuse_at``, so a pass that lands at the stop
+      still refuses. Reporting the cap alone would overstate the refusal (a graph
+      that can clear the stop but not the cap admits the write the owner cares
+      about); reporting only the stop would overstate the eviction budget. The
+      verdict below is only trustworthy because BOTH say unreachable — measured,
+      not assumed (48 MB excess vs the cap, 38 MB vs the stop, against a 23 MB
+      graph).
+    """
     from tortoise.projection_eviction import shed_target_mb
 
     org_mb = live_mb + retired_mb
     stop = cap_mb * 1.5  # CapBand(warn_at=1.0, refuse_at=1.5) — the gate's own band
-    target = shed_target_mb(live_mb, org_mb, cap_mb)
+    at_cap = shed_target_mb(live_mb, org_mb, cap_mb)
+    at_stop = shed_target_mb(live_mb, org_mb, stop)
     return {
         "live_graph_mb": live_mb,
         "retired_graph_mb": retired_mb,
@@ -472,12 +488,19 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
         "cap_mb": cap_mb,
         "hard_stop_mb": stop,
         "org_excess_mb": round(org_mb - cap_mb, 3),
-        "per_graph_target_mb": target,
-        "reachable": target is not None,
+        "org_excess_over_stop_mb": round(org_mb - stop, 3),
+        "per_graph_target_mb": at_cap,
+        "per_graph_target_at_stop_mb": at_stop,
+        "reachable": at_cap is not None,
+        "reachable_at_stop": at_stop is not None,
         "note": (
-            "the live graph alone cannot bring the org under the cap — a pass "
-            "over it deletes everything the executor allows and still refuses"
-            if target is None else
+            "the live graph alone cannot bring the org under the CAP or the "
+            "STOP — a pass over it deletes everything the executor allows and "
+            "still refuses"
+            if at_cap is None and at_stop is None else
+            "the live graph can clear the stop but not the cap — the write is "
+            "admitted only until the next few bytes"
+            if at_cap is None else
             "the live graph can reach the cap on its own"),
     }
 
@@ -497,9 +520,19 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
         measure=lambda: _reading(proj),
         record_probe=record_probe(record, org_id, graph_id),
         folded=folded, batch=200, max_passes=6, dry_run=True)
-    # The DEFAULT deployment: `TORTOISE_READ_LEDGER` and `TORTOISE_USAGE_SIGNAL`
-    # are both off, so there is no usage signal at all.
-    empty = rank(LedgerFold())
+    # The DEFAULT deployment, MEASURED rather than assumed: the policy's own fold
+    # is asked for its rows through the real reader, and both signal predicates are
+    # recorded beside it. `TORTOISE_READ_LEDGER` gates the WRITER, so with it unset
+    # there is no candidate pool at all.
+    from tortoise import read_ledger, usage_signal
+
+    default_fold = read_ledger.fold()
+    empty = rank(default_fold)
+    default_flags = {
+        "read_ledger_enabled": bool(read_ledger.enabled()),
+        "usage_signal_enabled": bool(usage_signal.enabled()),
+        "read_ledger_rows": len(default_fold.rows),
+    }
     default_dry = make_room(
         proj.g, target_mb=target_mb,
         measure=lambda: _reading(proj),
@@ -519,6 +552,7 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
         },
         "default_deployment": {
             "ranked_keys": len(empty),
+            "signals": default_flags,
             "report": default_dry.as_dict(),
         },
     }
@@ -660,6 +694,18 @@ def main(argv: list[str] | None = None) -> int:
         report["live_graph_grown_mb"] = grown.total_mb
         grown_mb = grown.total_mb or 0.0
 
+        # D FIRST, and the order is load-bearing: the shadow pass must see the
+        # fixture as BUILT. Run after A, its coldest `batch` candidates are the
+        # nodes A already deleted, so its dry run reports "200 unresolvable" —
+        # an ordering artefact of the tool, not a property of the policy (the
+        # review's P2, and the reason the stage order is stated here).
+        report["stages"]["D_shadow"] = stage_d_shadow(
+            proj, folded, graph_id=args.graph_id,
+            target_mb=max(0.0, grown_mb - args.shed_mb),
+            record=record, org_id=args.org)
+        # E: the sanctioned signal, and whether it can rank the same pool.
+        report["stages"]["E_usage_signal"] = stage_e_signal(folded)
+
         # A: the seam, on a real graph — BOTH handle shapes.
         #
         # A1 passes the PROJECTION itself, which is what `make_room`'s own
@@ -688,13 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         report["stages"]["C_units"] = stage_c_units(
             after_a.total_mb or 0.0, cap_mb=args.cap_mb,
             retired_mb=args.retired_mb)
-        # E: the sanctioned signal, and whether it can rank the same pool.
-        report["stages"]["E_usage_signal"] = stage_e_signal(folded)
-        # D: the shadow.
-        report["stages"]["D_shadow"] = stage_d_shadow(
-            proj, folded, graph_id=args.graph_id,
-            target_mb=max(0.0, (after_a.total_mb or 0.0) - 1.0),
-            record=record, org_id=args.org)
+
     finally:
         proj.close()
 
