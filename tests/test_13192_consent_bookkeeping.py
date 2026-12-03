@@ -5800,3 +5800,120 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         assert outside == [], (
             "the bare word `eli` in a `for` loop was read as the guard's `else`/`elif` "
             f"branch — a false BLOCK: {outside!r}")
+
+    def test_a_balanced_one_liner_in_the_arm_does_not_hide_the_guards_branch(
+            self, tmp_path, monkeypatch):
+        """⛔ THE WEAK-LEXER TOLERANCE WAS THE LAST UNGRADED RULE OF `_guard_else_start`
+        (#15023 review cycle 9, P2/A — MEASURED, and the finding is about the GRADE, not
+        the rule).
+
+        Every OTHER rule in that block reds on its own revert. This one — count `if`/`fi`
+        PER LINE with `_bash_code_text` + `_IF_OPENER_RE`/`_FI_CLOSER_TAIL_RE`, so an
+        ordinary balanced one-liner is NEUTRAL — had nothing that could fail: restoring the
+        pre-fix column-0 reading (`_code = lines[_i].strip()`, `re.match(r"^if\b")`) left
+        the whole suite green.
+
+        That revert is not cosmetic. bash runs `if true; then :; fi` as a no-op and keeps
+        going, but the column-0 reader bumps the depth on the `if` and never decrements it
+        (the `fi` is not at column 0), so the GUARD's own `else` is read at depth 2,
+        `_else_start` comes back None, and the guard's NEGATIVE branch — where a resolve
+        runs on a RED reading — is classified INSIDE again. The pin then certifies GREEN on
+        the #2140 hazard it exists to refuse:
+
+            if true; then :; fi                      (inside the green arm)
+            …
+            else resolve_ledger "$drift_title" …     (the guard's branch)
+            fi
+
+        MEASURED both directions: shipped → the pin raises "RED reading"; column-0 revert →
+        `_ledger_resolve_scan` returns `outside == []` and the pin PASSES.
+
+        The one-liner is inserted at `_start + 1` (INSIDE the arm) and the branch before the
+        arm's closing `fi`, both located by the span — an insertion at the END of the step
+        lands outside the arm and grades nothing, which is why the earlier attempt at this
+        row was withdrawn rather than shipped.
+        """
+        body = WORKFLOW.read_text(encoding="utf-8")
+        lines = body.splitlines(keepends=True)
+        _start, _end = _green_arm_line_span(lines)
+        _ind = lines[_end][: len(lines[_end]) - len(lines[_end].lstrip())]
+        lines[_start + 1:_start + 1] = [f"{_ind}  if true; then :; fi\n"]
+        _end += 1                       # the arm's closing `fi` moved down with the insert
+        lines[_end:_end] = [
+            f"{_ind}else\n",
+            f'{_ind}  resolve_ledger "$drift_title" "BALANCED-ONE-LINER" || true\n',
+        ]
+        mutated = tmp_path / "consent-key-drift.yml"
+        mutated.write_text("".join(lines), encoding="utf-8")
+        monkeypatch.setitem(globals(), "WORKFLOW", mutated)
+        # NON-VACUITY, by POSITION rather than by presence (a bare `assert _s < _e` is a
+        # tautology — see the guard's-OWN-`else` row). Both inserts must sit INSIDE the
+        # arm's `if … fi` span, or this row grades a resolve that is merely outside the block.
+        _lines = mutated.read_text(encoding="utf-8").splitlines()
+        _s, _e = _green_arm_line_span(_lines)
+        _oneline_at = next(
+            _i for _i in range(_s, _e + 1) if _lines[_i].strip() == "if true; then :; fi")
+        _else_at = next(
+            _i for _i in range(_s, _e + 1) if _lines[_i].strip() == "else")
+        assert _s < _oneline_at < _else_at < _e, (
+            "the crafted balanced one-liner and guard `else` are not both INSIDE the green "
+            f"arm's span, so this row is grading something else: span=({_s}, {_e}), "
+            f"one-liner at {_oneline_at}, else at {_else_at}")
+        with pytest.raises(AssertionError, match="RED reading"):
+            TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
+
+    def test_a_hoisted_helper_that_resolves_THROUGH_A_BINDING_is_refused(self):
+        """⛔ `_any_ledger_resolve_in_order` IS THE ONE DECIDER WHOSE OWN BODY WAS UNGRADED
+        (#15023 review cycle 9, P2/A — MEASURED).
+
+        Its docstring states that judging each line of a definition body against an EMPTY
+        environment *"read it GREEN — the same fail-open class the main scan closes"*. The
+        CALLED-helper row (o) above grades the other half of that rule, but ITS helper
+        resolves the ledger LITERALLY (`bash …/auto-file-issue.sh resolve`), so
+        `_is_ledger_resolve` finds it with an empty environment and the in-order threading is
+        never exercised: reverting this function to
+        `any(_is_ledger_resolve(t) for _i, t in pairs)` left the whole suite green.
+
+        The shape that separates them binds the verb first and passes the REFERENCE, which is
+        ordinary bash — a wrapper that hoists its own `local`:
+
+            hoist_probe() { local v=resolve; bash …/auto-file-issue.sh "$v" --title t; }
+            …
+            hoist_probe "$drift_title" "RED-ARM"        (on the RED arm)
+
+        With the bindings threaded IN ORDER the body is a resolver, the helper is tracked,
+        and the CALL outside the green arm is an entry point (RED). With the empty-env
+        reading the body matches nothing, the helper is dropped, and the pin certifies GREEN
+        while bash hands the substrate `resolve` — the #2140 hazard.
+
+        MEASURED both directions: shipped → `outside` names the call; in-order revert →
+        `outside == []`.
+        """
+        lines = _script().splitlines()
+        # ⛔ A NAME THE ARTIFACT DOES NOT ALREADY CONTAIN — the `bookkeep` collision row (o)
+        # records why a fixed name reds a valid artifact.
+        helper_name = "hoist_probe"
+        while re.search(rf"\b{helper_name}\b", "\n".join(lines)):
+            helper_name += "_x"
+        helper_def = (f"{helper_name}() {{ local v=resolve; "
+                      "bash .github/scripts/auto-file-issue.sh \"$v\" --title t; }")
+        # NON-VACUITY: the crafted body must NOT be a resolver to an EMPTY environment, or
+        # this row grades the literal spelling the row (o) helper already covers.
+        assert not _is_ledger_resolve(" ".join(helper_def.split())), (
+            "the crafted helper resolves the ledger WITHOUT its binding, so this row does "
+            "not exercise `_any_ledger_resolve_in_order` at all")
+        hoist_helper = "\n".join([helper_def, *lines]) + "\n"
+        _h_lines = hoist_helper.splitlines()
+        _, _h_fi = _green_arm_line_span(_h_lines)
+        called_helper = "\n".join(
+            [*_h_lines[:_h_fi + 1],
+             f'{helper_name} "$drift_title" "RED-ARM"',
+             *_h_lines[_h_fi + 1:]]) + "\n"
+        assert called_helper != hoist_helper, (
+            "the crafted CALL did not land — this row grades nothing")
+        _, outside = _ledger_resolve_scan(called_helper)
+        assert any(helper_name in t for _, t in outside), (
+            "a hoisted helper whose BODY resolves the ledger through a BINDING was dropped "
+            "along with its CALL: the body was judged against an empty environment, so `$v` "
+            "matched nothing and the pin certified GREEN on a resolve bash really runs on "
+            f"the RED arm — a false PASS. Got: {outside!r}")
