@@ -27322,10 +27322,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
     #: than an oversight: `verify-legal`/`verify-blog` are the gates themselves, they are the LAST
     #: thing a run does, and nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
-    #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml:32-34`
-    #: declares `concurrency` at workflow scope, so every job of the run is in `deploy-pages` and a
-    #: park here still holds the group for the NEXT push's run (`deploy-pages.yml:54-56`, the
-    #: mechanism that justifies bounding `deploy`).
+    #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml`'s
+    #: workflow-scoped `concurrency:` block puts every job of the run in `deploy-pages`, so a park
+    #: here still holds the group for the NEXT push's run (the mechanism that justifies bounding
+    #: `deploy`; cited by block, not by line — six rounds of insertions have moved every number this
+    #: file has ever written down).
     #: `test_no_unclassified_job_is_left_unbounded` makes the classification closed, so a NEW job in
     #: this workflow has to be decided about rather than silently inheriting 360 minutes.
     UNBOUNDED_BY_DECISION = ("verify-legal", "verify-blog")
@@ -27452,10 +27453,10 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: waiting is subtracted. A cap that the healthy path's retry budgets nearly consume is not a
     #: bound on a stall — it is a deadline for the deploy, and on the job whose gates are steps inside
     #: it (and which nothing `needs:`) firing it DELETES those gates while concluding `cancelled`,
-    #: which reads non-red. 5 minutes clears twice the slowest measured sample of either job under
-    #: EITHER index convention for the 90th percentile (92s vs 97s — 194s is still under 300s), so the
-    #: margin does not rest on which one a reader computes; neither figure is quoted as THE p90, for
-    #: the reason in the workflow comment. It
+    #: which reads non-red. 5 minutes clears twice the largest 90th-percentile CANDIDATE (97s →
+    #: 194s, still under 300s) — not "twice the slowest sample", which would be 2 × 932s and is
+    #: refuted by the constant below; neither candidate is quoted as THE p90, for the reason in the
+    #: workflow comment. It
     #: covers the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload.
     #: It is a JUDGEMENT, not a measurement of a saturated run — no such run of `deploy-dashboard` is
     #: available on this box, recorded as residual 2 on #15069 rather than papered over here.
@@ -27565,7 +27566,8 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
           (measured), so the earlier claim that an unrecognised loop "can only ADD waiting" was
           wrong and is deleted;
         * two one-shot sleeps are collapsed to the larger — `sleep 5` then `sleep 45` before a loop
-          returns **65s**, not 50s, so a smaller one is DROPPED;
+          returns **75s** at this head (45 + the loop's own 3 × 10s, unguarded), not 50s, so a smaller
+          one is DROPPED;
         * `curl --retry N --retry-delay S` returns **0s**, and 20 × `curl -m 20` with no `sleep`
           returns **0s** — network time is invisible here by construction (see the workflow's own
           residual note, `deploy-pages.yml` bundle-poll comment: the 20 × `-m 20` term is ≈400s on

@@ -1160,9 +1160,10 @@ jobs:
     # the IndexNow proxy gate (`Post-deploy — the app-origin IndexNow proxy answers its session gate`;
     # the last even carries `if: always()`). A cap that fires DELETES all four and concludes
     # `cancelled`, which this repo's polarity rules read as non-red. Measured on #11063 (job
-    # `143684239820`, `timeout-minutes: 20`: started 18:46:01Z, cancelled 19:07:22Z, its gating step
-    # `cancelled` and its successor `skipped`): a gate that did not run reads exactly like a gate that
-    # passed.
+    # `143684239820` — a `python-ci` job, quoted as the CLASS of failure rather than as a dashboard
+    # run, so a reader who looks the id up is not misled — `timeout-minutes: 20`: started 18:46:01Z,
+    # cancelled 19:07:22Z, its gating step `cancelled` and its successor `skipped`): a gate that did
+    # not run reads exactly like a gate that passed.
     #
     # ⛔ AND THE BOUND MUST COVER THIS JOB'S OWN RETRY BUDGETS, which 25 did not. The waits these
     # steps declare for themselves — each legitimately inside its own documented budget — already sum
