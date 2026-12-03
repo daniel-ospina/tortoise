@@ -1174,6 +1174,19 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # `at`-age 0.00 h at every step. So the first held write freezes the
             # prior `at` into `held_at`, and every later held write carries it.
             payload["held_at"] = held.get("held_at") or held.get("at") or payload["at"]
+            # ⛔ AND THE CLASS MARKER MUST BE CARRIED WITH IT. `spool_raised` above is
+            # computed from THIS receipt's spool half, which is quiet by construction on
+            # a held pass (`filed: 0, attempted: 0, held_by_backoff: 1` carries no
+            # `raised`), so the first held write published `spool_raised: false` — and
+            # because the next pass reads the marker off the PRIOR RECORD, the hold could
+            # not fire a second time. The raise's red therefore survived exactly two
+            # passes: enough for the one-following-pass row to look green, not enough for
+            # the bounded (6 h) hold the docs describe. Measured at the arm:
+            # `[False, False, True, True]` over four quiet passes, against the
+            # `entry_failed` control's `[False, False, False, False]`. Carrying it here
+            # makes a held record a faithful copy of the class it holds.
+            payload["spool_raised"] = bool(payload["spool_raised"]
+                                          or held.get("spool_raised"))
         tmp = _status_tmp_path(target)
         tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         # `write_text` uses the umask (0644), while the extension writes the
