@@ -9206,6 +9206,27 @@ test("#15002 (defect 1): a rate-limited line is DELAYED, never dropped", async (
   _resetStatusRouting();
 });
 
+test("#15002 (defect 1): a failure does not ARM the rate limit, so the health line after it is shown", async () => {
+  // The comment above `reportStatus`'s interval check claims a `warn` "must not
+  // ARM the timer either, or the health line that follows it would be swallowed
+  // on a box whose first word was a warning" — and `showStatus` used to set
+  // `_lastShownAt` for EVERY line, warn included. Measured then: warn → health
+  // line held for the whole STATUS_MIN_INTERVAL_MS (10 s in production), and in
+  // an interactive session that ends sooner the per-box health line the README
+  // calls "the surface an operator reads" never appeared at all.
+  // MUTATION THAT REDS THIS: restore the unconditional `_lastShownAt = at` in
+  // `showStatus` (drop the `armTimer` argument) — the second assert fails.
+  _resetStatusRouting();
+  const statuses: string[] = [];
+  bindStatusUi({ setStatus: (_k, text) => { if (text !== undefined) statuses.push(text); } });
+  setStatusLogPath(join(mkdtempSync(join(tmpdir(), "captnoise-log-")), STATUS_LOG_NAME));
+  warn("store-sync sweep FAILED (exit 1)");
+  log("capture: DRAINING (2 queued)");
+  assert.deepEqual(statuses, ["store-sync sweep FAILED (exit 1)", "capture: DRAINING (2 queued)"],
+    "a warning is shown AND does not open the window: the health line follows it immediately");
+  _resetStatusRouting();
+});
+
 test("#15002 (defect 1): a failure is never held back by the rate limit", async () => {
   _resetStatusRouting();
   const statuses: string[] = [];
@@ -9340,6 +9361,31 @@ test("#15002 (defect 2): the console script on PATH is found (pre-existing behav
   const cli = resolveTortoiseCli({ PATH: bin }, { home: join(bin, "nohome") });
   assert.equal(cli?.argv[0], shim);
   assert.equal(cli?.kind, "path");
+});
+
+test("#15002 (defect 2): a DIRECTORY named `tortoise` on PATH is skipped, not pinned", () => {
+  // `spawn("tortoise")` — the code this chain replaced — goes through `execvp`,
+  // which skips non-regular files and keeps scanning. A mode-only executable test
+  // does NOT: a `tortoise` DIRECTORY (a checkout on PATH is the natural way a
+  // developer gets one) passes `mode & 0o111`, so the resolver stopped there and
+  // the working CLI further along PATH was never reached — the sweep then failed
+  // `EACCES` and the recovery backstop went inert while the box had a working CLI.
+  // MUTATION THAT REDS THIS: drop `st.isFile()` from `_defaultExecutable` — the
+  // resolver returns the directory and both assertions fail.
+  const { dir } = cliFixture();
+  const first = join(dir, "first");
+  const second = join(dir, "second");
+  mkdirSync(first, { recursive: true });
+  mkdirSync(second, { recursive: true });
+  mkdirSync(join(first, "tortoise"), { recursive: true, mode: 0o755 });
+  const real = join(second, "tortoise");
+  writeFileSync(real, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const cli = resolveTortoiseCli(
+    { PATH: `${first}:${second}` },
+    { home: join(dir, "nohome") },
+  );
+  assert.equal(cli?.argv[0], real, "the working CLI later on PATH is the one that wins");
+  assert.equal(cli?.source, `PATH:${real}`);
 });
 
 test("#15002 (defect 2): THE CASE THAT WAS BROKEN — a recorded checkout resolves to `python -m tortoise`", () => {
@@ -9496,12 +9542,15 @@ test("#15002 (defect 2): a CLI that RESOLVED but cannot start records `cli_unrun
   const storeDir = join(dirname(spool), "store-sync");
   const pi = mockPi();
   const { fetchImpl } = mockFetch([]);
-  // A DIRECTORY that passes the executable-bit test: the resolver accepts it and
-  // the spawn fails EACCES. That is the "resolved but cannot start" shape a
-  // nonexistent override no longer produces — such an override is now IGNORED
-  // and falls through to PATH.
-  const notAProgram = join(dir, "tortoise-dir");
-  mkdirSync(notAProgram, { recursive: true, mode: 0o755 });
+  // A REGULAR file that passes the executable-bit test but cannot EXEC: its
+  // shebang names an interpreter that does not exist, so `execvp` fails ENOENT.
+  // That is the "resolved but cannot start" shape a nonexistent override no
+  // longer produces — such an override is now IGNORED and falls through to PATH.
+  // `_defaultExecutable` requires a regular file (see the directory-on-PATH row
+  // below), so this fixture is accepted on purpose.
+  const notAProgram = join(dir, "tortoise-broken");
+  writeFileSync(notAProgram, "#!/nonexistent-interpreter-for-this-test\nexit 0\n",
+    { mode: 0o755 });
   tortoiseCapture(pi as never, {
     ...hermeticDeps(fetchImpl, spool),
     sweepImpl: undefined,

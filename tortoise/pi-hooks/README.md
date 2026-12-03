@@ -822,11 +822,12 @@ user was typing. The core API behind the redirect
 (`dist/core/output-guard.js::takeOverStdout()`, which rewrites
 `process.stdout.write` onto **stderr**) is what governs the OTHER mode: a
 headless run (`pi -p`) has no UI to bind, so its console output is **stderr**, the
-log stream a lane captures — and there, as everywhere, no line is rate-limited
-(the rate limit exists to keep a FOOTER from strobing).
+log stream a lane captures — and there the rate limit does not apply, because it
+exists to keep a FOOTER from strobing and no footer is bound.
 With a UI bound, the line is reported on a CHANGE only, and a plain update held
 back by `STATUS_MIN_INTERVAL_MS` is **shown** when the interval elapses, not
-dropped; a failure is never held back.
+dropped; a failure is never held back and does not open the window, so the health
+line that follows it is shown too.
 
 ```text
 capture: OK (0 queued)

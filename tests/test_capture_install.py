@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "48a60e4f075e466d883e3271cc296693f0b2054917d0bfdcbcb2d1e5faddb0bb")
+    35, "8019bd9c325d046ae6186dc25d9f735751bea1859d3f38c5ff094fe9f2feb56c")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7684,7 +7684,14 @@ _GENERATION_DIGESTS = {
     # not finding it). The batch names are now a SECOND rung, run through `ComSpec`
     # (`/d /s /c`), and the `;` PATH split plus the "bare name is still a candidate"
     # arm are pinned by the same row.
-    35: "48a60e4f075e466d883e3271cc296693f0b2054917d0bfdcbcb2d1e5faddb0bb",
+    #
+    # FIFTH re-cut (same #15026 review, merged with the win32 work): a `tortoise`
+    # DIRECTORY earlier on PATH satisfies an exec-bit test, and `_which` returned
+    # the first match — so the resolver pinned rung 2 to something `execvp` cannot
+    # start and a working CLI further along PATH was never reached: the backstop
+    # inert on a box that HAS the CLI. `_defaultExecutable` now requires a regular
+    # file on every platform; the win32 arm is unaffected (no exec bit there).
+    35: "8019bd9c325d046ae6186dc25d9f735751bea1859d3f38c5ff094fe9f2feb56c",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
@@ -7924,9 +7931,10 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # the PAIR as one contract and answers None when the two markers disagree, so
     # the read half carries the same number (the generation-24 precedent).
     34: "469eb352af535d6803f20917f6ab11d1f65b396aec838802fc1a086c7c5211b2",
-    # Generation 35 (#15002): MARKER-ONLY on the read half — the behaviour lives in
-    # the capture half — but `contract_version_for("pi")` grades the PAIR as one
-    # contract and answers None when the markers disagree.
+    # Generation 35 (#15002): NO behaviour change on the read half — the behaviour
+    # lives in the capture half — but `contract_version_for("pi")` grades the PAIR
+    # as one contract and answers None when the markers disagree. Its bytes move
+    # for the marker plus comment corrections from the #15026 review.
     35: "4e767754ec0e5b222724e52b2d1913f7d08501697a501f58415182e48409d38a",
 }
 

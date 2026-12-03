@@ -698,7 +698,19 @@ interface ResolveCliSeams {
  *  (as `cmd` does), the exec bit elsewhere. */
 function _defaultExecutable(p: string, platform: NodeJS.Platform = process.platform): boolean {
   try {
-    return platform === "win32" ? statSync(p).isFile() : (statSync(p).mode & 0o111) !== 0;
+    // A REGULAR file on EVERY platform, not merely something with an executable
+    // bit: a `tortoise` DIRECTORY (a checkout on PATH is the natural way to get
+    // one) passes a mode-only test, and `_which` would then STOP there — pinning
+    // rung 2 to something `execvp` cannot start and never reaching a working
+    // `tortoise` later on PATH, so the recovery backstop went inert on a box that
+    // HAS the CLI. `spawn("tortoise")`, which this chain replaced, skipped
+    // non-regular files for exactly that reason.
+    //
+    // win32 additionally has no exec bit (libuv reports 0o666 for a runnable
+    // `.exe`), so there existence IS the test — see the platform note above.
+    const st = statSync(p);
+    return st.isFile() && (platform === "win32" || (st.mode & 0o111) !== 0);
+
   } catch {
     return false;
   }
@@ -881,8 +893,10 @@ export function resolveTortoiseCli(
  * * It NEVER prints the credential — the path and the mode only. A warning
  *   that quotes what it warns about would write the secret into the very
  *   transcript this issue is about.
- * * It goes to **stderr** (`warn`), never stdout: a Pi extension's stdout is
- *   its log channel, and this is a hazard hint, not a capture event.
+ * * It goes to **stderr** (`warn`), never stdout — and since this seam's `warn`
+ *   now routes to the footer/record rather than the console (#15002), the point
+ *   stands: this is a hazard hint, not a capture event, and it must never land
+ *   in an interactive pane.
  * * It cannot fail the command. A store we cannot `stat` is not this check's
  *   business — credential resolution already succeeded by reading it.
  */
@@ -7331,20 +7345,23 @@ function reportStatus(
   const now = Date.now();
   // A failure is never held back: it is the one line worth interrupting for —
   // and it must not ARM the timer either, or the health line that follows it
-  // would be swallowed on a box whose first word was a warning.
+  // would be swallowed on a box whose first word was a warning. `armTimer`
+  // carries that: only an `info` line opens the window.
   if (kind === "info" && now - _lastShownAt < _minIntervalMs) {
     _pendingText = text;
     schedulePendingFlush(text, _minIntervalMs - (now - _lastShownAt));
     return true;
   }
-  showStatus(text, now);
+  showStatus(text, now, kind === "info");
   return true;
 }
 
-/** Put `text` on the footer now. `at` is the wall clock the caller measured. */
-function showStatus(text: string, at: number): void {
+/** Put `text` on the footer now. `at` is the wall clock the caller measured.
+ *  `armTimer` is false for a `warn`: a failure is shown without claiming the
+ *  rate-limit window, so the health line right after it is shown too. */
+function showStatus(text: string, at: number, armTimer = true): void {
   _lastShownText = text;
-  _lastShownAt = at;
+  if (armTimer) _lastShownAt = at;
   // ⛔ CLEARED UNCONDITIONALLY. Starting a newer line means the held-back one is
   // superseded: leaving it pending let its timer fire LATER and overwrite the
   // newer footer text — including overwriting a `warn` failure with an older
