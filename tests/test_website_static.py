@@ -27267,6 +27267,16 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     *Which is why the visible half is the annotation plus the missing steps — recorded as a residual
     on #15069 rather than presented as an alarm.
 
+    ⛔ AND IT IS WHY THE TWO JOBS DO NOT GET THE SAME NUMBER, which is the one thing a band alone
+    cannot see. `deploy` survives a cap-kill: `verify-legal`/`verify-blog` are `needs: deploy` +
+    `if: always()`, so both gates still run. **NOTHING `needs: deploy-dashboard`, and it carries its
+    four post-deploy gates as STEPS INSIDE ITSELF**, so a cap that fires on it runs no further step:
+    the gates are deleted, the job concludes `cancelled`, and nothing downstream replaces them
+    (measured class on #11063 — job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
+    successor `skipped`). So the bound must also leave room for the WORK: a cap that the healthy
+    path's own retry budgets nearly consume is a deadline for the deploy, not a bound on a stall.
+    `test_the_bound_still_covers_the_waits_the_steps_declare` grades that half.
+
     The band is TWO-SIDED on purpose and both directions are real — and both are stated as LITERALS
     inside the assertions, not as class constants, because a constant here is a one-line revert for
     whoever wants to tighten the bound (measured in review: `FLOOR_MINUTES = 5` alongside
@@ -27288,9 +27298,13 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
     #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
     #: than an oversight: `verify-legal`/`verify-blog` are the gates themselves, they are the LAST
-    #: thing a run does, and nothing `needs:` them — a park there burns a runner but withholds no
-    #: gate. `test_no_third_job_joins_the_group_unbounded` makes that a closed set, so a NEW job in
-    #: this workflow has to be classified rather than silently inheriting 360 minutes.
+    #: thing a run does, and nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
+    #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml:32-34`
+    #: declares `concurrency` at workflow scope, so every job of the run is in `deploy-pages` and a
+    #: park here still holds the group for the NEXT push's run (`deploy-pages.yml:54-56`, the
+    #: mechanism that justifies bounding `deploy`).
+    #: `test_no_unclassified_job_is_left_unbounded` makes the classification closed, so a NEW job in
+    #: this workflow has to be decided about rather than silently inheriting 360 minutes.
     UNBOUNDED_BY_DECISION = ("verify-legal", "verify-blog")
 
     def _timeouts(self) -> dict[str, object]:
@@ -27308,7 +27322,15 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
             found[job_name] = job.get("timeout-minutes")
         return found
 
-    def test_no_third_job_joins_the_group_unbounded(self) -> None:
+    def test_no_unclassified_job_is_left_unbounded(self) -> None:
+        """Every job in this workflow is either bounded or explicitly allow-listed.
+
+        Named for what it holds. It does NOT claim the allow-listed jobs stay outside the
+        `deploy-pages` group — they cannot, the `concurrency:` block is workflow-scoped — only that an
+        unbounded one there withholds no gate of its own run. The old name
+        (`test_no_third_job_joins_the_group_unbounded`) asserted the first, which its own allow-list
+        contradicts (#15069 review round 2).
+        """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
@@ -27358,6 +27380,115 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 "mandatory post steps included) the stalled run's real work took 11m35s, and a "
                 "10-minute bound would have expired one second after `Deploy to Cloudflare Pages` "
                 "ended. Bound the SILENCE, do not race the deploy")
+
+    #: How much of a job's bound must be left for the WORK, once the steps' own documented waiting is
+    #: subtracted. A cap that the healthy path's retry budgets nearly consume is not a bound on a
+    #: stall — it is a deadline for the deploy, and on the job whose gates are steps inside it (and
+    #: which nothing `needs:`) firing it DELETES those gates while concluding `cancelled`, which
+    #: reads non-red. 5 minutes is >= 2x the slowest p90 of the two jobs' measured samples (92s) and
+    #: covers the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload. It
+    #: is a JUDGEMENT, not a measurement of a saturated run — no such run of `deploy-dashboard` is
+    #: available on this box, recorded as residual 2 on #15069 rather than papered over here.
+    MINUTES_LEFT_FOR_THE_WORK = 5
+
+    @staticmethod
+    def _step_wait_seconds(code: str) -> int:
+        """One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+
+        Per loop: `(attempts - 1) * max_sleep`, the convention this workflow states at its own retry
+        tails ("No sleep after the FINAL attempt"). The loop's attempt bound is read from its own
+        header (`$(seq 1 N)`) or, for `$(seq 1 $MAX_ATTEMPTS)`, from the `MAX_ATTEMPTS=N` declared
+        above it in the same step. A sleep OUTSIDE any loop is a one-shot retry and counts once.
+
+        Splitting per loop rather than taking the step's maximum matters: one `deploy` step runs two
+        polls (`10 × 10s` then `5 × 10s`), which a per-step max reports as 90s instead of 130s — and
+        under-reporting is the one direction this pin must not err in, because the number it feeds is
+        subtracted from a bound. A `while` loop is not recognised and its sleeps fall to the enclosing
+        chunk, which can only ADD waiting, never remove it.
+        """
+        headers = list(re.finditer(
+            r"(?m)^[ \t]*for\s+\w+\s+in\s+\$\(seq\s+1\s+(?:\$MAX_ATTEMPTS|(\d+))\s*\)", code))
+        total = 0
+        preamble = code[: headers[0].start()] if headers else code
+        one_shot = [int(value) for value in re.findall(r"\bsleep\s+(\d+)\b", preamble)]
+        if one_shot:
+            total += max(one_shot)
+        for position, header in enumerate(headers):
+            end = headers[position + 1].start() if position + 1 < len(headers) else len(code)
+            sleeps = [int(value) for value in re.findall(r"\bsleep\s+(\d+)\b", code[header.end():end])]
+            if not sleeps:
+                continue
+            attempts = header.group(1)
+            if attempts is None:
+                declared = re.findall(r"MAX_ATTEMPTS=(\d+)", code[: header.start()])
+                attempts = declared[-1] if declared else "1"
+            total += (int(attempts) - 1) * max(sleeps)
+        return total
+
+    @classmethod
+    def _declared_wait_seconds(cls, job: dict) -> dict[str, int]:
+        """The worst-case WAITING each step of `job` documents for itself, in seconds, by step name.
+
+        Parsed out of the step bodies rather than kept as a table here on purpose: a hand-kept table
+        drifts silently, and the defect this grades (#15069 review, P2) was a cap sized against
+        `deploy`'s numbers and then applied to `deploy-dashboard`, whose four polls declare 4x the
+        waiting. `deploy` -> 555s, `deploy-dashboard` -> 1340s at this head; both re-derivable by
+        hand from the workflow, which is the point of computing them rather than quoting them.
+        """
+        budgets: dict[str, int] = {}
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            return budgets
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            body = step.get("run")
+            if not isinstance(body, str):
+                continue
+            # Prose about the retry tails can quote a sleep that no step ever runs; only code counts.
+            code = "\n".join(
+                line for line in body.splitlines() if not line.lstrip().startswith("#"))
+            if "sleep" not in code:
+                continue
+            budgets[str(step.get("name") or f"steps[{index}]")] = cls._step_wait_seconds(code)
+        return budgets
+
+    def test_the_bound_still_covers_the_waits_the_steps_declare(self) -> None:
+        """The amplitude half the band cannot see: a legal bound can still be a gate-deleter.
+
+        `15 <= T <= 30` was green for `deploy-dashboard` at 25 while that job's OWN documented retry
+        budgets already summed to 22m20s, leaving 2m40s for the checkout, two `npm ci`, two vite
+        builds and the wrangler download/upload — on the one job whose four post-deploy gates are
+        steps INSIDE it, so a cap that fires deletes them and concludes `cancelled` (non-red).
+        Measured class: #11063 job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
+        its successor `skipped`.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        for job_name, timeout in self._timeouts().items():
+            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT")
+            job = jobs[job_name]
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            waits = self._declared_wait_seconds(job)
+            waiting = sum(waits.values())
+            headroom = timeout * 60 - waiting
+            largest = sorted(waits.items(), key=lambda item: item[1], reverse=True)[:3]
+            detail = ", ".join(f"`{name}` {secs}s" for name, secs in largest)
+            assert headroom >= self.MINUTES_LEFT_FOR_THE_WORK * 60, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), but this job's "
+                f"own steps declare {waiting}s ({waiting // 60}m{waiting % 60:02d}s) of waiting "
+                f"across {len(waits)} step(s) — the largest being {detail} — which leaves only "
+                f"{headroom}s for the work itself. A cap that the healthy path's retry budgets "
+                "nearly consume is a deadline for the deploy, not a bound on a stall. It matters "
+                "most on `deploy-dashboard`, which nothing `needs:` and which carries its four "
+                "post-deploy gates as steps INSIDE it: a job-level cancel runs no further step, so "
+                "the cap DELETES those gates and concludes `cancelled`, which this repo reads as "
+                "non-red (#11063: job 143684239820, `timeout-minutes: 20` → gating step "
+                "`cancelled`, successor `skipped`). Raise the bound, or trim the retry budgets so "
+                "the healthy path fits (#15069 review)")
 
 
 

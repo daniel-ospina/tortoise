@@ -1087,13 +1087,40 @@ jobs:
   # premise-labs job above (no new secrets).
   deploy-dashboard:
     runs-on: ubuntu-latest
-    # Same bound as `deploy` above and for the same reason: an action's post step cannot carry a
-    # step bound, and this job shares the workflow's `deploy-pages` concurrency group, so a park here
-    # queues the next website push's deploy just as effectively even though no `needs:` points at it.
+    # A DIFFERENT bound from `deploy` above, deliberately — not that number copied across. The two
+    # REASONS a cap is needed here do transfer (an action's post step cannot carry a step bound, and
+    # this job shares the workflow's `deploy-pages` group at :33, so a park here queues the next
+    # website push's deploy just as effectively even though no `needs:` points at it). The
+    # CONSEQUENCE of the cap firing does NOT transfer, and that is the half that decides whether this
+    # is a bound or a gate-deleter:
+    #
+    # ⛔ `deploy` SURVIVES a cap-kill; this job does not. `verify-legal`/`verify-blog` are
+    # `needs: deploy` + `if: always()`, so a `deploy` killed at its cap still gets both production
+    # verifications. NOTHING `needs: deploy-dashboard` — its four post-deploy gates are STEPS INSIDE
+    # this job (bundle poll, served-onboarding byte-identity, asset-routing 404, IndexNow proxy; the
+    # last even carries `if: always()`), and a JOB-level cancel runs no further step. So a cap that
+    # fires DELETES all four and concludes `cancelled`, which this repo's polarity rules read as
+    # non-red. That is measured on #11063 (job `143684239820`, `timeout-minutes: 20`: started
+    # 18:46:01Z, cancelled 19:07:22Z, its gating step `cancelled` and its successor `skipped`): a gate
+    # that did not run reads exactly like a gate that passed.
+    #
+    # ⛔ AND THE BOUND MUST COVER THIS JOB'S OWN RETRY BUDGETS, which 25 did not. The waits these
+    # steps declare for themselves — each legitimately inside its own documented budget — already sum
+    # to 22m20s: bundle poll (`MAX_ATTEMPTS=20` × `sleep 30` → 9m30s), served-onboarding poll (same →
+    # 9m30s), asset-routing gate (`MAX_ATTEMPTS=10` × `sleep 15` → 2m15s), IndexNow proxy
+    # (`seq 1 5` × `sleep 10` → 40s), bindings preflight (`seq 1 3` × `sleep 10` → 20s), plus the
+    # bundle read's one-shot `sleep 5`. On top of
+    # that sit the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload, so
+    # a 25-minute cap can fire on a saturated runner with every step inside its own budget — the
+    # condition in the `cypher-diff` instance above, where Install alone took 6 minutes. 30 leaves
+    # 7m40s for that work and still stops a park holding the group for hours. The sum is COMPUTED by
+    # `test_the_bound_still_covers_the_waits_the_steps_declare`, so a NEW polling step added here
+    # reds instead of silently re-opening this gap.
+    #
     # Measured: median 69s, p90 92s over n=58 successful runs (min 52s, max 932s), 15 steps,
     # `cache: npm` at its setup-node — the same shape that stalled in `deploy` on run 47126056579
     # (#11063).
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       # #2691: this check lives here because it guards the DASHBOARD's skills
