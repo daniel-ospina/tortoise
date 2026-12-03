@@ -820,18 +820,67 @@ def _superseded_below_successor(ann: list[dict], *,
     returning nothing. So a pair whose successor falls at or beyond the page
     edge is left alone. ``None`` (the default) means "no page is being cut".
 
-    ⛔ WHICH DOORS THIS REACHES — NOT ALL OF THEM, AND IT SAYS SO. The two
-    call sites are ``StateRanker.rerank`` (the pool pass, with ``page_limit``)
-    and ``_recall_state``'s served page (``sdk.py``). So the invariant holds
-    for ``recall(mode="state")``. It does NOT reach
-    ``search_knowledge(mode="hybrid")`` / ``_tortoise_fts_query``, the default
-    fused branch, ``GraphRanker`` or ``GapsRanker`` — and that is a REAL gap,
-    not an inert one: ``_tortoise_fts_query`` does read
-    ``fetch_point_epistemic_state`` for point searches and populates
-    ``superseded_by`` on every hit, so a superseded row that IS served there
-    still outranks its successor today. This function is simply not applied
-    on that path. Stated here rather than left to be re-derived; the uncovered
-    doors are ``#14853``.
+    ⛔ WHICH DOORS THIS REACHES — AN INVENTORY, NOT A GUARANTEE. A call site is
+    only meaningful where the row CARRIES ``superseded_by`` **as this function
+    reads it** (a dict with an ``id``), so both halves are listed.
+
+    Servants where the constraint RUNS and the carrier is there:
+      * ``StateRanker.rerank`` (the pool pass, with ``page_limit``);
+      * ``_recall_state``'s served page (``sdk.py``);
+      * ``_tortoise_fts_query``'s served page — every non-degraded arm
+        (``order_by`` ``relevance`` / ``confidence`` / ``graph``) AND the two
+        degraded tiers (``search_snapshot`` and ``fallback_tfidf``, whose rows
+        gain the carrier inside ``_decorate_fallback_hits``) — added by
+        ``#14853``, the ``#14721`` remainder. That is the door ``#14721``'s
+        defect was REPORTED on; measured before it was wired
+        (``docs/evidence/14721-search-door``, ``out/before.json``): the complete
+        view returned the superseded doc-01 claim at rank 1 above the doc-05
+        refutation at rank 3, on the corpus's own question;
+      * ``_recall_gaps``'s served page (``sdk.py``) — LIVE on its ``query=``
+        (topic scope) arm, whose pool is built from ``_tortoise_fts_query``'s
+        rows and therefore carries the carrier.
+    So the invariant holds for ``recall(mode="state")`` and for
+    ``recall(mode="gaps")``/``search_knowledge(mode="hybrid")`` **on the arms
+    named above**.
+
+    ⛔ WHAT IS STILL OUT OF REACH, WITH THE REASON — so the next lane does not
+    "close" one by adding a call that does nothing, and does not read this list
+    as exhaustive without checking the carrier:
+      * ``recall_gaps``'s ``kind=`` (population-scan) arm — its pool rows are
+        built in ``_recall_gaps`` as five-key raw node dicts (``{id, content,
+        point_kind, status, entity_type}``), which carry no ``superseded_by``.
+        The call site is ALREADY there (the page is shared with the ``query=``
+        arm); what is missing is the carrier, i.e. a per-page epistemic read on
+        that path — a cost decision, not another call.
+      * ``_suggest_entry_points`` — it returns ``{id, name, kind, confidence}``
+        rows and drops the carrier at construction.
+      * ``entity_type="object"`` rows — their carrier is the successor's NAME
+        string (``_supersede_entity``: the ARGUMENT is an id, the STORED value is
+        the successor's name — ``sdk.py:26034-26036``), and this function
+        requires a dict ``id``. Making that arm
+        live needs a name→row resolution, not a call site.
+      * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
+        ``properties(p)`` rows, no carrier dict at all.
+      * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
+        ``_tortoise_fts_query`` (``sdk.py:47618`` and ``sdk.py:47677``, the
+        ``#13557`` routing arms) — not reached by any call site, and inert on
+        today's data for the ``kind=`` reason, but they are the two pages of the
+        SAME function this inventory would otherwise read as complete. The ended
+        page's carrier is ``ended.py:267-269``'s ``successorId`` /
+        ``allSuccessorIds`` / ``successorName`` (not a ``superseded_by`` dict),
+        and the commitments page carries none (``commitments.py``). It is not
+        only vocabulary that keeps them inert: the ended page orders
+        ``ORDER BY <ended_at coalesce> DESC`` (``ended.py:205``), and under DESC
+        the LARGER key is served FIRST — so a chain an importer wrote with the
+        replaced record ending AFTER its successor (the successor's ``ended_at``
+        the earlier one) serves the replaced row above the successor. (The
+        opposite case — replaced ended BEFORE its successor — is already served
+        in the right order. Getting the direction right matters: it is the same
+        inversion as reading the interval as the fix.) Live only for such a
+        chain, and it needs the carrier, not a call.
+    The above stay tracked on ``#14853``. Stated here rather than left to be
+    re-derived: the failure this list prevents is a lane reading "the search
+    door is covered" and not checking which ARM of it.
     """
     n = len(ann)
     if n < 2:

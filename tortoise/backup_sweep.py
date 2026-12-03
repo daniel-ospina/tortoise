@@ -160,6 +160,89 @@ logger = logging.getLogger(__name__)
 OPS_STATE_KEY = "ops/state.json"
 _TEAM_STATE_PREFIX = "ops/teams/"
 
+# ── Enumeration COLLAPSE guard (#8040) ─────────────────────────────────────
+# `KIND_ENUM_DELTA` used to fire ONLY on the `previous > 0 → now == 0` edge, so
+# a census that lost most of its orgs in one run was SILENT. Measured on #8040
+# (the two adjacent `registry-backup-cron` runs that bracket the event):
+#
+#   run 46306110535  2026-11-29T20:22Z  last_team_count=112  attempted=115
+#   run 46311765263  2026-11-29T21:22Z  last_team_count= 25  attempted= 28
+#
+# 87 orgs — and every graph under them — left the DR surface between two hourly
+# runs. No incident was filed: the count never passed through 0, so the only
+# guard over this population never looked. Their R2 prefixes then aged past the
+# driver's 90m bound and POOL_STALE (#8040) has read 70+ ever since, while the
+# cause (a population collapse) was invisible in every alert channel.
+#
+# The ZERO case is only the degenerate end of the collapse class. The guard
+# below is LEVEL-triggered against a monotone high-water mark (not the previous
+# run's count), because the state write updates `last_team_count` every run: an
+# edge-triggered test would fire once, be reset by its own run's write, and —
+# `sweep_resolutions` clears `ENUM_DELTA` on the next conclusive run that does
+# not emit it — close itself an hour later while the orgs are still gone.
+_ENUM_COLLAPSE_RATIO = 0.5
+#: Ops-state key holding the census HIGH-WATERMARK (the largest enumerated
+#: population ever observed). Monotone: a collapse must not lower it, or the
+#: guard would re-baseline itself into silence — the same self-erasing shape
+#: `_noop_ops_state` documents for the roll-up fields.
+_CENSUS_PEAK_KEY = "census_peak"
+#: The smallest high-water mark the RATIO guard is willing to judge. Below it the
+#: ratio alone would page on one org's tier change (3 -> 1 is 67%), and a tiny
+#: fleet keeps its per-org `[DR] STALE` / POOL_STALE coverage, which is the
+#: compensating control — the COLLAPSE alert is about a population large enough
+#: that losing half of it is a fleet event rather than one customer leaving.
+#:
+#: ⛔ DIRECTION — this floor makes the census guard fire LESS at low counts, and
+#: that is the OPPOSITE direction from the per-label `#661` floor below, which
+#: makes ITS guard fire MORE at low counts ("small labels use a stricter guard
+#: so a <50% wipe of a low-count label ... can't hide behind the overall ratio").
+#: The two are not the same convention: the label floor exists because a RATIO
+#: misses small wipes (silence), this floor because a ratio OVER-fires on tiny
+#: populations (noise). Both are "absolute count matters at low counts"; only the
+#: label one trades toward alerting. Direction is stated because a later reader
+#: will otherwise infer consistency from the shared phrase and get it wrong.
+_ENUM_COLLAPSE_MIN_PEAK = 10
+#: Which population the high-water mark was read from: the DIALECT plus the
+#: enumerator predicate, e.g. `registry:enumerate_orgs[all control-plane teams]`
+#: (`_census_source`). Two populations are not comparable, so a peak recorded
+#: under one and compared against the other is a definition change masquerading
+#: as a collapse:
+#: 
+#: * the PREDICATE — `BACKUP_TEAM_SWEEP_ENABLED` selects
+#:   `enumerate_eligible_orgs` (Builder-only) or `enumerate_orgs` (all), so
+#:   enabling the Builder filter on the production fleet (112 all-orgs -> 28
+#:   eligible) would read as a 75% "collapse" on the first run after the toggle;
+#: * the DIALECT — both enumerators are dialect-branched (`enumerate_orgs`
+#:   reads the `organizations` table through a Supabase source, or
+#:   `MATCH (t:Team) RETURN t.id` through the graph — ⛔ no line numbers on
+#:   purpose: a reference with one drifted inside this very PR), and a
+#:   wrong-dialect read is already a first-class hazard here
+#:   (`_refuse_wrong_dialect`, the #2823 class that hid for 31 days), so a flip
+#:   that enumerates a subset must not read as a collapse.
+#: 
+#: ⚠️ THIRD RESIDUAL, recorded rather than defended against (it fails toward
+#: ALERTING, never toward silence): on a state file with NO stamp — every
+#: pre-#8040 deployment, i.e. the deploy day, and an unstamped rollback — the
+#: peak may come from `last_team_count`, which some EARLIER run wrote under
+#: whatever definition IT used, and this run then stamps it with its own. A
+#: definition change in that same window therefore pages one FALSE collapse
+#: whose `previous` is a foreign-definition count (112 all-orgs read against 28
+#: eligible). ⛔ It does NOT re-seed itself away: that run persists
+#: `max(peak, current)` — still the FOREIGN peak — stamped with its own
+#: definition, so the next run finds a matching stamp, skips the re-seed, and
+#: fires again. The false collapse is therefore LEVEL-triggered against the
+#: foreign peak and re-emits on every run until the population is more than half
+#: of it, or an operator accepts the smaller population with
+#: `TORTOISE_SUPPRESS_ENUM_DELTA=1`. It still never HIDES a real collapse (the
+#: direction is toward alerting), which is why it stays a recorded residual
+#: instead of a `legacy:unstamped` token: the token would cost one census-BLIND
+#: run on exactly the deploy day the guard is being introduced.
+#: 
+#: Same lesson #12136 recorded for the per-label baseline, whose
+#: `label_counts_provenance` carries the query/predicate digest for exactly this
+#: reason — here the definition is two short literals, so the NAME is enough.
+_CENSUS_PEAK_SOURCE_KEY = "census_peak_source"
+
 # ── Per-label DATA_LOSS thresholds (#661) ───────────────────────────────────
 # Absolute-count-aware: small labels use a stricter guard so a <50% wipe of a
 # low-count label (e.g. 3 → 1 Invitation nodes = 67% drop, 5 Invitation nodes
@@ -202,6 +285,199 @@ def _enum_delta_suppressed() -> bool:
     """
     return os.environ.get("TORTOISE_SUPPRESS_ENUM_DELTA", "").strip().lower() in (
         "1", "true", "yes")
+
+
+def _int_field_usable(value: Any) -> bool:
+    """Whether a numeric roll-up field is absent or a usable NON-NEGATIVE int.
+
+    #8040 (review R6-P3): `_census_peak`/`prev_team_count` COERCE a bad value to
+    0 so the sweep survives it — but coercion alone is SILENCE, and silence here
+    is the damage the corrupt-object arm exists to prevent: a roll-up carrying
+    `{"census_peak": "112abc", "last_team_count": 25}` reads as a peak of 25,
+    files nothing, and PERSISTS 25 as the new monotone mark, so the real 112 is
+    gone and a later collapse is measured against the wrong bar. `None`/absent is
+    a legitimate "no baseline yet"; anything else that will not `int()` is a
+    finding, reported the way corruption is reported. A NEGATIVE count is
+    unusable too — every reader clamps with `max(0, …)`.
+    """
+    if value is None or value == "":
+        return True
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    # ⛔ A COUNT is never negative, and `_census_peak`/`prev_team_count` both
+    # clamp with `max(0, int(...))` — so a negative value reads as 0 to every
+    # consumer. Grading it "usable" here left exactly the silent re-seed this
+    # predicate exists to make loud: `{"census_peak": -5}` set no flag, logged
+    # nothing, seeded `peak = 0`, and the next real run persisted the collapsed
+    # population as the new monotone mark.
+    return parsed >= 0
+
+
+def _census_peak(ops_state: Any) -> int:
+    """The persisted census high-watermark, or 0 when absent/unreadable.
+
+    Unreadable is 0, i.e. the guard falls back to the previous run's count —
+    never a fabricated peak that would page on a fresh ops state. ⛔ That
+    fallback is NOT self-healing on its own: the run then WRITES the peak it
+    computed, so a corrupt roll-up would re-seed the watermark from today's
+    population and disarm the guard permanently. The caller takes that from
+    `_read_ops_state_probed`'s second return value and reports it (warning + a
+    flag on the run result) rather than letting it pass. A storage FAULT is not
+    this case at all — it propagates (`503 Sweep failed`) and nothing is written,
+    so the peak survives.
+    """
+    if not isinstance(ops_state, dict):
+        return 0
+    try:
+        return max(0, int(ops_state.get(_CENSUS_PEAK_KEY) or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+#: The DECLARED population definition, spelled out. It is not decoration: the
+#: stamp exists so a run whose definition differs re-seeds the watermark instead
+#: of reading a definition change as a collapse, and a definition is
+#: `enumerator + predicate`. Kept as a literal beside `enumerate_eligible_orgs`
+#: deliberately — ⚠️ RESIDUAL: a future edit to the FILTER below does not change
+#: this string, so changing the predicate without changing it here leaves the
+#: old stamp in place and the change reads as a collapse. The per-label twin
+#: (`_label_counts_provenance`) digests its query+predicate for exactly that
+#: reason; here the predicate is a two-clause constant on this line, so the
+#: digest would only be a hash of what is written a few lines away, and a
+#: reader comparing the two can see the drift directly.
+_CENSUS_POPULATIONS: dict[str, str] = {
+    "eligible": "enumerate_eligible_orgs[tier!=free AND backup_enabled]",
+    "all": "enumerate_orgs[all control-plane teams]",
+}
+
+
+def _census_source(config: BackupConfig, source: str = "") -> str:
+    """The population definition stamp for THIS run (`<dialect>:<predicate>`).
+
+    ⛔ THE DIALECT IS PART OF THE DEFINITION, not decoration. Both enumerators
+    are dialect-branched (`enumerate_orgs` reads the `organizations` table
+    through a Supabase source, or `MATCH (t:Team)` through the graph — no line
+    numbers, they drift), so a dialect flip reads a DIFFERENT population from
+    the same predicate — and this module already treats that as a first-class
+    hazard
+    (`_refuse_wrong_dialect`: a wrong-dialect read is otherwise
+    indistinguishable from an empty deployment, the #2823 class that hid for 31
+    days). Stamping only the predicate would leave exactly that flip reading as
+    a collapse, and an operator ACCEPT would then permanently lower the
+    watermark — the failure the stamp exists to prevent, for the one input this
+    repo has actually been burned by.
+
+    ⚠️ SECOND RESIDUAL: a PRE-#8040 writer (`_noop_ops_state`'s old fixed key
+    set, i.e. a rollback or a mixed fleet during the rollout) drops
+    `census_peak` from the roll-up with no warning, and the guard then falls back
+    to `last_team_count` — the edge semantics it exists to replace. Self-limiting
+    (one write by an old binary per rollback) and it fails toward silence for one
+    run, so it is recorded rather than defended against.
+    """
+    predicate = _CENSUS_POPULATIONS["eligible" if config.org_sweep_enabled else "all"]
+    return f"{source}:{predicate}" if source else predicate
+
+
+def _read_ops_state_probed(storage) -> tuple[dict[str, Any], bool]:
+    """`(parsed roll-up, present_but_unparsable)` from ONE download.
+
+    :func:`read_ops_state` collapses every unreadable shape to `{}`, so without
+    this probe a truncated roll-up silently re-seeds the census high-water mark
+    from the CURRENT population — disarming the collapse guard for good with no
+    warning (measured: a truncated object carrying `last_team_count: 112` read
+    back and persisted as `census_peak: 1`). Same rule the module already applies
+    to a baseline `state.json` (`_state_object_present_but_unparsable`): absent
+    is silence, present-but-corrupt is a finding.
+
+    ⛔ ONE READ, not two. The verdict and the values it describes must come from
+    the SAME bytes: `_drop_purged_graphs_from_ops_state` and
+    `_noop_ops_state_write` both rewrite this object, so a second download can
+    see a different generation — in one direction that fabricates a corruption
+    warning about a healthy state, in the other it misses one entirely and the
+    run silently writes today's population as the own new watermark.
+
+    ⛔ ONLY `KeyError` IS "ABSENT". A storage FAULT must propagate, exactly as it
+    did through :func:`read_ops_state` before this probe existed (`_read_json`
+    catches `(KeyError, ValueError)` and nothing else, and
+    `R2Storage.download` normalizes a missing object to `KeyError` while raising
+    `RuntimeError` for every other failure). Folding a fault into "absent" would
+    hand the caller `({}, False)` — indistinguishable from a first-ever run — and
+    this run then WRITES today's population as `census_peak`, silently lowering
+    the "monotone" high-water mark and disarming the collapse guard for good with
+    no warning and no run-result field (measured: a `RuntimeError` from
+    `storage.download` read back as `census_peak: 1`). That is the very
+    self-erasing shape the probe was added to prevent, so a fault is NOT
+    corruption and NOT absence: it stays the pre-existing `503 Sweep failed`
+    path, where nothing is written. The asymmetry proves the old fold was wrong —
+    `_noop_ops_state_write` re-reads this object under the lock, so on a 0-org
+    hour the same fault already RAISED while the probed read had returned `{}`.
+    ⛔ No line number on purpose: this reference said `(:307)`, which had drifted
+    to an unrelated `def` (the repo has paid for line-ref drift more than once),
+    and the symbol name is what a reader greps.
+    """
+    try:
+        raw = storage.download(OPS_STATE_KEY)
+    except KeyError:
+        return {}, False       # no roll-up yet — legitimately silent
+    unparsable = _object_is_unparsable(raw)
+    if unparsable:
+        return {}, True
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):  # unreachable after the probe, kept total
+        return {}, True
+    return (parsed if isinstance(parsed, dict) else {}), False
+
+
+def _enumeration_collapse(peak: int, current: int) -> dict[str, Any] | None:
+    """The `ENUM_DELTA` detail for a MATERIAL census collapse, else None.
+
+    "Material" is HALF OR MORE of the high-water mark gone, i.e. half or less of
+    it remaining — the boundary is INCLUSIVE on the collapse side
+    (``current <= peak * _ENUM_COLLAPSE_RATIO`` fires), and that is the opposite
+    side from the sibling overall-loss arm (``node_count < prev_node_count * 0.5``
+    does NOT fire at exactly half). The asymmetry is deliberate and is stated
+    everywhere the bound appears: half a fleet is never churn, and the guard's
+    direction is the SAFE one — filing a false collapse pages an operator, while
+    missing a real one silently drops customers out of backup coverage for days
+    (#8040).
+
+    Two bounds, not one. ``_ENUM_COLLAPSE_MIN_PEAK`` keeps the ratio from paging
+    on tiny fleets, where one org's tier change is a 50% "collapse" (see that
+    constant's comment: the per-label guard is absolute-count-aware for the same
+    reason, and per-org POOL_STALE remains the coverage signal there).
+
+    ``peak`` is the monotone high-water mark, NOT the previous run's count, so
+    the condition persists until the population recovers or an operator ACCEPTS
+    the new size by setting ``TORTOISE_SUPPRESS_ENUM_DELTA=1`` for one run
+    (which re-baselines the watermark — see `run_backup_sweep`). ``current == 0``
+    is owned by the pre-existing no-orgs arm — it has its own status
+    (``no_teams``/``no_eligible_teams``) and must not be reported twice.
+    """
+    if peak < _ENUM_COLLAPSE_MIN_PEAK or current <= 0:
+        return None
+    if current > peak * _ENUM_COLLAPSE_RATIO:
+        return None
+    return {
+        "previous": peak,
+        "now": current,
+        "drop_pct": round((1.0 - (current / peak)) * 100.0, 1),
+        "mechanism": (
+            "the enumerated DR population collapsed — most of the orgs this "
+            "sweep used to back up are no longer enumerated, so their graphs "
+            "are NOT being backed up this run (their existing archives only "
+            "age). This is not the same condition as a few teams churning: "
+            "check the control-plane read (row cap / dialect / filter) and "
+            "whether orgs were deliberately deleted. If the smaller "
+            "population is CORRECT, ACCEPT it by setting "
+            "TORTOISE_SUPPRESS_ENUM_DELTA=1 for one sweep run: that run "
+            "re-baselines the high-water mark to the smaller population and "
+            "files nothing. Do not leave the flag set — while it is set a "
+            "real wipe is suppressed. Otherwise this incident stays open by "
+            "design."),
+    }
 
 
 def _check_per_label_drift(
@@ -747,8 +1023,10 @@ def _refuse_wrong_dialect(source) -> None:
     (selfhost under test, CI fakes) is legitimate and never refused. A genuinely
     empty read FROM THE CORRECT LANE stays ``[]`` (confirmed-empty, per the
     docstring): a fresh deployment has no orgs, and the regression signal for a
-    deployment that HAD orgs is the ENUM_DELTA guard on the >0 → 0 transition
-    (#2821 filed correctly from production on 2026-09-10).
+    deployment that HAD orgs is the ENUM_DELTA guard — on the >0 → 0 transition
+    (#2821 filed correctly from production on 2026-09-10) AND, since #8040, on
+    a partial collapse of half or more of the high-water mark (the shape that
+    silently dropped 87 of 112 orgs in one run on 2026-11-29).
     """
     if _is_supabase_source(source):
         return
@@ -2402,22 +2680,52 @@ _OPS_STATE_LOCK = threading.Lock()
 
 
 def _noop_ops_state_write(storage, now: datetime,
-                          *, source: str | None = None) -> None:
+                          *, source: str | None = None,
+                          census_peak: int | None = None,
+                          census_reseed: bool = False,
+                          census_floor: int | None = None,
+                          census_source: str | None = None) -> None:
     """#2560: write the merge-preserving no-op roll-up AFTER re-reading the
     state under _OPS_STATE_LOCK — a no-op run whose start-of-run read
     predates a concurrent purge's ghost-drop would otherwise resurrect the
     dropped keys. Serialized against the purge drop + real-run write.
 
     ``source`` is THIS no-op run's resolved dialect (see _noop_ops_state): it
-    lands in ``last_run_source``, never in the preserved ``source``."""
+    lands in ``last_run_source``, never in the preserved ``source``.
+
+    ``census_peak`` (#8040) OVERRIDES the preserved high-water mark, and it must
+    be passed ONLY for an operator ACCEPTANCE of a smaller population — a 0-org
+    fleet is the #669 flip window's normal shape, and preserving the old peak
+    there would fire a false collapse on the first unflagged run.
+
+    ⛔ ``census_peak`` must NOT carry the caller's start-of-run reading for the
+    ordinary no-op: the value this function preserves comes from the re-read
+    UNDER THE LOCK. Passing the start-of-run value on every no-op return makes
+    the peak last-writer-wins — a concurrent sweep that finished in the window
+    would have its HIGHER peak silently lowered back, which is the one invariant
+    (monotone) the whole guard rests on. Only an ACCEPTANCE (an operator ruling)
+    or a definition RE-SEED (nothing comparable to keep) may lower it, and both
+    are decisions the caller has already made for THIS run.
+
+    ``census_floor`` is the different, SAFE half of that: seeded ONLY when the
+    roll-up carries no peak at all, so there is nothing on disk to lower. It is
+    what makes the deploy day work (see _noop_ops_state)."""
     with _OPS_STATE_LOCK:
         ops_state = read_ops_state(storage)
         _write_json(storage, OPS_STATE_KEY,
-                    _noop_ops_state(ops_state, now, source=source))
+                    _noop_ops_state(ops_state, now, source=source,
+                                    census_peak=census_peak,
+                                    census_reseed=census_reseed,
+                                    census_floor=census_floor,
+                                    census_source=census_source))
 
 
 def _noop_ops_state(ops_state: Any, now: datetime,
-                    *, source: str | None = None) -> dict[str, Any]:
+                    *, source: str | None = None,
+                    census_peak: int | None = None,
+                    census_reseed: bool = False,
+                    census_floor: int | None = None,
+                    census_source: str | None = None) -> dict[str, Any]:
     """#2412: a no-op run (0 eligible / 0 orgs) must NOT erase the last real
     run's roll-up — merge-preserve the #2372 sweep fields (last_sweep_at,
     graph_totals, graph_failures, graph_error_streaks) so /status last_sweep
@@ -2437,9 +2745,61 @@ def _noop_ops_state(ops_state: Any, now: datetime,
     prev = ops_state if isinstance(ops_state, dict) else {}
     out = {"last_team_count": 0, "updated_at": now.isoformat()}
     for key in ("last_sweep_at", "graph_totals", "graph_failures",
-                "graph_error_streaks", "source"):
+                "graph_error_streaks", "source",
+                # #8040: the census HIGH-WATERMARK is not a run outcome — it is
+                # cross-run state the collapse guard reads. Dropping it here (as
+                # the fixed key set did) let one no-op run erase the baseline and
+                # silence the guard for every run after it, which is the
+                # self-erasing shape this merge already exists to prevent.
+                _CENSUS_PEAK_KEY, _CENSUS_PEAK_SOURCE_KEY):
         if key in prev:
             out[key] = prev[key]
+    if census_peak is not None:
+        # ACCEPTANCE: an explicit override — the only path allowed to LOWER the
+        # high-water mark.
+        out[_CENSUS_PEAK_KEY] = census_peak
+        if census_source is not None:
+            out[_CENSUS_PEAK_SOURCE_KEY] = census_source
+    elif census_reseed:
+        # A population-DEFINITION change re-seeds the watermark. ⛔ Applied only
+        # while the on-disk value still carries the OTHER definition's stamp:
+        # `_noop_ops_state_write` re-reads this object under `_OPS_STATE_LOCK`,
+        # and a peer that wrote under THIS definition in the window must win —
+        # otherwise the re-seed lowers a legitimate peak to 0, which is the
+        # last-writer-wins shape the under-lock re-read exists to close (and it
+        # fails toward SILENCE, the wrong direction).
+        prior_stamp = prev.get(_CENSUS_PEAK_SOURCE_KEY)
+        if not (isinstance(prior_stamp, str) and prior_stamp == census_source):
+            out[_CENSUS_PEAK_KEY] = 0
+            if census_source is not None:
+                out[_CENSUS_PEAK_SOURCE_KEY] = census_source
+    elif census_floor is not None and _census_peak(prev) == 0:
+        # ⛔ The gate is what the value READS AS, not whether the key is present:
+        # `_census_peak` coerces an unusable value (non-numeric, `null`,
+        # negative) to 0, so `{"census_peak": "112abc"}` is "no peak" to every
+        # reader while key-presence calls it a peak. Gating on presence preserved
+        # the garbage, this write zeroed `last_team_count`, and the next run's
+        # floor `max(0, 0)` = 0 then re-baselined the watermark to the COLLAPSED
+        # population — the same silent disarm the floor exists to prevent, and
+        # silent end-to-end (the object parses, so `_read_ops_state_probed`
+        # reports `unparsable=False` and neither the warning nor
+        # `census_baseline_unparsable` fires). `_census_peak(prev) == 0` also
+        # covers a genuine `0` on a fresh state, where seeding the count is
+        # still the right answer.
+        # ⛔ DEPLOY-DAY SEED, and it must NOT be dropped with the override: the
+        # run's floor is `max(_census_peak(state), last_team_count)`, computed for
+        # a state file that predates the watermark. This write also REWRITES
+        # `last_team_count` (to 0, here), so a no-op that merely reads the floor
+        # and does not persist it consumes the only copy — the next run then sees
+        # a peak of 0, fails to fire, and `sweep_resolutions` clears a live
+        # `ENUM_DELTA` while the fleet is still down by at least that much.
+        # Seeding is safe
+        # against the monotone invariant because a present, USABLE peak always
+        # wins: nothing is seeded over the value a reader would honour (see the
+        # gate below).
+        out[_CENSUS_PEAK_KEY] = census_floor
+        if census_source is not None:
+            out[_CENSUS_PEAK_SOURCE_KEY] = census_source
     if source is not None:
         out["last_run_source"] = source
     elif "last_run_source" in prev:
@@ -2469,7 +2829,19 @@ def _drop_purged_graphs_from_ops_state(storage, org_id: str,
             logger.warning("purge ops-state read failed for %s: %s",
                            org_id, e)
             return
-        if not isinstance(prev, dict):
+        if not isinstance(prev, dict) or not prev:
+            # ⛔ `not prev` is not cosmetic (review R5-P2). `read_ops_state`
+            # folds an UNPARSABLE object to `{}`, and the write below replaced
+            # the whole object with its three graph fields — erasing
+            # `census_peak`, `census_peak_source` and `last_team_count` and
+            # leaving a VALID object behind. The next sweep's probe would then
+            # see a well-formed roll-up, report NO corruption, read a peak of 0
+            # and re-seed the watermark from that run's population: the silent
+            # disarm this change exists to prevent, laundered through the purge
+            # ride-along, which runs for every org that exists. There is nothing
+            # to drop in an empty/absent object, so the only correct answer is
+            # to write nothing and let the sweep's own loud corrupt arm report
+            # the condition.
             return
         keys = {f"{org_id}:{gid}" for gid in graph_ids}
         failures = [
@@ -2543,8 +2915,192 @@ def run_backup_sweep(
                         "teams_backed_up": 0, "source": resolved_source}
 
     incidents: list[dict[str, Any]] = []
-    ops_state = read_ops_state(storage)
-    prev_team_count = int(ops_state.get("last_team_count") or 0)
+    ops_state, ops_state_corrupt = _read_ops_state_probed(storage)
+    # ⛔ PRESENT-but-UNUSABLE is a fourth condition, distinct from both absent and
+    # unparsable, and it was the silent one: the object parses, so no flag fired,
+    # yet the coercion below re-seeds the mark from today's population. See
+    # `_int_field_usable`.
+    # ⛔ Blindness is decided by the BASIS, never by a single field:
+    # `census_peak = max(_census_peak(state), prev_team_count)` falls back to
+    # `last_team_count`, so an unusable PEAK beside a usable count still compares
+    # against real history (the previous run's count) — and an unusable
+    # `last_team_count` beside a usable peak re-seeds nothing, because the peak
+    # governs. Either way the run DID judge the census, so flagging it blind
+    # would suppress `ENUM_DELTA` resolution under a warning naming a re-seed
+    # that never happened (R7-P3, and its mirror). Only when BOTH fields are
+    # unusable does this run re-seed the mark from today's population and lose
+    # the collapse window.
+    peak_field = ops_state.get(_CENSUS_PEAK_KEY)
+    count_field = ops_state.get("last_team_count")
+    peak_field_unusable = not _int_field_usable(peak_field)
+    count_unusable = not _int_field_usable(count_field)
+    peak_unusable = peak_field_unusable and count_unusable
+    if peak_unusable:
+        logger.warning(
+            "ops state %s carries a non-numeric %s=%r and no usable "
+            "last_team_count=%r — the census high-water mark is re-seeded from "
+            "this run's population, so a collapse that happened while the field "
+            "was unusable cannot be reported and the mark is not comparable to "
+            "the one it replaces",
+            OPS_STATE_KEY, _CENSUS_PEAK_KEY, peak_field, count_field)
+    elif peak_field_unusable:
+        # The mark itself is unreadable, but the FLOOR below rebuilds a real
+        # baseline from the previous run's count. That is weaker than the
+        # high-water mark (a collapse that predates that count is invisible
+        # until the mark is restored), so it is a warning — but it is not
+        # blindness, and the resolver must keep counting this run's evidence.
+        logger.warning(
+            "ops state %s carries a non-numeric %s=%r — the collapse guard "
+            "falls back to last_team_count=%r for this run, so a collapse older "
+            "than that count cannot be reported while the mark is unusable; the "
+            "run still judged the census and is not blind",
+            OPS_STATE_KEY, _CENSUS_PEAK_KEY, peak_field, count_field)
+    elif count_unusable:
+        # Same field class, different consequence: nothing is re-seeded, but the
+        # zero-form edge test and the `last_run_count`/`basis` detail read 0, so
+        # the operator is told what actually degraded — and the run is NOT marked
+        # blind, because it did compare the peak.
+        logger.warning(
+            "ops state %s carries a non-numeric last_team_count=%r — it reads as "
+            "0 for this run's baseline floor and for the incident detail's "
+            "last_run_count, while %s=%r still governs the collapse guard",
+            OPS_STATE_KEY, count_field, _CENSUS_PEAK_KEY, peak_field)
+    # The blind-run flags, attached to EVERY return path: each names a different
+    # operator action, so they are separate keys rather than one `_unparsable`
+    # that would misdescribe two of the three.
+    census_flags: dict[str, bool] = {}
+    if ops_state_corrupt:
+        census_flags["census_baseline_unparsable"] = True
+    if peak_unusable:
+        census_flags["census_baseline_unusable"] = True
+    try:
+        # Review R4-P3: a roll-up that PARSES but carries a non-numeric count is
+        # not corruption (`_object_is_unparsable` is False for a valid object),
+        # so it lands here — and `int("112abc")` would raise out of the sweep,
+        # past the endpoint's `RuntimeError`-only catch, into a 500 on EVERY
+        # hourly run: zero backups instead of a degraded guard. Same shape (and
+        # the same fail-toward-silence direction) as `_census_peak`, which
+        # already coerces for exactly this reason — and without it the
+        # "safe against a corrupt roll-up" comment just below would be untrue.
+        prev_team_count = max(0, int(ops_state.get("last_team_count") or 0))
+    except (TypeError, ValueError, OverflowError):
+        prev_team_count = 0
+    # #8040: the collapse guard reads the HIGH-WATERMARK, not the previous run's
+    # count (see `_enumeration_collapse` — the count is rewritten by every run,
+    # so an edge test against it would clear itself one run after it fired).
+    # `last_team_count` is kept as a FLOOR for the first run on a state file that
+    # predates the watermark, or one written by a pre-#8040 `_noop_ops_state`
+    # (which did not preserve the key).
+    census_peak = max(_census_peak(ops_state), prev_team_count)
+    if ops_state_corrupt:
+        # ⛔ LOUD, because the read above collapsed a corrupt roll-up to `{}` and
+        # this run is about to WRITE the peak it computed — which re-seeds the
+        # watermark from today's population and disarms the collapse guard for
+        # every run after it (measured: a truncated object carrying
+        # `last_team_count: 112` read back and persisted as `census_peak: 1`).
+        #
+        # Reported through the module's reliable channel (WARNING reaches
+        # stderr; INFO does not, #8253) and on the run result — deliberately NOT
+        # as an incident: `AlertStore` keys incidents per (kind, subject), and
+        # this is subject-less like a real collapse, so filing it as
+        # `ENUM_DELTA` would make the two conditions share ONE dedup record and
+        # whichever body landed first would mask the other. The operator action
+        # it implies ("inspect ops/state.json") is stated in the log line.
+        logger.warning(
+            "ops state %s is present but does not parse as a JSON object — the "
+            "census high-water mark read back as %s (from last_team_count=%s); "
+            "a population collapse that happened while the object was corrupt "
+            "cannot be reported this run, and the watermark is re-seeded from "
+            "this run's count",
+            OPS_STATE_KEY, census_peak, prev_team_count)
+    # A DIFFERENT population definition is not a collapse (see the key's
+    # comment): re-seed instead of comparing across definitions.
+    peak_source = ops_state.get(_CENSUS_PEAK_SOURCE_KEY)
+    this_source = _census_source(config, resolved_source)
+    definition_reseeded = False
+    if isinstance(peak_source, str) and peak_source and peak_source != this_source:
+        logger.warning(
+            "census high-water mark %s was recorded under the %r population "
+            "definition and this run enumerates %r — re-seeding the watermark "
+            "instead of comparing across definitions",
+            census_peak, peak_source, this_source)
+        census_peak = 0
+        # ⛔ Published, because this run did NOT judge the census: it declined to
+        # compare across definitions. `sweep_resolutions` must not read it as
+        # recovery evidence for an open ENUM_DELTA (see the blind predicate
+        # there) — that would close a live collapse on a run that could not have
+        # seen it.
+        definition_reseeded = True
+
+    # ── ACCEPTANCE, for BOTH forms (#8040) ──
+    # The operator lever is an acceptance, not only a silence: the flagged
+    # population becomes the new reference. Without this the first run after the
+    # flag is unset re-fires the same collapse, and the incident has no supported
+    # close at all (a level-triggered red on a monotone baseline can never reach
+    # "recovered" on its own; this lever is the only exit `_enumeration_collapse`
+    # documents).
+    #
+    # ⛔ It sits BEFORE the zero/non-zero split, because the ZERO form is the
+    # lever's oldest use (#669 flip window): a 0-org run never reaches the
+    # collapse arm below, and `_noop_ops_state` merge-PRESERVES the watermark —
+    # so an acceptance there would otherwise leave the old peak on disk and fire
+    # a false collapse on the first unflagged run after the flip.
+    # ⛔ The lever must NOT be left set: while it is set a genuine wipe is
+    # suppressed AND the `>0 → 0` arm below is blinded too (its own docstring
+    # says so). Accepting one run's population is the narrow reading of the flag;
+    # disabling the guard is not.
+    #
+    # ⛔ `accepted_peak` is the ONLY thing the no-op write may override the
+    # merge-preserved watermark with (see `_noop_ops_state_write`): passing the
+    # start-of-run `census_peak` on EVERY no-op return would make that write
+    # last-writer-wins for the peak, so a concurrent sweep that finished between
+    # this run's start-of-run read and its under-the-lock write would have its
+    # HIGHER peak silently lowered back — breaking the monotone invariant the
+    # whole guard rests on.
+    #
+    # A definition RE-SEED is the other permissible lowering, and it must be
+    # PERSISTED here too or a 0-org run reports an action it did not take: the
+    # merge-preserve would keep the OLD peak and the OLD stamp, so every
+    # subsequent 0-org run re-detects the same "change", re-logs the warning, and
+    # re-sets `census_definition_reseeded` (which keeps suppressing resolution)
+    # until a run with >=1 org corrects it. The re-seed has nothing comparable to
+    # keep, so lowering it is the point.
+    accepted_peak: int | None = None
+    if (_enum_delta_suppressed()
+            and census_peak >= _ENUM_COLLAPSE_MIN_PEAK
+            and len(org_ids) <= census_peak * _ENUM_COLLAPSE_RATIO):
+        logger.warning(
+            "accepting census %s -> %s as the new high-water mark "
+            "(TORTOISE_SUPPRESS_ENUM_DELTA=1) — not filing ENUM_DELTA; unset "
+            "the flag: while it is set a real wipe is suppressed",
+            census_peak, len(org_ids))
+        accepted_peak = len(org_ids)
+        census_peak = accepted_peak
+
+    # What a no-op return writes as the OVERRIDE: an acceptance, or a persisted
+    # definition re-seed (`census_peak` was zeroed above). They are passed as
+    # SEPARATE signals because they are not the same permission: an acceptance
+    # may lower the mark unconditionally, while a re-seed may only lower it
+    # while the on-disk value is still the foreign definition's (see
+    # `_noop_ops_state`, which decides that against the under-lock re-read).
+
+    if org_ids:
+        collapse = _enumeration_collapse(census_peak, len(org_ids))
+        if collapse is not None:
+            # ⛔ `previous` is the HIGH-WATER MARK, not the previous run's count
+            # (`_enumeration_collapse`'s docstring) — while the sibling zero arm
+            # fills that same key from `prev_team_count`. So a triager reading
+            # "previous: 112, now: 50" reads a 62-org one-run loss that may in
+            # fact be months of attrition. Both baselines are carried here and
+            # `basis` names which one `previous` is, so the reading cannot be
+            # the wrong one.
+            collapse["last_run_count"] = prev_team_count
+            collapse["basis"] = (
+                "previous is census_peak (the monotone high-water mark), not "
+                "the previous run's count — see last_run_count for that")
+            incidents.append(
+                {"kind": KIND_ENUM_DELTA, "org_id": "", "detail": collapse})
+        census_peak = max(census_peak, len(org_ids))
 
     if not org_ids:
         # ── Org-sweep no-op alarm (#655): enabled but 0 Builder orgs ──
@@ -2556,16 +3112,38 @@ def run_backup_sweep(
                     "detail": {"message": "team sweep enabled but 0 eligible (Builder) teams found"},
                 }
             )
-            _noop_ops_state_write(storage, now, source=resolved_source)
-            return {
+            _noop_ops_state_write(
+                storage, now, source=resolved_source,
+                census_peak=accepted_peak,
+                census_reseed=definition_reseeded,
+                census_floor=census_peak,
+                census_source=this_source)
+            out: dict[str, Any] = {
                 "status": "no_eligible_teams",
                 "teams_backed_up": 0,
                 "source": resolved_source,
                 "results": {},
                 "incidents": incidents,
             }
+            # #8040: the collapse guard ran blind this run — see the warning
+            # above. Carried on EVERY return path, because an unusable roll-up
+            # is exactly what makes a run a no-op.
+            out.update(census_flags)
+            if definition_reseeded:
+                out["census_definition_reseeded"] = True
+            return out
         # ── Legacy path: 0 ALL orgs ──
-        if prev_team_count > 0 and not _enum_delta_suppressed():
+        if (prev_team_count > 0 and not _enum_delta_suppressed()
+                # #8040: a DIFFERENT population definition is not a wipe
+                # either — the same contract the ratio arm honours by
+                # re-seeding. `prev_team_count` came from `last_team_count`,
+                # which the PREVIOUS run wrote under the OTHER definition,
+                # so comparing it is exactly the cross-definition compare
+                # the stamp exists to prevent (measured: the Builder filter
+                # enabled on a fleet with 0 eligible orgs paged
+                # "previous: 112, now: 0"). The re-seed is published on the
+                # result, so the run is not silent.
+                and not definition_reseeded):
                 # A wiped enumeration source must not degrade silently to the
                 # chronic NO_ORGS state — this is an incident, not a signal.
                 # (#669 flip window P3-4: suppressed while the operator sets
@@ -2579,14 +3157,23 @@ def run_backup_sweep(
                     "detail": {"previous": prev_team_count, "now": 0},
                 }
             )
-        _noop_ops_state_write(storage, now, source=resolved_source)
-        return {
+        _noop_ops_state_write(
+            storage, now, source=resolved_source,
+            census_peak=accepted_peak,
+            census_reseed=definition_reseeded,
+            census_floor=census_peak,
+            census_source=this_source)
+        out = {
             "status": "no_teams",
             "teams_backed_up": 0,
             "source": resolved_source,
             "results": {},
             "incidents": incidents,
         }
+        out.update(census_flags)
+        if definition_reseeded:
+            out["census_definition_reseeded"] = True
+        return out
     results: dict[str, Any] = {}
     resolution_failures = 0
     for org_id in sorted(org_ids):
@@ -2824,10 +3411,43 @@ def run_backup_sweep(
         + [f for f in graph_failures if f.get("scope") == "org"]
     )
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
+        # #8040: the monotone max is taken AGAINST A RE-READ **INSIDE** THIS
+        # LOCK, because `census_peak` above comes from a START-OF-RUN read.
+        # ⛔ Reading it before the lock (the shape this deliberately is not)
+        # narrows the last-writer-wins window to one storage GET but does not
+        # close it: a peer that finishes between that read and this write still
+        # has its HIGHER peak overwritten by our stale one, and the guard then
+        # measures a later collapse against a lower bar — failing toward silence.
+        # Only an ACCEPTANCE or a definition re-seed may lower the mark, and both
+        # are decided above, so they skip the max.
+        # ⛔ A re-read FAULT is NOT swallowed: `read_ops_state` lets a storage
+        # fault through (`_read_json` catches `(KeyError, ValueError)` only) and
+        # it must stay that way, or the fault silently degrades into "use the
+        # stale value and write it" — the exact lowering this max exists to
+        # prevent, and the rule the start-of-run read already enforces. Nothing
+        # has been written at this point, so the run answers 503 and retries.
+        if accepted_peak is None:
+            # ⛔ A RE-SEED may only lower the mark while the on-disk value is
+            # still the OTHER definition's — the same rule `_noop_ops_state`
+            # applies to its own re-seed. Skipping the max outright on a re-seed
+            # would let a peer that already re-seeded and finished first (writing
+            # a peak stamped with THIS definition) have it lowered to our own
+            # `len(org_ids)` with no comparison at all, in the SILENT direction.
+            on_disk = read_ops_state(storage)
+            disk_stamp = (on_disk.get(_CENSUS_PEAK_SOURCE_KEY)
+                          if isinstance(on_disk, dict) else None)
+            if not definition_reseeded or disk_stamp == this_source:
+                census_peak = max(census_peak, _census_peak(on_disk))
         _write_json(
             storage, OPS_STATE_KEY,
             {
                 "last_team_count": len(org_ids),
+                # #8040: monotone census high-watermark, so the collapse guard
+                # survives the `last_team_count` rewrite this write performs,
+                # plus WHICH definition produced it (see the key's comment: a
+                # peak recorded under another enumerator is not comparable).
+                _CENSUS_PEAK_KEY: census_peak,
+                _CENSUS_PEAK_SOURCE_KEY: this_source,
                 "last_sweep_at": now.isoformat(),
                 "updated_at": now.isoformat(),
                 "source": resolved_source,  # #2823: which control plane
@@ -2856,7 +3476,7 @@ def run_backup_sweep(
     status = "backed_up" if backed_up else "no_work"
     if graph_errors and backed_up:
         status = "degraded"
-    return {
+    out = {
         "status": status,
         "teams_backed_up": backed_up,
         "source": resolved_source,
@@ -2866,6 +3486,13 @@ def run_backup_sweep(
         "results": results,
         "incidents": incidents,
     }
+    # #8040: the collapse guard ran blind this run (see the warning above).
+    out.update(census_flags)
+    if definition_reseeded:
+        # #8040: this run declined to compare across population definitions, so
+        # it did not judge the census either (see `sweep_resolutions`).
+        out["census_definition_reseeded"] = True
+    return out
 
 
 #: #3030: sweep-emitted guard kinds that a CONCLUSIVE clear run resolves. The
@@ -2913,9 +3540,15 @@ def sweep_resolutions(result: dict[str, Any]) -> list[tuple[str, str]]:
       `GRAPH_NAME_RESOLUTION_FAIL`) need a run that actually LOOKED: at least one
       team result carrying a graph map. A 0-team/lock-busy run is exactly what
       ENUM_DELTA reports — resolving it there would silence the #2823
-      silent-degradation class, and it could never re-fire (the guard triggers
-      only on the ``>0 → 0`` transition, which the same run's ops-state write
-      resets).
+      silent-degradation class, and an EDGE-triggered guard could never
+      re-fire (it would be reset by the same run's ops-state write). Since
+      #8040 the collapse half is LEVEL-triggered against the persisted
+      high-water mark, so it re-emits until the population recovers or an
+      operator accepts the smaller one. ⛔ A conclusive run that does not emit it
+      is recovery evidence only because the kind now carries
+      `DR_RECOVERY_STREAK` (`incident_kinds`): the reading hovers at its
+      boundary, so ONE such run must not clear an incident that still has most
+      of the fleet missing.
     * **`P0_GUARD_FAIL`** is per-graph and cleared only for graphs whose dump
       demonstrably RAN the guard and passed it (``p0_checked`` — the flag is set
       only by the post-guard returns). A result that returned earlier —
@@ -2942,12 +3575,40 @@ def sweep_resolutions(result: dict[str, Any]) -> list[tuple[str, str]]:
         (inc.get("kind"), incident_subject(inc))
         for inc in result.get("incidents", [])
     }
+    # ⛔ A run whose OWN result says the census guard was blind did not judge the
+    # census, so it is not recovery evidence for an open `ENUM_DELTA`. Two such
+    # runs are reachable and both are the run's own admission:
+    #
+    # * `census_baseline_unusable` — the number was there but unreadable (a
+    #   string, a null we could not int), so the same re-seed happened with even
+    #   less excuse for silence;
+    # * `census_baseline_unparsable` — a corrupt roll-up: the peak read as 0 and
+    #   the run is about to WRITE its own count as the new watermark, so the
+    #   collapse it could not report becomes permanently invisible;
+    # * `census_definition_reseeded` — the watermark was recorded under another
+    #   population definition (enumerator/dialect), so there is nothing to
+    #   compare against.
+    #
+    # Counting either as "healthy" would be a FALSE RECOVERY: since #8040 the
+    # kind carries `DR_RECOVERY_STREAK`, so ONE blind hour plus ONE healthy run
+    # would clear a live collapse alarm (half or more of the peak GONE, i.e. half
+    # or less REMAINING — INCLUSIVE at exactly half) while the fleet is still down
+    # by that much or more — the exact silent-loss class this guard exists to end.
+    # (Not "while most of the fleet is still missing": at exactly half remaining,
+    # half is missing, so "most" over-claims at the very boundary spelled out.) The
+    # bound is written out rather than abbreviated because `<1/2` reads as
+    # EXCLUSIVE, the opposite side from `_enumeration_collapse`'s
+    # `current <= peak * _ENUM_COLLAPSE_RATIO`.
+    census_blind = (bool(result.get("census_baseline_unparsable"))
+                    or bool(result.get("census_baseline_unusable"))
+                    or bool(result.get("census_definition_reseeded")))
     cleared: list[tuple[str, str]] = []
     if looked:
         cleared.extend(
             (kind, "")
             for kind in SWEEP_RESOLVABLE_GLOBAL_KINDS
             if (kind, "") not in emitted
+            and not (census_blind and kind == KIND_ENUM_DELTA)
         )
     for org_id, team_res in results.items():
         graphs = team_res.get("graphs") if isinstance(team_res, dict) else None
