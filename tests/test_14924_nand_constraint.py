@@ -5735,6 +5735,17 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 8 seats reserved as the ceiling for contractors. It is capped at 20.",
         # …and with NO postmodifier at all — the arm was already wrong on base.
         "The Acme licence has 8 seats reserved as the ceiling. The contract sets it at 20.",
+        # ⛔ AND THE BACK-REFERENCE NEED NOT BE A PRONOUN (#15045 re-review, P1). The value
+        # NOUN is the commonest way to write the same fact, and it is an OPEN class — the
+        # pronoun-only cut read `sets the bound at 20` as a value-free sentence and promoted 8
+        # again. Every row below was base-silent and minted `12 > 8`:
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the bound at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the level at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the amount at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the value at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the total at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the allowance at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the entitlement at 20.",
     )
 
     def test_a_figure_stated_in_the_next_sentence_is_not_replaced(self) -> None:
@@ -6185,10 +6196,21 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         ⛔ MUTANT: drop the `_CEILING_ADJECTIVAL` gate and every row mints `12 > 8`.
         """
         demand = "Twelve people need access to the Acme licence."
+        # ⛔⛔ AND A QUALIFIER AFTER THE NOUN DOES NOT MAKE IT AN ADJECTIVE (#15045 re-review,
+        # P1). The gate used to fire only when NOTHING followed the suffix-word, so appending
+        # the very postmodifier this PR added for recall switched it off and every row below
+        # fabricated `12 > 8` on text base `de39a8bba55` is silent on. Structural distinction,
+        # not a longer list: an ADJECTIVE's complement follows it directly (`applicable to us`),
+        # while a HEAD NOUN ends its noun phrase at the comma (`total, as amended`).
         for noun in self.ADJECTIVE_SUFFIX_NOUN:
-            ceiling = f"The Acme licence has 8 seats reserved as the ceiling {noun}."
-            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
-                f"a sentence-final noun was read as an adjectival postmodifier: {ceiling!r}")
+            for tail in ("", ", as amended.", ", as varied.", " in the contract.",
+                         ", subject to review."):
+                if tail.startswith(", subject") and noun != "total":
+                    continue  # one row is enough for the comma case
+                ceiling = f"The Acme licence has 8 seats reserved as the ceiling {noun}{tail}"
+                assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                    f"a noun adjunct with a trailing qualifier was read as an adjectival "
+                    f"postmodifier: {ceiling!r}")
 
     #: `set` / `put` are participles with no `-ed`/`-ing` ending. A stated ceiling using them
     #: was SILENT while its `agreed`/`fixed` siblings fired — a real `35 > 30` recorded

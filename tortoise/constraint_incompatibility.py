@@ -630,6 +630,27 @@ _CEILING_POSTMODIFIER = re.compile(
 _CEILING_ADJECTIVAL = re.compile(
     r"\w+(?:able|ible|al|ive|ous|ary|ant|ent)\b", re.IGNORECASE)
 
+#: ⛔ AN ADJECTIVE-SUFFIX WORD IS NOT THEREBY AN ADJECTIVE — THE SET IS CLOSED INSTEAD (#15045
+#: re-review, P1). The suffix regex above cannot tell `applicable` (an ADJECTIVE, whose
+#: complement follows: `applicable to us`) from `total` (a NOUN that merely ends in `-al`:
+#: `as the ceiling total`), and the "does anything follow it?" test that tried to separate them
+#: was defeated by ANY trailing phrase — including `, as amended`, the very postmodifier this
+#: PR added for recall. Every pinned `ADJECTIVE_SUFFIX_NOUN` row fabricated `12 > 8` the moment
+#: a qualifier followed it, on text base `de39a8bba55` is silent on:
+#:
+#:     "…as the ceiling total, as amended."        base silent -> `12 > 8`
+#:     "…as the ceiling summary in the contract."  base silent -> `12 > 8`
+#:
+#: Growing the NOUN list is the wrong direction (the file says so twice: a lexicon that must be
+#: complete to be correct is the wrong instrument). This is the inverse and it fails CLOSED: an
+#: adjective this set does not name LOSES the ceiling (silence) instead of promoting an
+#: allocation to a capacity. ⚠️ RESIDUAL, fail-closed: an unlisted adjective postmodifier is not
+#: read — add it here, which is a reviewable one-line change, rather than widening a shape rule.
+_CEILING_ADJECTIVE = frozenset({
+    "applicable", "effective", "current", "available", "valid", "binding", "payable",
+    "renewable", "adjustable", "transferable", "additional", "proportional",
+})
+
 #: What turns the marker into the SUBJECT of a following clause, or predicates a DIFFERENT
 #: value about it. A closed set on purpose: the structural word after the marker does the
 #: work (see `_CEILING_POSTMODIFIER`), and this second test only refuses the case where a
@@ -700,9 +721,23 @@ _CEILING_ADJECTIVAL = re.compile(
 #: and the open-ended verb list `_CEILING_PREDICATE` that this file twice refused to grow.
 #: ⚠️ RESIDUAL, fail-closed: an unrelated sentence that happens to back-reference a pronoun and
 #: carry a number costs that ceiling (silence, the direction this module prefers).
+#: ⛔ THE BACK-REFERENCE IS NOT ALWAYS A PRONOUN (#15045 re-review, P1). The first cut listed
+#: the pronouns and the marker's own nouns, and the VALUE noun — the commonest way to write
+#: the same fact — walked straight through, so the smaller figure was promoted again:
+#:
+#:     "…has 8 seats reserved as the ceiling on headcount. The contract sets <X> at 20."
+#:       X = it / the same / the ceiling          -> silent   (pinned above)
+#:       X = the bound / the level / the amount / the value / the total / the allowance
+#:         / the entitlement / the headcount       -> `12 > 8`   base `de39a8bba55` silent
+#:
+#: Each of those nouns is a NAME FOR THE VALUE, so a sentence that sets one to a number is
+#: stating this marker's ceiling. The class is closed because these are the nouns a contract
+#: uses for a limit — it is a lexicon, and the residual below is the honest cost of that.
 _CEILING_VALUE_ANAPHOR = re.compile(
     r"\b(?:it|its|this|that|these|those"
-    r"|the\s+(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum))\b",
+    r"|the\s+(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum"
+    r"|bound|level|amount|value|total|sum|allowance|entitlement|allocation"
+    r"|headcount|count|capacity|share))\b",
     re.IGNORECASE)
 
 _CEILING_CARRIES_A_VALUE = re.compile(
@@ -1048,8 +1083,26 @@ def _ceiling_marker_governs(after: str) -> bool:
     # contract` — the pinned rows). A preposition or a participle is a postmodifier by
     # construction and needs no such test. ⛔ THIS IS ONE TOKEN PAST THE MARKER, so it is NOT
     # covered by `_CEILING_TAIL_MAX_TOKENS` — a one-word tail is well inside five.
-    if (_CEILING_ADJECTIVAL.match(postmodifier.group(0).strip(" \t,)"))
-            and not tail[postmodifier.end():].strip(" ,).'\"")):
+    #: ⛔ A COMMA AFTER THE WORD MEANS THE NOUN PHRASE ENDED THERE (#15045 re-review, P1). The
+    #: gate below used to fire only when NOTHING followed the suffix-word, so ANY trailing
+    #: phrase — including `, as amended`, the very postmodifier this PR added for recall —
+    #: switched it off and the noun adjunct was read as an adjective again. Every pinned
+    #: `ADJECTIVE_SUFFIX_NOUN` row fabricates as soon as one qualifier follows it:
+    #:
+    #:     "…as the ceiling total, as amended."      base silent -> `12 > 8`
+    #:     "…as the ceiling summary in the contract." base silent -> `12 > 8`
+    #:
+    #: Structural, not lexical: an ADJECTIVE's complement follows it directly (`applicable to
+    #: us`, `current in the contract`), while a HEAD NOUN ends its noun phrase at the comma
+    #: (`total, as amended`). So a comma after the suffix-word means the word is the HEAD and
+    #: the marker is not attachment — which is the rule the comment above already stated
+    #: ("an adjectival token must GOVERN something"); the old test only approximated it.
+    adjectival_word = postmodifier.group(0).strip(" \t,)")
+    if (_CEILING_ADJECTIVAL.match(adjectival_word)
+            and adjectival_word.lower() not in _CEILING_ADJECTIVE):
+        # An adjective-SUFFIX word that is not an adjective in this position: the statement says
+        # that NOUN is the ceiling, not the figure. Refused whatever follows it — the "does
+        # anything follow?" approximation is what let `, as amended` restore the fabrication.
         return False
     if len(re.findall(r"[\w'’]+", tail)) > _CEILING_TAIL_MAX_TOKENS:
         # ⛔ THE PHRASE MUST RESOLVE (#15045 review, P1). `_CEILING_PREDICATE` is a closed verb
