@@ -167,15 +167,24 @@ version: 1
 # cannot move.
 #
 # ⛔ THIS HEAD IS A FOLD OF `origin/main`, AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS
-# LANE'S. Measured on this merged tree rather than inherited: the pool difference against
-# `origin/main` is exactly one file, this lane's `tests/test_14924_nand_constraint.py`, carrying a
-# single `core` registration and no `durations` row of its own, so it takes the header default; the
-# reverse difference is empty. The four suite files the paragraph above retires, and the `api` row
-# it credits as added, came with `main` (`#14916`) — this change retires nothing, so reading either
-# of them as this lane's delta would credit a move this lane did not make. The emission figures are
-# re-derived on THIS tree with the verb rather than carried, which is why they read
-# `six at 791.7 / six at 791.8` here and `two at 791.5 / ten at 791.6` in `main`'s own copy: one
-# added `core` row re-packs the greedy bins without moving the worst shard off 27 m.
+# LANE'S. Measured on this merged tree rather than inherited, from the SET DIFFERENCE: the pool
+# gains THREE `core` registrations over `origin/main` — this PR's
+# `tests/test_14984_certified_census.py`, plus `tests/test_15097_one_walk.py` and
+# `tests/test_core_state_decls_11927.py` (`#15097` / `#11927` merged them with no registration at
+# all, so the required `manifest-integrity` was red on `main` and on every PR through a missing
+# classification, not a code failure; that class is #11978's, recorded there, and repairing it here
+# is what lets this PR reach a green aggregation at all) — and the reverse difference is EMPTY.
+# ⛔ An earlier revision of THIS sentence said "exactly one file, this lane's
+# `tests/test_14924_nand_constraint.py`". That was the delta of the lane whose fold introduced the
+# `#14916`/`#14924` rows above, and `test_14924_nand_constraint.py` is now in BOTH pools, so reading
+# it (or any `main` row) as this PR's delta credits a move this PR did not make. The four suite
+# files the paragraph above retires, and the `api` row it credits as added, also came with `main`
+# (`#14916`) — this change retires nothing.
+#
+# The emission figures are re-derived on THIS tree with the verb rather than carried, which is why
+# they read `ten at 792.4 / two at 792.5` here and `ten at 791.9 / two at 792.0` in `main`'s own
+# copy: three added `core` rows re-pack the greedy bins by +0.5 s without moving the worst shard off
+# 27 m (measured, `--emit-push-matrix` on both trees).
 # ⛔ NEITHER PARENT'S SPELLING DESCRIBES THIS TREE, and the SPAN is stated ONCE — above, in the
 # sentence the guard reads. With every row those paragraphs name on the tree — INCLUDING `main`'s
 # own registrations of `tests/test_key_revocation_cascade_8694.py` on `api`, `core` and `sdk`, and
