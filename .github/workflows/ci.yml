@@ -781,6 +781,14 @@ jobs:
         #     4 x (150 s deadline + 30 s KILL grace) + 2 x 10 s backoff = 740 s,
         #     160 s inside the 900 s cap.
         #
+        # ⛔ 137 IS ALSO WHAT A FOREIGN SIGKILL PRODUCES (#15106 review round 8, P2): an
+        # OOM kill and a runner shutdown both surface as 128+SIGKILL, so the exit code
+        # alone cannot support "this is runner egress" — this repo already records that
+        # (`tests/test_pytest_attribution.py`, `tools/test_lane.py`). The ELAPSED time is
+        # the discriminator: 137 AT the deadline is `--kill-after`, 137 well before it is
+        # somebody else's signal. Only the former is retried, and the latter gets its own
+        # wording instead of being called a network failure.
+        #
         # `--retries 1` is NOT the bound (pip's default is 5 RETRIES = 6 reads, so flag
         # arithmetic was never the guarantee); it shapes how much patience one attempt
         # spends before the deadline is the thing that fires. Exit 124 is the deadline,
@@ -789,12 +797,17 @@ jobs:
         # `pip`, asserts all three behaviours, and grades this arithmetic.
         run: |
           attempt_budget=150
-          pip_install() { timeout --signal=TERM --kill-after=30 "$attempt_budget" pip install -e . --quiet --timeout 60 --retries 1 "$@"; }
+          # The escalation window is part of the deadline: one attempt can take
+          # budget + kill_after, and the cap arithmetic below must include it.
+          kill_after=30
+          pip_install() { timeout --signal=TERM --kill-after="$kill_after" "$attempt_budget" pip install -e . --quiet --timeout 60 --retries 1 "$@"; }
           log="$(mktemp)"
           attempt=1
           while :; do
             rc=0
+            started=$SECONDS
             pip_install >"$log" 2>&1 || rc=$?
+            elapsed=$((SECONDS - started))
             if [ "$rc" -eq 0 ]; then
               exit 0
             fi
@@ -808,13 +821,18 @@ jobs:
               cat "$log"
               exit 1
             fi
-            # 124 is the `timeout` deadline and 137 is the `--kill-after` escalation (GNU
-            # `timeout` exits 128+SIGKILL when it had to kill a child that outlived TERM —
-            # measured: `trap '' TERM` child, 2 s budget + 2 s kill-after, exit 137). Both
-            # are the deadline class. The rest are pip/urllib3's own transient words,
-            # compared lower-case because urllib3's exhausted STATUS retry surfaces as
-            # `connection broken by 'ResponseError(…)'` — it never says `ConnectionError`,
-            # and the 5xx class is the one a bad egress day adds.
+            # 124 is the `timeout` deadline; 137 is 128+SIGKILL, which `--kill-after`
+            # produces when it escalates — but ALSO what an unrelated OOM or a runner
+            # shutdown produces, so it is only the deadline class when the attempt
+            # actually ran out its clock (elapsed >= budget). The rest are pip/urllib3's
+            # own transient words, compared lower-case because urllib3's exhausted STATUS
+            # retry surfaces as `connection broken by 'ResponseError(…)'` — it never says
+            # `ConnectionError`, and the 5xx class is the one a bad egress day adds.
+            if [ "$rc" -eq 137 ] && [ "$elapsed" -lt "$attempt_budget" ]; then
+              echo "::warning::pip exited 137 after only ${elapsed}s of a ${attempt_budget}s budget — that is a SIGKILL from OUTSIDE this step (an OOM kill, or a runner shutdown), not egress and not a corrupt distribution"
+              cat "$log"
+              exit 1
+            fi
             if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -qiE 'ReadTimeoutError|Read timed out|ConnectTimeoutError|ConnectionError|Connection broken|RemoteDisconnected|Temporary failure in name resolution|ResponseError|too many [0-9]+ error responses' "$log"; then
               if [ "$attempt" -lt 3 ]; then
                 echo "::warning::transient pip index/network failure (attempt $attempt of 3) — retrying; this is runner egress, not a property of this tree and not a corrupt distribution"

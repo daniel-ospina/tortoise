@@ -2067,7 +2067,7 @@ def _pricing_artifact_install_run() -> str:
 
 
 def _execute_install_step(
-    tmp_path: Path, pip_outcomes: list[str]
+    tmp_path: Path, pip_outcomes: list[str], body: str | None = None
 ) -> tuple[subprocess.CompletedProcess, list[str], str]:
     """Run the step's OWN `run:` body with a stub `pip` and a no-op `sleep`.
 
@@ -2086,7 +2086,7 @@ def _execute_install_step(
     calls = tmp_path / "calls"
     argv_log = tmp_path / "argv"
     script = tmp_path / "step.sh"
-    script.write_text(_pricing_artifact_install_run(), encoding="utf-8")
+    script.write_text(body if body is not None else _pricing_artifact_install_run(), encoding="utf-8")
 
     pip_stub = bin_dir / "pip"
     pip_stub.write_text(
@@ -2096,6 +2096,10 @@ def _execute_install_step(
         'n=$(( $(cat "$calls" 2>/dev/null || echo 0) + 1 ))\n'
         'printf "%s" "$n" > "$calls"\n'
         f'[ -s "{outcomes}/$n" ] || exit 0\n'
+        f'code="$(cat "{outcomes}/$n")"\n'
+        # A synthetic SIGKILL: 128+9, with no output — the shape `--kill-after` produces
+        # and the shape an OOM kill / runner shutdown ALSO produces (#15106 round 8).
+        '[ "$code" = EXIT137 ] && exit 137\n'
         f'cat "{outcomes}/$n" >&2\n'
         "exit 1\n",
         encoding="utf-8",
@@ -2185,7 +2189,7 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     timeouts = [int(t) for t in re.findall(r"--timeout\s+(\d+)", run)]
     # The KILL grace is part of every install's worst case, not decoration (#15106 review
     # round 7): `timeout` sends the signal at the deadline and only KILLS at deadline + N.
-    kill_afters = [int(k) for k in re.findall(r"--kill-after=(\d+)", run)]
+    kill_afters = [int(k) for k in re.findall(r"^\s*kill_after=(\d+)", run, re.M)]
     # The `uninstall-no-record-file` arm is a further install with the same budget.
     fallbacks = len(re.findall(r"^\s*pip_install --ignore-installed", run, re.M))
 
@@ -2196,7 +2200,8 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "before `cat \"$log\"` — the fail-closed path becomes unreachable"
     )
     deadline = re.search(
-        r'timeout\s+--signal=(\S+)\s+--kill-after=(\d+)\s+"\$attempt_budget"\s+pip\s+install', run
+        r'timeout\s+--signal=TERM\s+--kill-after="\$kill_after"\s+"\$attempt_budget"\s+pip\s+install',
+        run,
     )
     assert deadline, (
         "the install is not wrapped in a bounded `timeout --signal=… --kill-after=N` around `$attempt_budget`: "
@@ -2227,7 +2232,8 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     attempts = attempt_bounds[0]
     installs = attempts + fallbacks
     # Worst case per install is deadline + KILL grace: `timeout` returns only after the
-    # child dies, and it may need the KILL.
+    # child dies, and it may need the KILL — so one attempt can spend the budget AND the
+    # escalation window, and both terms belong in the model.
     worst = installs * (budgets[0] + kill_afters[0]) + sum(backoffs) * (attempts - 1)
     assert worst < cap_minutes * 60, (
         f"the retry budget ({worst}s = {installs} installs ({attempts} attempts + {fallbacks} "
@@ -2236,6 +2242,38 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "job cap, so the cap fires FIRST and the step ends `cancelled` — non-red, no "
         "`cat \"$log\"`, no diagnostic — instead of failing CLOSED with pip's own words"
     )
+
+
+def test_a_foreign_sigkill_is_not_called_egress_and_is_not_retried(tmp_path: Path) -> None:
+    """137 BEFORE the deadline is somebody else's SIGKILL — an OOM kill or a runner shutdown.
+
+    ⛔ (#15106 review round 8, P2) 137 is 128+SIGKILL and is produced BOTH by
+    `--kill-after`'s escalation and by an unrelated OOM/shutdown, so the exit code alone
+    cannot support "this is runner egress" — a rule this repo already records in
+    `tests/test_pytest_attribution.py` and `tools/test_lane.py`. ELAPSED is the
+    discriminator: only a 137 that used its whole clock is the deadline.
+    """
+    proc, argv, output = _execute_install_step(tmp_path, ["EXIT137"])
+    assert proc.returncode != 0, output
+    assert len(argv) == 1, f"a SIGKILL from outside the step was retried: {argv}"
+    assert "SIGKILL from OUTSIDE this step" in output, output
+    assert "transient pip index/network failure" not in output, (
+        f"a foreign SIGKILL was diagnosed as network egress\n{output}"
+    )
+
+
+def test_a_sigkill_at_the_deadline_is_the_transient_class(tmp_path: Path) -> None:
+    """The same 137, but with the clock run out, IS `--kill-after` — and must be retried.
+
+    Without this arm, deleting the `[ "$rc" -eq 137 ]` clause left the entire file green
+    (#15106 review round 8, P2): the hardest hang — the exact case `--kill-after` exists
+    for — silently reverted to a single hard red.
+    """
+    body = _pricing_artifact_install_run().replace("attempt_budget=150", "attempt_budget=0")
+    proc, argv, output = _execute_install_step(tmp_path, ["EXIT137", "EXIT137", "EXIT137"], body=body)
+    assert proc.returncode != 0, output
+    assert len(argv) == 3, f"a deadline SIGKILL was not retried: {argv}"
+    assert output.count("transient pip index/network failure") == 2, output
 
 
 def test_the_wedged_prefix_still_takes_the_ignore_installed_fallback(tmp_path: Path) -> None:
@@ -2298,6 +2336,118 @@ def _quote_state_at(line: str, index: int) -> str:
     return quote or "''"
 
 
+def _logical_lines(body: str) -> list:
+    """`body` split into LOGICAL lines, with `\\`+newline continuations joined.
+
+    ⛔ A backslash-newline continuation is REMOVED by bash and the message simply
+    continues on the next physical line — so a per-line scan puts the token on one
+    line and its executed backtick on the next and reports GREEN.
+    """
+    out: list = []
+    buffer = ""
+    start = 1
+    for number, text in enumerate(body.splitlines(), start=1):
+        if not buffer:
+            start = number
+        stripped = text.rstrip()
+        if stripped.endswith("\\"):
+            buffer += stripped[:-1]
+            continue
+        buffer += text
+        out.append((start, buffer))
+        buffer = ""
+    if buffer:
+        out.append((start, buffer))
+    return out
+
+
+def _scan_annotation_lines(pairs) -> tuple:
+    """Offenders, tokens seen, tokens in shell-text position, for (number, text) pairs."""
+    offenders: list = []
+    seen = 0
+    examined = 0
+    for number, text in pairs:
+        # A COMMENT tail is not shell text; `_cut_comment` honours quoting, so a `#`
+        # inside a double-quoted message stays data.
+        code = _cut_comment(text)
+        # KEYED ON THE TOKEN, not on `echo "::`: `echo -e "::warning::…` and
+        # `printf "::warning::…` were in no population the older key examined.
+        for match in re.finditer(r"::(?:warning|error|notice)::", code):
+            seen += 1
+            # A SINGLE-quoted span is literal shell text: `printf '::error::%s\n'` is
+            # clean and must not be flagged.
+            if _quote_state_at(code, match.start()) == "'":
+                continue
+            examined += 1
+            if re.search(r"(?<!\\)`", code[match.end() :]):
+                offenders.append((number, text.strip()[:160]))
+    return offenders, seen, examined
+
+
+def _annotation_offenders(body: str) -> tuple:
+    """Union of the PHYSICAL-line and JOINED-line scans of one `run:` body.
+
+    ⛔ BOTH, AND UNIONED (#15106 review round 8, P2). Joining alone is NOT strictly safer:
+    `_cut_comment` applied to a joined string erases a `#`-comment line whose continuation
+    reaches a real `echo`, so a shape the per-line scan caught became GREEN — a false
+    negative introduced by the fix for a false negative. A union can only ADD detections,
+    so neither scan can hide what the other sees.
+    """
+    physical = list(enumerate(body.splitlines(), start=1))
+    joined = _logical_lines(body)
+    p_off, p_seen, p_exam = _scan_annotation_lines(physical)
+    j_off, j_seen, j_exam = _scan_annotation_lines(joined)
+    merged: dict = {}
+    for number, text in p_off + j_off:
+        merged.setdefault(text, number)
+    return [(n, txt) for txt, n in merged.items()], max(p_seen, j_seen), max(p_exam, j_exam)
+
+
+def test_the_sweep_sees_a_continuation_wrapped_message() -> None:
+    """A `\\`+newline continuation puts the token and its backtick on different lines.
+
+    Bash removes the continuation, so the backtick IS executed. A per-physical-line scan
+    sees neither fence (#15106 review round 7, P2). Caught by the JOINED scan.
+    """
+    body = 'echo "::warning::hint is \\\n`--ignore-installed`"\n'
+    offenders, _seen, _examined = _annotation_offenders(body)
+    assert offenders, f"a continuation-wrapped executed backtick was reported clean: {body!r}"
+
+
+def test_the_sweep_sees_a_comment_line_continuation_into_a_real_echo() -> None:
+    """A `#` line whose continuation reaches a real `echo` must still be caught.
+
+    ⛔ REGRESSION ARM (#15106 review round 8, P2). Joining first and THEN cutting the
+    comment erases the joined line at the `#`, so this shape — which the per-line scan
+    caught — became GREEN once joining was added. The union of both scans is what keeps
+    it RED; without the union this test is the only thing that notices.
+    """
+    body = (
+        "# the documented recovery form is \\\n"
+        'echo "::warning::hint is `--ignore-installed`"\n'
+    )
+    offenders, _seen, _examined = _annotation_offenders(body)
+    assert offenders, (
+        "a comment-line continuation into a real echo was reported clean — joining before "
+        f"cutting the comment has hidden a live substitution: {body!r}"
+    )
+
+
+def test_the_sweep_exempts_literal_quoting_and_comment_tails() -> None:
+    """The false-RED direction: legal lines must not be flagged."""
+    clean = [
+        # single-quoted span: the backtick is literal, not executed
+        "printf '::error::the form is `--retries 1`\\n'\n",
+        # a real comment tail after a closed, well-formed annotation
+        'echo "::warning::msg"  # the literal form is `--retries 1`\n',
+        # fully-commented documentation
+        '# `::warning::` is passed through unchanged\n',
+    ]
+    for body in clean:
+        offenders, _seen, _examined = _annotation_offenders(body)
+        assert not offenders, f"a legal line was reported as an executed backtick: {body!r} -> {offenders}"
+
+
 def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
     """A `::warning::`/`::error::`/`::notice::` message in DOUBLE quotes is shell text.
 
@@ -2311,71 +2461,23 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
     offenders = []
     seen = 0
     examined = 0
-
-    def _logical_lines(body: str) -> list:
-        """`body` split into LOGICAL lines, with `\\`+newline continuations joined.
-
-        ⛔ A backslash-newline continuation is REMOVED by bash and the message simply
-        continues on the next physical line (#15106 review round 7, P2) — so a per-line
-        scan puts the token on line 1 and its executed backtick on line 2, sees neither
-        fence, and reports GREEN. Measured: `echo "::warning::hint is \\\n`--ignore-installed`"`
-        prints `::warning::hint is` and then runs `--ignore-installed`, while a per-line
-        scan scores `seen=1 examined=1 offenders=[]`.
-        """
-        out: list = []
-        buffer = ""
-        start = 1
-        for number, text in enumerate(body.splitlines(), start=1):
-            if not buffer:
-                start = number
-            stripped = text.rstrip()
-            if stripped.endswith("\\"):
-                buffer += stripped[:-1]
-                continue
-            buffer += text
-            out.append((start, buffer))
-            buffer = ""
-        if buffer:
-            out.append((start, buffer))
-        return out
-
     for path in _workflow_paths():
         doc = _load(path)
         for job_name, step in _document_steps(doc):
-            for number, physical in _logical_lines(_run(step)):
-                # ⛔ COMMENT TAIL CUT FIRST (#15106 review round 6, P2): widening the key
-                # to the token reached trailing comments, so a reader documenting the
-                # literal form (`printf "::warning::…"  # the asserted form is `--retries 1``)
-                # redded although bash never executes a backtick after `#`. `_cut_comment`
-                # honours quoting, so a `#` inside a double-quoted message stays data.
-                code = _cut_comment(physical)
-                # ⛔ KEYED ON THE WORKFLOW-COMMAND TOKEN, NOT ON `echo "` (#15106 review
-                # round 5, P2): keying the scan on the literal `echo "::` meant
-                # `echo -e "::warning::…` and `printf "::warning::…` were in NO
-                # population this arm examines — measured, the executed-substitution
-                # defect it exists to stop passed GREEN in both spellings. The emitter
-                # is what decides the quoting, so the TOKEN finds the line and the
-                # quoting is judged after it.
-                for match in re.finditer(r"::(?:warning|error|notice)::", code):
-                    seen += 1
-                    # A SINGLE-quoted span is literal shell text — a backtick there is
-                    # not executed, so `printf '::error::%s\n'` (the form used under
-                    # `.github/actions/*/provision.sh`) is clean and must not be flagged.
-                    if _quote_state_at(code, match.start()) == "'":
-                        continue
-                    examined += 1
-                    # The message is the rest of the double-quoted span: a backtick
-                    # there is live shell, unless it is escaped as \`.
-                    if re.search(r"(?<!\\)`", code[match.end() :]):
-                        offenders.append(
-                            f"{path.name}:{job_name}:{number}: unescaped backtick at "
-                            f"`{physical.strip()[:160]}`"
-                        )
+            found, step_seen, step_examined = _annotation_offenders(_run(step))
+            seen += step_seen
+            examined += step_examined
+            offenders += [
+                f"{path.name}:{job_name}:{number}: unescaped backtick at `{text}`"
+                for number, text in found
+            ]
+    if os.environ.get("ANNOTATION_SWEEP_COUNTS"):
+        print(f"COUNTS {seen} {examined}")
     # ⛔ NON-VACUITY (#15106 review round 5, P2): without this floor the arm passes
     # GREEN when it examines NOTHING — measured, a matcher narrowed to match no token
     # at all left this test `1 passed`. Every sibling arm in this file refuses that
     # shape (`boots == 5`, `checked >= 4`, `uploads_seen`). The floors are set well
-    # under the MEASURED population — `COUNTS 366 334` at this head (366 tokens in
+    # under the MEASURED population — `COUNTS 367 335` at this head (366 tokens in
     # code position after cutting comment tails, 334 of them in shell-text quoting) —
     # precisely so a legitimate trim does not false-red. Set
     # `ANNOTATION_SWEEP_COUNTS=1` to re-print them. (An earlier draft quoted 417/28;
