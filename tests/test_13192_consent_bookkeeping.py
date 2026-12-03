@@ -3639,8 +3639,10 @@ class TestARedReadingStillFailsLoudly:
         # assertion calls `_green_arm_line_span` itself, so deleting the tolerance (or
         # narrowing it, as `;`-only was) makes that call raise or return a moved span on
         # exactly this input. Measured reversals, one at a time: `(?:;|&)` -> `;` reds the
-        # `&` row; the one-line skip deleted reds the `;` row; `fi` fullmatch -> `fi\b`
-        # reds all three `case` rows; `if(?=\s|$)` -> `if\b` reds the `if)` row.
+        # `&` row; dropping the same-line balance (`depth += _opens` instead of
+        # `_opens - _closers`) reds the `;` row; `fi` fullmatch -> `fi\b` reds both
+        # `fi`-pattern rows (`fi )` first, measured: span `(48,50)` instead of `(48,206)`);
+        # `if(?=\s|$)` -> `if\b` reds the `if)` row.
         for _label, _shape in (
             ("a one-line `if …; fi`",
              ['if [ -n "${title:-}" ]; then echo wire; fi']),
