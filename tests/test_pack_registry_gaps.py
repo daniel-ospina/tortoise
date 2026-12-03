@@ -854,12 +854,14 @@ class TestRelationWriteVerdict:
         relations = reg.list_relations()
         # Every verdict is one the schema declares — the vocabulary is closed.
         assert {r["write_verdict"] for r in relations} <= set(RELATION_WRITE_VERDICTS)
-        assert len(relations) == 39, (
+        assert len(relations) == 42, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
-            "connections and 39 after, so a value BELOW 36 is a deletion and "
-            "a value above 39 is a new declaration that must be named here"
+            "connections, 39 after, and 42 after #7860's goal-measurement "
+            "spine (`dev:measuredBy` + `dev:hasTarget` ×2), so a value BELOW "
+            "36 is a deletion and a value above 42 is a new declaration that "
+            "must be named here"
         )
         reported = {
             (r["pack"], r["predicate"])

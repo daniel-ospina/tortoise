@@ -1,0 +1,428 @@
+"""#11927 — a core kind can declare a change→state effect, and a fold can never
+write a lifecycle ending.
+
+Two gaps, one surface. Design of record:
+``docs/plans/2026-11-11-goal-measurement-and-reasoning.md`` §5 (the decision is
+declared, the plumbing is not) and §7 step 3; the model of record:
+``docs/plans/2026-11-15-state-lifecycle-and-pipelines.md`` §2 (three questions,
+one field each), §4.3 (a goal's outcome is not a stage), §8 (neither closing
+fold may write a lifecycle ending).
+
+**Gap 1 — a core kind could not declare at all.** A pack may not declare a core
+kind (``pack_registry``'s ``objectKinds`` guard: *"already in canonical
+vocabulary — no need to register (core owns it …)"*), and
+``validate_status_decl`` correctly refuses a pack's
+``statuses``/``folds``/``pipeline`` on a kind that is not in that pack's
+``objectKinds`` — the fold would dispatch on ``acme:goal``, a kind that does not
+exist. So ``goal``/``target``/``indicator`` were out of reach **by
+construction**. ``status_folds.CORE_KIND_STATE_DECLS`` is the core-owned home for
+that declaration, compiled through the SAME path a pack's kindDef takes.
+
+**Gap 2 — the ending guard was documentation, not a gate.** A fold's target
+writes raw Cypher (``projection/entities.py``: ``SET o.status = $status``) and
+never asks the lifecycle write door, so ``folds: [{event: x, status:
+deprecated}]`` validated clean and would permanently retire every Object of that
+kind. The built-in folds avoided it only by having been WRITTEN that way (design
+§8); nothing refused the next declaration. The validator now does.
+
+Run (embedded carve-out)::
+
+    TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \\
+        tests/test_core_state_decls_11927.py -q -p no:cacheprovider
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pytest  # noqa: I001
+from tortoise.lifecycle_vocabulary import (
+    LIFECYCLE_ENDING_WORDS,
+    is_lifecycle_ending,
+)
+from tortoise.pack_registry import (
+    CANONICAL_OBJECT_KINDS,
+    validate_core_kind_state_decls,
+)
+from tortoise.sdk import TortoiseSDK
+from tortoise.status_folds import (
+    CORE_KIND_STATE_DECLS,
+    CORE_STATE_NAMESPACE,
+    build_status_fold_index,
+    validate_core_state_decls,
+    validate_status_decl,
+)
+
+#: The pipeline a core ``goal`` declaration uses in these tests. ⚠️ TEST DATA,
+#: not a shipped decision: *which* stages a core kind's default pipeline ships
+#: with is, by design, "a declaration to fill in, not a design question"
+#: (lifecycle plan §9). The table ships EMPTY and these tests inject through the
+#: public seam — the same way a future PR would add the real entry.
+GOAL_PIPELINE = {
+    "defaultStage": "pursuing",
+    "stages": [
+        {"id": "pursuing", "label": "Pursuing", "order": 0, "slot": "active"},
+        {"id": "achieved", "label": "Achieved", "order": 1,
+         "slot": "terminal", "outcome": "completed"},
+    ],
+}
+
+GOAL_DECL = {
+    "pipeline": GOAL_PIPELINE,
+    "folds": [{"event": "review", "stage": "achieved"}],
+}
+
+
+def _fresh_sdk() -> TortoiseSDK:
+    return TortoiseSDK(os.path.join(tempfile.mkdtemp(), "t.db"))
+
+
+def _stage_state(sdk: TortoiseSDK, name: str):
+    """``(pipelineStageId, pipelineSlot, isClosed)`` — the position axis."""
+    rows = sdk._get_proj().g.query(
+        "MATCH (o:Object {name:$n}) "
+        "RETURN o.pipelineStageId, o.pipelineSlot, o.isClosed",
+        params={"n": name}).result_set
+    return tuple(rows[0]) if rows else (None, None, None)
+
+
+def _object_status(sdk: TortoiseSDK, name: str):
+    rows = sdk._get_proj().g.query(
+        "MATCH (o:Object {name:$n}) RETURN o.status",
+        params={"n": name}).result_set
+    return rows[0][0] if rows else None
+
+
+@pytest.fixture
+def declared_goal():
+    """Install a core ``goal`` declaration for one test, then put it back.
+
+    The table is process-global and the registry CACHES its compiled index, so
+    both are reset on the way out — a leaked declaration would make every later
+    test see a ``goal`` kind that owns its state.
+    """
+    from tortoise.domain_loader import _get_registry
+
+    reg = _get_registry()
+    saved = dict(CORE_KIND_STATE_DECLS)
+    CORE_KIND_STATE_DECLS.clear()
+    CORE_KIND_STATE_DECLS.update({"goal": GOAL_DECL})
+    if reg is not None:
+        reg._status_fold_index = None
+    try:
+        yield reg
+    finally:
+        CORE_KIND_STATE_DECLS.clear()
+        CORE_KIND_STATE_DECLS.update(saved)
+        if reg is not None:
+            reg._status_fold_index = None
+
+
+# ── 1. A fold may never write a lifecycle ending (#11927) ────────────────
+
+
+class TestFoldCannotWriteAnEnding:
+    def _validate(self, spec: dict):
+        return validate_status_decl(
+            "tranche", spec, namespace="demo",
+            declared_event_kinds={"disbursement"},
+            declared_object_kinds={"tranche"})
+
+    @pytest.mark.parametrize("ending", sorted(LIFECYCLE_ENDING_WORDS))
+    def test_an_ending_target_is_refused(self, ending):
+        """``deprecated`` and ``superseded`` are FINAL.
+
+        ``superseded`` comes back only through a verb that writes the successor
+        carriers (#12786); a fold supplies none and writes raw Cypher.
+        """
+        errors, _ = self._validate({
+            "statuses": ["pending", ending],
+            "folds": [{"event": "disbursement", "status": ending}]})
+        assert any("LIFECYCLE ENDING" in e for e in errors), errors
+
+    @pytest.mark.parametrize("spelling", [
+        "archived", "retracted", "outdated", " Deprecated ", "SUPERSEDED",
+    ])
+    def test_every_spelling_of_an_ending_is_refused(self, spelling):
+        """A synonym or the retired ``outdated`` lands on a row every reader
+        treats as ended, so it is the same write under another spelling."""
+        errors, _ = self._validate({
+            "statuses": ["pending", spelling],
+            "folds": [{"event": "disbursement", "status": spelling}]})
+        assert any("LIFECYCLE ENDING" in e for e in errors), errors
+
+    def test_the_refusal_names_a_writable_repair(self):
+        """AX §5 — a refusal whose fix cannot be written manufactures a retry
+        loop. The repair is the terminal STAGE, and it must be named."""
+        errors, _ = self._validate({
+            "statuses": ["pending", "deprecated"],
+            "folds": [{"event": "disbursement", "status": "deprecated"}]})
+        message = next(e for e in errors if "LIFECYCLE ENDING" in e)
+        assert "terminal" in message.lower()
+        assert "reopen" in message
+
+    def test_a_promotion_target_is_still_accepted(self):
+        """Parity control: ``draft``/``live`` are not endings, and a fold that
+        promotes is legal (design §3.1's promotion row)."""
+        errors, _ = self._validate({
+            "statuses": ["draft", "live"],
+            "folds": [{"event": "disbursement", "status": "live"}]})
+        assert errors == []
+
+    def test_a_stage_target_is_still_accepted(self):
+        """Parity control: the POSITION axis is where an ending belongs — a
+        terminal stage is reversible via ``advance_stage(..., reopen=True)``."""
+        errors, _ = self._validate({
+            "pipeline": {"stages": [
+                {"id": "released", "label": "Released", "order": 0,
+                 "slot": "terminal", "outcome": "completed"}]},
+            "folds": [{"event": "disbursement", "stage": "released"}]})
+        assert errors == []
+
+    def test_a_pack_declaring_an_ending_fold_is_isolated(self):
+        """The validator must be REACHED by the manifest load, not just by the
+        unit above — otherwise the guard is a library function nobody calls."""
+        from tortoise.pack_registry import PackRegistry
+
+        raw = {
+            "namespace": "demo", "name": "Demo", "tier": "free",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["tranche"], "eventKinds": ["disbursement"],
+                "pointKinds": [], "documentKinds": [], "actionKinds": [],
+                "kindDefs": {"tranche": {
+                    "statuses": ["pending", "deprecated"],
+                    "folds": [{"event": "disbursement",
+                               "status": "deprecated"}]}},
+            },
+        }
+        errors = PackRegistry("/tmp/nonexistent")._validate(raw)
+        assert any("LIFECYCLE ENDING" in e for e in errors), errors
+
+    @pytest.mark.parametrize("word,expected", [
+        ("deprecated", True), ("superseded", True), ("archived", True),
+        ("retracted", True), ("outdated", True), (" Superseded ", True),
+        ("live", False), ("draft", False), ("released", False),
+        ("", False), (None, False), (7, False),
+    ])
+    def test_ending_reader_is_total(self, word, expected):
+        assert is_lifecycle_ending(word) is expected
+
+
+# ── 2. The core-owned declaration surface (#11927) ───────────────────────
+
+
+class TestCoreDeclarationValidation:
+    def test_the_shipped_table_validates_clean(self):
+        """The gate. The table is changed only by a code edit in
+        ``status_folds``, so this assertion IS the load-time gate a manifest
+        gets — ``build_status_fold_index`` compiles the table without
+        re-validating (it cannot: the vocabularies live in ``pack_registry``,
+        which imports it)."""
+        assert validate_core_kind_state_decls() == ([], [])
+
+    def test_every_shipped_entry_is_a_core_object_kind(self):
+        for kind in CORE_KIND_STATE_DECLS:
+            assert kind in CANONICAL_OBJECT_KINDS, kind
+
+    def test_a_declaration_on_a_core_kind_is_accepted(self):
+        errors, warnings = validate_core_state_decls(
+            {"goal": GOAL_DECL},
+            declared_object_kinds=CANONICAL_OBJECT_KINDS,
+            declared_event_kinds={"review"})
+        assert errors == []
+        assert warnings == []
+
+    def test_a_declaration_on_a_pack_kind_is_refused(self):
+        """The ownership question is symmetric: core may not declare a pack's
+        kind, exactly as a pack may not declare a core one."""
+        errors, _ = validate_core_state_decls(
+            {"tranche": GOAL_DECL},
+            declared_object_kinds=CANONICAL_OBJECT_KINDS,
+            declared_event_kinds={"review"})
+        assert any("objectKinds" in e for e in errors), errors
+
+    def test_a_fold_event_must_be_core_owned(self):
+        """The bound, stated rather than discovered: the connector vocabulary
+        (``github.issue.closed``) is not core-owned and is reached through the
+        built-in compatibility folds instead."""
+        errors, _ = validate_core_state_decls(
+            {"goal": {"pipeline": GOAL_PIPELINE, "folds": [
+                {"event": "venture:disbursement", "stage": "achieved"}]}},
+            declared_object_kinds=CANONICAL_OBJECT_KINDS,
+            declared_event_kinds={"review"})
+        assert any("event kind declared by this pack" in e
+                   for e in errors), errors
+
+    def test_the_ending_guard_applies_to_core_declarations_too(self):
+        errors, _ = validate_core_state_decls(
+            {"goal": {"statuses": ["live", "deprecated"], "folds": [
+                {"event": "review", "status": "deprecated"}]}},
+            declared_object_kinds=CANONICAL_OBJECT_KINDS,
+            declared_event_kinds={"review"})
+        assert any("LIFECYCLE ENDING" in e for e in errors), errors
+
+    def test_a_non_map_table_is_a_diagnostic_not_a_crash(self):
+        errors, _ = validate_core_state_decls(
+            ["nope"],
+            declared_object_kinds=CANONICAL_OBJECT_KINDS,
+            declared_event_kinds={"review"})
+        assert errors and "must be a map" in errors[0]
+
+    def test_a_non_map_entry_is_a_diagnostic_not_a_crash(self):
+        errors, _ = validate_core_state_decls(
+            {"goal": ["nope"]},
+            declared_object_kinds=CANONICAL_OBJECT_KINDS,
+            declared_event_kinds={"review"})
+        assert errors and "must be a map" in errors[0]
+
+
+class TestCoreDeclarationCompiles:
+    def test_a_core_declaration_owns_its_state_under_the_bare_spelling(self):
+        """A core kind is stored BARE (``goal``), so ``owns_state`` must answer
+        for that spelling — that is what suppresses the built-in connector
+        fold for the kind (contract 2)."""
+        idx = build_status_fold_index({}, core_decls={"goal": GOAL_DECL})
+        assert idx.owns_state("goal")
+        assert idx.owns_state("Goal")
+        assert not idx.owns_state("pursuing")
+
+    def test_the_dispatch_key_carries_both_spellings(self):
+        """``core:`` is the engine's own alias for a core kind
+        (``pack_registry.CORE_ALIASED_KINDS``), so a fold bound to
+        ``core:goal`` must bind an Object stored as ``goal``."""
+        idx = build_status_fold_index({}, core_decls={"goal": GOAL_DECL})
+        assert idx.kind_forms_for(f"{CORE_STATE_NAMESPACE}:goal") == \
+            [f"{CORE_STATE_NAMESPACE}:goal", "goal"]
+        targets = idx.folds_for_event("review")
+        assert [(t.kind, t.axis, t.target) for t in targets] == \
+            [("core:goal", "stage", "achieved")]
+
+    def test_the_pipeline_is_carried_on_the_index(self):
+        idx = build_status_fold_index({}, core_decls={"goal": GOAL_DECL})
+        assert idx.pipeline_for("core:goal") == GOAL_PIPELINE
+
+    def test_an_empty_table_changes_nothing(self):
+        """Parity control for the shipped state: with no core declaration the
+        index is exactly what packs compile, and no core kind owns state."""
+        idx = build_status_fold_index({})
+        assert not idx.owns_state("goal")
+        assert idx.by_event == {}
+        assert idx.pipeline_for("core:goal") is None
+
+    def test_a_core_declaration_does_not_disturb_pack_kinds(self):
+        class _Pack:
+            def __init__(self) -> None:
+                self.object_kinds = ["thing"]
+                self.kind_defs = {"thing": {"pipeline": {
+                    "stages": [{"id": "done", "label": "Done", "order": 0,
+                                "slot": "terminal", "outcome": "completed"}]},
+                    "folds": [{"event": "thingDone", "stage": "done"}]}}
+
+        idx = build_status_fold_index({"a": _Pack()},
+                                      core_decls={"goal": GOAL_DECL})
+        assert idx.owns_state("a:thing")
+        assert [(t.kind, t.target) for t in idx.folds_for_event("thingDone")] \
+            == [("a:thing", "done")]
+        assert idx.owns_state("goal")
+
+
+# ── 3. End to end: a core kind's declared effect fires and is reversible ──
+
+
+class TestCoreDeclarationEndToEnd:
+    def test_a_core_kind_declares_a_fold_onto_a_terminal_stage(
+            self, declared_goal):
+        """THE CAPABILITY #11927 ASKS FOR: a core kind (`goal`) declares what
+        state a change produces, with no pack in the loop."""
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "G1", objectKind="goal")
+            sdk._create_event("quarterly review", "review", object="G1")
+            assert _stage_state(sdk, "G1") == ("achieved", "terminal", True)
+            # A fold moves POSITION: it writes no lifecycle word at all.
+            assert _object_status(sdk, "G1") is None
+        finally:
+            sdk.close()
+
+    def test_the_terminal_stage_is_reversible_on_a_core_kind(self,
+                                                             declared_goal):
+        """`deprecated` is final; a terminal stage is not. This is the whole
+        reason a fold's ending target is refused and a stage target is not —
+        and it only works because ``advance_stage`` binds the ``core:goal``
+        spelling to an Object stored as ``goal`` (#11927)."""
+        from tortoise.pipeline import advance_stage
+
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "G2", objectKind="goal")
+            sdk._create_event("review", "review", object="G2")
+            assert _stage_state(sdk, "G2")[0] == "achieved"
+
+            move = advance_stage(sdk, "G2", "core:goal", "pursuing",
+                                 reopen=True, reason="reopened in review")
+            assert move.applied is True, move.reason
+            assert _stage_state(sdk, "G2") == ("pursuing", "active", False)
+        finally:
+            sdk.close()
+
+    def test_the_bare_pipeline_key_also_reaches_the_declaration(
+            self, declared_goal):
+        """A caller most naturally types the bare kind; the lookup accepts both
+        spellings (``_core_declared_pipeline``), so the reopen route does not
+        depend on knowing the engine's alias."""
+        from tortoise.pipeline import advance_stage
+
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "G3", objectKind="goal")
+            sdk._create_event("review", "review", object="G3")
+            move = advance_stage(sdk, "G3", "goal", "pursuing", reopen=True)
+            assert move.applied is True, move.reason
+        finally:
+            sdk.close()
+
+    def test_a_connector_event_cannot_relabel_a_core_kinds_declared_state(
+            self, declared_goal):
+        """Contract 2 for a core kind: owning the state surface keeps the
+        built-in connector fold away, exactly as it does for a pack kind."""
+        sdk = _fresh_sdk()
+        try:
+            sdk.create_entity("object", "G4", objectKind="goal")
+            sdk._create_event("closed", "github.issue.closed", object="G4")
+            assert _stage_state(sdk, "G4") == (None, None, None)
+            assert _object_status(sdk, "G4") is None
+        finally:
+            sdk.close()
+
+
+# ── 4. The kind binding accepts the engine's own `core:` alias ────────────
+
+
+class TestCoreKindBinding:
+    @pytest.mark.parametrize("a,b,expected", [
+        ("goal", "core:goal", True),
+        ("core:goal", "goal", True),
+        ("goal", "goal", True),
+        ("venture:tranche", "venture:tranche", True),
+        # A pack kind keeps its namespace: one pack's pipeline can never bind
+        # another kind through the alias.
+        ("venture:tranche", "core:tranche", False),
+        ("core:tranche", "venture:tranche", False),
+        ("goal", "target", False),
+    ])
+    def test_same_kind(self, a, b, expected):
+        from tortoise.pipeline import _same_kind
+
+        assert _same_kind(a, b) is expected
+
+    def test_core_pipeline_lookup_resolves_both_spellings(self, declared_goal):
+        from tortoise.pipeline import _core_declared_pipeline
+
+        assert _core_declared_pipeline("core:goal") == GOAL_PIPELINE
+        assert _core_declared_pipeline("goal") == GOAL_PIPELINE
+        assert _core_declared_pipeline("core:target") is None

@@ -33,7 +33,7 @@ is a GRAPH fact, so it is compared by `tests/test_pack_logic_writeprobe_11083.py
 instead — a check that needs a database is run rarely, and that is how an
 artifact rots.
 
-## Baseline at this stamp — 7 packs, 45 declared (39 relations + 6 hierarchies), 41 distinct connections, 0 load errors
+## Baseline at this stamp — 7 packs, 48 declared (42 relations + 6 hierarchies), 44 distinct connections, 0 load errors
 
 ⚠️ **Rows ≠ connections.** `pack_hierarchy` calls a `hierarchies[]` entry and a
 `relations[]` row over the same pack + pair + meaning *"one declaration spelled
@@ -42,7 +42,7 @@ twice"*, and **4 of the 6 hierarchy rows are exactly that** (`dev` theme→epic,
 product→feature). The artifact derives both numbers from each hierarchy row's own
 `restates_relation` (`population.declared` / `population.restated_hierarchy_rows`
 / `population.distinct_connections`) rather than leaving the subtraction to a
-paragraph: 45 rows are 41 distinct connections, and the 2 that no `relations[]`
+paragraph: 48 rows are 44 distinct connections, and the 2 that no `relations[]`
 row declares **in the same direction** are venture's.
 
 ⚠️ **The join is ORDERED** — `pack_hierarchy._matching_row` matches the same
@@ -58,10 +58,10 @@ RULE only, because only a computed cell may carry a count.
 
 | | before #11083 | after #11083 |
 |---|---|---|
-| `writable` | 32 | **38** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2) |
+| `writable` | 32 | **41** (`#11001` added `dev:ownedBy`, `dev.addresses` ×2; `#7860` added `measuredBy` + `hasTarget` ×2) |
 | `declaration-only` | 0 | **1** (`pm:onBoard`) |
 | `predicate-not-in-allowlist` | 4 (all `pm`) | **0** |
-| declared population | 42 | 45 — **nothing was deleted to make a count green** |
+| declared population | 42 | 48 — **nothing was deleted to make a count green** (`45` after `#11001`, `48` after `#7860`) |
 
 `written`, measured by the write probe (one node per declared KIND, cached and
 reused; a row whose `from_kind` and `to_kind` are the same kind mints its
@@ -71,11 +71,11 @@ the row's own write path invoked, the graph read back):
 | shape | rows | what it means |
 |---|---|---|
 | `direct` | 9 | a real `(:Object)-[:p]->(:Object)` (or `->(:Subject)`) edge — 3 relations (`dev:hasPart`, `dev:dependsOn`, `dev:ownedBy`) + 6 declared hierarchies |
-| `mediated` | 35 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
+| `mediated` | 38 | the relation IS persisted and the two Objects ARE connected — **through an operator Point**: `(:Object)-[:INPUT]->(:Point {label:p})-[:IMPL]->(:Object)`. A different graph from a direct edge, which is why this column exists |
 | `none` | 1 | `pm:onBoard` — `declaration-only`, reason printed in the row |
 
-⚠️ **A census that asked only "written?" would report 44/45 and hide that the
-direct Object→Object class is 9/45 and that 35 rows are operator bridges.**
+⚠️ **A census that asked only "written?" would report 47/48 and hide that the
+direct Object→Object class is 9/48 and that 38 rows are operator bridges.**
 That is the whole argument for the three-way column.
 
 **Why `direct` is 9 and not 11.** A Layer-3 domain word can only be written
