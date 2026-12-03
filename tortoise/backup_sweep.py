@@ -86,7 +86,7 @@ import json
 import logging
 import os
 import threading
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Callable  # noqa: UP035
@@ -203,7 +203,7 @@ _CENSUS_PEAK_KEY = "census_peak"
 #: will otherwise infer consistency from the shared phrase and get it wrong.
 _ENUM_COLLAPSE_MIN_PEAK = 10
 #: Which population the high-water mark was read from: the DIALECT plus the
-#: enumerator predicate, e.g. `falkordb:enumerate_orgs[all control-plane teams]`
+#: enumerator predicate, e.g. `registry:enumerate_orgs[all control-plane teams]`
 #: (`_census_source`). Two populations are not comparable, so a peak recorded
 #: under one and compared against the other is a definition change masquerading
 #: as a collapse:
@@ -2631,6 +2631,7 @@ _OPS_STATE_LOCK = threading.Lock()
 def _noop_ops_state_write(storage, now: datetime,
                           *, source: str | None = None,
                           census_peak: int | None = None,
+                          census_floor: int | None = None,
                           census_source: str | None = None) -> None:
     """#2560: write the merge-preserving no-op roll-up AFTER re-reading the
     state under _OPS_STATE_LOCK — a no-op run whose start-of-run read
@@ -2645,26 +2646,29 @@ def _noop_ops_state_write(storage, now: datetime,
     fleet is the #669 flip window's normal shape, and preserving the old peak
     there would fire a false collapse on the first unflagged run.
 
-    ⛔ NOT for the ordinary no-op: the caller's ``census_peak`` is a
-    START-OF-RUN reading, while the value this function preserves comes from the
-    re-read UNDER THE LOCK. Passing the start-of-run value on every no-op return
-    therefore makes the peak last-writer-wins — a concurrent sweep that finished
-    in the window would have its HIGHER peak silently lowered back, which is the
-    one invariant (monotone) the whole guard rests on. Same for
-    ``census_source``: stamping THIS run's definition over a preserved peak would
-    pair the old peak with the new definition and make the next real run compare
-    two incomparable populations."""
+    ⛔ ``census_peak`` must NOT be passed for the ordinary no-op: the caller's
+    value is a START-OF-RUN reading, while the value this function preserves
+    comes from the re-read UNDER THE LOCK. Passing it on every no-op return
+    makes the peak last-writer-wins — a concurrent sweep that finished in the
+    window would have its HIGHER peak silently lowered back, which is the one
+    invariant (monotone) the whole guard rests on.
+
+    ``census_floor`` is the different, SAFE half of that: seeded ONLY when the
+    roll-up carries no peak at all, so there is nothing on disk to lower. It is
+    what makes the deploy day work (see _noop_ops_state)."""
     with _OPS_STATE_LOCK:
         ops_state = read_ops_state(storage)
         _write_json(storage, OPS_STATE_KEY,
                     _noop_ops_state(ops_state, now, source=source,
                                     census_peak=census_peak,
+                                    census_floor=census_floor,
                                     census_source=census_source))
 
 
 def _noop_ops_state(ops_state: Any, now: datetime,
                     *, source: str | None = None,
                     census_peak: int | None = None,
+                    census_floor: int | None = None,
                     census_source: str | None = None) -> dict[str, Any]:
     """#2412: a no-op run (0 eligible / 0 orgs) must NOT erase the last real
     run's roll-up — merge-preserve the #2372 sweep fields (last_sweep_at,
@@ -2695,9 +2699,24 @@ def _noop_ops_state(ops_state: Any, now: datetime,
         if key in prev:
             out[key] = prev[key]
     if census_peak is not None:
+        # ACCEPTANCE: an explicit override — the only path allowed to LOWER the
+        # high-water mark.
         out[_CENSUS_PEAK_KEY] = census_peak
-    if census_source is not None:
-        out[_CENSUS_PEAK_SOURCE_KEY] = census_source
+        if census_source is not None:
+            out[_CENSUS_PEAK_SOURCE_KEY] = census_source
+    elif census_floor is not None and _CENSUS_PEAK_KEY not in out:
+        # ⛔ DEPLOY-DAY SEED, and it must NOT be dropped with the override: the
+        # run's floor is `max(_census_peak(state), last_team_count)`, computed for
+        # a state file that predates the watermark. This write also REWRITES
+        # `last_team_count` (to 0, here), so a no-op that merely reads the floor
+        # and does not persist it consumes the only copy — the next run then sees
+        # a peak of 0, fails to fire, and `sweep_resolutions` clears a live
+        # `ENUM_DELTA` while most of the fleet is still missing. Seeding is safe
+        # against the monotone invariant because the key is ABSENT: there is
+        # nothing on disk for it to lower (a present peak always wins, below).
+        out[_CENSUS_PEAK_KEY] = census_floor
+        if census_source is not None:
+            out[_CENSUS_PEAK_SOURCE_KEY] = census_source
     if source is not None:
         out["last_run_source"] = source
     elif "last_run_source" in prev:
@@ -2941,7 +2960,8 @@ def run_backup_sweep(
             _noop_ops_state_write(
                 storage, now, source=resolved_source,
                 census_peak=accepted_peak,
-                census_source=(this_source if accepted_peak is not None else None))
+                census_floor=census_peak,
+                census_source=this_source)
             out: dict[str, Any] = {
                 "status": "no_eligible_teams",
                 "teams_backed_up": 0,
@@ -2975,7 +2995,8 @@ def run_backup_sweep(
         _noop_ops_state_write(
             storage, now, source=resolved_source,
             census_peak=accepted_peak,
-            census_source=(this_source if accepted_peak is not None else None))
+            census_floor=census_peak,
+            census_source=this_source)
         out = {
             "status": "no_teams",
             "teams_backed_up": 0,
@@ -3224,6 +3245,17 @@ def run_backup_sweep(
         [f for f in graph_failures if f.get("scope") != "org"]
         + [f for f in graph_failures if f.get("scope") == "org"]
     )
+    # #8040: the monotone max is taken AGAINST A RE-READ under the lock, because
+    # `census_peak` above comes from a START-OF-RUN read. Without it a peer
+    # process that finished in the window has its HIGHER peak overwritten by this
+    # run's stale one, and the guard then measures a later collapse against a
+    # lower bar (failing toward silence). Only an ACCEPTANCE or a definition
+    # re-seed may lower the mark, and both are decided above, so they skip the
+    # max. A re-read FAULT deliberately falls back to the start-of-run value
+    # rather than discarding a backup pass that has already completed.
+    if accepted_peak is None and not definition_reseeded:
+        with suppress(Exception):  # best effort; see above
+            census_peak = max(census_peak, _census_peak(read_ops_state(storage)))
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
         _write_json(
             storage, OPS_STATE_KEY,

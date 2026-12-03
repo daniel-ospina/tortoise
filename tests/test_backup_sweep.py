@@ -685,13 +685,13 @@ def test_census_source_stamp_carries_the_dialect_and_the_predicate():
     """
     all_pred = backup_sweep._CENSUS_POPULATIONS["all"]
     eligible_pred = backup_sweep._CENSUS_POPULATIONS["eligible"]
-    assert backup_sweep._census_source(_config(), "falkordb") == f"falkordb:{all_pred}"
+    assert backup_sweep._census_source(_config(), "registry") == f"registry:{all_pred}"
     assert backup_sweep._census_source(
-        _config(org_sweep_enabled=True), "falkordb") == f"falkordb:{eligible_pred}"
+        _config(org_sweep_enabled=True), "registry") == f"registry:{eligible_pred}"
     # Same predicate, different dialect -> a DIFFERENT definition (re-seed, not a
     # collapse), which is the whole point of composing the two.
     assert backup_sweep._census_source(
-        _config(), "falkordb") != backup_sweep._census_source(_config(), "supabase")
+        _config(), "registry") != backup_sweep._census_source(_config(), "supabase")
 
 
 def test_sweep_unparsable_ops_state_is_loud_not_silent(shared_proj, caplog):
@@ -5489,6 +5489,88 @@ def test_sweep_resolutions_blind_census_run_is_not_recovery_evidence():
     # still judged by this run, so they must keep resolving.
     assert ("NO_ELIGIBLE_TEAMS", "") in sweep_resolutions(blind)
     assert ("GRAPH_NAME_RESOLUTION_FAIL", "") in sweep_resolutions(blind)
+
+
+def test_sweep_noop_run_seeds_the_peak_on_a_pre_8040_state(shared_proj):
+    """#8040: the deploy day must survive a NO-OP first run.
+
+    The floor `max(_census_peak(state), last_team_count)` is computed for a state
+    file that predates the watermark. A no-op run also REWRITES
+    `last_team_count` (to 0 here), so a no-op that reads the floor and does not
+    PERSIST it consumes the only copy: the next run then sees a peak of 0, does
+    not fire, and `sweep_resolutions` clears a live `ENUM_DELTA` while most of the
+    fleet is still missing. Seeding is safe against the monotone invariant only
+    because the key is absent — a peak already on disk always wins (see
+    `test_sweep_noop_run_does_not_lower_a_peak_written_concurrently`).
+    """
+    from tortoise.backup_sweep import sweep_resolutions
+
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    # The pre-#8040 shape: a count, no watermark.
+    store.upload(OPS_STATE_KEY, json.dumps({"last_team_count": 112}).encode())
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(), org_ids=[],
+    )
+    assert res["status"] == "no_teams", res
+    assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
+    # …so the NEXT run still measures against 112 instead of a blank slate.
+    res2 = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[f"team_{i}" for i in range(30)],
+    )
+    enum = [i for i in res2["incidents"] if i["kind"] == "ENUM_DELTA"]
+    assert enum, res2["incidents"]
+    assert enum[0]["detail"]["previous"] == 112, enum[0]["detail"]
+    assert ("ENUM_DELTA", "") not in sweep_resolutions(res2)
+
+
+def test_sweep_real_run_write_keeps_a_concurrently_raised_peak(shared_proj):
+    """#8040: the real-run write takes the monotone max under the lock too.
+
+    `census_peak` is computed from a START-OF-RUN read. A peer process that
+    finished in the window would otherwise have its HIGHER peak overwritten by
+    this run's stale one, permanently understating the high-water mark so a
+    later partial collapse is measured against a lower bar (failing toward
+    silence). The double serves the older roll-up to the start-of-run read and
+    the newer one to the re-read at write time.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    older = json.dumps({
+        "last_team_count": 40, "census_peak": 60,
+        "census_peak_source": _stamp(reg),
+    }).encode()
+
+    class _RacingStorage(MemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.upload(OPS_STATE_KEY, json.dumps({
+                "last_team_count": 40, "census_peak": 200,
+                "census_peak_source": _stamp(reg),
+            }).encode())
+            self._served = 0
+
+        def download(self, key):
+            if key == OPS_STATE_KEY:
+                self._served += 1
+                if self._served == 1:
+                    return older
+            return super().download(key)
+
+    store = _RacingStorage()
+    run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[f"team_{i}" for i in range(45)],
+    )
+    assert read_ops_state(store)["census_peak"] == 200, read_ops_state(store)
 
 
 def test_noop_ops_state_does_not_lower_a_concurrent_peak():
