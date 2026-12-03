@@ -5274,3 +5274,183 @@ class TestTheAuditPopulationIsTheSetThatWrites:
         assert len(module.dispatch_nand_rows(artifact, verdict=None)) == 3, (
             "`verdict=None` still means EVERY decision; narrowing the writing set must "
             "not collapse the held/neutral join")
+
+
+class TestTheCeilingExemptionCannotBeTheFabricationItReplaced:
+    """Round 44, P1 — the round-43 exemption re-opened the round-42 fabrication.
+
+    `_EXPLICIT_CEILING_AFTER` was carved out of `_PASSIVE_GRANT_AFTER` for ONE shape the
+    contiguous guard wrongly demoted: *"20 seats are reserved as the ceiling"*, a CEILING
+    that happens to use a grant verb. It shipped as a bare `search` over the same 64-char
+    post-figure window, with no clause boundary and no requirement that the marker's noun
+    phrase be complete — so a SUBORDINATE adverbial promoted an ALLOCATION to the ceiling
+    and the very fabrication the round-42 guard exists to stop came back:
+
+        "The Acme licence has 8 seats reserved as the ceiling was set at 20."
+        "Twelve people need access to the Acme licence."
+
+    The sentence STATES the ceiling is 20, so `8 + 12 = 20 <= 20` is satisfiable — and the
+    head reported the ceiling as 8 and wrote `12 > 8`. Seven spellings did it, one across a
+    sentence break. This is the rule `_quantity_is_capacity` already applies two rules below
+    (the noun has to GOVERN the figure); the exemption did not apply it to itself.
+
+    ⛔ MUTANT: drop the `(?=\\s*(?:[,.;:)]|$))` lookahead from `_EXPLICIT_CEILING_AFTER` and
+    the seven rows below mint again. Anchoring to the participle instead is NOT sufficient —
+    `reserved as the ceiling was set at 20` passes an `^`-anchored form unchanged, which is
+    why the assertion is on the fabricated seven and not on the intended two.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    #: An allocation of 8 with a SUBORDINATE ceiling marker — every one is a satisfiable
+    #: pair (8 allocated + 12 needed = 20 <= 20) that must NOT write.
+    FABRICATED = (
+        "The Acme licence has 8 seats reserved as the ceiling was set at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling allows.",
+        "The Acme licence has 8 seats reserved, as the ceiling requires.",
+        "The Acme licence has 8 seats allocated as the cap dictates.",
+        "The Acme licence has 8 seats reserved as the ceiling for contractors is separate.",
+        "The Acme licence has 8 seats reserved as the quota stood at 20.",
+        "The Acme licence has 8 seats reserved. The vendor quotes the pool as the ceiling figure.",
+    )
+    #: …and the two the exemption exists FOR. A marker that ENDS there settles the role.
+    INTENDED = (
+        "The Acme licence has 8 seats reserved as the ceiling.",
+        "The Acme licence has 8 seats allocated as the cap).",
+    )
+
+    def _nands(self, a: str, b: str) -> list[dict]:
+        import tortoise.connection_dispatch as dispatch
+        import tortoise.declared_constraints as dc
+
+        original = dc.declared_constraints
+        try:
+            dc.declared_constraints = lambda *_a, **_k: [self.CAP]
+            entities = (("acme licence",), ("acme licence",))
+            result = dispatch.dispatch_connections(_batch(a, b, entities=entities))
+        finally:
+            dc.declared_constraints = original
+        return [op for op in result.get("operators", []) if op.get("op_type") == "NAND"]
+
+    def test_a_subordinate_ceiling_marker_never_promotes_an_allocation(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.FABRICATED:
+            assert self._nands(ceiling, demand) == [], (
+                f"WROTE a NAND for a SUBORDINATE marker — the ceiling is 20, the pair is "
+                f"satisfiable: {ceiling!r}")
+
+    def test_the_marker_that_ends_its_noun_phrase_still_settles_the_role(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.INTENDED:
+            assert len(self._nands(ceiling, demand)) == 1, (
+                f"the exemption stopped working for its own shape: {ceiling!r}")
+
+
+class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
+    """Round 44, P2 — the round-43 interior guard was over-broad by one character class.
+
+    `(?<![\\d.,])` was written to stop a digit run being entered from its interior (round 43:
+    `12345678901234567890%` matched 19 digits starting one character in and typed a
+    DIFFERENT number, a wrong answer where this module requires silence). It also treated a
+    comma or a full stop as evidence of a digit run when NO DIGIT preceded it — so
+    *"Sales takes,50% of the budget."* stopped extracting 50, the sum leg then read
+    `60 <= 100`, and a certain 110 % of one budget was recorded NOWHERE. `_mentions_share`
+    still admitted the pair, which is what makes the loss silent rather than obvious.
+
+    `(?<!\\d)(?<!\\d[.,])` names the interior exactly, and both lookbehinds are fixed-width
+    (Python's `re` requires it).
+
+    ⛔ MUTANT: put `(?<![\\d.,])` back and the comma/period rows stop firing while the
+    interior rows keep passing — this test reddens on the recall half only, which is the
+    half no fail-closed guard can see.
+    """
+
+    def test_a_punctuation_neighbour_does_not_hide_a_share(self) -> None:
+        assert check_pair("Engineering takes 60% of the budget.",
+                          "Sales takes,50% of the budget.") is not None
+        assert check_pair("Engineering takes 60% of the budget.",
+                          "Sales takes.50% of the budget.") is not None
+
+    def test_an_over_long_run_yields_no_quantity_rather_than_a_truncated_one(self) -> None:
+        # The wrong answer round 43 closed: the interior match typed 19 digits of a 20.
+        assert check_pair("Engineering takes 60% of the budget.",
+                          "Sales takes 12345678901234567890% of the budget.") is None
+        assert check_pair("Engineering takes 60% of the budget.",
+                          "Sales takes 1,234.5% of the budget.") is None
+
+    def test_the_interior_and_the_neighbour_are_the_same_pattern(self) -> None:
+        """The pin that makes the two halves one change: both patterns in `_SHARE` and
+        `_PERCENT_TOKEN` must carry the SAME lookbehinds — a `_PERCENT_TOKEN` without them
+        admits the pair while the arithmetic leg types nothing, which is the silent half."""
+        from tortoise.constraint_incompatibility import _PERCENT_TOKEN, _SHARE
+
+        for pattern in (_SHARE, _PERCENT_TOKEN):
+            assert r"(?<!\d)(?<!\d[.,])" in pattern.pattern, pattern.pattern[:120]
+
+
+class TestANegatingIdiomIsOneSetAndLitotesAsserts:
+    """Round 44, P2 — `not uncommonly required` asserts, and the set was three guesses.
+
+    `_DEMAND_DENIED_AFTER` read `not uncommonly/infrequently/rarely/seldom/unusually` as
+    DENIALS, so a genuine `25 > 20` was silenced — the same failure mode round 43 closed for
+    `not only/just/merely/simply`. Litotes asserts by denying the opposite.
+
+    The durable half is that the class had THREE encodings with TWO memberships
+    (`{only, surprisingly, unexpectedly}` here and in `_NEGATION_BEFORE_SHARE`, and
+    `{only, just, merely, simply, surprisingly, unexpectedly}` inline in the demand role), so
+    a member could reach one role and not the others. They now derive from one frozenset.
+
+    ⛔ MUTANT: remove `only` from `_NON_NEGATING_ADVERBIALS` and BOTH the demand row and the
+    share row below go silent — that coupling is the point.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    def test_an_emphatic_affirmation_asserts_a_demand(self) -> None:
+        """⛔ The round-43 members, kept here so the SHARED set is pinned by behaviour on
+        BOTH ends: drop `only` from `_NON_NEGATING_ADVERBIALS` and this row goes silent."""
+        ceiling = "The Acme licence permits 20 seats."
+        for demand in ("Twenty-five people are not only required for the Acme licence.",
+                       "Twenty-five people are not just needed for the Acme licence.",
+                       "Twenty-five people are not merely requested for the Acme licence.",
+                       "Twenty-five people are not simply required for the Acme licence."):
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, demand
+
+    def test_the_share_role_reads_the_same_set(self) -> None:
+        """⛔ The other half of the coupling: `not only takes 60 %` is an AFFIRMATION, so the
+        share is summed. A set that reached the demand role and not this one was the defect."""
+        assert check_pair("Marketing does not only take 60% of the 2027 budget.",
+                          "Sales takes 70% of the 2027 budget.") is not None
+
+    def test_litotes_asserts_a_demand(self) -> None:
+        ceiling = "The Acme licence permits 20 seats."
+        for demand in ("Twenty-five people are not uncommonly required for the Acme licence.",
+                       "Twenty-five people are not infrequently needed for the Acme licence.",
+                       "Twenty-five people are not rarely required for the Acme licence.",
+                       "Twenty-five people are not seldom needed for the Acme licence.",
+                       "Twenty-five people are not unusually required for the Acme licence."):
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, demand
+
+    def test_a_genuine_denial_still_abstains(self) -> None:
+        ceiling = "The Acme licence permits 20 seats."
+        for demand in ("Twenty-five people are not required for the Acme licence.",
+                       "Twenty-five people are never required for the Acme licence.",
+                       "Twenty-five people are no longer needed for the Acme licence.",
+                       "Twenty-five people are not exactly required for the Acme licence.",
+                       "Twenty-five people are not necessarily required for the Acme licence."):
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is None, demand
+
+    def test_the_roles_read_one_derived_alternation(self) -> None:
+        import tortoise.constraint_incompatibility as ci
+
+        assert ci._NON_NEGATING_ADVERBIALS, "the set cannot be empty"
+        assert ci._NON_NEGATING_ALTERNATION
+        # Every member is in the alternation, and in the two patterns that consume it.
+        for word in ci._NON_NEGATING_ADVERBIALS:
+            assert word in ci._NON_NEGATING_ALTERNATION
+        assert ci._NON_NEGATING_ALTERNATION in ci._DEMAND_DENIED_AFTER.pattern
+        assert ci._NON_NEGATING_ALTERNATION in ci._NEGATION_BEFORE_SHARE.pattern
+        # No inline re-typed copy of the old inline list survives.
+        assert "only|just|merely|simply" not in ci._DEMAND_DENIED_AFTER.pattern

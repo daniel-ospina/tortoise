@@ -237,9 +237,38 @@ _PREPOSITIONAL_HEADS = frozenset({"as", "in", "by", "to", "for", "with", "at", "
                                  "under", "upon", "from", "within", "without"})
 
 
-#: The comment-adverbials that negate NOTHING — the same three `_NEGATION_BEFORE_SHARE`
-#: already refuses (`not only`, `not surprisingly`, `not unexpectedly`).
-_NON_NEGATING_ADVERBIALS = frozenset({"only", "surprisingly", "unexpectedly"})
+#: ⛔ THE WORDS THAT FOLLOW `not` AND NEGATE NOTHING — ONE SET, THREE CALL SITES (#14978
+#: re-review round 44, P2). This started as three inline copies with two different
+#: memberships: `{only, surprisingly, unexpectedly}` here and in `_NEGATION_BEFORE_SHARE`,
+#: and `{only, just, merely, simply, surprisingly, unexpectedly}` inline in
+#: `_DEMAND_DENIED_AFTER`. A set that exists three times with two memberships is not a set,
+#: it is three guesses, and the gap was a real conflict recorded nowhere: *"Twenty-five
+#: people are not uncommonly required"* was read as a DENIAL and abstained, though litotes
+#: asserts. The alternation below is DERIVED from this frozenset, so a fourth call site
+#: cannot re-copy it and a new member cannot reach one role and not the others.
+#:
+#: Three classes, and they are not the same claim:
+#: * EMPHATIC AFFIRMATION — `not only required` / `not just needed` / `not merely
+#:   requested` / `not simply required` all assert the demand outright.
+#: * COMMENT-ADVERBIAL — `not surprisingly` / `not unexpectedly` concede a fact.
+#: * LITOTES — `not uncommonly` / `not infrequently` / `not rarely` / `not seldom` /
+#:   `not unusually` assert by denying the opposite; `not uncommonly required` means
+#:   commonly required. Measured through the shipped path against a capacity of 20 `seat`,
+#:   every one of the five silenced a genuine `25 > 20` before this round.
+#:
+#: ⛔ WHAT IS NOT A MEMBER, deliberately: `quite` / `exactly` / `necessarily` / `really` /
+#: `quite` are genuine denials or modal hedges (`not exactly required` does not assert a
+#: demand), so they stay outside and the negation stands.
+_NON_NEGATING_ADVERBIALS = frozenset({
+    "only", "just", "merely", "simply",
+    "surprisingly", "unexpectedly",
+    "uncommonly", "infrequently", "rarely", "seldom", "unusually",
+})
+
+#: The same set as a regex alternation, LONGEST FIRST so no member shadows another. Built,
+#: never typed: every role reads this one string.
+_NON_NEGATING_ALTERNATION = "|".join(
+    re.escape(w) for w in sorted(_NON_NEGATING_ADVERBIALS, key=len, reverse=True))
 
 
 #: Determiners that do not make a `not <NP>` phrase any less bare.
@@ -492,8 +521,25 @@ _PASSIVE_GRANT_AFTER = re.compile(
 #: reserved as the ceiling"* is a CEILING that happens to use a grant verb, so the pack's
 #: arithmetic must still see it. Narrow because an explicit ceiling marker is the opposite
 #: claim, and these are the words `_CAPACITY_NOUN_PHRASES` already carries.
+#: ⛔ THE MARKER'S NOUN PHRASE MUST END THERE (#14978 re-review round 44, P1). A bare
+#: `search` over the same 64-character window accepted the marker as the SUBJECT of a
+#: following verb, so a SUBORDINATE adverbial promoted an ALLOCATION to the ceiling and
+#: re-opened the very fabrication this exemption was carved out of:
+#: *"The Acme licence has 8 seats reserved as the ceiling was set at 20."* beside
+#: *"Twelve people need access"* minted `12 > 8` at head and was silent at base — in a
+#: sentence that STATES the ceiling is 20, so `8 + 12 = 20 <= 20` is satisfiable and the
+#: conflict is fabricated. Seven spellings did it (`… was set at 20`, `… allows`,
+#: `, as the ceiling requires`, `as the cap dictates`, `as the ceiling for contractors is
+#: separate`, `as the quota stood at 20`, `as the ceiling was quoted`), one of them across a
+#: sentence break. This is exactly the rule `_quantity_is_capacity` already applies two
+#: rules below — *"the noun has to GOVERN the figure"* — and the exemption did not apply it
+#: to itself. The lookahead is what makes the noun phrase TERMINAL, which keeps both
+#: intended forms (`as the ceiling.` / `as the cap)`) and refuses all seven. ⛔ Anchoring to
+#: the participle instead is NOT sufficient: `reserved as the ceiling was set at 20` passes
+#: an `^`-anchored form unchanged.
 _EXPLICIT_CEILING_AFTER = re.compile(
-    r"\bas\s+the\s+(?:ceiling|cap|maximum|limit|quota)\b", re.IGNORECASE)
+    r"\bas\s+the\s+(?:ceiling|cap|maximum|limit|quota)\b(?=\s*(?:[,.;:)]|$))",
+    re.IGNORECASE)
 #: ⛔ A DENIED DEMAND IS NOT A DEMAND (#14978 review round 42, P1). The demand role had
 #: no negation test at all, while the share role has had one since round 4 — so a pair
 #: whose second statement asserts that NO demand exists was summed as demand. Measured
@@ -511,7 +557,7 @@ _EXPLICIT_CEILING_AFTER = re.compile(
 #: is the idiom that negates nothing"); this side did not consult it until round 43.
 _DEMAND_DENIED_AFTER = re.compile(
     r"^\s*(?:\w+\s+){0,2}(?:are|is|were|was|have|has|had|will\s+be|would\s+be)?\s*"
-    r"(?:not|never|no\s+longer)\s+(?!(?:only|just|merely|simply|surprisingly|unexpectedly)\b)"
+    r"(?:not|never|no\s+longer)\s+(?!(?:" + _NON_NEGATING_ALTERNATION + r")\b)"
     r"(?:\w+\s+){0,2}"
     r"(?:required|needed|requested|demanded|consumed|used|necessary)\b",
     re.IGNORECASE)
@@ -934,7 +980,7 @@ _NEGATION_BEFORE_SHARE = re.compile(
     # assertion and minted. Only `no longer THAN` is a bound.
     r"(?!\s+longer\s+than\b)"
     r"(?!\s+question\s+(?:that|whether|but)\b)|(?<=\w)n['\u2019]t|\bcannot\b)"
-    r"(?!\s+(?:only|surprisingly|unexpectedly)\b)"
+    r"(?!\s+(?:" + _NON_NEGATING_ALTERNATION + r")\b)"
     # ⛔ THE WINDOW IS THE CLAUSE SEGMENT, NOT A WORD COUNT (#14978 review round 29, P1).
     # `{0,6}` was a COST bound that decided the ANSWER: *"Marketing is not permitted under
     # the current policy to take 60 %"* — seven filler words — read as ASSERTED and wrote
@@ -1085,12 +1131,23 @@ _SHARE = re.compile(
     # ~n^2). A percentage with more than 19 digits before or after the separator is not a
     # quantity this module should type anyway, so the cap costs no recall and makes the scan
     # linear — the same trade `_COUNT`'s own bound records. ⛔ AND THE RUN MUST NOT BE
-    # ENTERED FROM ITS INTERIOR (#14978 re-review round 43, P3): without the lookbehind,
+    # ENTERED FROM ITS INTERIOR (#14978 re-review round 43, P3): without a lookbehind,
     # `12345678901234567890%` matched the 19 digits starting one character in and typed a
     # DIFFERENT number rather than abstaining — a wrong answer, which is the one outcome this
     # module forbids more strongly than silence. With it, an over-long run yields no
     # quantity at all.
-    r"(?<![\d.,])(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*(?:%|percent\b|per\s?cent\b)"
+    # ⛔ AND IT MUST REFUSE ONLY THE INTERIOR (#14978 re-review round 44, P2). The first form
+    # was `(?<![\d.,])`, which read a comma or a full stop as evidence of a digit run even
+    # when no digit preceded it: *"Sales takes,50% of the budget."* went from extracting 50
+    # to extracting NOTHING, and the sum leg then read `60 <= 100` while `_mentions_share`
+    # still admitted the pair — a certain 110 % of one budget recorded NOWHERE. Base-vs-head
+    # measured the same loss for `about.60%`, `x,60%`, `budget.60%`, `budget,60%`. The two
+    # fixed-width lookbehinds name the interior exactly: `(?<!\d)` refuses offset 1 of a long
+    # run, and `(?<!\d[.,])` refuses `234.5%` inside `1,234.5%` — while `,60%` (two
+    # characters back are `s,`) and `.60%` (`t.`) are kept. Python's `re` requires fixed
+    # width, and both are.
+    r"(?<!\d)(?<!\d[.,])(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
+    r"(?:%|percent\b|per\s?cent\b)"
     r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
     # ⛔ UP TO FOUR WORDS (#14978 review round 8, finding 4): at three, *"the sales and
     # marketing budget"* was captured as `sales and marketing` and the HEAD NOUN — the
@@ -2282,8 +2339,12 @@ _PERCENT_TOKEN = re.compile(
     # ⛔ BOUNDED FOR THE SAME REASON AS `_SHARE` (#14978 review round 42, P2): this pattern
     # is run by `_mentions_share` over every candidate row too, so an unbounded `\d+` gave
     # the quadratic scan a second door into `extract_quantities` that closing only one of
-    # them would have left open.
-    r"\d{1,19}(?:[.,]\d{1,19})?\s*(?:%|percent\b|per\s?cent\b)",
+    # them would have left open. ⛔ BOUNDED IS NOT ENOUGH — it needs `_SHARE`'s interior
+    # lookbehinds for the same reason `_SHARE` bounds for `_PERCENT_TOKEN`'s (#14978
+    # re-review round 44, P2): `_mentions_share` is what ADMITS the pair, so a token pattern
+    # that reads `12345678901234567890%` as a share while `_SHARE` correctly types nothing
+    # leaves the pair admitted with a zero quantity — the silent half of the same bug.
+    r"(?<!\d)(?<!\d[.,])\d{1,19}(?:[.,]\d{1,19})?\s*(?:%|percent\b|per\s?cent\b)",
     re.IGNORECASE)
 
 
