@@ -9486,6 +9486,15 @@ test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line 
     null,
     "and neither does one carrying a newline",
   );
+  // An EMPTY token joins to nothing, so the list SHIFTS: `--cursor-dir` would swallow
+  // the next flag and its value would become a stray argument. Refused for the same
+  // reason as the other two — a shorter line than we intended is still a different
+  // parse. MUTATION THAT REDS THIS: drop `t.length > 0 &&` from the predicate.
+  assert.equal(
+    sweepSpawnArgs(cli!, ["store-sync", "--cursor-dir", "", "--exclude-session-id", "abc"]),
+    null,
+    "an empty token shifts the argument list — refused, not silently dropped",
+  );
 });
 
 test("#15026: PATH resolves DIRECTORY-major, like cmd.exe and libuv", () => {
@@ -9822,7 +9831,8 @@ test("#15002 (defect 2): an UNRESOLVABLE box records `cli_missing` and spawns no
   // `$TORTOISE_SRC_DIR` — the one route such a box has. Without this the message
   // can silently degrade to naming a record that never exists.
   // MUTATION THAT REDS THE LAST ASSERTION: drop "$TORTOISE_SRC_DIR, or " from the
-  // warning (`tortoise-capture.ts` :7691).
+  // warning — the template literal starting `no \`tortoise\` CLI resolved (PATH,` in
+  // `tortoise-capture.ts` (grep for that text rather than trusting a line number).
   const warned = out.join("\n");
   assert.match(warned, /no `tortoise` CLI resolved \(PATH, \$TORTOISE_CLI, /,
     `the warning names the sources it tried: ${JSON.stringify(out)}`);

@@ -800,11 +800,13 @@ function _cmdQuote(token: string): string {
 /** Can every token be represented in a `cmd.exe` command line at all?
  *
  *  A token containing `"` cannot (see `_cmdQuote`), and NEITHER can one containing
- *  a newline (the command line ends there). The sweep refuses the batch path in that
- *  case and records why, instead of building a line whose parse differs from what we
- *  intended — the fail-open shape every other seam in this file refuses. */
+ *  a newline (the command line ends there). An EMPTY token cannot either: it joins
+ *  to nothing, so the argument list SHIFTS and the following token is read as its
+ *  value. The sweep refuses the batch path in every such case and records why,
+ *  instead of building a line whose parse differs from what we intended — the
+ *  fail-open shape every other seam in this file refuses. */
 function _batchTokensRepresentable(tokens: string[]): boolean {
-  return tokens.every((t) => !/["\r\n]/.test(t));
+  return tokens.every((t) => t.length > 0 && !/["\r\n]/.test(t));
 }
 
 /** The batch shim's full command line, wrapped in the ONE pair of quotes that
