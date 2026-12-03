@@ -4978,9 +4978,30 @@ _TERMINAL_POINT_STATUSES: tuple[str, ...] = (
 _TERMINAL_POINT_SLOT: str = "terminal"
 
 #: The position-axis markers, as they are carried on a `public.point` row: the
-#: journal prop NAMES (`pipeline.stage_move_props` emits exactly these), which
-#: `_split_properties` tails verbatim. Pinned to the writer by the same test.
-_POSITION_PROPS: tuple[str, ...] = ("isClosed", "pipelineSlot")
+#: journal prop NAMES, which `_split_properties` tails verbatim.
+#:
+#: ⛔ THE ORDER IS LOAD-BEARING and is therefore named rather than positional: the
+#: predicate pairs `_POSITION_PROP_IS_CLOSED` with the JSONB `<> 'false'::jsonb`
+#: comparison and `_POSITION_PROP_PIPELINE_SLOT` with the exact `= 'terminal'`
+#: text comparison. Reordering the tuple (or swapping which arm indexes which)
+#: makes the JSONB arm read `pipelineSlot`, so EVERY point carrying any pipeline
+#: slot would read TERMINAL and the chain MOVE would re-parent relation rows at
+#: LIVE points (#15122 review cycle 4, measured: it was 161/161 green because the
+#: pin built its expectation from the same two indexes). The arms index the NAMED
+#: constants, and the pin asserts them against the literal spellings.
+_POSITION_PROP_IS_CLOSED: str = "isClosed"
+_POSITION_PROP_PIPELINE_SLOT: str = "pipelineSlot"
+_POSITION_PROPS: tuple[str, ...] = (
+    _POSITION_PROP_IS_CLOSED, _POSITION_PROP_PIPELINE_SLOT)
+#: ⛔ "Pinned to the writer" would be too strong, and the overstatement matters:
+#: `pipeline.stage_move_props` emits BOTH of these among other props (the
+#: pipeline axis — id/key/outcome/since/pending), but it is NOT the writer of
+#: `isClosed` on a `:Point` — that is the props passthrough, which the fold stores
+#: verbatim (the REACHABLE residual `live.py:176-199` records). So the NAME here is
+#: pinned to the pipeline writer, and the CARRIER is pinned by the DOOR test
+#: (`test_the_position_axis_is_read_from_the_props_carrier` drives a real
+#: `PointRevised` and a real `EntityMutated op=revise` record, which is the only
+#: thing that can show the marker survives each door's own `drop` set).
 
 #: The bound on the `superseded_by` chase. The graph's `_final` walks its fold
 #: map, which cannot cycle; the record's is a table walk, so the recursion is
@@ -5051,13 +5072,19 @@ def _terminal_point_sql(alias: str) -> str:
             # ⛔ `<> 'false'::jsonb` on the JSONB VALUE, never `->> = 'true'` on
             # its TEXT (#15122 review, P2, measured): `->>` stringifies, so a
             # stored `1`/`"yes"` became `'1'`/`'yes'` and read LIVE here while
-            # BOTH the Cypher arm (`coalesce(n.isClosed, false) <> false`, and
-            # Cypher orders Boolean below Number/String, so any non-boolean is
-            # `<> false`) and this layer's own `record_vector` leg (`bool()`, so
-            # truthy) called it ENDED — i.e. the text form reintroduced the
-            # delete-leg resurrection this arm exists to close, for every
-            # TRUTHY non-boolean. `isClosed` is exactly the marker that rides
-            # the props passthrough VERBATIM (`live.py:184-190`, "THIS ONE IS
+            # BOTH the Cypher arm (`coalesce(n.isClosed, false) <> false`) and
+            # this layer's own `record_vector` leg (`bool()`, so truthy) called it
+            # ENDED — i.e. the text form reintroduced the delete-leg resurrection
+            # this arm exists to close, for every TRUTHY non-boolean. Why the
+            # Cypher arm answers TRUE for a non-boolean at all: **FalkorDB compares
+            # types STRICTLY** (`live.py:410-414`), so a non-boolean matches the
+            # `<> false` comparison while it matched NEITHER side of the old
+            # `= true` / `= false` pair — NOT a "boolean sorts below number" rank,
+            # which is Postgres jsonb's ordering and a different mechanism. The
+            # jsonb comparison below agrees with the measured Cypher table
+            # (`live.py:174-178`) because both were measured, not because of
+            # jsonb's type rank. `isClosed` is exactly the marker that rides the
+            # props passthrough VERBATIM (`live.py:184-199`, "THIS ONE IS
             # REACHABLE"), so that value class is storable, not hypothetical.
             # The FALSY non-boolean class (`0`, `0.0`, `""`) is NOT out of
             # contract the way `outdated` is — `live.py:176-199` says so
@@ -5072,10 +5099,10 @@ def _terminal_point_sql(alias: str) -> str:
             # — exactly the inherited #13034 asymmetry, not a new one.
             # `nullif(..., 'null'::jsonb)` is what keeps a JSON `null` (and an
             # absent prop) coalescing to `false`.
-            f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROPS[0]}', "
+            f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
             f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
-            f"OR coalesce({alias}.props ->> '{_POSITION_PROPS[1]}', '') "
-            f"= '{_TERMINAL_POINT_SLOT}')")
+            f"OR coalesce({alias}.props ->> '{_POSITION_PROP_PIPELINE_SLOT}', '')"
+            f" = '{_TERMINAL_POINT_SLOT}')")
 
 
 def _supersede_chain_cte(org_id: str, graph_id: str,

@@ -2455,17 +2455,29 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     assert rp._TERMINAL_POINT_SLOT == TERMINAL_STAGE_SLOT, (
         rp._TERMINAL_POINT_SLOT, TERMINAL_STAGE_SLOT)
     predicate = rp._terminal_point_sql("p")
-    # BOTH ARMS BY FULL LITERAL, defaults included. `->` (JSONB) not `->>`
-    # (TEXT): the text form is the divergence the review measured.
+    # BOTH ARMS BY FULL LITERAL, defaults included, against the LITERAL SPELLINGS
+    # (`'isClosed'` / `'pipelineSlot'`), never against `_POSITION_PROPS[i]`:
+    # building the expectation from the same indexes the arms use makes a REORDER
+    # invisible — measured: `_POSITION_PROPS` swapped to
+    # `("pipelineSlot", "isClosed")` left the whole suite GREEN while the JSONB
+    # `<> 'false'` arm began reading `pipelineSlot`, so every point carrying ANY
+    # pipeline slot read TERMINAL and the MOVE re-parented relation rows at LIVE
+    # points (#15122 review cycle 4).
     assert (
-        f"OR coalesce(nullif(p.props -> '{rp._POSITION_PROPS[0]}', "
-        f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
+        "OR coalesce(nullif(p.props -> 'isClosed', "
+        "'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
         in predicate), predicate
-    assert (f"props ->> '{rp._POSITION_PROPS[0]}'" not in predicate), predicate
+    assert ("props ->> 'isClosed'" not in predicate), predicate
     assert (
-        f"OR coalesce(p.props ->> '{rp._POSITION_PROPS[1]}', '') "
+        f"OR coalesce(p.props ->> 'pipelineSlot', '') "
         f"= '{TERMINAL_STAGE_SLOT}'"
         in predicate), predicate
+    # …and the named constants are those spellings, so the arms above and the
+    # tuple cannot drift apart silently.
+    assert rp._POSITION_PROP_IS_CLOSED == "isClosed", rp._POSITION_PROP_IS_CLOSED
+    assert rp._POSITION_PROP_PIPELINE_SLOT == "pipelineSlot", (
+        rp._POSITION_PROP_PIPELINE_SLOT)
+    assert rp._POSITION_PROPS == ("isClosed", "pipelineSlot"), rp._POSITION_PROPS
     # The defaults ARE the "every existing row keeps its verdict" claim: a
     # flipped default makes every prop-less row terminal, so the `moved` conjunct
     # fires at every point that HAS a successor and a resolvable destination (the
@@ -2495,34 +2507,45 @@ def test_the_position_axis_is_read_from_the_props_carrier():
             prop, "gained a COLUMN — the props tail is no longer its carrier")
         assert prop not in refused, (prop, "the schema refuses it as a props key")
     # ⛔ NO COLUMN AND NOT REFUSED IS NECESSARY, NOT SUFFICIENT (#15122 review
-    # cycles 2 and 3, both measured): `_split_properties` runs drop paths BEFORE
-    # the tail — `_STORED_ONLY_IF_COLUMNED`, the effect's own `drop` set, and
+    # cycles 2-4, each measured): `_split_properties` runs drop paths BEFORE the
+    # tail — `_STORED_ONLY_IF_COLUMNED`, the effect's own `drop` set, and
     # `GENERATED_COLUMNS` — plus the pre-split `_RECORD_ONLY_KEYS` strip and the
     # per-effect `from_payload`/`renames` filter upstream of it. Any one of them
     # eating `isClosed` leaves `props -> 'isClosed'` always NULL: the arm goes
     # INERT and #15116's resurrection returns, with every assertion above green.
     #
-    # So drive a REAL record through the door that carries a marker on a Point —
-    # `PointRevised` (`from_payload=None`, so extras ride the flat payload
-    # verbatim and the split is a PATCH) — and require both props in the emitted
-    # `props` parameter. One assertion covers `_RECORD_ONLY_KEYS`, `renames`,
-    # `from_payload`, `drop=effect.drop`, `patch=True`,
-    # `_STORED_ONLY_IF_COLUMNED` and `GENERATED_COLUMNS` together, which is why
-    # it is the pin and the splitter loop below is only a restatement.
+    # So drive REAL records through BOTH doors that carry a marker onto a Point —
+    # `PointRevised` (`from_payload=None`: extras ride the flat payload verbatim,
+    # the `NodePatch` call site) and `EntityMutated op=revise` (the
+    # `update_knowledge` door, whose `drop` union is built AT ITS CALL SITE,
+    # `never_store.get(table) | {"cache_tier"}`, where a prior lane added
+    # `cache_tier` — a declaration-only loop cannot see that) — and require both
+    # props in each emitted `props` parameter. Together these cover
+    # `_RECORD_ONLY_KEYS`, `renames`, `from_payload`, `drop=effect.drop`, every
+    # call-site drop literal, `patch=True`, `_STORED_ONLY_IF_COLUMNED` and
+    # `GENERATED_COLUMNS`.
     marker = {"isClosed": True, "pipelineSlot": TERMINAL_STAGE_SLOT}
-    emitted_sql = rp.mutations_for(
-        {"type": "PointRevised", "id": "01ABC", **marker, "new_content": "x"},
-        org_id="o", graph_id="g")
-    props_params = [p for s in emitted_sql for p in s.params
-                    if isinstance(p, str) and p.startswith("{")]
-    assert props_params, [s.sql for s in emitted_sql]
-    carried = json.loads(props_params[0])
-    assert set(rp._POSITION_PROPS) <= set(carried), (carried, props_params[0])
-    assert carried["isClosed"] is True, carried
+    doors = {
+        "PointRevised": {"type": "PointRevised", "id": "01ABC",
+                         **marker, "new_content": "x"},
+        "EntityMutated": {"type": "EntityMutated", "op": "revise",
+                          "label": "Point", "id": "01ABC",
+                          "state": dict(marker)},
+    }
+    for door, record in doors.items():
+        emitted_sql = rp.mutations_for(record, org_id="o", graph_id="g")
+        props_params = [p for s in emitted_sql for p in s.params
+                        if isinstance(p, str) and p.startswith("{")]
+        assert props_params, (door, [s.sql for s in emitted_sql])
+        carried = json.loads(props_params[0])
+        assert set(rp._POSITION_PROPS) <= set(carried), (
+            door, carried, props_params[0])
+        assert carried["isClosed"] is True, (door, carried)
 
-    # …and the splitter itself, over EVERY `drop` any record effect declares:
-    # the drop sets are read from the declarations rather than hardcoded, so a
-    # future `drop=` addition is covered without editing this test.
+    # …and the splitter itself, over every `drop` any record effect DECLARES.
+    # This is a restatement, not the pin: it covers declaration-level `drop=`
+    # additions (and would red on `never_store["point"]`), NOT a call-site drop —
+    # that is what the two door assertions above are for.
     cols_map, refused_map = rp.table_columns(), rp.refused_props_names()
     declared_drops = {"cache_tier"}
     for mutation in rp.RECORD_MUTATIONS.values():
@@ -2610,6 +2633,22 @@ def test_a_structural_repoint_moves_its_edge_one_hop_at_a_time():
         # INSERT's `dest` subquery is empty, so the DELETE ran and wrote no
         # replacement — the row left the superseded point and landed nowhere.
         assert "EXISTS (SELECT 1 FROM succ WHERE depth = 2)" in sql, sql
+    # ⛔ AND THE GATE IS THE CURRENCY RULE, not a literal (#15122 review cycle 4,
+    # measured): `_terminal_point_sql("p")` enters SQL at exactly two splices in
+    # `_supersede_chain_cte` — the anchor's `terminal` column and the recursive
+    # term's — and NOTHING pinned that. Replacing the anchor's splice with `false`
+    # left the whole suite GREEN while the MOVE stopped firing for `isClosed=true`,
+    # i.e. #15116's resurrection returned with every assertion above intact. So
+    # assert the predicate is IN the statement, and that it honours its alias
+    # (comparing the function against itself cannot catch a hardcoded `p`).
+    for sql in (delete, insert):
+        assert rp._terminal_point_sql("p") in sql, sql
+    for other in ("p", "n", "s"):
+        assert f"{other}.props ->" in rp._terminal_point_sql(other), other
+        assert f"{other}.props ->>" in rp._terminal_point_sql(other), other
+    assert "p.props" not in rp._terminal_point_sql("n"), (
+        "the alias must be honoured, not hardcoded to `p`")
+    assert "n.props" not in rp._terminal_point_sql("p")
     # NO SELF-EDGE (E2E-11.6): a chain that collapses the endpoints onto one node
     # must not mint `(X)-[:aboutPoint]->(X)`.
     assert "dest.node_key <> tgt.node_key" in insert, insert
