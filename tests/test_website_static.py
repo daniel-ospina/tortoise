@@ -15640,6 +15640,14 @@ class TestProductTeamsIdentity:
 #: `_fullscreen_object_fit_declarations` for the consequence (#15049 F1/F2).
 FULLSCREEN_PSEUDO_CLASSES = (":fullscreen", ":-webkit-full-screen")
 
+#: Fullscreen pseudo-classes this page does NOT use and no engine here needs.
+#: A rule naming one of these is neither coverage for the modelled spellings nor
+#: "state-inert" — it is a spelling Chromium/WebKit reject, so counting it as
+#: inert let `#video:-moz-full-screen { object-fit: contain }` supply coverage
+#: for both while the crop stayed live (#15049 review 10, finding 4, measured).
+_OTHER_FULLSCREEN_SPELLING_RE = re.compile(
+    r":-(?:moz|ms|o|khtml)-full-?screen\b", re.IGNORECASE)
+
 #: The two FORGIVING selector lists in Selectors 4 §16.1. An unknown member
 #: inside one is dropped on its own and the rest still match, which is the
 #: opposite of a plain comma list — the distinction the coverage reader below
@@ -16049,6 +16057,16 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         inert = [m for m in members
                  if not any(p.lower() in m.lower()
                             for p in FULLSCREEN_PSEUDO_CLASSES)
+                 # ⛔ AN UNMODELLED FULLSCREEN SPELLING IS NOT STATE-INERT
+                 # (#15049 review 10, finding 4, measured).
+                 # `#video:-moz-full-screen { object-fit: contain }` names
+                 # neither modelled spelling, so it was treated as applying in
+                 # `:fullscreen` too and supplied coverage for BOTH — on a page
+                 # that replaced the fix with the Gecko-prefixed spelling, while
+                 # Chromium and WebKit (which reject `:-moz-`) keep the crop.
+                 # Plausible precisely because this PR's rule is "one rule per
+                 # spelling".
+                 and not _OTHER_FULLSCREEN_SPELLING_RE.search(m)
                  and _targets_hero_video(m)]
         candidates = naming + inert
         if not candidates:
@@ -16257,7 +16275,7 @@ def _hero_video_inline_background(html: str) -> str | None:
     `background` SHORTHAND resets the other longhands (§2.10) — `background-
     color` never clears an image — so the fold below keeps them in separate
     slots and returns the image when there is one, exactly as the sheet-side
-    reader does (:16349, :16373).
+    reader does (:16282, :16440).
 
     Returns the `background-image` value when the attribute paints an image (an
     image layer is a texture, not a flat bar — `_BACKGROUND_IMAGE_RE`), else the
@@ -16361,7 +16379,14 @@ def _is_black_colour(value: str | None) -> bool:
         # `hwb(0 0% 100%)`. Reading `hwb(0 0% 0%)` as black certified a page
         # with 467px of red pillar bars on each side.
         r"|hwb\(\s*(?:-?[0-9.]+(?:deg)?|none)(?:\s*,\s*|\s+)(?:0|0%)"
-        r"(?:\s*,\s*|\s+)(?:100%|100|1)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
+        # ⛔ A BARE `1` IS NOT 100% (#15049 review 10, finding 5, measured).
+        # `hwb()`'s blackness channel is a percentage; a bare `1` is 1% —
+        # essentially pure red — while `100` is the same 100% the percentage
+        # spelling means. Accepting `1` certified `hwb(0 0% 1)` as an opaque
+        # black bar, which is the `hwb(0 0% 0%)` mistake this family exists to
+        # reject. `100%` and `100` both stay accepted, so a correct page is not
+        # false-REDdened.
+        r"(?:\s*,\s*|\s+)(?:100%|100)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
         value, re.IGNORECASE))
 
 #: Any colour-looking token, used to tell a `background` shorthand that SETS a
@@ -16716,8 +16741,16 @@ def _base_scope_winners(text: str, pseudo: str) -> dict[str, str]:
     """
     winners: dict[str, tuple[tuple[int, tuple[int, int, int], int], str]] = {}
     for prop in ("object-fit",):
+        # ⛔ `include_merged=False` HERE, unlike the VALUE reader (#15049 review
+        # 10, finding 1, measured). "Is there an UNCONDITIONAL `contain`" must
+        # not be answered by a MERGED comma-list prelude: Gecko drops that rule
+        # WHOLE (Selectors 4 §3.9), so it is not unconditional coverage for
+        # either spelling. Counting it suppressed the conditional-scope verdict
+        # this function exists to emit — a merged base prelude plus a
+        # never-matching `@media` restatement read `blocked_by=None` and every
+        # row went GREEN over the F1 crop.
         for index, specificity, body, blocked_by in _fullscreen_rule_members(
-                text, pseudo, include_merged=True):
+                text, pseudo, include_merged=False):
             if blocked_by is not None:
                 continue
             ranked = _effective_decl_ranked(body, prop)
@@ -17440,7 +17473,7 @@ class TestHeroVideoFullscreenLetterboxes:
             # ⛔ `_css_rules_with_scope(...)[-1]` would be the LAST rule whose
             # prelude names the selector, whether or not it declares
             # `object-fit` — the hazard `_css_last_declaring_body` documents at
-            # :5638 and :18710 (#14406 round 13), which false-REDs the moment a
+            # :5638 (#14406 round 13), which false-REDs the moment a
             # later `.video .frame video { … }` rule is added for another
             # property. Read the last body that DECLARES the property.
             declaring = [
@@ -17454,8 +17487,23 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"{name} has no `.video .frame video` rule declaring "
                 "`object-fit` — the hero video's own declaration block moved "
                 "or was renamed, so this gate's subject is gone.")
-            inline, blocked_by = declaring[-1]
-            value = _effective_decl(inline, "object-fit")
+            # ⛔ IMPORTANCE-AWARE, and read at the BASE SCOPE (#15049 review
+            # 10, findings 2 and 3, both measured). `_effective_decl` is
+            # last-wins AND does not strip `!important`, so
+            # `object-fit: cover !important` read as the string
+            # `'cover !important'` and REDdened a correct page. And
+            # `declaring[-1]` took the LAST matching rule in source order,
+            # so a redundant `@media` restatement of the SAME `cover` —
+            # byte-for-byte the non-defect commit 2455db8 ruled on for the
+            # fullscreen row — REDdened this one.
+            inline, blocked_by = max(
+                ((body, blocked) for body, blocked in declaring
+                 if blocked is None),
+                key=lambda pair: _fullscreen_specificity(
+                    ".video .frame video") or _MOST_SPECIFIC,
+                default=declaring[-1])
+            ranked = _effective_decl_ranked(inline, "object-fit")
+            value = ranked[1] if ranked is not None else None
             assert value.strip().lower() == "cover", (
                 f"{name}: `.video .frame video` ends its `object-fit` at "
                 f"{value!r}, not `cover`. The 224px-wide 9/16 inline frame is "
