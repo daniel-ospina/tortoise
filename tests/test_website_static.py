@@ -19187,11 +19187,11 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 # `${X#pat}`, `$((8#17))` are text, so the line keeps running), and
 # `_split_punctuation` splits shlex's punctuation RUNS so the `;` in `));` is a
 # statement separator again. Both were measured GREEN before they were fixed.
+# `|`/`|&` are members so a pipeline is split into separate STATEMENTS, but they
+# are not "unconditional" in the `;` sense: the right-hand side is graded by the
+# STATUS it leaves (`_reach_pipe_rhs_ends_step`), and the operator continues
+# across a newline (`_reach_trailing_continuation`).
 _REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&"}
-# Operators whose TAIL continues the statement onto the next line. Decided on the
-# raw text (see `_reach_trailing_continuation`), never on the last TOKEN: shlex
-# strips quotes, so the ARGUMENT word in `printf '%s\n' "||"` arrives as the
-# token `||` while bash ends the statement at the newline.
 _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
@@ -19492,8 +19492,17 @@ def _reach_pipe_rhs_ends_step(tokens: list[str]) -> bool:
         return False                      # not a disarm at all
     if tokens[index] == "break":
         return False
-    argument = tokens[index + 1] if index + 1 < len(tokens) else None
-    return argument != "0"
+    rest = tokens[index + 1:]
+    if not rest:
+        return True                       # bare `exit`: inherited, unknown status
+    if len(rest) > 1:
+        # `exit 0 0` does NOT exit: bash rejects the extra argument and returns 1,
+        # so the pipeline reports 1 and `-e` ends the step (measured).
+        return True
+    try:
+        return int(rest[0], 10) != 0       # `00`, `+0`, `-0` are all status 0
+    except ValueError:
+        return True                       # not a literal: fail closed
 
 
 def _reach_disarm_index(tokens: list[str]) -> int | None:
@@ -19505,7 +19514,7 @@ def _reach_disarm_index(tokens: list[str]) -> int | None:
     answers from drifting apart.
     """
     if tokens and tokens[0] == "(":
-        return 0 if False else None
+        return None
     i = 0
     saw_prefix = False
     while i < len(tokens):
@@ -19698,7 +19707,10 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       a narrowing is a deliberate change that updates this control and this
       docstring;
     - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
-      `done` is measured green) — only a `do` body's first statement is graded
+      `done` is measured green) — only a `do` body's first statement is graded,
+      and a PIPELINE counts once, at its LEFT-hand statement: its right-hand side
+      inherits that grade, so `for …; do` ⏎ `a | exit 1` is graded while
+      `for …; do` ⏎ `:` ⏎ `a | exit 1` is not (the same residual, one level in);
       (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
       since nothing in those bodies can skip the next one). This one is LIVE on
       the real poll step, not hypothetical: measured at this head, an `exit 0`
@@ -19713,6 +19725,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       single-iteration loop), so grading every statement would trade this gap for
       a false RED on correct shell — and the live shape is backstopped by
       `#14999`'s driven class, which reds it (measured);
+    - a pipeline's right-hand side is graded by STATUS alone, so two shapes are
+      DECLARED (latent — neither pinned step contains one): a NON-FINAL stage
+      (`a | exit 1 | exit 0` leaves status 0 — measured, the step continues) and
+      a pipeline GUARDED by `&&`/`||` (`a | exit 1 || true` — measured, continues).
+      Both are graded here, i.e. false REDs, and the remedy is a pipeline model,
+      not a wider skip;
     - a `#` inside a `$( … )` or `${ … }` span is kept as TEXT rather than read
       as a comment: bash's word-start rule is applied outside those spans only.
       `exit 0` in such a span cannot end the step anyway (it runs in a
@@ -19794,6 +19812,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     # a subshell: it does not end the step with `exit 0`/`break`, but `exit 1`
     # does under the step's `bash -e` (`_reach_pipe_rhs_ends_step`).
     stmt_pipe_rhs = False
+    # The grade the PIPELINE's left-hand side had. A pipe's right-hand side is the
+    # same statement as its left (bash runs both in one pipeline), so it inherits
+    # that grade and must NOT consume a `do` body's first-statement slot — doing
+    # so made `for …; do\n  echo hi | exit 1\ndone` report `[]` while the step was
+    # dead (measured on BOTH pinned steps, review #15024).
+    pipe_grade = False
     # Last CODE line walked, for the line-boundary reset below. The RAW text is
     # what the reset keys on: see `_reach_trailing_continuation`.
     prev_code = ""
@@ -19820,10 +19844,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         for token in tokens_here:
             if token in _REACH_SEGMENT_SEPARATORS:
                 previous = list(stmt)
+                grade_before = stmt_graded
                 finish()
                 stmt_unconditional = _reach_next_statement_unconditional(
                     previous, token)
                 stmt_pipe_rhs = token in ("|", "|&")
+                pipe_grade = grade_before if stmt_pipe_rhs else False
                 continue
             if token == "elif" or token == "else":
                 # Same depth as the `if` it belongs to, so replace its arm
@@ -19921,10 +19947,15 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 continue
             if not stmt:
                 stmt_line = line_idx
-                stmt_graded = (pending["graded"] if pending is not None
-                               else _reach_graded_here(stack))
-                if stack:
-                    stack[-1].consumed_first = True
+                if stmt_pipe_rhs:
+                    # Same statement as the pipeline's left: inherit its grade and
+                    # leave the loop body's first-statement slot alone.
+                    stmt_graded = pipe_grade
+                else:
+                    stmt_graded = (pending["graded"] if pending is not None
+                                   else _reach_graded_here(stack))
+                    if stack:
+                        stack[-1].consumed_first = True
             stmt.append(token)
             if pending is not None:
                 pending["cond"].append(token)
@@ -20289,13 +20320,25 @@ class TestGatedStepsAreReachable:
                 # An EVEN trailing backslash run does not continue the line: bash
                 # ends it, so the next line is its own statement.
                 'echo a \\\\\nexit 0',
+                # A pipeline counts ONCE, at its LEFT statement, so a pipe inside a
+                # `do` body is graded with the body's first statement instead of
+                # falling into the loop's second-statement residual — the shape
+                # both real steps' loops have (review #15024).
+                'for i in 1; do\n  echo hi | exit 1\ndone',
+                # `exit 0 0` does not exit: bash rejects the extra argument and
+                # returns 1, so the pipeline reports 1 and `-e` ends the step.
+                'cat /dev/null | exit 0 0',
         ):
             disarms = self._reach_disarms(before)
-            # The disarm must be the LAST line of the body: on a new line of its
+            # The disarm must be the LAST `exit` in the body: on a new line of its
             # own after a completed guard (`exit 0`), or on the same line as the
             # pipeline whose status it sets (`| exit 1`). Asserting the word
-            # `exit 0` would miss the pipe rows, whose fatality is the CODE.
-            assert disarms and disarms[-1][0] == before.count("\n") \
+            # `exit 0` would miss the pipe rows, whose fatality is the CODE, and
+            # asserting the LAST LINE would miss a disarm inside a `done`-closed
+            # loop body.
+            last_exit = max(i for i, line in enumerate(before.split("\n"))
+                            if "exit" in line)
+            assert disarms and disarms[-1][0] == last_exit \
                 and "exit" in disarms[-1][1], (
                 f"{before!r} ends the step on its LAST statement — bash ends a "
                 "statement at the newline unless an operator continues it, and a "
@@ -20321,6 +20364,12 @@ class TestGatedStepsAreReachable:
                 # neither can end the step (both measured).
                 'cat /dev/null | break',
                 'cat /dev/null |& break',
+                # `00`, `+0`, `-0` are all status 0: the test is numeric, not a
+                # string compare against `"0"` (review #15024).
+                'cat /dev/null | exit 00',
+                'cat /dev/null | exit +0',
+                'cat /dev/null | exit -0',
+                'for i in 1; do\n  echo hi | exit 0\ndone',
                 '[ -n "$X" ] &&\ncat /dev/null |\nexit 0',
                 # The continuation exemption survives a BLANK line between the
                 # operator and the statement: bash still reads one statement.
