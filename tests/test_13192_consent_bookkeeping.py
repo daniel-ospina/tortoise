@@ -617,7 +617,11 @@ def _bash_code_text(line: str) -> str | None:
             continue
         # A `#` comments the rest of the line only when it BEGINS a word — otherwise it is
         # part of a word (`${x#y}`, `$#`, `foo#bar`) and is code.
-        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+        # ⛔ `)` TERMINATES A WORD TOO (#15067 review round 36, P1/A — MEASURED):
+        # `bash -c '(echo hi)# x; echo AFTER'` prints `hi` and NOT `AFTER`, so a `#` after
+        # `)` begins a comment. The set here drifted from bash's rule, and
+        # `_strip_trailing_comment` copies it.
+        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
             break
         out.append(ch)
         i += 1
@@ -896,10 +900,18 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
         # `_ledger_resolve_scan` then dropped, making a REAL red-arm resolve invisible: a
         # false PASS in the pin that exists to see it. `printf '# c \\\necho LIVE\n' |
         # bash` prints LIVE, which is the whole point.
-        if ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#"):
-            buf += ln.rstrip()[:-1]
+        # ⛔ ONE JOINER (#15067 review round 36, P1/A — MEASURED). This enumeration kept the
+        # old `rstrip().endswith("\\") and not lstrip().startswith("#")` rule after round 35
+        # fixed the other two readers, so a trailing `# note \` on an arm line merged the NEXT
+        # physical line into an ARM-INTERIOR index: a substrate `resolve` that runs only on the
+        # RED reading (after the guard's `fi`, which the green path never reaches because it
+        # `exit 0`s above) was enumerated into the arm and certified `outside == []` — GREEN —
+        # while the RC=1 run's stub received `resolve --title t --why w` and the suite passed.
+        _piece, _cont2 = _continuation_piece(ln)
+        if _cont2:
+            buf += _piece
             continue
-        out.append((start, buf + ln))
+        out.append((start, buf + _piece))
         buf, start = "", None
     if start is not None:
         out.append((start, buf))
@@ -958,10 +970,23 @@ def _strip_trailing_comment(ln: str) -> str:
             _i += 2
             continue
         if _ch in "\"'":
-            _q = _ch
-            _i += 1
+            # ⛔ `$'…'` IS ANSI-C QUOTING AND ITS BACKSLASH ESCAPES (#15067 review round 36,
+            # P2/B — MEASURED). Modelling it as a plain `'…'` span truncated
+            # `echo $'it\'s # not a comment'` at the `#`, handing the reader a line with an
+            # UNMATCHED QUOTE — a false BLOCK on an artifact `bash -n` accepts, and a
+            # regression against the physical-line reader, which blanked it correctly.
+            _ansi = _ch == "'" and _i > 0 and ln[_i - 1] == "$"
+            _j = _i + 1
+            while _j < len(ln):
+                if _ansi and ln[_j] == "\\":
+                    _j += 2
+                    continue
+                if ln[_j] == _ch:
+                    break
+                _j += 1
+            _i = _j + 1
             continue
-        if _ch == "#" and (_i == 0 or ln[_i - 1] in " \t;&|("):
+        if _ch == "#" and (_i == 0 or ln[_i - 1] in " \t;&|()"):
             return ln[:_i]
         _i += 1
     return ln
@@ -9131,6 +9156,84 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             assert _e2 == _end + 1, (
                 f"a NON-continuation ({extra!r}) moved the arm's end: {_e2} against "
                 f"{_end + 1}")
+
+    def test_a_comment_is_a_comment_wherever_bash_starts_one(self):
+        r"""⛔ EVERY READER JOINS WITH ONE RULE, AND `#` BEGINS A COMMENT AT A WORD START
+        (#15067 review round 36, P1/A + P2/B — MEASURED, both halves each time).
+
+        Two live fail-opens, both `bash -n` rc 0 with the RC=1 run's stub receiving
+        `resolve --title t --why w`, `outside == []` (GREEN) and the whole suite green:
+
+        1. The ENUMERATION reader (`_step_logical_lines`) kept the OLD continuation rule after
+           the two arm readers were fixed, so a trailing `# note \` on an arm line merged the
+           NEXT physical line into an arm-INTERIOR index. A `resolve` sitting after the
+           guard's `fi` — which the green path never reaches, it `exit 0`s above — was then
+           enumerated INSIDE the arm.
+        2. `)` terminates a WORD, so `#` after it begins a comment: `bash -c '(echo hi)# x;
+           echo AFTER'` prints `hi` and NOT `AFTER`. With `)` missing from the set,
+           `  (echo x)# ; fi` was not blanked, and the `fi` INSIDE THE COMMENT was read as a
+           CLOSER (its prefix ends `; `), so the arm's end landed on the comment line.
+
+        ⛔ AND THE TWO NON-COMMENT `#` SPELLINGS ARE GRADED, because cutting at ANY `#`
+        deletes real code: `${V#x}` must survive, and `$'…'` is ANSI-C quoting, which models
+        its own escapes — treating it as a plain `'…'` span truncated
+        `echo $'it\'s # not a comment'` and refused a VALID artifact with an
+        UNMATCHED-QUOTE message (a false BLOCK, and a regression against the physical-line
+        reader).
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        _resolve = ("  bash .github/scripts/auto-file-issue.sh resolve --title t "
+                    "--why w || true")
+        # (1) a trailing-comment continuation must not swallow the next line
+        a = list(lines)
+        a[_end - 1] = a[_end - 1] + " # note \\"
+        a[_end] = "fi; " + _resolve.strip()
+        _, outside = _ledger_resolve_scan("\n".join(a))
+        assert outside, (
+            "a RED-READING resolve sharing the guard's `fi` line read INSIDE because a "
+            "trailing `# note \\` joined the next line — bash ends a comment at the newline")
+        # (2) a `fi` inside a `)`-then-`#` comment must not close the arm
+        b = list(lines)
+        b[102] = "    fi && true"
+        b.insert(_end + 1, _resolve)
+        b.insert(_end + 2, "  (echo x)# ; fi")
+        try:
+            _s2, _e2 = _green_arm_line_span(b)
+        except AssertionError:
+            _e2 = None                      # refused: the fail-closed direction
+        if _e2 is not None:
+            assert _e2 == _end + 1, (
+                f"a `fi` inside a COMMENT (after `)`, where bash starts one) was read as a "
+                f"closer: arm's end {_e2}, guard's `fi` {_end + 1}")
+        # ⛔ THE WORD-START SET IS ASSERTED DIRECTLY, because the artifact-level rows above
+        # pass through paths that hide it (#15067 review round 36, P2/B — MEASURED: dropping
+        # `)` from the set, or cutting at ANY `#`, left the suite green). `)` terminates a word
+        # — bash starts a comment there — and `${V#…}` / `$'…'` are NOT comments at all.
+        assert _bash_code_text("  (echo x)# ; fi") == "  (echo x)", (
+            "a `#` after `)` was not blanked as a comment: bash starts one there "
+            "(`bash -c '(echo hi)# x; echo AFTER'` prints `hi` and NOT `AFTER`)")
+        assert _strip_trailing_comment("  (echo x)# ; fi") == "  (echo x)", (
+            "the joiners do not agree with `_bash_code_text` about where `#` starts a "
+            "comment after `)` — two grammars again")
+        assert _strip_trailing_comment("  echo ${V#x}; fi") == "  echo ${V#x}; fi", (
+            "`#` inside `${…}` is not a comment — cutting there DELETES a real closer")
+        assert _strip_trailing_comment("  echo $'it\\'s # not a comment'") == (
+            "  echo $'it\\'s # not a comment'"), (
+            "an ANSI-C `$'…'` span was cut at its `#`, so a valid line reached the reader "
+            "with an unmatched quote")
+        # (3) `${V#x}` and `$'…'` are not comments
+        for _legal in ("  echo ${V#x}; :", "  echo $'it\\'s # not a comment'"):
+            probe = [*lines[:100], _legal, *lines[100:]]
+            try:
+                _s3, _e3 = _green_arm_line_span(probe)
+            except AssertionError as exc:
+                raise AssertionError(
+                    f"a legal `#` spelling ({_legal!r}) was cut as a comment and refused a "
+                    f"valid artifact: {exc}") from exc
+            assert _e3 == _end + 1, (
+                f"a legal `#` spelling ({_legal!r}) moved the arm's end")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
