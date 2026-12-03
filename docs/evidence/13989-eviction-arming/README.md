@@ -1,0 +1,140 @@
+# #13989 — arming the projection eviction: what would happen, measured
+
+**Verdict: NOT ARMED.** This directory is the evidence. It was produced on a
+lane-local FalkorDB (`tools/test_lane.py`, port 16393) — never production, never
+`live-v5` — by `tools/projection_eviction_shadow.py`, whose output is
+[`measurement.json`](measurement.json) next to this file.
+
+Reproduce:
+
+```bash
+uri="$(uv run python tools/test_lane.py uri)" || exit 1   # start a lane container
+eval "$uri"
+uv run python tools/projection_eviction_shadow.py \
+    --graph sha13989 --org team-13989 --cap-mb 20 --retired-mb 45 \
+    --execute --out /tmp/shadow.json
+uv run python tools/test_lane.py down
+```
+
+The fixture is 8,240 nodes on a real graph (8,000 `:Point`, 200 `:Object`,
+40 `:Source`), a synthetic usage fold, and a **fake record transport** behind the
+**real** record read (`record_serve.read_node`) — see *Limits* below.
+
+## A — the seam works, but only through one of the two handles
+
+| handle passed to `make_room` | result |
+|---|---|
+| `proj.g` (`_GuardedGraph`) | **29 MB → 23 MB**, 2,000 nodes removed, `ok: true`; the coldest 200 ranked keys are **all gone** and **200 / 200 still return from the record** |
+| `FalkorProjection` | **1,000 unresolvable per pass, 0 removed, 0 bytes freed** — a permanent silent no-op |
+
+`FalkorProjection.query` is `(cypher, **params)`; the eviction executor issues
+`query(statement, params)` (`cache_evictor._delete_nodes`) and the policy's
+resolver does the same. The test suite never saw this because its fakes accept
+the two-positional call. This is the **#15087 P1-2 class again** — a fake that
+accepts a signature the real object refuses — which is why
+`tests/test_13989_eviction_arming.py` pins both handles against a real
+`FalkorProjection`.
+
+**Non-vacuity is also measured, not asserted:** a node whose record row was
+removed was **HELD** by the executor (`0 node(s) removed`, the node still
+resident), so "every evicted key is still readable" is not a probe that always
+says yes.
+
+⚠️ **`_HANDLE_GUARD_ENFORCES` is `False` today** (measure mode), so the delete
+through `proj.g` is counted and logged, not refused. When §17.1 PART 2 flips it,
+an undeclared `DETACH DELETE` at `proj.g` will **raise**
+(`DirectCacheWriteRefused`) — the eviction executor writes the cache directly
+with no declared lane. An arm-shaped fix must therefore route through
+`proj.db.select_graph(...)` (what `tools/cache_evict.py` does) or declare a lane.
+
+## B — the re-read is blind, and the cheap refresh is fail-open
+
+A **truthful 6 MB eviction** happened and the gate's own meter was asked again:
+
+| arm | figure the gate re-read | outcome |
+|---|---|---|
+| today's reader (ledger gauge) | **70 MB** (recorded before the pass) | **refused** — 6 MB freed, write still denied |
+| subtract-the-delta refresh | 64 MB, against a true org figure of **68 MB** | understates by **4 MB** — exactly the bytes the graph gained between the sweep and the refusal |
+
+The gauge (`_graph_storage_mb` → `metering.get_graph_storage_reading`) is written
+only by the backup sweep, so a truthful eviction is invisible to it. The obvious
+cheap fix — record `gauge − freed` — measures the delta on the **live** graph
+while the gauge was measured at **sweep** time, so bytes the graph gained in
+between are subtracted from a figure that never included them. Understating a
+cap input is the fail-open direction, and it is the error
+`combine_graph_storage_readings` refuses to make ("recording the survivors' sum
+would silently understate the very cap input this exists to supply").
+
+## C — the units disagree, and the production shape is the bad case
+
+`#13989` measured the owner's org at **393 MB** with a retired graph holding
+**142 MB** of it. The fixture mirrors that shape at lane scale:
+
+| | MB |
+|---|---|
+| live graph | 23 |
+| retired graph (counted in the org's figure) | 45 |
+| **org sum** | **68** |
+| cap / hard stop | 20 / 30 |
+| org excess over the cap | **48** |
+
+The excess is **larger than the whole live graph**, so `shed_target_mb` returns
+`None`: the pass deletes everything the executor allows and still refuses. That
+is the policy's entire cost with none of its benefit, on a write door.
+
+The arithmetic is now a function rather than a hope:
+`projection_eviction.shed_target_mb(graph_mb, org_used_mb, org_target_mb)` — the
+graph's target is *its own size minus the org's excess*, with the refusal case
+above as an explicit `None`.
+
+## D — a default deployment has no usage signal at all
+
+| deployment | ranked keys | what a pass would do |
+|---|---|---|
+| defaults (`TORTOISE_READ_LEDGER` and `TORTOISE_USAGE_SIGNAL` both unset) | **0** | "no evictable candidates left" — frees nothing |
+| instrumented (fixture fold) | 8,240 | 7,997 never-read ranked first; one 200-node pass selected |
+
+**Arming the seam on a default deployment cannot free a single byte.** The
+writer of `read_ledger` runs only behind its flag, so the pool is empty.
+
+## E — and the sanctioned signal is not a drop-in
+
+`docs/architecture/SEARCH-ARCHITECTURE.md` §7 and `STORAGE-ARCHITECTURE.md`
+§17.4.6 are explicit: `read_ledger` is **not a product input** — *"it would be a
+violation if any product decision read it"* — and §7 names
+`tortoise/usage_signal.py` as the artifact that replaces it. The shipped policy
+ranks from `read_ledger.fold`.
+
+Substituting the sanctioned signal is not a one-line change, and this is the
+measurement of why:
+
+| | count |
+|---|---|
+| pool | 8,240 |
+| coordinates `usage_signal.coldest_first()` will order | **243** |
+| coordinates it has **no opinion** about (`unserved_keys`) | **7,997** |
+
+`coldest_first` returns **served** coordinates only, and refuses to fold the
+never-served mass in — correctly, because "unserved" is *no opinion*, not *cold*,
+and treating it as cold is creation recency by the back door. But the current
+policy ranks exactly that mass first (7,997 of 8,240). So the signal substitution
+changes the *population* the policy can consider, not just its ordering: it needs
+its own policy decision (and `TORTOISE_USAGE_SIGNAL` on, collecting real serves)
+before an arm can be justified.
+
+## Limits — stated rather than hidden
+
+* **No production measurement.** The hosted credential on this box is rejected
+  (`tortoise mcp-status` → `auth-rejected`) and there is no control-plane
+  credential (`fly`, `supabase`, service-role key all absent) — the same blocker
+  PR #15087 reported. Nothing was read from, or deleted in, production.
+* **No Postgres on this box.** "Still readable from the record" is proven through
+  the **real record read path** (`record_serve.read_node` — the same
+  `SELECT * FROM public.<table>` the hosted door issues) over a dict-backed
+  transport, not against a live database.
+* **The usage distribution is a fixture.** `#13103` owns measuring the real one;
+  this run measures what the policy does with a given distribution, which is the
+  question arming needs answered.
+* **`GRAPH.MEMORY USAGE` reports whole MB**, so the fixture is sized so the
+  figures are not one node's rounding (9 MB is the smallest readable graph here);
+  the arithmetic is scale-free but the granularity is not.
