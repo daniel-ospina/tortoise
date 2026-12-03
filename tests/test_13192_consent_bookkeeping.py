@@ -1237,23 +1237,21 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
         if _cont2:
             buf += _piece
             continue
+        # ⛔ A PLAIN NEWLINE ENDS THE WORD (#15098 review round 5 / #15067 review round 42,
+        # P0/A — MEASURED, end-to-end). Only `\`+newline is deleted before tokenizing; a bare
+        # newline is a SEPARATOR. Re-threading `_mid` on every line made
+        # `# reporting the red arm \` at column 0 continue a word that had ENDED, so the
+        # comment was kept as code, the next line's `resolve` was read as arm code, and the
+        # red arm was certified GREEN: `outside == []`, the RC=1 stub receiving
+        # `resolve --title t --why REDARM`, the whole suite `177 passed`.
+        # ⛔ THE SAME LEAK WITH THE PREVIOUS LINE ENDING IN A WORD: `fi` / `# note \` / a
+        # `resolve` gave `outside == []` at `27991a2b` while the base reports
+        # `[(204, '… resolve …')]`, and `_step_logical_lines` joined the two lines where the
+        # base keeps them apart — the `# … \` false PASS round 7 closed, re-opened by the
+        # carried state.
+        _mid = False
         out.append((start, buf + _piece))
-        # ⛔ THE CARRIED WORD STATE DIES WITH THE LOGICAL LINE (#15098 review round 5, P0/A —
-        # MEASURED, end-to-end). `_mid` means "bash is in the middle of a WORD", and that
-        # can only be true ACROSS a `\`+newline join: a plain newline ENDS the word, so a
-        # `#` at the start of a fresh physical line is always a comment. Carrying the state
-        # past this flush made `# note \` read as MID-WORD whenever the PREVIOUS line ended
-        # in a word, so the comment was not cut, its trailing `\` joined the NEXT line, and
-        # the joined text started with `#` — which `_ledger_resolve_scan` skips whole:
-        #
-        #     fi
-        #     # note \
-        #     bash .github/scripts/auto-file-issue.sh resolve --title t --why COMMENT-CONT || true
-        #
-        #     bash -n -> rc 0 ; `outside == []` GREEN at this head, and
-        #     `[(204, '… resolve …')]` at the base — the `# … \` false PASS round 7 closed,
-        #     re-opened by the carried state.
-        buf, start, _mid = "", None, False
+        buf, start = "", None
     if start is not None:
         out.append((start, buf))
     return out
@@ -1356,7 +1354,19 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
         if ch == "#" and not mid:
             return True, i
         if ch == "(":
-            stack.append("bare")
+            # ⛔ `)` CONTINUES THE WORD FOR A PROCESS SUBSTITUTION AND AN ARRAY ASSIGNMENT
+            # TOO (#15098 review round 5 / #15067 review round 42, P0/A — MEASURED,
+            # end-to-end). Only `$( … )` was taught to continue the word, so a `#` after
+            # `<( … )` or `arr=( … )` was cut although bash glues it to the word: measured
+            # `bash -c 'cat <(true)# ; echo HIT'` -> `cat: /dev/fd/63#: No such file or
+            # directory` + `HIT`, and `bash -c 'arr=(a b)# ; echo HIT'` -> `HIT`. Three
+            # red-arm mutants of that shape each gave `outside == []` GREEN, the RC=1 stub
+            # receiving `resolve --title t --why REDARM`, and the whole suite `177 passed`.
+            _prev = ln[i - 1] if i else ""
+            _prev2 = ln[i - 2] if i > 1 else ""
+            _word_open = _prev in ("<", ">") or (
+                _prev == "=" and (_prev2.isalnum() or _prev2 in "_]}"))
+            stack.append("dollar" if _word_open else "bare")
             i += 1
             mid = False
             continue
@@ -1402,11 +1412,15 @@ def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bo
     as the last character of what remains.
     """
     code = _strip_trailing_comment(ln, mid_word_before)
-    _mid_after = bool(code) and code[-1] not in " \t;&|"
     run = len(code) - len(code.rstrip("\\"))
     if run and run % 2 == 1:
-        return code[:-1], True, _mid_after
-    return code, False, _mid_after
+        # ⛔ THE BACKSLASH IS DELETED, SO THE WORD STATE IS THE TEXT BEFORE IT (#15067 review
+        # round 42, P3/B — MEASURED). Computing it from `code` itself made `: a \` report
+        # mid-word although bash joins to `: a ` — a boundary — and a following column-0
+        # comment was then KEPT as code: a measured false BLOCK on a resolved RED arm.
+        _body = code[:-1]
+        return _body, True, bool(_body) and _body[-1] not in " \t;&|"
+    return code, False, bool(code) and code[-1] not in " \t;&|"
 
 
 def _strip_trailing_comment(ln: str, mid_word_before: bool = False) -> str:
@@ -1422,8 +1436,8 @@ def _strip_trailing_comment(ln: str, mid_word_before: bool = False) -> str:
     only add needles (the enumeration then reds, the closed direction), while guessing a cut
     is how the resolve disappeared.
     """
-    _readable, _cut = _comment_start(ln, mid_word_before)
-    if not _readable or _cut is None:
+    _cut = _comment_start(ln, mid_word_before)[1]
+    if _cut is None:                # no comment, or an UNREADABLE line: keep it whole
         return ln
     return ln[:_cut]
 
@@ -1461,11 +1475,10 @@ def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tupl
             segs.append((len(buf), len(buf) + len(piece), i))
             buf += piece
             continue
+        _mid = False                 # a plain newline is a SEPARATOR: the word ends here
         segs.append((len(buf), len(buf) + len(_code_piece), i))
         out.append((first, last, buf + _code_piece, segs))
-        # Same rule as `_step_logical_lines`: the newline ends the word, so the state cannot
-        # cross a logical-line boundary (#15098 review round 5, P0/A — MEASURED).
-        buf, segs, first, last, _mid = "", [], None, None, False
+        buf, segs, first, last = "", [], None, None
     if first is not None:
         out.append((first, last, buf, segs))
     return out
@@ -9990,6 +10003,7 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         assert [t for _f, _l, t, _s in _step_logical_spans(
             ["fi", "# note \\", "echo NEXT"])] == ["fi", "", "echo NEXT"], (
             "the same leak blanks the arm/else walk's joined text, which starts with `#`")
+
         script = _script()
         lines = script.splitlines()
         _start, _end = _green_arm_line_span(lines)
@@ -10030,6 +10044,86 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             assert _parameter_expansion_end(_line, 4) == len(_line), (
                 "a `)` inside a NESTED `${…}` was read as the substitution's own closer, so "
                 f"the extent was cut short and the tail read as code: {_line!r}")
+
+    def test_a_process_substitution_and_an_array_assignment_continue_the_word(self):
+        r"""⛔ ONLY `$( … )` WAS TAUGHT THAT ITS `)` CONTINUES THE WORD (#15098 review round 5
+        / #15067 review round 42, P0/A — MEASURED, end-to-end).
+
+        Measured with `bash -c` as the oracle:
+
+            cat <(true)# ; echo HIT   -> `cat: /dev/fd/63#: No such file or directory` + HIT
+            arr=(a b)# ; echo HIT     -> HIT
+            (echo hi)# x; echo AFTER  -> prints `hi` only: a BARE subshell's `)` IS a boundary
+
+        So `)` continues the word after a PROCESS substitution and an ARRAY assignment as
+        well. Each of these red-arm mutants gave `outside == []` GREEN, the RC=1 run's stub
+        receiving `resolve --title t --why REDARM`, and the whole suite `177 passed`:
+
+            : <(true)# ; bash …/auto-file-issue.sh resolve --title t --why REDARM
+            arr=(a b)# ; bash …/auto-file-issue.sh resolve --title t --why REDARM
+            declare -a arr=(a b)# ; bash …/auto-file-issue.sh resolve --title t --why REDARM
+        """
+        assert _strip_trailing_comment("  : <(true)# ; resolve") == "  : <(true)# ; resolve", (
+            "a `#` after a PROCESS substitution's `)` is mid-word")
+        assert _strip_trailing_comment("  arr=(a b)# ; resolve") == "  arr=(a b)# ; resolve", (
+            "a `#` after an ARRAY assignment's `)` is mid-word")
+        assert _strip_trailing_comment("  (echo hi)# x; echo AFTER") == "  (echo hi)", (
+            "a BARE subshell's `)` is a word boundary — the `#` IS a comment")
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        for _line in ("  : <(true)# ; bash .github/scripts/auto-file-issue.sh resolve "
+                      "--title t --why REDARM",
+                      "  arr=(a b)# ; bash .github/scripts/auto-file-issue.sh resolve "
+                      "--title t --why REDARM"):
+            mutant = list(lines)
+            mutant.insert(_end + 1, _line)
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside, f"a red-arm resolve hidden behind this `#`: {_line!r}"
+
+    def test_a_plain_newline_ends_the_word_a_continuation_does_not(self):
+        r"""⛔ ONLY `\`+NEWLINE JOINS — A BARE NEWLINE IS A SEPARATOR (#15098 review round 5
+        / #15067 review round 42, P0/A — MEASURED, end-to-end).
+
+        The word state carried across a `\` join must NOT be carried across a plain newline.
+        Re-threading it on every line made a column-0 comment that ends in `\` continue a
+        word that had already ended, so the comment was kept as code and the next line's
+        resolve was read as arm code:
+
+            # reporting the red arm \
+            bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM
+
+        `outside == []` GREEN, the RC=1 stub receiving the resolve, `177 passed`. The
+        DISCRIMINATING controls are in the same edit: the identical comment INDENTED is
+        caught, and so is the same comment after a line ending in `;` — only the column-0
+        spelling with the carried state was invisible.
+        """
+        assert _strip_trailing_comment("#b ; echo MARK", mid_word_before=True) == (
+            "#b ; echo MARK")
+        assert _strip_trailing_comment("#b ; echo MARK", mid_word_before=False) == ""
+
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant.insert(_end + 1, "# reporting the red arm \\")
+        mutant.insert(
+            _end + 2,
+            "bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            f"a red-arm resolve hidden behind a column-0 comment: {outside!r}")
+        # …and the state must be the text BEFORE the removed backslash (P3/B, measured:
+        # `: a \` joins to `: a ` — a boundary — so the next piece's `#` IS a comment).
+        assert _continuation_piece("  : a \\")[2] is False, (
+            "the backslash-space leaves a boundary, so the word has ENDED")
+        # ⛔ AND THE JOINER MUST THREAD IT (#15067 review round 42, P2/B — MEASURED: passing
+        # `False` here left the suite green while the `: a\` + `#b ; else` shape flipped to
+        # `outside == []`). The word continues onto the next piece, so its content is CODE.
+        _spans = _step_logical_spans(["  : a\\", "#b ; else"])
+        assert len(_spans) == 1 and "#b ; else" in _spans[0][2], (
+            f"the joined logical line lost the piece a `\\` continues into: {_spans!r}")
+
 
     def test_a_case_inside_a_substitution_is_refused_not_guessed(self):
         r"""⛔ A `case` INSIDE `$( … )` MAKES THE `)` AMBIGUOUS — REFUSE (#15098 review round
@@ -10099,6 +10193,13 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "a `#` after a BARE subshell's `)` IS a comment")
         assert _strip_trailing_comment("  f() { :; }#c") == "  f() { :; }#c", (
             "a `#` after a function body's `}` is mid-word")
+        # ⛔ EVERY WAY A WORD CAN CONTINUE IS LOAD-BEARING AND WAS UNGRADED (#15067 review
+        # round 42, P2/B — MEASURED: flipping any of these to `mid = False` left the suite
+        # green AND turned a caught red-arm resolve into `outside == []`).
+        for _line in ('  : "a"# ; resolve', "  : `true`# ; resolve",
+                      "  : ${x:-v}# ; resolve", "  : ${x}# ; resolve"):
+            assert _strip_trailing_comment(_line) == _line, (
+                f"the word continues across this span, so the `#` is not a comment: {_line!r}")
         assert _strip_trailing_comment("  echo $((1+2)) # c") == "  echo $((1+2)) ", (
             "after a SPACE the `#` is a comment again")
         # ⛔ AN ESCAPE IS PART OF THE WORD TOO (#15067 review round 41, P2/B — MEASURED: the
