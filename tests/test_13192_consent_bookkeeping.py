@@ -272,31 +272,41 @@ _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 #: Bash cannot see a SPACE, A QUOTE STYLE OR `=` vs `==` IN A `[ … ]` TEST, so the arm's start
 #: is matched on the test's MEANING and not on this constant's spelling (#15023 review round
 #: 15, P2 — MEASURED). The start used `ln.strip().startswith(_GREEN_ARM_GUARD)`, so a deleted
-#: space (`… ];then`), `[ "${RC:-}" == "0" ]`, an unquoted `0`, swapped operands, single
-#: quotes, or `then` moved to its own line each red **67 of 106 pins** with "the green arm's
-#: gate unrecognisable" — a false BLOCK on an edit `bash -n` accepts and which changes no
-#: argv. That is the identical defect `_fn_opener` was written to kill one reader over, and
-#: the docstring below already claimed "DERIVED, NEVER A CONSTANT". `_GREEN_ARM_GUARD` stays
-#: as the CANONICAL spelling for messages; detection goes through this predicate.
+#: space (`… ];then`), `[ "${RC:-}" == "0" ]`, an unquoted `0`, swapped operands, or `then`
+#: moved to its own line each red **67 of 106 pins** with "the green arm's gate
+#: unrecognisable" — a false BLOCK on an edit `bash -n` accepts and which changes no argv.
+#: That is the identical defect `_fn_opener` was written to kill one reader over, and the
+#: docstring below already claimed "DERIVED, NEVER A CONSTANT". `_GREEN_ARM_GUARD` stays as
+#: the CANONICAL spelling for messages; detection goes through this predicate.
+#:
+#: ⛔ SINGLE QUOTES ARE **NOT** ON THAT LIST (#15023 review round 16, P2 — MEASURED).
+#: `if [ '${RC:-}' == '0' ]` suppresses expansion, so bash compares the LITERAL text to `0`
+#: and the green arm NEVER RUNS: `bash -c 'RC=0; if [ '\''${RC:-}'\'' == "0" ]; then echo
+#: ARM-RUNS; else echo ARM-DEAD; fi'` → `ARM-DEAD`. That is a BEHAVIOUR change, not a
+#: semantics-free respelling, so a reader that refuses to recognise it is CORRECT and the pin
+#: reding on it is the right answer. It was listed as tolerated for one round — exactly the
+#: "a false claim about the boundary" shape this file refuses elsewhere.
 _GREEN_ARM_GUARDS = (
     "if[${RC:-}=0];then", "if[${RC:-}==0];then",
     "if[0=${RC:-}];then", "if[0==${RC:-}];then",
 )
 
 
-#: ⛔ DECLARED LIMIT, MEASURED: `then` on its OWN line is NOT tolerated. `if [ "${RC:-}" = "0" ]`
-#: followed by a bare `then` parses identically in bash, but the arm's BODY slice
-#: (`lines[start + 1:]`) and the crafted-row reconstruction both assume the one-line form, so
-#: the derivation lands correctly and the slice is off by one — measured at `f1bca768`:
-#: 11 failed / 95 passed on that spelling, against 106 passed for each of the FIVE below.
-#: Closing it is a change to the body slice, not to this predicate, so it is named instead of
-#: implied — an implied-covered gap is the thing this file refuses.
+#: ⛔ `then` ON ITS OWN LINE IS TOLERATED — the earlier "declared limit" was STALE (#15023
+#: review round 16, P3 — MEASURED at `11e86348`: **1 failed / 105 passed**, and the failure was
+#: the crafted-row VACUITY guard, not an arm-slice mis-derivation: the span is derived
+#: correctly and a red-arm resolve after it is still `outside`). At THIS head both pins pass
+#: on that spelling, MEASURED, so the limit is GONE rather than re-worded — a declared gap
+#: that no longer exists is the same defect as an undeclared one.
 def _is_green_arm_guard(line: str) -> bool:
     """Is this line the step's `RC == 0` guard, under any semantics-free spelling?
 
     Tolerated, each MEASURED at 106 passed while the literal `startswith` red 67 pins:
     `… ];then` (a deleted space), `[   "${RC:-}"   ==   "0"   ]` (wide spacing, `==`), an
-    UNQUOTED `0`, a SWAPPED operand order, and single quotes with a trailing comment.
+    UNQUOTED `0`, a SWAPPED operand order, and `then` on its own line. ⛔ SINGLE QUOTES are
+    NOT tolerated and must not be listed here: `'${RC:-}'` suppresses expansion, so bash
+    compares the literal to `0` and the green arm never runs — a BEHAVIOUR change, where this
+    predicate deliberately refuses only spellings bash cannot observe.
     """
     _sq = re.sub(r"\s+", "", line.split("#", 1)[0])
     _sq = _sq.replace('"', "").replace("'", "")
@@ -1061,6 +1071,18 @@ def _body_is_single_command(body: str) -> bool:
             i += 2
             continue
         elif ch in ";|&":
+            # ⛔ `&>` / `N>&M` / `N<&M` ARE REDIRECTIONS, NOT SEPARATORS (#15023 review round
+            # 16, P1 — MEASURED). Returning False here made `echo resolve 2>&1` a
+            # MULTI-command body, which routed it through `_first_word_of`; that path only
+            # read `resolve` because `_split_commands` had torn `2>&1` in half — so fixing
+            # the tear alone turned `$(echo resolve 2>&1)` GREEN, a NEW false PASS on a line
+            # bash really resolves. The two readers must agree on what a separator is.
+            if ch == "&" and (
+                stripped.startswith("&>", i)
+                or (i and stripped[i - 1] in "<>")
+            ):
+                i += 1
+                continue
             return False
         i += 1
     return True
@@ -1126,6 +1148,14 @@ def _emitted_word(body: str, env: dict[str, str] | None = None) -> str | None:
             break
         body = folded
     body = _strip_prefix_words(body)
+    # ⛔ BOTH READERS MUST APPLY THE DIVERSION RULE (#15023 review round 16, P1 — MEASURED).
+    # `_first_word_of` skipped a command whose stdout is redirected, but this path did not,
+    # so `$(echo resolve >&2)` — which captures NOTHING and is a correct GREEN — was folded
+    # to `resolve` and read RED. Running the same predicate here keeps the over-block the
+    # safe rows already assert, and is what lets `$(echo resolve 2>&1)` keep reading RED
+    # (fd 2 is not a diversion, so the word really reaches the caller).
+    if _stdout_redirected(body):
+        return None
     m = _EMITTER_RE.match(body)
     if m is None:
         return None
@@ -1362,7 +1392,18 @@ def _split_commands(body: str) -> list[str]:
             if i + 1 < len(body):
                 i += 1
                 cur.append(body[i])
-        elif ch == "&" and body.startswith("&>", i):
+        elif ch == "&" and (
+            body.startswith("&>", i)
+            # ⛔ `N>&M` IS ONE OPERATOR TOO (#15023 review round 16, P1 — MEASURED). Only
+            # `&>` was spared, so `echo hi 2>&1 >/dev/null` was torn at the `&` into
+            # `echo hi 2>` + `1 >/dev/null`: the FIRST fragment reports fd 2, so
+            # `_stdout_redirected` said "not stdout", its `hi` was prepended, and
+            # `$(echo hi 2>&1 >/dev/null; echo resolve)` read GREEN while bash passed
+            # `resolve`. A `&` IMMEDIATELY PRECEDED by `>` is the duplicate operator's own
+            # body, never a separator.
+            or (i and body[i - 1] == "<")
+            or (i and body[i - 1] == ">")
+        ):
             # ⛔ `&>` IS A REDIRECTION, NOT A COMMAND SEPARATOR (#15023 review round 16,
             # P1 — MEASURED). Splitting on the `&` tore `echo hi &>/dev/null` into
             # `echo hi ` + `>/dev/null`, so the first command emitted `hi` and the stdout
@@ -1646,11 +1687,12 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
 
     ⛔ UNDER THIS STEP THE FIRST TWO ARE **NOT** LIVE — `consent-key-drift.yml` runs
     `set -u` (:180) and never turns it off, so the substitution ABORTS (`x_unset: unbound
-    variable`, rc=1), the substrate is never called, and the step dies loud-red. The
-    original measurement omitted `set -u`, so the paragraph stated the opposite of what
-    this artifact does; it is corrected here rather than deleted, because the scan-level
-    hole is real for any step without nounset and the declaration's WIDTH is what a reader
-    needs. The third line is the contrast that makes the width exact: the BOUND-EMPTY
+    variable`), and MEASURED the substrate is still CALLED with no verb
+    (`STUB GOT: [--title] [x]`) and the step exits 0 — it does NOT die loud-red (#15023
+    review round 16, P3). The original measurement omitted `set -u`, so the paragraph stated
+    the opposite of what this artifact does; it is corrected here rather than deleted,
+    because the scan-level hole is real for any step without nounset and the declaration's
+    WIDTH is what a reader needs. The third line is the contrast that makes the width exact: the BOUND-EMPTY
     spelling is already RED (the ordering fix closed it).
     ⛔ AND THE SAME TWO SPELLINGS INSIDE A **BINDING VALUE** (#15023 review round 13, P3/A —
     MEASURED, so the width above is not read as call-site-only):
@@ -1782,8 +1824,9 @@ decides whether a backslash is decoded, this lexical reader does not model it �
         # MEASURED). The paragraph used to say `$(echo "$ambient_opt" resolve)` with
         # `ambient_opt` UNBOUND passes `resolve` as `$1` (`STUB GOT: resolve --title x`).
         # It does NOT: the step runs `set -u` (`consent-key-drift.yml:180`) and never turns it
-        # off, so the substitution ABORTS — stub `--title x`, stderr `ambient_opt: unbound
-        # variable`, and the step dies loud-red before the substrate is reached. Under
+        # off, so the substitution SUBSSHELL ABORTS (stderr `ambient_opt: unbound variable`)
+        # and MEASURED the substrate is still CALLED with NO VERB (`STUB GOT: [--title] [x]`)
+        # and the step exits 0 — it does not die (#15023 review round 16, P3). Under
         # `set +u` the old measurement reproduces (`resolve --title x`), which is the only
         # world where the pin would be reding a live resolve. So: the pin RED here is a
         # false BLOCK under this step, it is the narrow category-B kind, and the conclusion
@@ -1849,7 +1892,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     Every move is recorded rather than re-counted silently: the list is the authority, and
     every item in it is measured RED while bash resolves nothing on that line.
 
-    All eleven are category B and all are accepted rather than left unstated — the
+    All twelve are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -5716,6 +5759,18 @@ class TestARedReadingStillFailsLoudly:
             f'{_B} "$(echo -n hi >/dev/null; echo resolve)" --title t',
             # UNQUOTED too: the fold is not a quoted-only path.
             f'{_B} $(echo hi >/dev/null; echo resolve) --title t',
+            # ⛔ `N>&M` IS ONE OPERATOR, SO THE TEAR ACROSS IT WAS A SECOND ROOT (#15023 review
+            # round 16, P1 — MEASURED at `11e86348`). Only `&>` was spared the `&` split, so
+            # `echo hi 2>&1 >/dev/null` became `echo hi 2>` + `1 >/dev/null`: the FIRST
+            # fragment reports fd 2 (not a diversion), its `hi` was prepended, and bash — which
+            # sends stdout to /dev/null after the dup — handed the substrate `resolve` from the
+            # NEXT command. Five shapes, each GREEN on the pin while the recording stub
+            # received `ARG1=[resolve]`.
+            f'{_B} "$(echo hi 2>&1 >/dev/null; echo resolve)" --title t',
+            f'{_B} $(printf hi 2>&1 >/dev/null; echo resolve) --title t',
+            f'{_B} $(echo hi 2>&1 >>/tmp/m2f.log; echo resolve) --title t',
+            f'{_B} $(echo hi 3>&1 >/dev/null; echo resolve) --title t',
+            f'{_B} $(echo hi >/dev/null 2>&1; echo resolve) --title t',
         ):
             _, m2f_out = _ledger_resolve_scan(script + "\n" + m2f_seen + "\n")
             assert m2f_out, (
@@ -5724,15 +5779,53 @@ class TestARedReadingStillFailsLoudly:
                 f"nothing from it and passes `resolve` to the substrate: {m2f_seen!r}. "
                 f"Got: {m2f_out!r}")
 
-        # …and the row DISCRIMINATES in the direction that matters: the emitter ALONE still
-        # answers with the argument that never reaches the substitution, so reverting the
-        # stdout-redirection check re-greens every row above instead of failing elsewhere.
-        assert _emitted_word("echo hi >/dev/null") == "hi", (
-            "this row grades nothing unless `_emitted_word` still returns the swallowed "
-            "argument — it is the word the pre-fix fold prepended")
+        # …and the row DISCRIMINATES in the direction that matters: the word the pre-fix fold
+        # PREPENDED is still the emitter's own argument, and reverting the diversion predicate
+        # re-greens every row above rather than failing elsewhere. ⛔ MEASURED BY REVERTING,
+        # NOT BY ASSERTING A HELPER'S CURRENT ANSWER (#15023 review round 16, P1): the check
+        # asserts the pre-fix behaviour by disabling the predicate in place and observing the
+        # rows flip, because `_emitted_word` applies the same predicate — asserting that it
+        # still answers `hi` would pin the MUTANT, and would break the moment the single-command
+        # path was hardened (which it is, one assertion below).
+        assert _split_args(_EMITTER_RE.match("echo hi >/dev/null").group("args"))[0] == "hi", (
+            "this row grades nothing unless the emitter's argument list still carries the "
+            "swallowed word — it is the word the pre-fix fold prepended")
+        _real_diversion = globals()["_stdout_redirected"]
+        try:
+            globals()["_stdout_redirected"] = lambda _c: False
+            _reverted = [
+                _ledger_resolve_scan(script + "\n" + _row + "\n")[1]
+                for _row in (
+                    f'{_B} "$(echo hi >/dev/null; echo resolve)" --title t',
+                    f'{_B} "$(echo found >&2; echo resolve)" --title t',
+                    f'{_B} "$(echo hi &>/dev/null; echo resolve)" --title t',
+                )
+            ]
+        finally:
+            globals()["_stdout_redirected"] = _real_diversion
+        assert not any(_reverted), (
+            "with the diversion predicate disabled these rows must read GREEN — otherwise they "
+            "are passing for an unrelated reason and would not catch a revert: "
+            f"{_reverted!r}")
         assert _stdout_redirected("echo hi >/dev/null") is True
         assert _stdout_redirected("echo found >&2") is True
         assert _stdout_redirected("echo hi &>/dev/null") is True
+
+        # ⛔ THE TWO READERS MUST AGREE ON WHAT A SEPARATOR IS (#15023 review round 16, P1 —
+        # MEASURED). Fixing the `&` tear alone turned `$(echo resolve 2>&1)` GREEN — a NEW
+        # false PASS, because that row only read `resolve` through the torn fragment — so the
+        # fix is the PAIR: the splitter keeps `N>&M` whole, and the single-command reader stops
+        # calling its `&` a separator. Asserting both here is what makes a revert of either
+        # one visible, since each silently re-greens a row in the block above.
+        assert _split_commands("echo hi 2>&1 >/dev/null") == ["echo hi 2>&1 >/dev/null"], (
+            "`N>&M` was torn at its `&`, so the fragment before the tear reports fd 2 and the "
+            "stdout discard in the same command is never seen")
+        assert _body_is_single_command("echo resolve 2>&1") is True, (
+            "`2>&1` is a redirection, not a command separator — treating it as one routes a "
+            "single command through the multi-command walk, which is what re-greened "
+            "`$(echo resolve 2>&1)` once the splitter stopped tearing it")
+        assert _body_is_single_command("a && b") is False
+        assert _body_is_single_command("a & b") is False
 
         # ⛔ AND IT MUST NOT OVER-REACH (#15023 review round 16 — MEASURED): only fd 1 leaves
         # the pipe. `2>`/`3>` leave stdout IN it, so folding their command is CORRECT and
@@ -6436,16 +6529,32 @@ class TestARedReadingStillFailsLoudly:
         # name. The tolerance is GRADED here rather than assumed: reverting to the literal
         # anchor reds THIS row, which is what makes the fix a fix rather than a comment.
         _pristine_span = _green_arm_line_span(script.splitlines(keepends=True))
+        # ⛔ DERIVE THE GUARD LINE FROM THE STEP, NOT FROM THE LITERAL CONSTANT (#15023 review
+        # round 16, P2 — MEASURED). Replacing `_GREEN_ARM_GUARD` in the source red this row
+        # on a step whose guard had ALREADY been respelled — the replace found nothing, so
+        # `assert any(respelt in ln …)` failed with "the guard respelling was not applied",
+        # i.e. the row that exists to prove the tolerance required the canonical spelling. A
+        # step the span reader can locate is exactly the step this row must be able to
+        # respell, so the line is taken from the span.
+        _src_lines = script.splitlines(keepends=True)
+        _guard_at, _ = _pristine_span
+        _guard_indent = _src_lines[_guard_at][
+            : len(_src_lines[_guard_at]) - len(_src_lines[_guard_at].lstrip())]
+        # ⛔ THE SINGLE-QUOTED VARIANT IS *NOT* SEMANTICS-FREE (#15023 review round 16, P2 —
+        # MEASURED) and must not be listed as a tolerated respelling: `'${RC:-}'` suppresses
+        # expansion, so bash compares the LITERAL text to `0` and the green arm never runs
+        # (`bash -c 'RC=0; if [ '\''${RC:-}'\'' == "0" ]; then echo ARM-RUNS; else echo
+        # ARM-DEAD; fi'` → `ARM-DEAD`). It is a behaviour change, so the span reader is not
+        # required to keep the same arm for it, and listing it here asserted the opposite.
         for respelt in (
             'if [ "${RC:-}" = "0" ];then',
             'if [   "${RC:-}"   ==   "0"   ]; then',
             'if [ "${RC:-}" = 0 ]; then',
             'if [ "0" = "${RC:-}" ]; then',
-            "if [ '${RC:-}' == '0' ]; then   # the green gate",
         ):
-            _rl = [ln.replace(_GREEN_ARM_GUARD, respelt, 1) if _GREEN_ARM_GUARD in ln else ln
-                   for ln in script.splitlines(keepends=True)]
-            assert any(respelt in ln for ln in _rl), (
+            _rl = list(_src_lines)
+            _rl[_guard_at] = f"{_guard_indent}{respelt}\n"
+            assert _rl[_guard_at].strip() == respelt, (
                 f"the guard respelling was not applied, so this row grades nothing: {respelt!r}")
             assert _green_arm_line_span(_rl) == _pristine_span, (
                 "a SEMANTICS-FREE respelling of the green arm's guard moved its derived span "
