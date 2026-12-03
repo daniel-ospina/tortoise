@@ -155,6 +155,13 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # `:Document`; `grep -nF 'D10: a document is a ``:Source``, not a'` returns the line ABOVE the
     # `:Document` one, which is how the +35-instead-of-+36 arithmetic was introduced and never caught).
     # Pinned by CONTENT on the line that carries `:Document`, so the next re-measure by that phrase reds.
+    # ⛔ EVERY `sdk.py` ROW IN THIS BLOCK MOVED `+13` AT `#15117` (`c50f38d3cf`, `148`/`64` in
+    # `tortoise/sdk.py`), TOGETHER AND FOR ONE CAUSE: that PR's `explore_connections` walk
+    # inserts above the whole block and re-derived no cite in EITHER document, so its rows went
+    # stale on `main` while every pin here still named the pre-insert line. Re-derived by CONTENT
+    # at this head (each fragment grepped in `tortoise/sdk.py`, the pin re-anchored on the line
+    # that carries it), never by adding 13 — and the documents moved with this table in the SAME
+    # commit, because a pin that names a number the document no longer carries reds as "gone".
     (_SUBSTRATE, 'tortoise/sdk.py:38277', _SDK, 38277, "``:Document`` node)."),
     (_SUBSTRATE, '`:38319` in `_file_human_approval`', _SDK, 38319, "``:Document`` node)."),
     # ⛔ The SAME sentence pair carries a SECOND number that nothing graded: §5's `:38024` (since fixed
