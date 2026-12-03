@@ -97,6 +97,24 @@ def _script() -> str:
     raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
 
 
+#: A bash function DEFINITION header, in every spelling bash accepts. The three
+#: spellings are interchangeable and a respelling is semantics-free, so ONE authority
+#: decides what a definition is — `_bash_fn_line_span` and the red-arm pin's def-span
+#: collection both read this, and a future spelling is added in exactly one place.
+#: ⛔ `function name {` was the missing member (MEASURED: respelling `resolve_ledger() {`
+#: as `function resolve_ledger {` raised a bare `StopIteration` in `_bash_fn_line_span`
+#: and false-RED the red-arm pin on the inert definition line — the SAME false-block
+#: class, and the same "traceback blames the test rather than the cosmetic edit" shape,
+#: that the indentation-derived span above exists to close).
+_BASH_FN_DEF_RE = re.compile(r"^(?:function\s+)?([A-Za-z_]\w*)\s*(?:\(\s*\))?\s*\{")
+
+
+def _bash_fn_def_name(line: str) -> str | None:
+    """The function NAME if `line` opens a bash function definition, else None."""
+    m = _BASH_FN_DEF_RE.match(line.strip())
+    return m.group(1) if m else None
+
+
 def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
     """The [first, last] LINE indices of a `name() { … }` shell function in the step.
 
@@ -107,9 +125,12 @@ def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
     raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
     test rather than the cosmetic edit. The closing brace is the first `}` at the SAME
     indent as the definition line, which survives any uniform re-indent.
+
+    ⛔ THE HEADER IS MATCHED IN EVERY BASH SPELLING (`_BASH_FN_DEF_RE`), not just
+    `name() {` — see that constant for the measured `function name {` false block.
     """
     start = next(i for i, ln in enumerate(lines)
-                 if ln.strip().startswith(f"{name}() {{"))
+                 if _bash_fn_def_name(ln) == name)
     indent = len(lines[start]) - len(lines[start].lstrip())
     end = next(j for j in range(start + 1, len(lines))
                if lines[j].strip() == "}"
@@ -2574,13 +2595,13 @@ class TestARedReadingStillFailsLoudly:
         # a wrapper (its call inside the guard counts).
         defs: list[tuple[str, int, int]] = []
         for i, ln in enumerate(lines):
-            m = re.match(r"\s*([A-Za-z_]\w*)\(\)\s*\{", ln)
-            if m:
+            _name = _bash_fn_def_name(ln)
+            if _name:
                 _indent = len(ln) - len(ln.lstrip())
                 _end = next((j for j in range(i + 1, len(lines))
                              if lines[j].strip() == "}"
                              and len(lines[j]) - len(lines[j].lstrip()) == _indent), i)
-                defs.append((m.group(1), i, _end))
+                defs.append((_name, i, _end))
 
         def _mentions_resolve(txt: str) -> bool:
             return ("resolve_ledger" in txt
