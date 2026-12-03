@@ -356,33 +356,76 @@ def _is_green_arm_guard(line: str) -> bool:
 #: real block, and this scan refuses that shape rather than guessing (see
 #: `_green_arm_line_span`).
 _IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
-#: ⛔ AN OPENER MUST BE IN COMMAND POSITION TOO, AND ITS POSITION SET IS **WIDER** THAN THE
-#: CLOSER'S (#15023 review round 27, P1/A — MEASURED, and the asymmetry is real, not an
-#: oversight). `then fi` is a syntax error, but `then if` is not — a nested `if` after `then`,
-#: `do`, `else`, `(`, `{`, `|` or `&` is all legal bash, so the OPENER may follow any of them.
-#: The CLOSER may not (see `_CMD_POSITION_RE`), which is why there are two predicates.
+#: ⛔ AN OPENER MUST BE IN COMMAND POSITION, AND THE SEPARATOR SET ALONE **CANNOT** DECIDE IT
+#: (#15023 review rounds 27-28, P0/A — MEASURED). Two rounds of widening a prefix regex failed
+#: for the same reason: a regex over the prefix cannot tell a RESERVED WORD from an ARGUMENT of
+#: the same word. `echo else if`, `echo do if`, `echo then if`, `echo { if` all end a prefix
+#: with `else`/`do`/`then`/`{` — so every member you add to the set is also an argument you just
+#: admitted. Round 27 shipped `(?:^|[;&({]|\bthen\b|\bdo\b|\belse\b)\s*$` and it still
+#: counted the argument `if` in `if true; then echo else if ; fi` (bash rc 0), inflating the
+#: derived depth by +2; two here-document `fi` BODIES absorbed the inflation and pushed the
+#: arm's end five lines past its real one, so a literal-path substrate `resolve` below the
+#: guard was classified INSIDE, the pin read GREEN, all 155 rows passed, and the stub received
+#: `resolve --title t --why w` on the RED reading. That is the #2140 false PASS, reopened by a
+#: line that changes no argv.
 #:
-#: ⛔ COUNTING AN ARGUMENT `if` INFLATES THE ARM'S DEPTH, AND THAT WIDENS THE ARM OVER THE RED
-#: READING — the #2140 false PASS, measured end-to-end. `_IF_OPENER_RE` alone matched the `if`
-#: ARGUMENTS in
-#:
-#:     if true; then echo if ; echo if ; fi          (3 opens, 1 closer -> depth +2)
-#:
-#: while bash's own depth change is 0. Two `fi`-only lines in the red arm (here-document
-#: BODIES — text, not code) then absorb the inflation and supply the depth-0 `fi` the span
-#: reader takes as the arm's end, five lines past the real one — so a literal-path substrate
-#: `resolve` below the guard was classified INSIDE and the pin certified GREEN while `bash -n`
-#: accepted the artifact (rc 0) and the stub really received `resolve --title t --why w`.
-#:
-#: ⛔ THE ASYMMETRY IS GRADED IN BOTH DIRECTIONS: `if true; then if false; then :; fi; fi` and
-#: `( if … )` must stay neutral, and the argument spelling must not inflate. See
-#: `test_an_argument_if_does_not_inflate_the_arms_depth`.
-_IF_CMD_POSITION_RE = re.compile(r"(?:^|[;&({]|\bthen\b|\bdo\b|\belse\b)\s*$")
+#: ⛔ SO THE PREDICATE IS **RECURSIVE**, NOT A REGEX: command position is decided by stripping
+#: the word or separator immediately before the `if` and asking the same question of what
+#: remains — `then`/`do`/`else`/`(`/`{` are in command position only if THEY are, and a `;` or
+#: `&` terminates a command list, so the next word starts a command. Anything else is an
+#: argument. `_CMD_POSITION_WORDS` holds the words; nothing else is a by-text match.
+#: ⛔ RECOGNITION IS WHAT IT IS, AND AN UNRECOGNISED SHAPE IS **NOT** AN OPENER — `$(if …)`,
+#: `! if …` are real blocks this predicate declines. Undercounting an opener cannot create a
+#: false PASS: the derived depth then never returns to 0 and the span reader REFUSES the arm
+#: loudly (`_green_arm_line_span` asserts), which is the fail-closed direction. Overcounting
+#: is the fail-open direction and is what every member above is measured against.
+_CMD_POSITION_WORDS = ("then", "do", "else")
+
+
+def _in_command_position(prefix: str) -> bool:
+    """Is the NEXT word in this prefix at the start of a command — not a command's argument?
+
+    Recursive: `then`/`do`/`else` are reserved only where they themselves begin a command, so
+    the question is asked again of the text before them. `;`, `&` and `|` end a command, so
+    what follows begins a new one — a pipeline ELEMENT may be a compound command (`true | if
+    false; then :` then `fi` on the next line is `bash -n` rc 0 and runs). Everything else — a
+    bare word, the tail of an assignment, the `)` of a substitution — means the next word is
+    an ARGUMENT.
+    """
+
+    s = prefix.rstrip()
+    if not s:
+        return True
+    if s.endswith(";") or s.endswith("&"):
+        return True
+    if s.endswith("|"):
+        # ⛔ `|` DOES put the next word in command position, AND ROUND 27's set omitted it
+        # while the prose claimed it (#15023 review round 28, P2/B — MEASURED, and my first
+        # fix got this wrong in the same direction). A pipeline's element may be a compound
+        # command: `bash -n -c 'true | if false; then :\nfi'` rc **0**, and
+        # `true | if false; then echo A; fi; echo done` prints `done` (rc 0). So a piped
+        # opener is REAL; declining to count it undercounts the arm and the span reader takes
+        # the arm's end 150 lines early — a false BLOCK whose diagnosis is wrong about the
+        # artifact. `|` is therefore in the OPENER set and NOT in the closer's (`: | fi` is
+        # rc 2), which is the asymmetry, measured in both directions.
+        return True
+    for word in _CMD_POSITION_WORDS:
+        if s.endswith(word):
+            head = s[: -len(word)]
+            if head and (head[-1].isalnum() or head[-1] in "_$}"):
+                # `echo then`, `myelse`, `$do` — the word is an ARGUMENT tail.
+                return False
+            return _in_command_position(head)
+    if s.endswith("{") or s.endswith("("):
+        return _in_command_position(s[:-1])
+    return False
 
 
 def _if_opens(code: str, m: re.Match[str]) -> bool:
     """Is this `if` token an OPENER — in command position — and not an argument?"""
-    return _IF_CMD_POSITION_RE.search(code[: m.start()]) is not None
+    return _in_command_position(code[: m.start()])
+
+
 #: A `fi` closes only when the rest of its STATEMENT is nothing or a `;`-separated tail
 #: (`fi`, `fi; …`, `fi # …` — the comment is blanked before this runs). `fi )`, `fi|other)`
 #: are `case` PATTERNS, and `fi && …` / `fi 2>/dev/null` are closers whose tail this scan
@@ -8356,32 +8399,90 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         and the whole suite was `154 passed`. That is the #2140 hazard: the monitor closes its
         own alert on the reading that says the drift is real.
 
-        The OPENER's position set is deliberately WIDER than the closer's — `then fi` is a
-        syntax error but `then if` is not, and the same goes for `do`/`else`/`(`/`{`/`|`/`&` —
-        so the two predicate are not one. Both directions are graded below: the argument
-        spelling must not inflate, and every legal nested opener must still count.
+        ⛔ AND ROUND 27's FIX WAS STILL FAIL-OPEN (#15023 review round 28, P0/A — MEASURED).
+        It widened a PREFIX REGEX with `\bthen\b|\bdo\b|\belse\b|\{|\(`, and a regex over
+        the prefix cannot tell a RESERVED WORD from an ARGUMENT of the same word. So
+        `if true; then echo else if ; fi` (bash rc 0) STILL inflated the depth by +2: the
+        trailing `else` matched, the `if` counted, and with the same two here-document `fi`
+        bodies the arm ran to step line 211 against a real end of 205 — the injected resolve at
+        209 classified INSIDE, `outside == []`, the closure pin GREEN, **155 passed**, and
+        `STUB GOT: resolve --title t --why w`. `echo do if`, `echo then if`, `echo { if`,
+        `echo .else if` are all the same. Every such spelling is refused below.
+        ⛔ SO THE PREDICATE IS RECURSIVE, NOT A REGEX — `_in_command_position` strips the word
+        or separator immediately before the `if` and asks the same question of the remainder,
+        because `then`/`do`/`else`/`(`/`{` are in command position only if THEY are. The
+        asymmetry with the closer survives and is real (`then fi` is a syntax error, `then if`
+        is not — `if true; then if false; then :; fi; fi` rc 0), so the two predicates are not
+        one. ⛔ AND `( if … )` IS NOT NEUTRAL: a mid-line opener is DELIBERATELY REFUSED (see
+        the "MID-LINE `if` BLOCK OPENER" assertion), which is the fail-closed direction; the
+        legal set below is the opener-at-line-start family.
         """
         script = _script()
         lines = script.splitlines()
         _base_start, _base_end = _green_arm_line_span(lines)
-        # …the argument spelling: must NOT inflate, and the here-doc bodies must NOT extend.
-        inflated = [*lines[:_base_start + 1],
-                    "  if true; then echo if ; echo if ; fi",
-                    *lines[_base_start + 1:]]
-        _s2, _e2 = _green_arm_line_span(inflated)
-        assert _e2 <= _base_end + 1, (
-            "an ARGUMENT `if` inflated the arm's derived depth, so the span runs past the "
-            f"arm's real end: ({_s2}, {_e2}) vs baseline ({_base_start}, {_base_end})")
-        mutant = [*inflated[:_e2 + 1],
-                  "cat <<'X'", "fi", "X",
-                  "bash .github/scripts/auto-file-issue.sh resolve --title t --why w || true",
-                  "cat <<'Y'", "fi", "Y",
-                  *inflated[_e2 + 1:]]
-        _, outside = _ledger_resolve_scan("\n".join(mutant))
-        assert outside, (
-            "a literal-path substrate resolve BELOW the guard was classified INSIDE the arm "
-            "because here-document `fi` lines were read as closers — the arm's end is being "
-            f"taken past its real one: {outside!r}")
+        # …EVERY argument spelling measured: must NOT inflate, and the here-doc bodies must
+        # NOT extend the arm over the resolve below the guard.
+        for spelling in ("echo if",
+                         "echo else if",
+                         "echo do if",
+                         "echo then if",
+                         "echo { if",
+                         "echo .else if",
+                         # the two-argument and pipeline spellings the reviewer probed
+                         "echo if ; echo if",
+                         "true | echo else if"):
+            inflated = [*lines[:_base_start + 1],
+                        f"  if true; then {spelling} ; fi",
+                        *lines[_base_start + 1:]]
+            _s2, _e2 = _green_arm_line_span(inflated)
+            assert _e2 <= _base_end + 1, (
+                f"an ARGUMENT `if` ({spelling!r}) inflated the arm's derived depth, so the "
+                f"span runs past the arm's real end: ({_s2}, {_e2}) vs baseline "
+                f"({_base_start}, {_base_end})")
+            mutant = [*inflated[:_e2 + 1],
+                      "cat <<'X'", "fi", "X",
+                      "bash .github/scripts/auto-file-issue.sh resolve --title t --why w "
+                      "|| true",
+                      "cat <<'Y'", "fi", "Y",
+                      *inflated[_e2 + 1:]]
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside, (
+                "a literal-path substrate resolve BELOW the guard was classified INSIDE the "
+                f"arm for the argument spelling {spelling!r} — the arm's end is being taken "
+                f"past its real one: {outside!r}")
+        # ⛔ AND A PER-LINE MATRIX ON THE PREDICATE ITSELF, because the end-to-end row above
+        # cannot reach every member: dropping `else` or `do` from the reserved-word tuple left
+        # the whole suite green before this matrix existed (#15023 review round 28, P1/B —
+        # MEASURED). Each `(line, expected)` pair is an op/opener count bash confirms.
+        for line, expected in (
+                ("if true; then echo else if ; fi", 1),
+                ("if true; then echo do if ; fi", 1),
+                ("if true; then echo then if ; fi", 1),
+                ("if true; then echo { if ; fi", 1),
+                ("if true; then echo .else if ; fi", 1),
+                ("if true; then if false; then :; fi; fi", 2),
+                ("if true; then for x in 1; do if true; then :; fi; done; fi", 2),
+                # `else` is the member no end-to-end row can reach on its own: dropping it
+                # from the tuple left the suite green until this pair existed (#15023 review
+                # round 28, P1/B — MEASURED). `bash -n` rc 0.
+                ("if true; then :; else if false; then :; fi; fi", 2),
+                ("if true; then :; else if false; then :; else :; fi; fi", 2),
+                ("if true; then : && if false; then :; fi; fi", 2),
+                ("if true; then { if false; then :; fi; }; fi", 2),
+                ("if true; then :; fi", 1),
+                ("x=1 && if true; then :; fi", 1),
+                ("( if true; then :; fi )", 1),
+                ("if true; then echo if ; echo if ; fi", 1),
+                # `|` puts the next word in command position — dropping it from the predicate
+                # made the span reader take the arm's end 150 lines early (#15023 review
+                # round 28, P2/B — MEASURED; `bash -n` rc 0 for the two-line artifact).
+                ("true | if false; then : ", 1),
+                ("if true | if false; then : ", 2)):
+            counted = sum(1 for mm in _IF_OPENER_RE.finditer(line) if _if_opens(line, mm))
+            assert counted == expected, (
+                f"the OPENER predicate counted {counted} opener(s) in {line!r}, bash has "
+                f"{expected} — an argument `if` inflates the depth (fail-open) or a real "
+                "nested `if` is dropped (fail-closed refusal)")
         # …and the legal spellings must still count, or the fix would false-BLOCK a nested
         # `if` and refuse an ordinary artifact.
         # ⛔ A MID-LINE OPENER IS DELIBERATELY REFUSED, NOT COUNTED — `( if … )` raises the
