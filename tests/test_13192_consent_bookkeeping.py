@@ -5056,6 +5056,14 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(if true; then echo resolve; fi) --title x',
             'bash .github/scripts/auto-file-issue.sh $(for i in 1; do echo resolve; done) --title x',
             'bash .github/scripts/auto-file-issue.sh $(eval echo resolve) --title x',
+            # ⛔ `-n` MAKES THE ROW GRADE THE BASENAME RULE (#15023 review cycle 8, P2).
+            # Without it the printf/bare fallback returns the same `resolve`, so reverting
+            # the `cmd.rsplit("/", 1)[-1] == "echo"` basename test to `cmd == "echo"`
+            # left the row RED for an unrelated reason. With the option present the two
+            # rules disagree: the basename rule skips `-n` and folds to `resolve` (RED),
+            # while an exact `cmd == "echo"` misses the option skip and folds to `-n`
+            # (GREEN on a live red-arm resolve — MEASURED).
+            'bash .github/scripts/auto-file-issue.sh $(/bin/echo -n resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(/bin/echo resolve) --title x',
             # ⛔ THE STANDARD NO-OP PREFIX COMMANDS (#15023 review, P2 — MEASURED): `env`,
             # `time`, `nohup` and `nice` do not change what the emitter prints, and their
