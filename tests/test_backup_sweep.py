@@ -556,6 +556,106 @@ def test_sweep_collapse_suppressed_by_the_documented_lever(monkeypatch, shared_p
     assert not any(i["kind"] == "ENUM_DELTA" for i in res2["incidents"]), res2["incidents"]
 
 
+def test_sweep_zero_org_acceptance_rebaselines_the_watermark(monkeypatch, shared_proj):
+    """#8040: the operator lever must work for the ZERO form too.
+
+    The zero form is the lever's OLDEST use (#669 flip window). It never reaches
+    the collapse arm (`_enumeration_collapse` declines `current <= 0`) and its
+    state write merge-PRESERVES the watermark — so an acceptance that only ran
+    inside `if org_ids:` would leave the pre-flip peak on disk and fire a FALSE
+    collapse on the first unflagged run after the flip.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+        "census_peak_source": "all",
+    }).encode())
+    monkeypatch.setenv("TORTOISE_SUPPRESS_ENUM_DELTA", "1")
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[],
+    )
+    assert res["status"] == "no_teams"
+    assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"])
+    # The no-op write PRESERVES the key by default; acceptance must override it.
+    assert read_ops_state(store)["census_peak"] == 0, read_ops_state(store)
+    # …so a later unflagged run at the (smaller) real population is not a collapse.
+    monkeypatch.delenv("TORTOISE_SUPPRESS_ENUM_DELTA")
+    res2 = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[f"team_{i}" for i in range(10)],
+    )
+    assert not any(i["kind"] == "ENUM_DELTA" for i in res2["incidents"]), res2["incidents"]
+
+
+def test_sweep_census_peak_is_reseeded_on_a_population_definition_change(shared_proj):
+    """#8040: a different ENUMERATOR is not a collapse.
+
+    `census_peak` is written from `len(org_ids)`, whose meaning depends on
+    `BACKUP_TEAM_SWEEP_ENABLED` (Builder-only vs all orgs). Enabling that filter
+    on a fleet of 112 turns the next run into 112 -> 28, which the ratio would
+    read as a 75% collapse. The definition is persisted beside the peak and a
+    change re-seeds instead of comparing — the same lesson #12136 recorded for
+    the per-label baseline's `label_counts_provenance`.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+        "census_peak_source": "all",
+    }).encode())
+    # Same numbers, DIFFERENT enumerator: must not fire, and must re-seed.
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store,
+        config=_config(org_sweep_enabled=True),
+        org_ids=["team_a"],
+    )
+    assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"]), res["incidents"]
+    state = read_ops_state(store)
+    assert state["census_peak"] == 1, state
+    assert state["census_peak_source"] == "eligible", state
+
+
+def test_sweep_unreadable_ops_state_is_loud_not_silent(shared_proj, caplog):
+    """#8040: a corrupt roll-up must not silently disarm the collapse guard.
+
+    `read_ops_state` collapses an unparsable object to `{}`, so the guard would
+    read a peak of 0, fire nothing, and WRITE today's population as the new
+    watermark — permanently disarming itself with no signal. The module's own
+    rule for a baseline (`_state_object_present_but_unparsable`) is that a
+    present-but-corrupt object is a finding, so this arm warns and reports it on
+    the run result. It deliberately does NOT file an `ENUM_DELTA`: incidents are
+    keyed per (kind, subject) and a subject-less collapse would share its dedup
+    record, masking whichever body landed first.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, b'{"last_team_count": 112, "census_p')
+    with caplog.at_level("WARNING"):
+        res = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=_config(),
+            org_ids=["team_a"],
+        )
+    assert res.get("census_baseline_unparsable") is True, res
+    assert any("does not parse as a JSON object" in r.getMessage()
+               for r in caplog.records), [r.getMessage() for r in caplog.records]
+    # The (unreadable) 112 is gone — this is the documented cost, not a silence.
+    assert read_ops_state(store)["census_peak"] == 1, read_ops_state(store)
+
+
 def test_sweep_backs_up_team_and_writes_state(shared_proj):
     with tempfile.TemporaryDirectory() as tmp:  # noqa: F841
         if shared_proj is None:
