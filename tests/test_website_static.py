@@ -19192,6 +19192,10 @@ _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
 _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
+# A redirection operator (with its optional fd prefix) glued to its target:
+# `>/dev/null`, `2>/dev/null`, `&>/dev/null`, `</dev/null`, `>>log`. bash drops it
+# before the command word, so `>/dev/null exit 0` still runs the exit.
+_REACH_REDIRECTION = re.compile(r"(?:\d+|&)?[<>]\S*$")
 # bash drops a leading `NAME=value` before the command word, so `X=1 exit 0`
 # runs the exit; shlex already hands back `X=1` and `exit` as separate tokens.
 _REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
@@ -19269,7 +19273,15 @@ def _heredoc_delimiter(line: str) -> list[str]:
         # cat from inside the substitution and runs nothing (measured), while
         # consuming every char of a span first dropped the delimiter and graded
         # the body (a false RED). A `<<` INSIDE a quoted span never reaches here.
-        if line.startswith("<<", i) and not line.startswith("<<<", i):
+        # A here-string is not a heredoc, and skipping only ONE character made the
+        # scan land on the second `<` and read `<< "1 2"` as a heredoc: measured,
+        # `read -r a b <<< "1 2"` opened a skip that swallowed the step's remaining
+        # lines, and `cat <<< done` / `exit 0` / `done` reported no disarm while
+        # bash ran the exit. Advance past all three.
+        if line.startswith("<<<", i):
+            i += 3
+            continue
+        if line.startswith("<<", i):
             j = i + 2
             if j < len(line) and line[j] == "-":
                 j += 1
@@ -19699,6 +19711,14 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
         if saw_prefix and token.startswith("-"):
             i += 1
             continue
+        # A REDIRECTION may precede the command word (`>/dev/null exit 0`,
+        # `2>/dev/null exit 0`) and bash runs the command anyway — the exit is
+        # unconditional. shlex hands the operator and its target back as ONE
+        # token, so the loop stopped there and reported no disarm while the step
+        # died before its first poll (measured).
+        if _REACH_REDIRECTION.match(token):
+            i += 1
+            continue
         break
     return i < len(tokens) and tokens[i] in ("exit", "break", "continue")
 
@@ -19948,9 +19968,9 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
 
     last_head: list[str] = []
 
-    def finish() -> None:
+    def finish(background: bool = False) -> None:
         nonlocal stmt, last_head, stmt_unconditional
-        if (stmt and stmt_graded and stmt_unconditional
+        if (stmt and stmt_graded and stmt_unconditional and not background
                 and _reach_statement_disarms(stmt)):
             disarms[(lines[stmt_line][0], lines[stmt_line][1])] = None
         if stmt:
@@ -19977,7 +19997,11 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         for token in _reach_tokens(lines[line_idx][1]):
             if token in _REACH_SEGMENT_SEPARATORS:
                 previous = list(stmt)
-                finish()
+                # `cmd &` runs cmd in a BACKGROUND child, so an `exit` there cannot
+                # end the step — `bash -ec 'exit 0 &'` returns 0 and the next line
+                # runs (measured), while the walk graded it and told a maintainer
+                # to delete a correct line.
+                finish(background=(token == "&"))
                 list_value = _reach_and_or_value(
                     list_value, pending_op, _reach_operand_constant(previous))
                 stmt_unconditional = _reach_next_statement_unconditional(
@@ -20289,6 +20313,23 @@ class TestGatedStepsAreReachable:
         # when the delimiter did not parse would have dropped it.
         assert self._reach_disarms('n=$(( 1 << 2 )); exit 0') == [
             (0, 'n=$(( 1 << 2 )); exit 0')]
+        # A HERE-STRING is not a heredoc. Skipping one `<` of a `<<<` landed on
+        # the second and read `<< "1 2"` as a heredoc opener, so
+        # `read -r a b <<< "1 2"` swallowed the rest of the step (measured: the
+        # anchor then could not be found at all) and `cat <<< done` / `exit 0`
+        # reported no disarm while bash ran the exit.
+        assert self._reach_disarms('read -r a b <<< "1 2"\nexit 0') == [
+            (1, "exit 0")]
+        assert self._reach_disarms("cat <<< done\nexit 0\ndone") == [
+            (1, "exit 0")]
+        # A REDIRECTION before the command word does not stop bash from running
+        # it — `>/dev/null exit 0` exits (measured).
+        for before in ("</dev/null exit 0", "2>/dev/null exit 0",
+                       "&>/dev/null exit 0", "{ >/dev/null exit 0; }"):
+            assert self._reach_disarms(before) == [(0, before)], (
+                f"{before!r} runs `exit 0` unconditionally (bash drops the "
+                "redirection and runs the command), but the helper reported no "
+                "disarm.")
         # …and the text AFTER one heredoc's body is statements again.
         assert self._reach_disarms(
             "cat <<EOF\nbody\nEOF\nexit 0") == [(3, "exit 0")]
@@ -20470,6 +20511,13 @@ class TestGatedStepsAreReachable:
                 # the anchor for both of these.
                 "unknown-cmd && if true; then exit 0; fi",
                 "false && for i in 1; do exit 0; done",
+                # `cmd &` runs cmd in a BACKGROUND child, so the exit cannot end
+                # the step: `bash -ec 'exit 0 &'` returns 0 and the next line
+                # runs (measured). The walk graded it and prescribed deleting a
+                # correct line — the same child-process rule the subshell and
+                # pipeline rows already carry.
+                "exit 0 &",
+                "sleep 0 & exit 1 &",
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is a CONDITIONAL early-out above the anchor, so it "
