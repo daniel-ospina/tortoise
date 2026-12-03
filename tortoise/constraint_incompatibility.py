@@ -644,6 +644,11 @@ _CEILING_CARRIES_A_VALUE = re.compile(
 #: of the bound is a refused ceiling rather than a fabricated one.
 _CEILING_VALUE_WINDOW = 120
 
+#: ⛔ NOTHING BUT WHITESPACE AND COMMAS MAY SIT BETWEEN THE GRANT AND THE MARKER (#15045
+#: review, P1). See `_ceiling_marker_governs` — this is the LEFT bound the first cut lacked,
+#: and it is the same contiguity rule `_PASSIVE_GRANT_AFTER` already states.
+_CEILING_MARKER_ADJACENT = re.compile(r"[\s,]*")
+
 _CEILING_PREDICATE = re.compile(
     r"\b(?:"
     # copulas, auxiliaries, modals — any finite operator
@@ -672,13 +677,51 @@ def _ceiling_marker_governs(after: str) -> bool:
     semicolon or colon introduces a further statement ABOUT the same marker, which is
     exactly the case that wrote `12 > 8` while the text said 20.
 
-    ⚠️ STATED RESIDUAL, and it is the fail-closed direction: a sentence that states a real
-    ceiling and then predicates something unrelated about a different subject in a
-    coordinated clause (`… as the cap on headcount, and we ARE growing`) is refused, so that
-    ceiling is not read. Silence, not a wrong answer — the module's stated preference.
+    ⛔ THE MARKER MUST BE THE COMPLEMENT OF THE GRANT (#15045 review, P1). The scan below is
+    bounded on the RIGHT of the marker, and bounding it only there admitted a marker that
+    belongs to a DIFFERENT noun — in a following clause, in a following sentence, or behind an
+    agent phrase — so the exemption was handed to a figure the marker never governed, and the
+    round-43 fabrication came back through six spellings (`8 + 12 = 20 <= 20` -> wrote
+    `12 > 8`), every one of them SILENT on base `de39a8bba55`:
+
+        "… has 8 seats reserved. The vendor quotes the hardware as the ceiling applicable to us."
+        "… has 8 seats reserved. The vendor quotes the hardware as the ceiling on headcount."
+        "… has 8 seats reserved, and the hardware is booked as the ceiling applicable to us."
+        "… has 8 seats reserved, and the hardware is booked as the ceiling on headcount."
+        "… has 8 seats reserved by the vendor as the ceiling on headcount."
+        "… has 8 seats reserved by the vendor as the ceiling agreed in the contract."
+
+    ⚠️ Note that only ONE of those six needed the adjectival arm to leak: `on headcount` and
+    `agreed in the contract` are prepositional/participle postmodifiers, so the class was
+    reachable before this PR's adjective arm existed — it was main's punctuation lookahead that
+    was accidentally refusing them. That is why the bound belongs here, on the LEFT, and not on
+    a list of postmodifier words.
+
+    The bound is the SAME contiguity rule `_PASSIVE_GRANT_AFTER` states (“the participle must
+    GOVERN the number”): the marker has to follow the grant with nothing but whitespace and
+    commas between. A marker a clause away is not a postmodifier of this figure, whatever word
+    happens to follow it.
+
+    ⚠️ STATED RESIDUAL, and it is the fail-closed direction: a marker separated from the grant
+    by a real phrase (`… 8 seats reserved by the vendor as the ceiling on headcount`) is now
+    refused, so that ceiling is not read. Silence, not a wrong answer — the module's stated
+    preference. The peer residual stands too: a sentence that states a real ceiling and then
+    predicates something unrelated about a different subject in a coordinated clause
+    (`… as the cap on headcount, and we ARE growing`) is refused.
     """
+    grant = _PASSIVE_GRANT_AFTER.match(after)
+    if grant is None:
+        # The caller clears this before calling, so this arm is total rather than reachable —
+        # a helper that answers "no" for "there is no grant" cannot grant anything.
+        return False
     match = _EXPLICIT_CEILING_AFTER.search(after)
     if match is None:
+        return False
+    if (match.start() < grant.end()
+            or not _CEILING_MARKER_ADJACENT.fullmatch(after[grant.end():match.start()])):
+        # The marker is NOT the complement of this grant: a later clause, a later sentence, or
+        # an intervening agent phrase. It governs some other noun, so the figure keeps its
+        # ALLOCATION role and the exemption is refused.
         return False
     rest = after[match.end():]
     # ⛔ THE VALUE TEST RUNS ON THE UNSPLIT WINDOW (#15045 re-review, P2). Splitting first let an

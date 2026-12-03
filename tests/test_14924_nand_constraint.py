@@ -5583,6 +5583,20 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 8 seats reserved as the quota stood at 20.",
         # …and the bare-noun form: the marker is a noun ADJUNCT here, not a postmodifier.
         "The Acme licence has 8 seats reserved. The vendor quotes the pool as the ceiling figure.",
+        # ⛔ FIVE MORE, and they are the reason the LEFT bound exists (#15045 review, P1). The
+        # first cut bounded the scan on the RIGHT of the marker only, so a marker belonging to
+        # a DIFFERENT noun still exempted the figure — and every row below wrote `12 > 8` at
+        # head while being SILENT on base `de39a8bba55`. Note that only ONE of them needs the
+        # adjectival arm: `on headcount` and `agreed in the contract` are postmodifiers the
+        # rule admitted from the start, so the class is not "the adjective list leaked" — it
+        # is "the marker was never required to govern the figure". A representative row is in
+        # `test_a_marker_that_does_not_govern_the_figure_never_promotes_it` below; these stay
+        # in the shared tuple so ONE class owns every spelling, as the comment above asks.
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling applicable to us.",
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved, and the hardware is booked as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling agreed in the contract.",
     )
 
     def test_a_stated_ceiling_with_a_postmodifier_still_fires(self) -> None:
@@ -5590,6 +5604,43 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         for ceiling in self.STATED:
             assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
                 f"a STATED ceiling was refused, so a real 35 > 30 is recorded nowhere: {ceiling!r}")
+
+    def test_a_marker_that_does_not_govern_the_figure_never_promotes_it(self) -> None:
+        """⛔ ATTACHMENT IS CHECKED ON BOTH SIDES OF THE MARKER (#15045 review, P1).
+
+        The first cut bounded the scan on the RIGHT of the marker (the sentence tail) and never
+        asked whether the marker BELONGS to this figure. A marker in a following clause, a
+        following sentence, or behind an agent phrase therefore exempted the figure anyway, and
+        the round-43 fabrication came back through six spellings — all of them silent on base
+        `de39a8bba55`, so this is a REGRESSION the PR would have shipped:
+
+            "… has 8 seats reserved. The vendor quotes the hardware as the ceiling applicable to us."
+            "… has 8 seats reserved by the vendor as the ceiling agreed in the contract."
+            beside "Twelve people need access"    (8 + 12 = 20 <= 20)
+            -> wrote `12 > 8`: the bound of 20 replaced by 8.
+
+        Only one of the six needs the adjectival arm, which is the tell that the defect is not
+        "the adjective list is too wide" but "the left side was never bounded".
+
+        ⛔ MUTANT: delete the `_CEILING_MARKER_ADJACENT.fullmatch(...)` arm of
+        `_ceiling_marker_governs` and these rows mint again while every other row in this file
+        stays green — including `… as the ceiling figure`, which was passing for the accidental
+        reason that `figure` is a bare noun rather than because the marker was checked for
+        attachment.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.NOT_GOVERNING:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a marker that belongs to a DIFFERENT noun promoted this figure to the "
+                f"ceiling — the sentence states 20 and the pair is satisfiable: {ceiling!r}")
+
+    def test_the_complement_of_the_grant_is_still_admitted(self) -> None:
+        """The left bound must not be a blanket refusal — `reserved, as the ceiling` grants."""
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in ("The Acme licence has 30 seats reserved, as the ceiling on headcount.",
+                        "The Acme licence has 30 seats reserved as the ceiling on headcount."):
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"the exemption stopped working for its own shape: {ceiling!r}")
 
     def test_a_marker_that_a_following_clause_subjects_never_promotes_an_allocation(self) -> None:
         demand = "Twelve people need access to the Acme licence."
@@ -5632,6 +5683,16 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The Acme licence has 30 seats reserved as the ceiling applicable to us.",
         "The Acme licence has 30 seats reserved as the ceiling effective now.",
         "The Acme licence has 30 seats reserved as the cap current in the contract.",
+    )
+    #: ⛔ A marker that does NOT govern this figure — a later sentence, a coordinated clause, or
+    #: an intervening agent phrase. Each wrote `12 > 8` before the left bound existed.
+    NOT_GOVERNING = (
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling applicable to us.",
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved, and the hardware is booked as the ceiling applicable to us.",
+        "The Acme licence has 8 seats reserved, and the hardware is booked as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling agreed in the contract.",
     )
 
     def test_a_marker_that_names_its_own_value_never_promotes_the_figure(self) -> None:
@@ -5732,3 +5793,16 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         assert _ceiling_marker_governs("reserved as the ceiling was set at 20.") is False
         # No marker at all: not an exemption, so the allocation role stands.
         assert _ceiling_marker_governs("reserved for staff.") is False
+        # ⛔ THE LEFT BOUND (#15045 review, P1): the marker has to be the complement of the
+        # grant. Each row here was granted by the first cut (bounded on the right only) and
+        # wrote `12 > 8`, while every one is silent on base `de39a8bba55`.
+        assert _ceiling_marker_governs(
+            "reserved. The vendor quotes the hardware as the ceiling applicable to us.") is False
+        assert _ceiling_marker_governs(
+            "reserved. The vendor quotes the hardware as the ceiling on headcount.") is False
+        assert _ceiling_marker_governs(
+            "reserved, and the hardware is booked as the ceiling on headcount.") is False
+        assert _ceiling_marker_governs(
+            "reserved by the vendor as the ceiling on headcount.") is False
+        # …and the complement of the grant is still admitted, so the bound is not a blanket no.
+        assert _ceiling_marker_governs("reserved, as the ceiling on headcount.") is True
