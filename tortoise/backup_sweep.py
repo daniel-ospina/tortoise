@@ -1075,10 +1075,14 @@ def _certified_org_rows(source, *, select: list[str],
       precisely the availability cliff the third tier below refuses to buy for
       no evidence. A second failure is treated as real.
     * ``query_with_total`` — one page plus the server's own row count. A count
-      that DOES NOT MATCH the page is a LOWER BOUND and RAISES. An ABSENT count
-      is UNKNOWN, not a refusal — see the third tier, and the residual below.
-      ``count_exact=True`` is required: without it PostgREST may state no total,
-      which would read as "nothing to compare" rather than "cannot certify".
+      that DOES NOT MATCH the page RAISES: when the page is SHORT it is a
+      LOWER BOUND, and when it is LONG the store's count and its page disagree,
+      so neither can certify the census. Both directions are refused on purpose
+      — a count that contradicts its own page is not evidence about the
+      population, in either direction. An ABSENT count is UNKNOWN, not a
+      refusal — see the third tier, and the residual below. ``count_exact=True``
+      is required: without it PostgREST may state no total, which would read as
+      "nothing to compare" rather than "cannot certify".
     * neither (a test double, or a host predating the seam) — the plain page, as
       before. Deliberately NOT a raise: nothing here is evidence of truncation,
       and this reads through the sweep's single seam, so refusing would turn
@@ -1142,10 +1146,21 @@ def _certified_org_rows(source, *, select: list[str],
         # no evidence. The residual is recorded in the runbook beside #14984;
         # the other two arms cover every shape that DID state a count.
         if total is not None and total != len(rows):
+            # BOTH directions are refused, and the message says WHICH: a SHORT
+            # page is a lower bound (rows were left out); a LONG page means the
+            # store's own count contradicts what it served, so the count is not
+            # evidence about the population either. Naming only the short
+            # direction would be a false diagnosis for the other, and a triager
+            # would go looking for a `max_rows` cap that is not there.
+            shape = ("a LOWER BOUND — rows were left out" if len(rows) < total
+                     else "INCONSISTENT — the page served MORE rows than the "
+                          "store's own count, so neither is evidence about "
+                          "the population")
             raise RuntimeError(
-                f"the {census} is a LOWER BOUND (the store stated "
-                f"{total!r} row(s), the page returned {len(rows)}) — refusing "
-                "to publish a partial page as the org census (#14984/#5388)")
+                f"the {census} cannot be certified: the store stated "
+                f"{total!r} row(s) and the page returned {len(rows)}, i.e. the "
+                f"page is {shape} — refusing to publish a partial page as the "
+                "org census (#14984/#5388)")
         return list(rows)
     return source.query("organizations", select=list(select), filters=filters)
 

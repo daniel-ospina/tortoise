@@ -296,7 +296,8 @@ sweep's plus the collapse guard's by default (see the per-counter bullet below)
 CERTIFIES and PAGINATES PAST the cap, so a fleet larger than one page is read
 in full rather than refused), else `query_with_total` with `count_exact=True`
 (one page plus the server's own count, #5388), else the plain page. A walk that
-cannot certify, or a page shorter than a stated total, **raises** instead of
+cannot certify, or a page whose length DISAGREES with a stated total (short ⇒ a
+lower bound; long ⇒ the count contradicts the page), **raises** instead of
 being published as a census. That raise needs no new handler: the watcher's
 `_eligible_set` already treats any eligibility failure as `eligible_degraded` +
 last-known-good, and with no last-known-good set the gate opens — fail open

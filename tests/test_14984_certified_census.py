@@ -174,6 +174,17 @@ def test_the_eligible_enumerator_refuses_a_short_page_too():
         enumerate_eligible_orgs(_Total(_ORGS, total=5))
 
 
+def test_a_page_longer_than_the_stated_count_is_refused_as_inconsistent():
+    """The guard is symmetric on purpose, and the MESSAGE must not claim the
+    short direction's diagnosis for this one: a page that serves MORE rows than
+    the store's own count means the count is not evidence about the population
+    either, so a triager sent looking for a `max_rows` cap would find none."""
+    with pytest.raises(RuntimeError, match="INCONSISTENT") as ei:
+        enumerate_orgs(_Total(_ORGS, total=1))
+    assert "LOWER BOUND" not in str(ei.value), ei.value
+    assert "MORE rows than the store's own count" in str(ei.value), ei.value
+
+
 def test_a_walk_that_certifies_on_the_retry_is_published():
     """A population that CHANGED while we walked fails the certificate's
     `len(seen) >= total` arm exactly as a non-terminating walk does, and the
