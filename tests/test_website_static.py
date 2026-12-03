@@ -4821,9 +4821,33 @@ class TestProductRootMarkerContract:
         # the fetch leaves the `SHA_RC=0` assignment and the state's sentence
         # intact, so the substring survives and the mutant stayed GREEN (measured).
         # The capture and the guard are two separate edits and both are pinned.
-        assert any(ln.strip().startswith("D=$(curl") and ln.rstrip().endswith(
-            "|| SHA_RC=$?") for ln in poll_lines_code), (
-            "the poll discards curl's exit status (`|| true`), so a TRUNCATED "
+        # ⛔ GRADED AS A STATEMENT, NOT AS A LINE (round 9, measured): the
+        # line-shaped form of this pin and of the URL pin below false-REDded a
+        # benign REWRAP (`curl` spread over a `\` continuation) — a pin that reds
+        # on a rewrap tells the next author to weaken the pin, which this file's
+        # own rule retires. The line plus its continuations is the unit bash
+        # executes, so that is the unit bound here.
+        probe_at_idx = next(
+            (i for i, ln in enumerate(poll_lines_code)
+             if ln.strip().startswith("D=$(curl")), None)
+        probe_stmt = ""
+        if probe_at_idx is not None:
+            probe_parts = [poll_lines_code[probe_at_idx]]
+            while (probe_parts[-1].rstrip().endswith("\\")
+                   and len(probe_parts) < 8
+                   and probe_at_idx + len(probe_parts) < len(poll_lines_code)):
+                probe_parts.append(
+                    poll_lines_code[probe_at_idx + len(probe_parts)])
+            probe_stmt = " ".join(
+                p.strip().rstrip("\\").strip() for p in probe_parts)
+        assert probe_stmt, (
+            "the `Poll deploy completion` step no longer fetches the staged "
+            "product document with `D=$(curl …)` at all — the commit-scoped half "
+            "of the wait has no subject, and every message below interpolates a "
+            "state nothing read")
+        assert probe_stmt.endswith("|| SHA_RC=$?"), (
+            "the poll discards curl's exit status (`|| true`, or a bare capture "
+            f"without the `|| SHA_RC=$?` tail: {probe_stmt!r}), so a TRUNCATED "
             "transfer — 200 with a partial body, or a `--max-time` expiry — is "
             "reported as 'does NOT carry THIS commit' about a document that was "
             "only partly read (review round 7, measured)")
@@ -4915,16 +4939,18 @@ class TestProductRootMarkerContract:
         # deleting the `D=$(curl …)` probe outright left the substring present and
         # this pin GREEN. Bound it to the probe LINE, where the URL is the thing
         # actually read.
-        d_probe = next(
-            (ln for ln in poll_code.splitlines()
-             if ln.strip().startswith("D=$(curl")), None)
-        assert d_probe is not None, (
-            "the poll no longer fetches the staged product document at all — the "
-            "commit-scoped half of the wait has no subject")
-        assert "https://premiselabs.co/tortoise" in d_probe, (
+        # ⛔ AND BOUND TO THE STATEMENT, NOT THE LINE (round 9, measured): the same
+        # rewrap brittleness the capture pin above now avoids. `probe_stmt` is the
+        # unit bash executes (the line plus its continuations).
+        # ⛔ DECLARED, not overlooked (round 9): a trailing COMMENT quoting this URL
+        # while the probe fetches another document is out of a static pin's scope —
+        # the DRIVEN row is the grader for a repointed probe (repointing it reds two
+        # `test_pages_bindings` rows), and reading code apart from comments here
+        # would duplicate that harness inside a text pin.
+        assert "https://premiselabs.co/tortoise" in probe_stmt, (
             "the poll's commit-scoped probe does not read "
             "https://premiselabs.co/tortoise "
-            f"({d_probe!r}) — that URL is the document the deploy step writes "
+            f"({probe_stmt!r}) — that URL is the document the deploy step writes "
             "the marker into, so it cannot drift from it")
 
         exhaustion_line = next(
@@ -5113,10 +5139,15 @@ class TestProductRootMarkerContract:
             "the deploy step no longer computes the `</body>` byte offset in a "
             "form this pin can read")
         assert "tail -n 1" in body_at_line, (
-            "the step no longer takes the LAST `</body>` "
-            f"({body_at_line.strip()!r}) — it claims to, so a first-occurrence "
-            "read would put the marker before an inner `</body>` and the pin "
-            "must say so")
+            "the step no longer takes the LAST `</body>` in the DOCUMENTED "
+            f"spelling — it must read `… | tail -n 1 | …` ({body_at_line.strip()!r})."
+            " Equivalent selectors (`tail -n1`, `sed -n '$p'`) are CORRECT and this "
+            "pin refuses them BY DESIGN, because one canonical spelling is what "
+            "keeps the step's comment, its code and this pin readable together "
+            "(round 9, measured: both equivalents red this pin with the honest "
+            "reason below, not because the code stopped taking the last "
+            "occurrence). Re-spell the step AND this pin deliberately; do not "
+            "widen the pin to accept a second spelling.")
         assert '>> "$STAGE/product.html"' not in deploy_code, (
             "the deploy step APPENDS the marker to the end of the document again — "
             "that lands it after `</html>`, outside the document, where a "

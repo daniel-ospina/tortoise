@@ -1964,6 +1964,60 @@ def test_the_staged_product_document_carries_THIS_commits_sha(tmp_path) -> None:
         "line-granular insertion — is the first thing a re-serialising or "
         "trailing-content-trimming transform drops, and losing the marker reds "
         "every deploy instead of passing silently (#14965)")
+    # ⛔ AND IT ENDS AT THE **LAST** `</body>` (round 9, measured): the bound above
+    # (`marker_at < rfind('</body>')`) is satisfied by a marker inserted at an
+    # EARLIER `</body>` — and a real page can hold one, e.g. a literal inside a JS
+    # string. The poll's `grep -qF` then certifies a document whose marker sits in
+    # script source. Measured round 9: `head -n 1 | tail -n 1` on the offset
+    # pipeline kept every text pin GREEN (11 passed, and 508 passed over both
+    # files) while the marker landed at the first occurrence. This pins the
+    # POSITION, so that mutant reds here; the two-`</body>` drive below proves the
+    # fixture can distinguish the two placements at all.
+    assert marker_at + len(marker_text) == body_close_at, (
+        "the deploy-sha marker does not END at the LAST `</body>` (marker at "
+        f"{marker_at}..{marker_at + len(marker_text)}, last `</body>` at "
+        f"{body_close_at}) — the step claims the LAST occurrence, and a "
+        "first-occurrence read puts the marker ahead of the real close, where a "
+        "document carrying the literal in prose or a script string is corrupt "
+        "while the poll still certifies it (#14965 round 9, measured) ")
+
+
+def test_the_marker_goes_before_the_LAST_body_close_not_an_earlier_one(tmp_path) -> None:
+    """⛔ ROUND 9, DRIVEN: the selector must take the LAST `</body>`, not the first.
+
+    The text pins bind the offset pipeline's SPELLING (`… | tail -n 1 | …`), and a
+    spelling pin cannot tell the last occurrence from the first when the fixture
+    holds only one. Measured round 9 (reviewer, reproduced): replacing the pipeline
+    with `head -n 1 | tail -n 1` — textually still containing `tail -n 1` — left the
+    class at 11 passed and the WHOLE two-file suite at 508 passed, while the shipped
+    step inserted the marker at the FIRST `</body>` of a document with two: inside
+    `<script>var s = "</body>";</script>`, i.e. a corrupted page whose `grep -qF` in
+    the poll still succeeds, so the wait certifies it.
+
+    This drives the shipped step against a document that HAS a decoy `</body>`
+    before the real one, so the PLACEMENT is graded rather than the text.
+    """
+    document = (
+        "<!doctype html><html><body>"
+        '<script>var s = "</body>";</script>'
+        "<p>real content</p></body></html>"
+    )
+    rc, out, stage, _site = _run_deploy(tmp_path, product_document=document)
+    assert rc == 0, f"the shipped deploy step failed:\n{out}"
+    staged = (stage / "product.html").read_text(encoding="utf-8")
+    marker_text = "<!-- deploy-sha: " + DEPLOY_SHA + " -->"
+    assert staged.count(marker_text) == 1, (
+        "the staged document does not carry exactly one deploy-sha marker "
+        f"({staged!r}) — `grep -qF` in the poll would pass on a stale one too")
+    assert staged.rfind(marker_text) + len(marker_text) == staged.rfind("</body>"), (
+        "the marker was NOT inserted at the LAST `</body>` — it ends at "
+        f"{staged.rfind(marker_text) + len(marker_text)}, the last `</body>` is at "
+        f"{staged.rfind('</body>')}; the document is {staged!r}. A marker placed "
+        "at an EARLIER `</body>` (here one inside a JS string) corrupts the page "
+        "while the poll's `grep -qF` still certifies it (#14965 round 9)")
+    assert staged.find(marker_text) > staged.find("<p>real content</p>"), (
+        "the marker landed before the real content, i.e. at the decoy `</body>` "
+        f"inside the script string: {staged!r}")
 
 
 def test_the_marker_lands_inside_a_SINGLE_LINE_document(tmp_path) -> None:
@@ -2097,9 +2151,9 @@ def test_the_deploy_refuses_an_empty_wrangler_declaration(tmp_path) -> None:
         # append that CREATED the file it then grepped) is gone — the insertion's
         # `[ -z "$BODY_AT" ]` arm is now the backstop that refuses to upload a
         # document with no `</body>`. What this entry still pins is the
-        # DIAGNOSTIC: without the `test -s` guard the deploy fails with "no
-        # </body>" instead of "product.html is missing", which sends an operator
-        # to the wrong cause. The needle is the guard's own message.
+        # DIAGNOSTIC: without the `test -s` guard the deploy fails with "has no
+        # readable </body>" instead of "product.html is missing", which sends an
+        # operator to the wrong cause. The needle is the guard's own message.
         ("product.html", "product.html is missing"),
     ],
 )
