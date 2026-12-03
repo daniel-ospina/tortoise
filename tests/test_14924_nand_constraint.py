@@ -7505,3 +7505,60 @@ class TestAStateChangeSupersedesAndIsNotANAND:
         ], "events": [], "entities": [{"name": "retry policy", "kind": ""}]}
         verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]))
         assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]
+class TestTwoSourcesNeverReplaceEachOther:
+    """⛔ Owner ruling on #14924: *"a tweet from A and a tweet from B do not supersede each
+    other"*. The two SIDES' sources are graded: distinct refuses, one-sided refuses,
+    unstated matches."""
+
+    @staticmethod
+    def _pairs(doc_a: str | None, doc_b: str | None) -> list:
+        from tortoise.connection_dispatch import dispatch_connections
+
+        a = {"content": "The office is in Lisbon.", "about_entities": ["office"]}
+        b = {"content": "We moved the office to Porto.", "about_entities": ["office"]}
+        if doc_a:
+            a["doc_id"] = doc_a
+        if doc_b:
+            b["doc_id"] = doc_b
+        batch = {"points": [a, b], "events": [],
+                 "entities": [{"name": "office", "kind": ""}],
+                 "operators": [], "relations": []}
+        return dispatch_connections(batch)["supersede_pairs"]
+
+    def test_the_same_document_replaces(self) -> None:
+        assert len(self._pairs("lease-2024", "lease-2024")) == 1
+
+    def test_two_documents_do_not(self) -> None:
+        assert self._pairs("lease-2024", "notice-2026") == []
+
+    def test_an_unstated_source_is_one_capture_and_replaces(self) -> None:
+        assert len(self._pairs(None, None)) == 1
+
+    def test_a_source_on_ONE_side_only_refuses_the_replacement(self) -> None:
+        """⛔ FAIL-SAFE. A multi-document caller that labels SOME items must not cross
+        documents, which is the risky direction: unstated is not sameness."""
+        assert self._pairs("lease-2024", None) == []
+        assert self._pairs(None, "notice-2026") == []
+
+
+class TestAConstraintLabelIsProvenanceNotAVocabularyClaim:
+    """The `constraint:<id>` label names the rule that PROVED the contradiction. Grading it
+    against the declared-relation set emitted an `undeclared_relation` violation on every
+    constrained write — noise that also trains a reader to ignore the violation stream."""
+
+    def test_the_exemption_is_a_narrow_predicate(self) -> None:
+        """⛔ BEHAVIOURAL, and narrow. The exemption silences an
+        `undeclared_relation` warning, so it must apply ONLY to a NAND carrying a
+        non-empty id: otherwise any caller can dodge the warning — and mint forged
+        class-(d) provenance — by labelling an ordinary operator. Both holes were
+        measured against a live graph before the narrowing."""
+        from tortoise.sdk import is_constraint_provenance_label as exempt
+
+        assert exempt("NAND", "constraint:implicit:share_of_one_whole") is True
+        # a constraint can only ever prove an INCOMPATIBILITY
+        assert exempt("IMPL", "constraint:implicit:share_of_one_whole") is False
+        # an empty id names nothing
+        assert exempt("NAND", "constraint:") is False
+        # an ordinary undeclared verb is still graded
+        assert exempt("NAND", "totallyUndeclaredVerb") is False
+        assert exempt("NAND", None) is False

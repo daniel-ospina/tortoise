@@ -1384,6 +1384,11 @@ def _assertion_rows(embed_list: Mapping) -> list[dict]:
             rows.append({
                 "index": i, "section": section, "content": content,
                 "tokens": tokens, "names": names,
+                # ⛔ the SOURCE this assertion came from (`doc_id` / `source_id` /
+                # `source_ref`) — the standing a replacement must have. Graded by
+                # `_same_source`; an unstated side is not treated as sameness.
+                "source_ref": (item.get("doc_id") or item.get("source_id")
+                               or item.get("source_ref")),
                 "token_seq": tuple(_content_tokens(content))})
     return rows
 
@@ -1703,13 +1708,14 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
-            # ⛔ ONE CAPTURE IS ONE SOURCE. Every assertion in a batch came from the same
-            # session/document, so a state change inside it is the same author updating
-            # its own earlier value — the standing a replacement must have. CROSS-source
-            # supersession needs the source identity this path does not carry, which is
-            # why "two different sources disagreeing is a conflict, never a replacement"
-            # is unaffected: that decision is made per capture, and the source identity
-            # is what the caller supplies when it has one.
+            # ⛔ ONE CAPTURE IS ONE SOURCE, and the batch DOES carry the identity that
+            # says so: `extractor_v2` stamps every point and event it emits with
+            # `source_ref: "session.md"`, so both sides of a pair match and the
+            # replacement is allowed. The guard is still real for a caller that supplies
+            # DISTINCT sources — `_same_source` grades them and refuses a replacement
+            # (and refuses one stated on only one side) — which is what keeps "two
+            # different sources disagreeing is a conflict, never a replacement" true for
+            # a multi-document batch rather than only for a single-document capture.
             _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
@@ -1871,6 +1877,27 @@ def triage_pairs(
         # above sets it on the first pair it sees.
         stats["pairs_truncated"] += total_pairs - reached
     return verdicts, stats
+
+
+def _same_source(a: Mapping, b: Mapping, scope: Mapping) -> bool:
+    """Whether the two assertions come from the SAME source — the standing a replacement
+    needs.
+
+    ⛔ Two sources disagreeing is a CONFLICT, never a replacement (owner ruling on
+    #14924). The two SIDES are graded, not the batch: distinct sources refuse the
+    replacement, and a source stated on only ONE side refuses it too (unstated is not
+    sameness).
+    """
+    if scope.get("same_author") is False:
+        return False
+    src_a, src_b = a.get("source_ref"), b.get("source_ref")
+    if src_a or src_b:
+        # ⛔ FAIL-SAFE: a source stated on ONE side only is not proof of sameness. A
+        # multi-document caller that labels SOME items would otherwise still cross
+        # documents — the risky direction — so an unstated side now refuses the
+        # replacement rather than assuming it.
+        return bool(src_a and src_b and str(src_a) == str(src_b))
+    return True
 
 
 def _slot_source(scope: Mapping) -> str:
@@ -2122,7 +2149,8 @@ def _triage_one(
                          f"same ({sorted(answer_a - cue_tokens)}), so the "
                          "two sides cannot both be true")}
         stats["scope"] += 1
-    elif change_marker and not (cue_a or cue_b) and bool(scope.get("same_author", True)):
+    elif (change_marker and not (cue_a or cue_b)
+          and _same_source(a, b, scope)):
         # ── the STATE leg (#14924) ─────────────────────────────────────────
         # ⛔ AFTER the stated-denial band AND gated on NO negation cue. Being after the
         # band is not enough on its own: the band only decides a pair it can LOCALISE,
@@ -2545,14 +2573,13 @@ def dispatch_connections(
                 "op_type": "NAND"}
         # ⛔ A constraint-derived NAND NAMES ITS CONSTRAINT, and the operator's label is
         # the only graph-visible slot for it (the audit's class (d) is defined as
-        # recording WHICH constraint). ⚠️ TWO stated costs, both measured: the write
-        # path's idempotency guard keys on `(op_type, src, dst)` and is LABEL-BLIND, so
-        # a second, DIFFERENT constraint on the same pair is absorbed by the first
-        # (`constraint:alpha` then `constraint:beta` → one operator, `alpha`); and the
-        # declared-relation leg reports an `undeclared_relation` WARNING for the label
-        # on every such write (warn-not-block). Both are the price of the graph being
-        # able to say which constraint made the NAND true, and both are accepted rather
-        # than hidden — an unnamed constraint-derived NAND is not class (d) at all.
+        # recording WHICH constraint). ⚠️ One cost, stated: the write path's idempotency
+        # guard keys on `(op_type, src, dst)` and is LABEL-BLIND, so a second, DIFFERENT
+        # constraint on the same pair adds no second operator — it is the same pair and
+        # ONTOLOGY §8 closes the mechanism set to ONE per pair, so the first named
+        # constraint is the record. (An earlier version of this comment listed a second
+        # cost, an `undeclared_relation` warning per write; `is_constraint_provenance_label`
+        # removed it, and the comment is corrected rather than left to age.)
         _constraint = (verdict.get("constraint") or {}).get("constraint")
         if _constraint:
             _row["label"] = f"constraint:{_constraint}"[:200]

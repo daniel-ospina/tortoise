@@ -14255,6 +14255,27 @@ RECALL_STATE_PRESET: dict[str, float] = {
 _GRAPH_BACKENDS: tuple[str, ...] = ("falkordb",)
 
 
+#: The prefix a constraint-derived NAND carries on its label (#14924). Provenance, not a
+#: relation verb: it names the rule that PROVED the incompatibility.
+CONSTRAINT_LABEL_PREFIX = "constraint:"
+
+
+def is_constraint_provenance_label(op_type: str, label: str | None) -> bool:
+    """Whether ``label`` is the PROVENANCE a constraint-proved NAND carries.
+
+    ⛔ Deliberately narrow, because the exemption it earns silences the
+    ``undeclared_relation`` warning. It requires BOTH:
+    * ``op_type == "NAND"`` — a constraint can only ever prove an incompatibility, so an
+      IMPL wearing this label is a forgery (it would be indistinguishable in the graph
+      from a proved NAND, and scoring class (d) would credit it);
+    * a non-empty id after the prefix — ``constraint:`` alone names nothing.
+    """
+    if str(op_type or "").upper() != "NAND":
+        return False
+    text = str(label or "")
+    return text.startswith(CONSTRAINT_LABEL_PREFIX) and len(text) > len(CONSTRAINT_LABEL_PREFIX)
+
+
 class TortoiseSDK:
     """Layer 1 facade for Tortoise epistemic graph interaction.
 
@@ -29490,7 +29511,19 @@ class TortoiseSDK:
             # from both legs above, so a caller spelling it here gets the
             # undeclared-relation warning instead of a silent peer spelling of
             # mitigation.
-            if label not in declared:
+            # ⛔ A `constraint:<id>` label is PROVENANCE, not a relation verb (#14924): the
+            # arithmetic leg writes WHICH constraint made a NAND true, so a reader can
+            # tell a proved incompatibility from a judged one, and the audit's class (d)
+            # is defined as recording exactly that.
+            #
+            # ⛔ THE EXEMPTION IS NARROW ON PURPOSE, and each condition closes a measured
+            # hole: it applies ONLY to a NAND (a constraint can never prove an IMPL), and
+            # ONLY with a non-empty id (`constraint:` alone names nothing). Without those,
+            # any caller could silence the warning — and mint forged class-(d) provenance
+            # — by labelling an ordinary operator. Both were measured against a live graph
+            # before this narrowing.
+            _is_provenance_label = is_constraint_provenance_label(op_type, label)
+            if label not in declared and not _is_provenance_label:
                 warnings.append(warning_for_relation(label))
                 emit_violation(code="undeclared_relation", relation=label,
                                detail=f"op_type={op_type}")
