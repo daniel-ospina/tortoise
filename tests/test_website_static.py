@@ -17547,17 +17547,22 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
     29, P1) — see the call site in `_hero_video_rules` for the Chromium reading
     and both directions.
 
-    THREE positions are deliberately not fatal, each declared:
+    TWO positions are deliberately not fatal, each declared — and a THIRD is
+    fatal BY CONSTRUCTION, for the reason given at its bullet:
 
     * a `!` inside a quoted STRING is a `<string-token>` and valid CSS —
       `blanked` already has its strings replaced, so it never reaches here;
     * a `!` that BELONGS TO MARKUP (`<!doctype html>`, an unclosed `<!--`), i.e.
       one immediately preceded by `<` — and ONLY when `markup_exempt` is set,
       which the caller does for the no-`<style>` FALLBACK path alone. A prelude
-      inside a real `<style>` element is a selector, so a `<` in it is broken CSS
-      and buying the exemption there only bought a false PASS (#15049 review 32,
-      P3, MEASURED: `#video:fullscreen<!important` was credited inside a sheet,
-      where Chrome drops the rule). The fallback walks the whole document, so a
+      inside a real `<style>` element is a selector, so a STRAY `<` in it is
+      broken CSS and buying the exemption there only bought a false PASS (#15049
+      review 32, P3, MEASURED: `#video:fullscreen<!important` was credited inside
+      a sheet, where Chrome drops the rule). A leading `<!--` is NOT that case —
+      a CDO token is legal at the top level of a sheet and is consumed and
+      ignored — but such text is stripped before this arm by `_css_blanked`
+      whenever the comment CLOSES, and an UNCLOSED one makes the rest of the
+      sheet vary only in which arm refuses it (measured: same verdict). The fallback walks the whole document, so a
       page-shaped buffer arrives with markup in its first prelude and that text
       is not a selector (#15049 review 29, P3). ⛔ THE EXEMPTION IS PER-`!`, NOT
       PER-PRELUDE (#15049 review 30, P1, MEASURED): refusing the whole test
@@ -17572,7 +17577,10 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
       PRELUDE (#15049 review 31, P3, MEASURED): a whole-prelude balance check
       made a `!` fatal merely because ANOTHER member carried an unmatched
       paren — and `[data-x=\(]` is a VALID selector, so it over-blocked a
-      correct page. Escaped parens are not scopes at all.
+      correct page. ⛔ THE SPECIFIC DEFECT WAS COUNTING THE ESCAPED PAREN:
+      a whole-prelude check that (correctly) ignores escapes leaves that row
+      green, measured, so this bullet is about the COUNTING, not the width.
+      Escaped parens are not scopes at all.
 
     What counts as RAW is `_has_raw_bang`'s question, not this one: an ESCAPED
     `\!` is a valid ident code point (§4.3.7), the rule is KEPT, and skipping it
@@ -18985,7 +18993,7 @@ class TestHeroVideoFullscreenLetterboxes:
     THOUGH (`_bang_is_fatal`): inside a FORGIVING `:is()`/`:where()` only the bad
     MEMBER is dropped and the rule is still BUILT, so such a rule is RETAINED —
     measured BOTH WAYS (dropping it certified a live crop AND REDded a correct
-    page). So that family is CLOSED rather than a residual, bounded by four
+    page). So that family is CLOSED rather than a residual, bounded by six
     DECLARED limits:
 
     * a `!` inside a quoted attribute value is a `<string-token>`, so the
@@ -19015,11 +19023,12 @@ class TestHeroVideoFullscreenLetterboxes:
       IS judged, because Chrome drops that rule. ⛔ AND IT APPLIES ONLY ON THE
       FALLBACK PATH: inside a `<style>` element a `<` in a prelude is broken CSS,
       so the `!` is judged there (`#video:fullscreen<!important` → RED). The
-      remaining residual is PRE-EXISTING and confined to markup-shaped buffers
-      with no `<style>` at all: a raw `!` whose own predecessor is a `<` is still
-      credited there (`#video:fullscreen<!important` in a fallback buffer), since
-      the arm cannot tell that `<!` from a doctype without knowing the text is
-      markup.
+      remaining residual is PRE-EXISTING and confined to the FALLBACK path —
+      any buffer with no non-inert `<style>`, INCLUDING this class's bare-CSS
+      fixtures, not only markup-shaped ones: a raw `!` whose own predecessor is a
+      `<` is still credited there (`#video:fullscreen<!important`),
+      because the arm cannot tell that `<!` from a doctype without knowing the
+      text is markup.
     * ⚠️ A FORGIVING LIST THAT LOSES **EVERY** MEMBER IS NOT COVERAGE, and this
       reader still credits it (#15049 review 30, P2, MEASURED — PRE-EXISTING,
       identical at base). Selectors 4 §4.2: "If the argument, after parsing, is
@@ -19331,7 +19340,7 @@ class TestHeroVideoFullscreenLetterboxes:
             "<!doctype html>#video:fullscreen { object-fit: contain }")
         assert _fullscreen_object_fit_declarations(_markup_prelude) == {
             ":fullscreen": ("contain", None)}, (
-            "a prelude that still carries markup is not a selector, so the `!` "
+            "the only raw `!` here is the markup `<!doctype` one, so the `!` "
             "arm must not drop the rule — got "
             f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
         # ⛔ AND THE MARKUP EXEMPTION IS SCOPED TO THE FALLBACK (#15049 review 32,
@@ -19360,7 +19369,7 @@ class TestHeroVideoFullscreenLetterboxes:
             ":fullscreen"] == ("contain", None), (
             "an ESCAPED paren is not a scope, and this `:is()` member closes, so "
             "the rule builds and letterboxes — a whole-prelude balance check "
-            "REDs it — got "
+            "that COUNTS the escaped `\\(` REDs it — got "
             f"{_fullscreen_object_fit_declarations(_escaped_paren)}.")
         # ⛔ AND THE FORGIVING SET HAS ONE OWNER (#15049 review 31, P3): the
         # frozenset and the regex the crediting arms use are derived from each
@@ -19378,8 +19387,9 @@ class TestHeroVideoFullscreenLetterboxes:
         assert _fullscreen_object_fit_declarations(
             "#video:matches(:fullscreen!important, :fullscreen) "
             "{ object-fit: contain }") == {}, (
-            "a `:matches(…)` rule is refused by the reader, so it is coverage "
-            "for nothing — got "
+            "a `:matches(…)` rule is refused by THIS READER (it IS live on "
+            "WebKit — see the note above), so this guard is blind to the "
+            "spelling — got "
             f"{_fullscreen_object_fit_declarations('#video:matches(:fullscreen!important, :fullscreen) { object-fit: contain }')}.")
         # ⛔ AND THE ESCAPE SIDE — THE OPPOSITE DIRECTION, AND THE BUG A
         # BLANKET `"!" in prelude` SHIPPED (#15049 review 28, finding 1). An
