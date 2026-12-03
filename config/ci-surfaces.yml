@@ -134,10 +134,10 @@ version: 1
 # `test_the_fast_shards_header_block_calls_a_row_only_what_has_one` exists to grade: measured with
 # `set(fast_pool(head)) - set(fast_pool(main))`, THIS lane's delta is its two intake suites and
 # nothing retired (see the fold paragraph below). Because `main`'s rows and this lane's two rows are
-# both on this tree, no parent's last emission describes it — `main`'s clause measured a tree still
-# carrying those four suites, and this branch's measured one without `main`'s newest rows. The four
-# retirements free weight that the greedy packer redistributes, which is why the bins differ from
-# `main`'s while the WORST shard rounds to the same 27 m watchdog. ⛔ THIS CLAUSE
+# both on this tree, no parent's last emission describes it — `main`'s clause is exactly what
+# `main`'s OWN manifest emits, and this branch's measured a tree without `main`'s newest rows. The
+# bins differ from `main`'s because this lane's two added rows re-pack the greedy packer, while the
+# WORST shard rounds to the same 27 m watchdog. ⛔ THIS CLAUSE
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
 # pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
@@ -515,8 +515,8 @@ version: 1
 # ⛔ Every other row this
 # tree carries is `main`'s at this head, NOT this PR's — #14700's
 # `tests/test_14700_capture_in_flight_typed_refusal.py`, #14621's `tests/test_14592_read_parity.py`,
-# #14548's residue RATCHET `tests/test_sdk_privatise_sweep.py` (the one `core` row here whose weight
-# is NOT the flat 2.0 s), #14607's `tests/test_mcp_selfcheck.py` and
+# #14548's residue RATCHET `tests/test_sdk_privatise_sweep.py` (whose weight is a locally measured
+# reading, not the header default), #14607's `tests/test_mcp_selfcheck.py` and
 # `tests/test_recall_neighborhood.py`, #14415's two batch rows, #14552's
 # `tests/test_record_read_point_vector_keys.py`, #14560's `tests/test_14560_operator_vectors.py`,
 # #14565's reaper-schedule row, #14574's drift-reporter row
