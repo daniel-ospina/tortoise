@@ -173,23 +173,24 @@ def _bash_fn_close_tail(lines: list[str], name: str) -> str:
     return text[end:] if nl == -1 else text[end:nl]
 
 
-def _bash_fn_script_span(text: str, name: str) -> tuple[int, int]:
-    """The [start, end) CHARACTER span of a `name() { … }` function in the step text."""
-    return _bash_fn_char_span(text, name)
-
-
 def _resolve_ledger_fn_text(step_text: str) -> str:
-    r"""The `resolve_ledger() { … }` definition, extracted by its OWN indentation.
+    r"""The `resolve_ledger() { … }` definition, delimited by its BRACES.
 
-    ⛔ NO HARD-CODED CLOSING BRACE (#14969 review, P2). Locating the end with
+    ⛔ NO HARD-CODED CLOSING BRACE, AND NO INDENTATION RULE EITHER (#14969 review, P2;
+    #15022 review cycle 4, P2 — MEASURED). Locating the end with
     `step_text.index("\n  }\n", start)` assumes the brace sits at exactly two spaces of the
-    YAML-parsed script; a semantics-free `+2` re-indent of the green arm then raised
-    `ValueError: substring not found` — a false BLOCK whose traceback blamed the test rather
-    than the cosmetic edit. Every arm that needs the definition uses THIS function, so the
-    re-indent tolerance is graded once (see
-    `test_the_red_arm_scan_is_graded_on_crafted_inputs`) instead of being restated.
+    YAML-parsed script, so a semantics-free `+2` re-indent of the green arm raised
+    `ValueError: substring not found` — a false BLOCK whose traceback blamed the test
+    rather than the cosmetic edit. An INDENTATION-derived end (the first `}` at the
+    definition line's own indent) replaced that and was wrong in BOTH directions: an inner
+    `{ … } >file` group at the same indent closed the span early (5 lines of 107, then
+    `bash: syntax error`), and a hoist that de-indented only the SIGNATURE ran it out past
+    the definition (207 lines, ending on `} > "$body"`). `_bash_fn_char_span` walks brace
+    depth, so both survive. Every arm that needs the definition uses THIS function, so the
+    extractor is graded ONCE — rows (g1)/(g2) of
+    `test_the_red_arm_scan_is_graded_on_crafted_inputs` — instead of restated.
     """
-    start, end = _bash_fn_script_span(step_text, "resolve_ledger")
+    start, end = _bash_fn_char_span(step_text, "resolve_ledger")
     return step_text[start:end]
 
 
@@ -2243,8 +2244,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # function, and on a de-indented-signature hoist they disagreed by 100 lines. It
         # also spelled the signature literally, so a future rename escaped as a bare
         # `ValueError` — the class #14969 exists to close.
-        start, end = _bash_fn_script_span(script, "resolve_ledger")
-        fn = script[start:end]
+        start, _end = _bash_fn_char_span(script, "resolve_ledger")
+        fn = _resolve_ledger_fn_text(script)
         stub, _calls = _stub(tmp_path, 1)             # the ledger cannot be read
         done = subprocess.run(
             ["bash", "-e", "-c",
@@ -2622,15 +2623,17 @@ class TestARedReadingStillFailsLoudly:
         ⛔ A CLAIM IN A COMMENT WITH NOTHING THAT CAN FAIL (#15022 review round 29, P2 —
         MEASURED). `test_no_ledger_resolve_is_reachable_from_a_red_reading` tolerates two
         shapes the checked-in step does NOT have: (1) the inert `resolve_ledger() { … }`
-        definition HOISTED above the green arm's guard, (2) the arm re-indented as a whole,
-        and (3) a LIVE `resolve_ledger` written after the definition's closing brace. Because
-        none of those shapes exists in the real workflow, reverting any tolerance was
-        INVISIBLE — measured: restoring the signature-only filter
-        (`not norm.startswith("resolve_ledger()")`) gave `39 passed`, restoring the
-        hard-coded two-space closing-brace span in all three arms gave `39 passed`, and
-        restoring the whole-close-line exclusion for (3) reported GREEN on an artifact
-        origin/main reports RED. Those reversions silently restore the false BLOCKs #15022
-        exists to close, which is the direction this file names as the unacceptable one.
+        definition HOISTED above the green arm's guard, (2) the definition re-indented as a
+        whole, (3) a LIVE `resolve_ledger` written after the definition's closing brace,
+        (4) an inner brace group OR a de-indented signature in the definition itself, and
+        (5) the green ARM re-indented / a wrapped resolve outside it. Because none of those
+        shapes exists in the real workflow, reverting any tolerance was INVISIBLE —
+        measured: restoring the signature-only filter (`not norm.startswith("resolve_ledger()")`)
+        gave `39 passed`; restoring the whole-close-line exclusion for (3) reported GREEN on
+        an artifact origin/main reports RED; reverting the brace walk to the indentation rule
+        for (4) gave `40 passed`; and reverting either the arm span or the continuation join
+        for (5) also gave `40 passed`. Every one of those reversions silently restores a
+        false BLOCK or a false PASS, which is the direction this file names as unacceptable.
 
         So the derivation is graded HERE, on crafted copies of the real step — the same
         remedy `test_the_normalisation_reaches_what_it_claims_to_close` applies to
@@ -2812,6 +2815,106 @@ class TestARedReadingStillFailsLoudly:
         assert e_comment_outside == [], (
             "a trailing COMMENT on the closing brace reds the pin — the false BLOCK "
             f"#15022 closes, back in a new spelling. Got: {e_comment_outside!r}")
+
+        # ---- (g) THE BRACE WALK ITSELF, which replaced an indentation rule whose failure
+        # was MEASURED in both directions (#15022 review cycle 5, P2). Without this row a
+        # revert to the indent rule leaves the suite GREEN: on the checked-in step the two
+        # rules agree EXACTLY, so nothing in this file grades the walk at all — the cardinal
+        # sin the file's own docstrings name.
+        def _indent_rule_line_span(ls: list[str]) -> tuple[int, int]:
+            """The PRE-FIX indentation rule, evaluated in-row so each input PROVES it
+            discriminates rather than asserting that it does."""
+            head = next(i for i, ln in enumerate(ls)
+                        if ln.strip().startswith("resolve_ledger() {"))
+            ind = len(ls[head]) - len(ls[head].lstrip())
+            tail = next(j for j in range(head + 1, len(ls))
+                        if ls[j].lstrip().startswith("}")
+                        and len(ls[j]) - len(ls[j].lstrip()) == ind)
+            return head, tail
+
+        width = def_last - def_first + 1
+
+        def _walk_covers(text: str, ls: list[str], want_lines: int) -> tuple[int, int]:
+            _s, e = _bash_fn_char_span(text, "resolve_ledger")
+            assert text[e - 1] == "}", (
+                f"the brace walk did not land on the closing brace: {text[e - 2:e + 12]!r}")
+            got = _bash_fn_line_span(ls, "resolve_ledger")
+            assert got[1] - got[0] + 1 == want_lines, (
+                f"the brace walk covered {got[1] - got[0] + 1} lines, not the whole "
+                f"{want_lines}-line definition — the span is no longer bracket-derived")
+            return got
+
+        # (g1) TOO SHORT — an inner `{ … } >file` group at the definition's own indent.
+        # Measured pre-fix: a 5-line span of a 107-line function, then
+        # `bash: -c: line 9: syntax error: unexpected end of file` in three arms.
+        g1_lines = list(lines)
+        g1_ind = len(g1_lines[def_first]) - len(g1_lines[def_first].lstrip())
+        g1_lines[def_first + 1:def_first + 1] = [
+            " " * g1_ind + "{",
+            " " * (g1_ind + 2) + "echo tick",
+            " " * g1_ind + "} >/dev/null",
+        ]
+        g1_text = "\n".join(g1_lines) + "\n"
+        _walk_covers(g1_text, g1_lines, width + 3)
+        assert _indent_rule_line_span(g1_lines)[1] < _bash_fn_line_span(
+            g1_lines, "resolve_ledger")[1], (
+            "the crafted inner brace group does not fool the PRE-FIX indent rule — this "
+            "row grades nothing, so it cannot protect the walk")
+
+        # (g2) TOO LONG — hoist the definition to the step's TOP, de-indenting ONLY the
+        # signature (what a paste-with-autoindent edit produces; the body keeps its indent).
+        # Measured pre-fix: a 207-line span ending on `} > "$body"`, after which the pin
+        # reddened with "NO ledger-resolve entry point sits inside the green arm" — FALSE
+        # about that artifact. Anchored at the TOP, not above the guard, so the input always
+        # moves (see row (a) for the false BLOCK that anchoring on the tolerated shape causes).
+        g2_body = list(lines[def_first:def_last + 1])
+        g2_body[0] = g2_body[0].lstrip()
+        g2_rest = lines[:def_first] + lines[def_last + 1:]
+        g2_text = "\n".join(g2_body + g2_rest) + "\n"
+        if g2_text == script:
+            pytest.skip("the definition already sits at the step's top with a de-indented "
+                        "signature — this row has no input to grade")
+        g2_lines = g2_text.splitlines()
+        _walk_covers(g2_text, g2_lines, width)
+        assert _indent_rule_line_span(g2_lines)[1] > _bash_fn_line_span(
+            g2_lines, "resolve_ledger")[1], (
+            "the crafted de-indented-signature hoist does not fool the PRE-FIX indent "
+            "rule — this row grades nothing")
+
+        # ---- (h) the two OTHER scan tolerances, graded (#15022 review cycle 5, P3) -----
+        # The docstring of this test used to claim both were graded while NEITHER was
+        # (measured: both reverts left `40 passed`).
+        # (h1) the green ARM re-indented +2. A hard-coded `"  fi"` cannot find a `fi` that
+        # is now at four spaces. Grading the SPLIT alone is not enough — MEASURED: the
+        # hard-coded rule lands on some LATER two-space `fi`, yields a wrong span, and the
+        # split coincides, so `40 passed`. The SPAN itself is what must be pinned.
+        arm_lines = list(lines)
+        for i in range(guard_start, guard_end + 1):
+            if arm_lines[i].strip():
+                arm_lines[i] = "  " + arm_lines[i]
+        arm_reindented = "\n".join(arm_lines) + "\n"
+        assert arm_reindented != script, "the arm re-indent produced the original step"
+        assert _green_arm_line_span(arm_lines) == (guard_start, guard_end), (
+            "the +2 arm re-indent moved the green arm's derived span — "
+            "`_green_arm_line_span` is not indentation-independent: "
+            f"{_green_arm_line_span(arm_lines)} != {(guard_start, guard_end)}")
+        h1_inside, h1_outside = _ledger_resolve_scan(arm_reindented)
+        assert len(h1_inside) == len(inside) and h1_outside == [], (
+            "the +2 re-indent changed the scan's split — the green-arm span is not "
+            f"indentation-independent: inside {len(h1_inside)} vs {len(inside)}, "
+            f"outside={h1_outside!r}")
+
+        # (h2) the WRAPPED `\`-continuation spelling outside the guard. Row (b) appends an
+        # UNWRAPPED call, so it cannot see `_step_logical_lines` failing to join
+        # continuations — the spelling this whole pin names as MEASURED.
+        wrapped_outside = script + (
+            "\nbash .github/scripts/auto-file-issue.sh \\\n"
+            "  resolve --title crafted --body-file /dev/null\n")
+        _, h2_outside = _ledger_resolve_scan(wrapped_outside)
+        assert any("auto-file-issue.sh resolve" in t for _, t in h2_outside), (
+            "the WRAPPED `\\`-continuation resolve spelling outside the guard went "
+            "ungraded — `_step_logical_lines` is not joining continuations, so a lane "
+            f"can re-introduce a red-arm resolve invisibly. Got: {h2_outside!r}")
 
         # ---- (f) the arms keep using the shared extraction ---------------------------
         # Rows (a)-(e) are BEHAVIOURAL, so they cannot see a revert that inlines the legacy
