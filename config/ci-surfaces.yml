@@ -1655,6 +1655,16 @@ surfaces:
   # tortoise/monitoring.py and tortoise/supabase_control.py, which select the
   # `api` surface.
   - test_org_create_pool_7678.py
+  # #10893: the graph lane's BACKLOG DEPTH against the caller's wait budget. The
+  # constant lives in tortoise/monitoring.py, whose diff selects `core` (the row
+  # below is what delivers the pin for a monitoring.py-only change); this `api`
+  # row exists for the other half — the capacity refusal that now carries
+  # `Retry-After` is emitted by `_graph_unavailable()` in tortoise/hosted_api.py,
+  # an EXACT `api` SOURCE_PATTERN that REPLACES the `core` fallback, so an
+  # api-only edit that dropped the header (or a `tests/`-only diff) would
+  # otherwise run no guard for it. Same dual registration, same reason, as
+  # test_control_plane_offload_3498.py above.
+  - test_10893_graph_lane_backlog_inside_wait_budget.py
   # #8920 (review P3): the harness-pointer integrity guard. `tortoise/hosted_api.py`
   # is the file that RECORDS `tests/_http_fixtures.quiesce_testclient_background_work`
   # as the canonical #3472/#3505 seam, and it is an EXACT `api` SOURCE_PATTERN
@@ -7286,6 +7296,13 @@ surfaces:
   - test_13722_projection_open_round_trips.py
   - test_13722_stamp_chain_off_loop.py  # #13722: stamp chain off-loop (dual: api)
   - test_control_plane_offload_3498.py  # #3498: control-plane auth/session off-loop (dual: api)
+  # #10893: the graph lane's backlog depth must keep a queued submission inside
+  # the caller's transport wait budget (mcp_auth._TRANSPORT_WAIT_BOUND_S). `core`
+  # is what covers a diff touching nothing but tortoise/monitoring.py or this
+  # test file; the `api` row above covers the hosting half (`_graph_unavailable`'s
+  # `Retry-After`). The file also carries the wave-drain derivation that makes 16
+  # the largest depth that fits, so the `core` row is the primary one.
+  - test_10893_graph_lane_backlog_inside_wait_budget.py
   # #10892: the OTHER half of the served-liveness pair (the `api` row above is
   # the first). `core` is what covers a diff touching nothing but THIS test
   # file; it does NOT cover the prober: `.github/**` matches no SOURCE_PATTERNS
