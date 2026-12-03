@@ -16058,9 +16058,6 @@ def _fullscreen_rule_members(text: str, pseudo: str,
                 for part in parseable
             ):
                 continue
-        specificity = max(
-            (_fullscreen_specificity(member) or _MOST_SPECIFIC)
-            for member in candidates)
         # ONE CANDIDATE PER MEMBER, EACH WITH ITS OWN SPECIFICITY. Collapsing a
         # rule's members into one candidate at `max(...)` credited the STRONGEST
         # member's rank to the whole rule, which is the wrong shape: a browser
@@ -16176,12 +16173,30 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
     `background: var(--letterbox)`); an unresolvable variable keeps its own
     text, so the row still reds — naming the variable instead of pretending to
     know its value.
+
+    ⛔ IT RESOLVES BY SCOPE, NOT BY FIRST MATCH (#15049 review cycle 7, finding
+    2, measured). A `re.search` takes the first `--x:` ANYWHERE in the page, so
+    `:root { --lb: #000 }` shadowed a LATER `:root { --lb: #060b14 }` and an
+    ancestor `.doc { --lb: … }` — both of which a browser applies — and the row
+    stayed green over the smudge. Resolution therefore requires exactly ONE
+    declaration of the variable, at base scope; anything else (absent, declared
+    twice, or declared inside an `@media`/`@supports` span) resolves to the
+    fallback or to the `var()` text, so the row reds and NAMES the variable
+    rather than guessing which declaration wins.
     """
+    blanked = _css_blanked(text)
+    conditional = _conditional_at_rule_spans(text)
+
     def replace(match: re.Match[str]) -> str:
         name, fallback = match.group(1), match.group(2)
-        declaration = re.search(rf"{re.escape(name)}\s*:\s*([^;}}]+)", text)
-        if declaration:
-            return declaration.group(1).strip()
+        declarations = [
+            (m.start(), m.group(1).strip())
+            for m in re.finditer(
+                rf"{re.escape(name)}\s*:\s*([^;}}]+)", blanked)
+        ]
+        if len(declarations) == 1 and not any(
+                start <= declarations[0][0] < end for start, end in conditional):
+            return declarations[0][1]
         return (fallback or match.group(0)).strip()
 
     for _ in range(depth):
@@ -16243,16 +16258,17 @@ def _is_black_colour(value: str | None) -> bool:
         # the modern polar/rectangular black functions — opaque, and already
         # listed as colours by `_COLOUR_TOKEN_RE` four lines down, so rejecting
         # them was the inconsistency, not the spelling
-        r"|(?:lab|lch|oklab|oklch)\(\s*0(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
-        r"(?:0|0%|0deg|none)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        r"|(?:lab|lch|oklab|oklch)\(\s*(?:0|0%)(?:\s*,\s*|\s+)(?:0|0%|0\.0+%?)"
+        r"(?:\s*,\s*|\s+)(?:0|0%|0deg|none|0\.0+)"
+        r"(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
         # ⛔ `hwb()` IS NOT IN THAT FAMILY (#15049 review cycle 6, finding 1,
         # measured). Its 2nd/3rd components are whiteness and blackness mixed
         # INTO the hue, so the zeros are the HUE's colour: CSS Color 4 §8.1
         # `hwbToRgb(0,0,0)` is `rgb(255,0,0)` — pure RED — while black is
         # `hwb(0 0% 100%)`. Reading `hwb(0 0% 0%)` as black certified a page
         # with 467px of red pillar bars on each side.
-        r"|hwb\(\s*(?:[0-9.]+(?:deg)?|none)(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
-        r"(?:100%|1)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
+        r"|hwb\(\s*(?:-?[0-9.]+(?:deg)?|none)(?:\s*,\s*|\s+)(?:0|0%)"
+        r"(?:\s*,\s*|\s+)(?:100%|100|1)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
         value, re.IGNORECASE))
 
 #: Any colour-looking token, used to tell a `background` shorthand that SETS a
@@ -16672,8 +16688,10 @@ class TestHeroVideoFullscreenLetterboxes:
         # BLACK is `hwb(<any hue> 0% 100%)` and `hwb(0 0% 0%)` is pure RED
         # (CSS Color 4 §8.1) — reading the zeros as black certified 467px of red
         # pillar bars on each side (#15049 review cycle 6, finding 1, measured).
-        for modern in ("hwb(0 0% 100%)", "hwb(120 0% 100%)", "lab(0 0 0)",
-                       "lch(0 0 0)", "oklab(0 0 0)", "oklch(0 0 0)"):
+        for modern in ("hwb(0 0% 100%)", "hwb(120 0% 100%)", "hwb(0 0 100)",
+                       "hwb(-30 0% 100%)", "hwb(0deg 0 100)", "lab(0 0 0)",
+                       "lab(0% 0 0)", "lch(0 0 0)", "lch(0% 0 0)",
+                       "oklab(0 0 0)", "oklch(0% 0 0)"):
             assert _is_black_colour(modern), (
                 f"`{modern}` is opaque black and was graded as not-black.")
         assert not _is_black_colour("hwb(0 0% 0%)"), (
@@ -16711,6 +16729,24 @@ class TestHeroVideoFullscreenLetterboxes:
             "#video:fullscreen { object-fit: contain; background: "
             "var(--letterbox, #000) }", ":fullscreen") == ("#000", None), (
             "an unresolved `var()` falls back to its declared fallback.")
+        # ⛔ A VARIABLE DECLARED TWICE IS NOT THE FIRST ONE (#15049 review
+        # cycle 7, finding 2, measured): a browser applies the LATER
+        # equal-specificity declaration, and an ancestor's value is inherited —
+        # both painted the smudge while a first-match resolver saw `#000`.
+        for ambiguous in (
+            ":root { --lb: #000 }\n:root { --lb: #060b14 }\n"
+            "#video:fullscreen { object-fit: contain; background: var(--lb) }",
+            ":root { --lb: #000 }\n.doc { --lb: #060b14 }\n"
+            "#video:fullscreen { object-fit: contain; background: var(--lb) }",
+            "@media (min-width: 99999px) { :root { --lb: #000 } }\n"
+            ":root { --lb: #060b14 }\n"
+            "#video:fullscreen { object-fit: contain; background: var(--lb) }",
+        ):
+            assert _winning_fullscreen_bar_colour(ambiguous, ":fullscreen") == (
+                "transparent", None), (
+                "a `var()` whose winning declaration cannot be decided from the "
+                "sheet resolves to the fallback/text, so the row REDS and names "
+                "the variable instead of guessing the first declaration.")
 
         # ⛔ ...BUT A BLACK *AND AN IMAGE* IS NOT A BLACK BAR (#15049 review
         # cycle 6, finding 5, measured). A `background` shorthand carrying a
