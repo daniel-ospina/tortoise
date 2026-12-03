@@ -94,7 +94,7 @@ version: 1
 # `tests/test_relation_orientation_14304.py` (`core`, #14790 — no weight is quoted here: it
 # landed at the flat `DEFAULT_FAST_WEIGHT` and the 2026-11-30 sweep has since given it a
 # measured reading, exactly as the paragraph below describes) — so this tree holds `main`'s rows,
-# and `main`'s rows ALSO include `#14928`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
+# and `main`'s rows ALSO include `#14911`'s `tests/test_14911_layered_eval.py` (`core`, carrying NO
 # `durations` row, so the header default applies). ⛔ This PR's own delta is stated by the
 # SET DIFFERENCE below, not by a possessive: it ADDS ONE row
 # (`tests/test_11609_p12_query_destination.py`, registered on `api` — the graded clause below states
@@ -399,8 +399,8 @@ version: 1
 # suites (`test_12372_entity_type_dropped.py`, `test_12455_text_filters_dropped.py`,
 # `test_12500_query_args_dropped.py`, `test_12582_kind_typeerror.py`) — MEASURED two
 # ways, so the pair is stated rather than a count. ⛔ `tests/test_key_revocation_cascade_8694.py` is
-# NOT one of them: its row reads the same flat default on BOTH sides, and line
-# ~101 of this block already says that row is not this lane's. ⛔ THE
+# NOT one of them: its row reads the same flat default on BOTH sides, and the `#8694` sentence
+# above already says that row is not this lane's. ⛔ THE
 # EMISSION STILL MOVES on this fold, but NOT because of those rows alone: the retirement frees
 # weight the greedy packer redistributes, which is what the sentence above re-derives. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
 # ROW either: `_row_claims` does read it (the file is named in the graded clause), but
