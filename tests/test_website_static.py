@@ -16189,6 +16189,41 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
     return value
 
 
+def _hero_video_inline_background(html: str) -> str | None:
+    """The bar colour a `style=` attribute ON the hero `<video>` tag wins with.
+
+    A style attribute out-ranks every normal-importance rule in the sheet (CSS
+    Cascade 5 §6.1), so `<video style="background:#060b14">` paints the pillar
+    bars the inline near-navy — the smudge the letterbox exists to remove —
+    while every sheet reader stays green (#15049 review cycle 8, finding 4,
+    measured). The class already models this exact mechanism one property over
+    (`_hero_video_inline_object_fit`); this is the bar-colour half of it.
+
+    Returns the winning value among `background` / `background-color` (later
+    declaration in the attribute wins, as in a rule body), or the
+    `background-image` value when the attribute paints an image (an image layer
+    is a texture, not a flat bar — `_BACKGROUND_IMAGE_RE`). `None` when the tag
+    sets no background at all, which leaves the sheet's answer in force.
+    """
+    tag = _hero_video_tag(html)
+    if tag is None:
+        return None
+    winner: tuple[int, str] | None = None
+    for attribute in _inline_style_attributes(tag):
+        declarations = attribute.partition("=")[2].strip().strip("\"'")
+        for index, decl in enumerate(_css_blanked(declarations).split(";")):
+            name, sep, value = decl.partition(":")
+            if not sep:
+                continue
+            prop = name.strip().lower()
+            if prop not in ("background", "background-color",
+                            "background-image"):
+                continue
+            if winner is None or index > winner[0]:
+                winner = (index, value.strip())
+    return None if winner is None else winner[1]
+
+
 def _is_black_colour(value: str | None) -> bool:
     """Is this `background` value black, in any spelling a page may use?
 
@@ -17101,6 +17136,21 @@ class TestHeroVideoFullscreenLetterboxes:
                     "smudge while `object-fit: contain` still crops nothing — "
                     "the rows above stay green and the fix stops being "
                     "visible.")
+                # ⛔ A `style=` ATTRIBUTE ON THE TAG OUT-RANKS THE SHEET
+                # (#15049 review cycle 8, finding 4, measured): adding
+                # `style="background:#060b14"` to the real `<video>` left both
+                # rows green while a browser painted the smudge — the exact
+                # regression the bar-colour assertion exists for. The class
+                # already models this mechanism for `object-fit`; this is the
+                # bar-colour half.
+                inline_background = _hero_video_inline_background(css)
+                assert inline_background is None or _is_black_colour(
+                    inline_background), (
+                    f"{name}: the hero `<video>` tag itself sets "
+                    f"{inline_background!r} in a `style=` attribute. A style "
+                    "attribute out-ranks every normal-importance rule (CSS "
+                    "Cascade 5 §6.1), so the pillar bars are that colour and the "
+                    "fullscreen rule's black never applies.")
                 background, background_blocked_by = colour
                 assert _is_black_colour(background), (
                     f"{name}: the fullscreen rule for `{pseudo}` sets its "
