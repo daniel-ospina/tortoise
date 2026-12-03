@@ -6,7 +6,8 @@ product/pricing.json — single source", but a broken shape (missing key, NaN
 price, undefined popular) throws mid-map, the grid renders blank, and CI stays
 green (anti-#728).
 
-Repo-local, zero network, stdlib only (the test_waitlist_form.py pattern):
+Repo-local, zero network, stdlib only except `yaml` for the workflow CONFIG pins
+(the test_waitlist_form.py pattern):
 
 1. Parse the PRICING object out of website/product.html (lightweight JS-object
    → JSON normalizer; no JS engine).
@@ -32,12 +33,14 @@ Repo-local, zero network, stdlib only (the test_waitlist_form.py pattern):
    a defect to "fix" — see `TestInvestorsProgressCopy`.
 
 7. Product-root marker contract (PR #9652 review, P1): the string that proves
-   the tortoise host serves product.html at `/` is pinned in TWO surfaces that
+   the tortoise host's root 301 lands on the product page (the middleware
+   rewrite) is pinned in TWO surfaces that
    drift independently — `PRODUCT_ROOT_MARKER` in
    `tests/e2e/test_legal_pages.py` (exercised by the pre-merge `legal-e2e` job
-   and by post-deploy `verify-legal`) and the `grep -qF` in the post-deploy DNS
-   preflight (`.github/workflows/deploy-pages.yml`), which NO pre-merge leg
-   reads. Both must be structural (not hero prose) and must agree; see
+   and by post-deploy `verify-legal`) and the `grep -qF` in the post-deploy host
+   preflight (`.github/workflows/deploy-pages.yml`), which no pre-merge leg
+   ever EXERCISES against a served page — only the literal, from here. Both must
+   be structural (not hero prose) and must agree; see
    `TestProductRootMarkerContract`.
 
 8. Company-root marker contract (PR #9813 review, P1): the SAME contract one
@@ -73,8 +76,10 @@ import math
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
+import textwrap
 import zlib
 from html import unescape
 from html.parser import HTMLParser
@@ -82,6 +87,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 from urllib.parse import urljoin, urlsplit
+
+import yaml
 
 # `pytest` is deliberately not imported (#8066): this file's only use was the
 # `pytest.skip` that made the tortoise-decide gate green-while-blind.
@@ -3158,8 +3165,9 @@ class TestMonospaceStackRendersAsAMonoFace:
 # ═══════════════════════════════════════════════════════════════════════════
 # Product-root marker contract (PR #9652 review, P1)
 # ═══════════════════════════════════════════════════════════════════════════
-# The tortoise host serves `product.html` at `/` (the
-# `website/functions/_middleware.ts` rewrite). TWO surfaces pin a string to
+# The tortoise host 301s its root onto `premiselabs.co/tortoise` (the
+# `website/functions/_middleware.ts` rewrite), which serves `product.html`. TWO
+# surfaces pin a string to
 # prove that rewrite happened, and neither can catch the other:
 #
 #   1. `tests/e2e/test_legal_pages.py` — `PRODUCT_ROOT_MARKER`, read by the
@@ -3168,22 +3176,70 @@ class TestMonospaceStackRendersAsAMonoFace:
 #      `_clean()`'s tag stripping). No count is stated on purpose — every add
 #      or retirement would re-stale the number (#3950); the shape is pinned by
 #      `test_every_marker_read_goes_through_the_raw_body_helper` below.
-#   2. `.github/workflows/deploy-pages.yml` — the post-deploy DNS preflight
-#      greps the served root and only then exports `TORTISE_HOST_CHECK=1`.
+#   2. `.github/workflows/deploy-pages.yml` — the post-deploy host preflight
+#      fetches the canonical product URL DIRECTLY and FIRST, asserts its `200` +
+#      marker there, and only THEN probes the tortoise host's root 301 and
+#      compares its `Location`. ⛔ It does NOT "follow" the 301 — nothing in the
+#      step passes `-L`, and a `Location`-following shape would restore the
+#      #8605 ordering this change removed. On a clean hop it then exports
+#      `TORTISE_HOST_CHECK=1`.
 #
-# That preflight's miss branch is a `::warning::`, so a stale marker does not
-# red the job — it turns the tortoise-host half of the suite OFF, green. The
+# That preflight splits its misses by ANSWER, and the two halves do not share a
+# branch: `000`, a `200` from an older deployment, and a `5xx` are the STALE
+# shapes, and they are a `::warning::` + skip of the host-map comparison alone —
+# #677's rule (a stale subdomain never reds the job; WHICH answers count as
+# stale is this gate's own measured judgement, not the decision's text, since
+# #677 names no status for THIS host — its tortoise preflight is a `dig` CNAME
+# check plus a root-marker curl, and the one status that issue does name is the
+# `200` of the apex `/privacy` deploy-completion poll). The OTHER shapes — a 301
+# onto the wrong target, a non-301 3xx, a 4xx, and any 1xx or any 2xx that is not
+# `200` (the `case`'s catch-all arm) — are `::error::`. ⛔ That set is
+# CLOSED: the three stale shapes above are themselves "other answers" and they
+# warn+skip, so a complement framing (this comment said "Any OTHER answer" until
+# a review cycle caught it) asserts the opposite of what the gate does. ⛔ The two
+# halves do NOT share a reason.
+# ⛔ ONLY A WRONG-TARGET 301 IS DEDUCTION. This comment called the 3xx half
+# deduction too, on the ground that "a redirect carries a `Location` a stale
+# CNAME cannot produce" — measured false (#14966 review): Cloudflare-Pages
+# canonicalisation answers a stale target's paths with 3xx and a Location (the
+# legacy project the workflow names emits `GET /index.html → 308 → …/`). Both the
+# 3xx and the 4xx are therefore fail-closed JUDGEMENTS with an accepted
+# false-red risk — a stale CNAME onto a Pages project with no root document could
+# answer 4xx, which is an UNMEASURED hypothesis (no completed run has ever logged
+# one; the one legacy target the workflow names answers `200`, i.e. the warn arm),
+# and it is kept because warn+skip on a deployed 403/404 would be the #8605 false
+# PASS. The workflow step's own comment is the full home for that rationale —
+# edit it there first, and keep this line consistent with it.
+# The product URL's OWN 200 + marker, though, is
+# asserted BEFORE either warn-and-skip arm, unconditionally: it is THIS deploy's
+# artifact, and a miss there is an `::error::` — otherwise a deploy that shipped
+# without the product page would red nothing, since no unconditional test fetches
+# that URL. (Until this finding was fixed the marker check sat AFTER the skip
+# arms, so a stale subdomain switched it off: the false-PASS shape of #8605,
+# narrowed to one arm. `test_the_preflight_asserts_the_product_page_before_any_skip_arm`
+# below pins the ordering so it cannot come back.) The
 # pre-merge `legal-e2e` job (`.github/workflows/ci.yml`) DOES run
 # `tests/e2e/test_legal_pages.py`, against a local `wrangler pages dev` with
 # `TORTISE_HOST_CHECK=1` — but it reads the e2e constant only, never the
-# workflow's grep, so it cannot see the preflight half drift; and until this PR
-# fixed the constant's ordering, its local-emulation canary was dead and the
-# tortoise-host tests skipped there too. Post-deploy, the preflight's marker is
-# read by no pre-merge leg at all. In BOTH legs a drifted marker SKIPS the
-# tortoise-host half green, so the change that breaks the marker is the one
-# whose verification quietly stops running (PR #8597 named this; PR #9652 hit it
-# again by replacing the hero `<h1>`, which WAS the marker) — which is why the
-# pin belongs here, graded at PR time on the committed files.
+# workflow's grep, so it cannot see the preflight half drift. (The constant's
+# own ordering — it must be defined above the `TORTISE_EMULATED` canary — was
+# already correct before this PR and is pinned by
+# `test_the_marker_is_defined_before_the_emulation_canary_runs`, which this PR
+# neither adds nor touches; an earlier version of this sentence claimed this PR
+# fixed that ordering, which a review cycle disproved against `origin/main`.)
+# Post-deploy, the preflight's marker is
+# EXERCISED against a served page by no pre-merge leg at all — the pin here
+# compares the literal, never the page. The two legs' miss branches therefore
+# differ: a drifted marker SKIPS the tortoise-host half green in `legal-e2e` (the
+# local canary cannot tell a stale constant from a real one), while post-deploy a
+# marker miss is an `::error::` in EVERY case — the deploy's own artifact, never
+# propagation. The one thing still fail-open after deploy is the tortoise-host
+# 301 COMPARISON, and only while that subdomain is stale: the #677 decision,
+# unchanged and not widened. That gap
+# is what the pre-merge leg lets through, so the change that breaks the marker is
+# the one whose PR-time verification quietly stops running (PR #8597 named this;
+# PR #9652 hit it again by replacing the hero `<h1>`, which WAS the marker) —
+# which is why the pin belongs here, graded at PR time on the committed files.
 #
 # This file is selected whenever `website/product.html` changes (the
 # `onboarding` surface in config/ci-surfaces.yml), AND also whenever
@@ -3238,7 +3294,15 @@ def _company_root_marker() -> str:
 
 
 def _deploy_preflight_marker() -> str:
-    """The literal the `verify-legal` DNS preflight greps the served root for."""
+    """The literal the `verify-legal` host preflight greps the PRODUCT URL for.
+
+    The preflight asserts `https://premiselabs.co/tortoise` (the ONE marketing
+    host's product URL, #11762) answers 200 carrying this marker, and does so
+    BEFORE either warn-and-skip propagation arm; it then requires
+    `tortoise.premiselabs.co/` to 301 onto exactly that URL. It greps the product
+    URL's response — not the tortoise host's own root, which is a 301 with no
+    body (the inert probe #8605 retired).
+    """
     src = DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8")
     line = next(
         (ln for ln in src.splitlines()
@@ -3250,6 +3314,281 @@ def _deploy_preflight_marker() -> str:
     match = re.search(r"grep\s+-qF\s+(['\"])(.+?)\1", line)
     assert match, f"cannot extract the preflight's root marker literal from: {line.strip()}"
     return match.group(2)
+
+
+def _deploy_preflight_body() -> str:
+    """The `verify-legal` host-preflight step's source, verbatim.
+
+    Sliced out of the committed workflow text rather than parsed as YAML, so
+    that the pins here read the step's source directly — comments included, since
+    the arm rationales live in those comments — and so the comment-strip a pin
+    needs lives in ONE place. (It is not because parsing would lose order: a
+    parsed `run:` block scalar comes back verbatim, order preserved. `yaml` is
+    imported in this module for the CONFIG-layer pins that read the step's
+    `continue-on-error` / `if:` keys — see `_deploy_preflight_step()`.)
+    """
+    lines = DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8").splitlines()
+    start = next(
+        (i for i, ln in enumerate(lines)
+         if ln.strip().startswith("- name: Host preflight")),
+        None)
+    assert start is not None, (
+        ".github/workflows/deploy-pages.yml has no `- name: Host preflight` "
+        "step — the post-deploy gate this contract pairs with moved or was "
+        "removed")
+    depth = len(lines[start]) - len(lines[start].lstrip())
+    end = next(
+        (i for i, ln in enumerate(lines[start + 1:], start + 1)
+         if ln.startswith(" " * depth + "- ")),
+        len(lines))
+    body = "\n".join(lines[start:end])
+    assert "ROOT_MARKER_FILE" in body, (
+        "the extracted `Host preflight` step carries no ROOT_MARKER_FILE — the "
+        "marker check this pin grades moved out of the step")
+    return body
+
+
+def _deploy_workflow() -> dict:
+    """`deploy-pages.yml` as a PARSED mapping, re-read on every call.
+
+    ⛔ NOT CACHED, and the docstring here said "one load, shared by the pins"
+    until a review measured it: there is no cache, so
+    `test_the_preflight_asserts_the_product_page_before_any_skip_arm` alone parses
+    this workflow **three** times (via `_deploy_preflight_step()`,
+    `_verify_legal_job()` and `_deploy_step(…)`). An earlier revision quoted a
+    byte total for those three parses; a review showed the number matched no
+    commit in this branch, which is the same class of unverified figure the
+    surrounding pins exist to catch — so it is gone rather than re-derived by
+    hand.
+
+    A module-level cache is deliberately NOT the fix: these pins are
+    MUTATION-tested by rewriting the workflow on disk and re-running them, and a
+    cache would serve the pre-mutation parse and report the mutation green — the
+    exact false PASS the mutation testing exists to rule out. The cost is parse
+    time in a static guard that already carries a `ci-surfaces.yml` weight
+    (`config/ci-surfaces.yml:15660`, 58.0); the correctness is worth it.
+    """
+    workflow = yaml.safe_load(DEPLOY_PAGES_WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(workflow, dict), (
+        ".github/workflows/deploy-pages.yml no longer parses as a YAML mapping")
+    return workflow
+
+
+def _deploy_step(name_prefix: str) -> dict:
+    """The ONE step whose `name` starts with `name_prefix`, as a mapping.
+
+    `_deploy_preflight_body` is a text slice, and a slice can only see what is
+    written in one order: a `continue-on-error:` or `if:` written AFTER the
+    `run:` block is a SIBLING KEY of the same step — valid YAML, honoured by
+    Actions (this workflow already does it: the `served_skills_parity` step's
+    `env:` key sits after its `run:`, and so does `Run legal pages E2E suite`'s)
+    — and a `split("run:", 1)[0]` cannot see it. Parsing removes placement from
+    the question, so a defuser cannot be hidden by where it is typed.
+
+    ⛔ EXACTLY ONE MATCH, not the first. Returning the first prefix match let a
+    MIRROR step defeat both pins: insert a step named `Poll deploy completion
+    (legacy)` (or `Host preflight (legacy)`) carrying a verbatim copy of the real
+    `run:` body with `continue-on-error: false`, placed BEFORE the real step, and
+    set the REAL step to `continue-on-error: true` — measured, `pytest -k
+    "ProductRootMarker or preflight"` was **7 passed** in both cases. The decoy
+    only works because it is a copy of the body (a body-less or different decoy
+    reds the body assertions), i.e. the bypass costs a duplicated step — but this
+    pin's whole job is that the gate cannot be disarmed by ADDING something.
+    """
+    matches = []
+    for job in (_deploy_workflow().get("jobs") or {}).values():
+        for step in (job or {}).get("steps") or []:
+            if str((step or {}).get("name", "")).startswith(name_prefix):
+                assert isinstance(step, dict), (
+                    f"the `{name_prefix}` step does not parse as a YAML mapping")
+                matches.append(step)
+    assert matches, (
+        f".github/workflows/deploy-pages.yml has no `- name: {name_prefix}` "
+        "step — the post-deploy gate this contract pairs with moved or was "
+        "removed")
+    assert len(matches) == 1, (
+        f"{len(matches)} steps start with `{name_prefix}` "
+        f"({[str((s or {}).get('name', '')) for s in matches]}). This pin reads "
+        "the ONE step the job runs; with a second match it grades the first and "
+        "the real step's `continue-on-error` / `if:` / arm verdicts go "
+        "unchecked — a mirror step is how a defuser gets added without touching "
+        "the pinned one. Name the steps apart.")
+    return matches[0]
+
+
+def _statements_of_a_line(ln: str) -> str:
+    """One canonical spelling of a shell line for EQUALITY pins.
+
+    A re-spacing is not a change of gate. `>>"$GITHUB_ENV"` is the same append
+    as `>> "$GITHUB_ENV"`, and grading the raw text redded it with a message
+    saying the export was no longer run as a live command — true of a comment,
+    false of a cosmetic edit (measured on the committed step). Inner whitespace
+    runs and the spacing around the redirect operator are therefore collapsed.
+    """
+    out = re.sub(r"\s+", " ", ln).strip()
+    out = re.sub(r"\s*(>>?)\s*", r" \1 ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _strip_shell_comment(line: str) -> str:
+    """`line` with its TRAILING `# …` comment removed, respecting shell quoting.
+
+    ⛔ `re.sub(r"\\s+#.*$", …)` is wrong wherever a `#` sits INSIDE a quoted
+    string. `echo "hop 301 #fixture"; exit 0` is not a comment, and truncating
+    at that `#` hid the `exit 0`: measured, `301) echo "hop 301 #fixture"; exit 0
+    ;;` and `301) ;;  3?? ) echo "non-301 3xx #1"; exit 0 ;;` left **all ten**
+    pins in `TestProductRootMarkerContract` GREEN, with the driven step exiting 0
+    on a wrong-target 301 and writing no `TORTISE_HOST_CHECK` — the #8605 false
+    PASS, one quote wide. A `#` starts a comment only at the start of a word and
+    outside quotes.
+    """
+    out: list[str] = []
+    quote = ""
+    prev = " "
+    for ch in line:
+        if not quote and ch == "#" and prev in " \t":
+            break
+        if not quote and ch in ("'", '"'):
+            quote = ch
+        elif quote and ch == quote:
+            quote = ""
+        out.append(ch)
+        prev = ch
+    return "".join(out).rstrip()
+
+
+def _deploy_preflight_step() -> dict:
+    """The `verify-legal` `Host preflight` step as a PARSED mapping."""
+    return _deploy_step("Host preflight")
+
+
+def _follows_redirects(tokens: list[str]) -> bool:
+    """Does this curl argv follow redirects, in ANY spelling curl accepts?
+
+    `-L`, the fused `-<letters>L<letters>` (`-sL`), `--location`, and
+    `--location-trusted` — the last is `--location` plus forwarding the auth
+    headers to whatever host the redirect names (`curl --help all`: "Like
+    --location, and send auth to other hosts").
+
+    ⛔ Grading ONLY the first three spellings left the pin GREEN (measured):
+    adding `--location-trusted` to the `Poll deploy completion` `C` probe and to
+    the `Host preflight` `HOP` probe left all 10 pins in
+    `TestProductRootMarkerContract` passing, while adding `-L` redded. On `HOP`
+    that green is the #8605 false PASS: curl lands on the fixture's 301 target
+    and reports `200`, the `200|5??` warn arm fires, the step exits 0, and
+    `TORTISE_HOST_CHECK=1` is never written — the tortoise half then skips green
+    while the step claims the host was verified.
+    ⛔ AND THE ABBREVIATION: curl accepts any unambiguous PREFIX of a long
+    option, so `--loc` IS `--location` (measured against a live 301: `-s --loc`
+    → `200 `, exactly like `-s -L`). It left this pin GREEN when the check
+    spelled out `--location`/`--location-trusted` only.
+    """
+    return any(
+        tok.split("=", 1)[0].startswith("--loc")
+        or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
+        for tok in tokens)
+
+
+def _curl_time_bounds(line: str) -> list[str]:
+    """The `--max-time`/`-m` VALUES curl actually reads from one curl line.
+
+    Grade the SHELL-EFFECTIVE bound, not a literal token. Three spellings
+    defeated the earlier versions of this pin, each with a SINGLE one-line edit
+    and the pin still GREEN (measured):
+      - `--max-time 20 --max-time 0` — curl's LAST occurrence wins, so
+        `re.search` (which grades the first) read healthy while the timeout was
+        off;
+      - `--max-time 20 -m 0` — `-m` IS `--max-time`, and the short form was not
+        counted at all (`curl -s --max-time 1 -m 0` against a never-answering
+        socket was still running at 4 s, where `--max-time 1` alone returned in
+        1.0 s);
+      - the flag deleted, `--max-time 20` surviving in a trailing `#` comment or
+        inside the single-quoted `grep -oP` pattern — a literal curl never
+        reads, counted as the bound (curl unbounded, pin GREEN).
+    So: drop quoted spans and a trailing comment the shell never passes to curl,
+    then count BOTH spellings and require exactly one, in range.
+
+    `--max-time` REQUIRES its separator (curl rejects `--max-time20`); `-m0` is
+    valid, so the short form's is optional. The separator class is
+    `[=\\s]+`/`[=\\s]*`, NOT `[= ]`: `-m  0` and `-m<TAB>0` are the same
+    duplicate as `-m 0` to curl (measured: `--max-time 1 -m  0` ran 4005 ms
+    against a blackholed socket where `--max-time 1` returned in 1021 ms), and a
+    one-space class was also false-REDDING a cosmetic `-m  20`.
+
+    A quoted span is CONCATENATED, not dropped, when it abuts a word: the shell
+    turns `-m"0"` into `-m0`, so the span's CONTENT is what curl reads
+    (measured: pin GREEN while `--max-time 1 -m"0"` ran 4006 ms). A
+    whitespace-delimited span is its own argument and is blanked, which is what
+    keeps the quoted `grep -oP '…'` pattern out of the count.
+    """
+    def _unwrap(match: re.Match[str]) -> str:
+        start, end = match.start(), match.end()
+        prev = line[start - 1] if start else " "
+        nxt = line[end] if end < len(line) else " "
+        if prev.isspace() and nxt.isspace():
+            inner = match.group(0)[1:-1]
+            # A QUOTED NUMBER is a cosmetic spelling of the same argument:
+            # `set -- --max-time "20" url` expands exactly like
+            # `--max-time 20 url`. Blanking it red-flagged a correct line (the
+            # class this pin was already fixed once for, on the separator side:
+            # a one-space class false-REDDED `-m  20`). Anything that is not a
+            # bare number stays blanked, which is what keeps the quoted
+            # `grep -oP '…'` pattern out of the count.
+            return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
+        return match.group(0)[1:-1]
+
+    argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, line)
+    argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
+    # Capture the whole VALUE token, not just a leading run of digits, then
+    # require it to be a plain number. `(\d+)` on its own reads a value that the
+    # shell has not finished resolving as absent: `-m$'0'` arrives at curl as the
+    # single word `-m0` (measured `rc=124` at 6005 ms against a blackholed
+    # socket, where `--max-time 1` returned in 1027 ms) but the capture saw `20`
+    # from the earlier `--max-time 20` and stopped, leaving the pin GREEN. A
+    # `$`-led or otherwise non-numeric token now reds instead of disappearing,
+    # and `|`/`)` are excluded so a cosmetic `20 | grep` stays a bound rather
+    # than becoming part of it. Decimals are allowed — `--max-time 20.5` is a
+    # real bound.
+    return re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)([^\s|)]*)", argv)
+
+
+def _verify_legal_job() -> dict:
+    """The `verify-legal` JOB as a parsed mapping.
+
+    The `Host preflight` step is not the outermost place this deploy's own
+    assertion can be disarmed. A JOB-level truthy `continue-on-error` is a
+    sibling of `runs-on:` — one line, no step touched — and GitHub then reports
+    the job as a warning: every step still runs and still exits 1, the `if:
+    always()` still holds, and the RUN does not fail. Measured on the committed
+    workflow by appending `continue-on-error: true` to this job: `pytest
+    -k "ProductRootMarker or preflight"` was **7 passed**, i.e. every assertion
+    that reads the step was satisfied while the job could no longer fail.
+    Nothing else in the repo reads this job, so without this pin one line puts
+    back the #8605 false PASS at the outermost layer.
+    """
+    job = (_deploy_workflow().get("jobs") or {}).get("verify-legal")
+    assert isinstance(job, dict), (
+        ".github/workflows/deploy-pages.yml has no `verify-legal` job — the "
+        "post-deploy gate this whole contract pairs with moved or was removed")
+    return job
+
+
+def _coe_truthy(value: object) -> bool:
+    """Would Actions read this `continue-on-error` value as TRUE?
+
+    `True`, `"true"` (any case, any padding) and any other expression are all
+    truthy; `None`, `False`, `"false"` and `"${{ false }}"` are inert.
+    Deliberately NOT a membership test against a list of allowed spellings: an
+    unlisted truthy spelling would silently pass, and the whole point of the pin
+    is that the defuser cannot be spelled around.
+    """
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        text = re.sub(r"\s+", " ", value.strip()).lower()
+        return text not in {"false", "${{ false }}"}
+    return True
+
 
 
 def _root_element(html: str, where: str = "website/product.html") -> str:
@@ -3408,11 +3747,13 @@ class TestProductRootMarkerContract:
         html = PRODUCT_HTML.read_text(encoding="utf-8")
         assert marker in html, (
             f"PRODUCT_ROOT_MARKER {marker!r} does not occur in "
-            "website/product.html. The tortoise host serves that file at `/`, "
-            "so both consumers of the marker — tests/e2e/test_legal_pages.py "
-            "and the deploy-pages.yml DNS preflight — can no longer prove the "
-            "middleware rewrite. The preflight's miss branch is a ::warning::, "
-            "so the tortoise-host tests would SKIP (green) instead of failing. "
+            "website/product.html. The tortoise host 301s its root onto "
+            "premiselabs.co/tortoise, which serves that file, so both consumers "
+            "of the marker — tests/e2e/test_legal_pages.py and the "
+            "deploy-pages.yml host preflight — can no longer prove the post-301 "
+            "target is the product page. The preflight reds (::error::) when the "
+            "301 is correct but this marker is missing, so a deploy that shipped "
+            "the wrong product page reds the job. "
             "If you edited the page's identity, move the marker in BOTH places.")
 
     def test_the_marker_does_not_also_match_the_company_root(self):
@@ -3428,11 +3769,1531 @@ class TestProductRootMarkerContract:
     def test_the_deploy_preflight_greps_the_same_marker(self):
         """One marker, one source: the workflow must grep the test's string."""
         assert _deploy_preflight_marker() == _product_root_marker(), (
-            "the deploy-pages.yml DNS preflight and PRODUCT_ROOT_MARKER in "
+            "the deploy-pages.yml host preflight and PRODUCT_ROOT_MARKER in "
             "tests/e2e/test_legal_pages.py disagree. Moving one without the "
             "other either reds the post-deploy suite on a correct page or "
-            "skips it green: the preflight only exports TORTISE_HOST_CHECK=1 "
-            "when its grep matches, and the miss branch is a ::warning::.")
+            "turns its tortoise-host half off: the preflight only exports "
+            "TORTISE_HOST_CHECK=1 when its grep matches, and a marker miss is "
+            "an ::error:: — asserted before both warn-and-skip propagation "
+            "arms, so a stale subdomain cannot switch it off.")
+
+    def test_the_preflight_asserts_the_product_page_before_any_skip_arm(self):
+        """The product page is asserted BEFORE the `exit 0` propagation arms.
+
+        Two facts, and a half-revert restores the #8605 false PASS by breaking
+        either one:
+
+        1. **Ordering.** The marker grep must come before the first `exit 0`.
+           With the propagation arms first, a stale subdomain exits 0 before the
+           product page is asserted, `TORTISE_HOST_CHECK` is never written and
+           nothing else in the job fetches the product URL — so a deploy that
+           shipped a missing or marker-less product page reports green.
+        2. **Fetch source.** The body written to `$ROOT_MARKER_FILE` must come
+           from the canonical product URL. Pointing it back at
+           `https://tortoise.premiselabs.co/` (the inert probe #8605 retired)
+           leaves `test_the_deploy_preflight_greps_the_same_marker` green while
+           grepping a 301's EMPTY body — a silent re-disarm.
+        """
+        body = _deploy_preflight_body()
+        # ⛔ A `\`-CONTINUATION IS FORMATTING. `code` below joins them for the
+        # pins that read statements, but the two pins that match a WHOLE
+        # STATEMENT as text (`the marker fetch names $CANONICAL_PRODUCT_URL`,
+        # `the hop target is compared against it`) read `body` directly, so a
+        # pure reflow — wrapping a 200-character command, changing nothing —
+        # redded them with a message accusing the contract. Measured: wrapping
+        # the marker fetch redded as "fetched from somewhere other than
+        # $CANONICAL_PRODUCT_URL … the exact inert probe #8605 retired", and
+        # wrapping the 301 compare redded as "the 301's target is no longer
+        # compared against". A false red on a format-only edit is not harmless
+        # here: the cheapest way to clear it is to weaken the pin.
+        body_flat = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
+
+        # (2) The marker's body comes from the canonical product URL, named once.
+        canon = re.search(
+            r'^\s*CANONICAL_PRODUCT_URL="(https://[^"]+)"\s*$', body, re.M)
+        assert canon is not None, (
+            "the `Host preflight` step no longer binds CANONICAL_PRODUCT_URL. "
+            "This pin needs ONE named URL so the marker fetch, the redirect "
+            "comparison and the error text cannot drift apart.")
+        assert canon.group(1) == "https://premiselabs.co/tortoise", (
+            f"CANONICAL_PRODUCT_URL is {canon.group(1)!r}, not the company "
+            "product URL the tortoise host 301s onto (#11762)")
+        fetch = next(
+            (ln for ln in body_flat.splitlines() if '-o "$ROOT_MARKER_FILE"' in ln),
+            None)
+        assert fetch is not None, (
+            'the `Host preflight` step no longer writes $ROOT_MARKER_FILE, so '
+            'there is no body for the marker check to grep')
+        assert '"$CANONICAL_PRODUCT_URL"' in fetch, (
+            "the marker body is fetched from somewhere other than "
+            f"$CANONICAL_PRODUCT_URL: {fetch.strip()!r}. A half-revert to the "
+            "tortoise host's own root greps a 301's EMPTY body and warns past "
+            "the miss — the exact inert probe #8605 retired — and nothing else "
+            "in the job fetches the product URL.")
+
+        # (1) The marker grep precedes the first warn-and-skip arm. Comment
+        # lines are dropped first: this step's own rationale quotes `exit 0`
+        # and `grep -qF`, and a prose mention must not be mistaken for the arm.
+        #
+        # ⛔ A `\`-CONTINUATION LINE IS FORMATTING, and it is joined BEFORE every
+        # pin in this class reads the body — the same rule `poll_flat` states for
+        # the poll below. Without it, reflowing one of this step's 300–550
+        # character `::error::` strings reds a CORRECT step with a message that
+        # accuses the contract: measured, wrapping the hop-location echo redded
+        # as “the arm does not exit non-zero as its NEXT statement”, wrapping the
+        # `HOP=` probe redded as “the probe no longer targets
+        # tortoise.premiselabs.co/”, and wrapping the product-URL guard redded as
+        # “the guard is no longer `if [ "$TARGET_CODE" != "200" ]`”. A false red
+        # on a format-only edit is not harmless here: the cheapest way to clear
+        # it is to weaken the pin.
+        code = "\n".join(
+            ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
+        code = re.sub(r"[ \t]*\\\n[ \t]*", " ", code)
+        grep_at = code.find("grep -qF")
+        assert grep_at != -1, (
+            "the `Host preflight` step has no `grep -qF` marker check")
+        skip_at = code.find("exit 0")
+        assert skip_at != -1, (
+            "the `Host preflight` step has no `exit 0` propagation arm. If the "
+            "#677 warn-and-skip was deliberately replaced, delete this "
+            "pin's ordering half rather than weakening it.")
+        assert grep_at < skip_at, (
+            "the product-page marker check comes AFTER the first `exit 0` "
+            "propagation arm. A stale `tortoise.premiselabs.co` therefore exits "
+            "0 before the product page is ever asserted: `TORTISE_HOST_CHECK` "
+            "is never written and every fetch of that URL in the suite is under "
+            "@TORTOISE_HOST_SKIP, so a deploy that shipped a missing or "
+            "marker-less product page reports green — the #8605 false PASS, "
+            "narrowed to one arm. Hoist the product-page assertion above both "
+            "`exit 0` arms.")
+
+        # (3) The marker-MISS arm must EXIT NON-ZERO. Ordering alone is not
+        # enough: flipping the miss branch's `exit 1` to `exit 0` (and its
+        # `::error::` to `::warning::`) restores the #8605 false PASS EXACTLY —
+        # the miss warns, `TORTISE_HOST_CHECK` is never written, the
+        # tortoise-host half skips green, and no other leg fetches the product
+        # URL — while every assertion above still passes, because they all
+        # reason about ordering and fetch source and never about the arm's
+        # verdict. Measured by mutation on the committed step: `marker-miss →
+        # warn + exit 0` left all of them green.
+        arm_lines = code.splitlines()
+        gidx = next(
+            (i for i, ln in enumerate(arm_lines)
+             if "grep -qF" in ln and 'data-page="product"' in ln), None)
+        assert gidx is not None, (
+            "this pin cannot find the marker `if grep -qF …` line, so it cannot "
+            "read the miss arm's verdict")
+        # ⛔ THE CLOSING `fi` IS FOUND AT THE `if`'s OWN INDENT, and the exits are
+        # matched as WHOLE STATEMENTS. Two measured holes in the earlier
+        # first-`fi` / substring form (both directions, review findings):
+        #   - FALSE PASS: a nested `if [ -n "$STRICT" ]; then exit 1; fi` inside
+        #     the miss arm closes the slice early, the stray `exit 1` satisfies a
+        #     substring test, and the arm's real `exit 0` sits outside the slice —
+        #     so the pin read GREEN over a body that warn-and-continues.
+        #   - FALSE RED: `fi  # end of marker check` (an annotated close) and an
+        #     `echo` payload containing the words "warn + exit 0" both redded an
+        #     arm that still exits 1 — payload prose is not a comment, so the
+        #     comment-strip above cannot help.
+        indent = len(arm_lines[gidx]) - len(arm_lines[gidx].lstrip())
+        close_at = next(
+            (i for i in range(gidx + 1, len(arm_lines))
+             if re.fullmatch(rf" {{0,{indent}}}fi\s*(#.*)?", arm_lines[i])), None)
+        assert close_at is not None, (
+            "the marker `if grep -qF …` has no closing `fi` at its own indent — "
+            "an unreadable miss arm is not a passing one")
+        miss_arm = "\n".join(arm_lines[gidx:close_at + 1])
+        exits = set(re.findall(r"(?m)^\s*exit ([01])\s*(?:;.*)?$", miss_arm))
+        assert "1" in exits, (
+            "the product-page marker miss no longer exits non-zero:\n"
+            f"{miss_arm}\n"
+            "A warn-and-continue there re-creates the #8605 false PASS: the "
+            "miss leaves TORTISE_HOST_CHECK unset, the tortoise-host half skips "
+            "green, and nothing else in the job fetches the product URL — so a "
+            "deploy that shipped a missing or marker-less product page reds "
+            "nothing.")
+        assert "0" not in exits, (
+            "the product-page marker miss carries an `exit 0`:\n"
+            f"{miss_arm}\n"
+            "That is the #677 propagation arm's answer; it must not be the "
+            "answer to this deploy's OWN artifact.")
+
+        # (4) The step must not be DEFUSED at the CONFIG layer. Everything above
+        # reads the shell: it proves that IF the step runs, a marker miss exits
+        # non-zero. A step-level `continue-on-error` (truthy) or an `if:`
+        # narrower than the job's `always()` re-creates the same #8605 false PASS
+        # one layer up — the step fails without failing the job, or does not run
+        # at all, `TORTISE_HOST_CHECK=1` is never written, the tortoise-host half
+        # skips green, and no other leg fetches the product URL.
+        #
+        # ⛔ Asserted on the PARSED step, not on the text slice. A slice that
+        # stops at the first `run:` can only see keys written BEFORE it, and a
+        # sibling key written AFTER the block is the same defuser: measured on
+        # the committed step, `continue-on-error: true` (or `if: false`) appended
+        # after the final `echo` left the whole static suite green (257 passed),
+        # while PyYAML read it as `continue-on-error: True` on THIS step. The
+        # placements before `run:` were caught; the ones after were not.
+        step = _deploy_preflight_step()
+        coe = step.get("continue-on-error")
+        assert coe in (None, False, "false", "${{ false }}") and not (
+            isinstance(coe, str) and coe.strip().lower() == "true"), (
+            "the `Host preflight` step carries `continue-on-error: "
+            f"{coe!r}`, so its `::error::`/`exit 1` arms no longer fail the "
+            "job: a marker miss warns past, TORTISE_HOST_CHECK=1 is never "
+            "written, the tortoise-host half skips green and nothing else "
+            "fetches the product URL — the #8605 false PASS, restored at the "
+            "config layer. (`continue-on-error: false` is inert and allowed.)")
+        # A trailing `# …` is a comment, not part of the expression.
+        raw_if = step.get("if")
+        step_if = None if raw_if is None else _strip_shell_comment(str(raw_if)).strip()
+        assert step_if in (None, "always()", "${{ always() }}"), (
+            "the `Host preflight` step carries an `if:` narrower than "
+            f"`always()` ({step_if!r}); a condition that can skip the step "
+            "switches off this deploy's own product-page assertion — the "
+            "#8605 false PASS.")
+        # The export itself must be a LIVE line, not a mention: a substring test
+        # cannot tell `echo … >> "$GITHUB_ENV"` from the same line commented
+        # out or redirected to /dev/null, and either leaves TORTISE_HOST_CHECK
+        # unset while every assertion above stays perfect.
+        write_line = 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"'
+        _live = [_strip_shell_comment(ln).strip() for ln in code.splitlines()]
+        # INNER WHITESPACE IS NOT A SPELLING OF THE GATE. `>>"$GITHUB_ENV"` is
+        # the same append to the shell, and grading the raw text REDDED it with a
+        # message saying the export was "no longer run as a live (uncommented,
+        # undiverted) command" — true of a comment, false of a re-spacing
+        # (measured on the committed step). A pin that reds a cosmetically
+        # equivalent line is a pin the next author weakens.
+        _norm = [_statements_of_a_line(ln) for ln in _live]
+        assert any(ln == write_line for ln in _norm), (
+            "the `Host preflight` step no longer runs `" + write_line + "` as "
+            "a live (uncommented, undiverted) command. The assertions above it "
+            "could stay perfect while the export is commented out or sent to "
+            "/dev/null, and the tortoise-host half would then skip green — the "
+            "same disarmed-preflight shape as #8605.")
+        # ⛔ THE LINE'S PRESENCE IS NOT THE EXPORT'S FATE. Two insertions keep the
+        # assertion above green and still ship nothing to the suite:
+        #   * `GITHUB_ENV=/dev/null` on the line ABOVE the export — the append
+        #     still runs and still looks live, but it follows the shell variable,
+        #     not the runner's path, so it lands in a hole;
+        #   * `echo "TORTISE_HOST_CHECK=" >> "$GITHUB_ENV"` on the line BELOW —
+        #     the runner applies appended lines in ORDER, so the last write wins
+        #     and the value is empty. Measured: the driven step's env file reads
+        #     `TORTISE_HOST_CHECK=1` then `TORTISE_HOST_CHECK=`.
+        # Both measured GREEN on every other pin in this class.
+        export_writes = [ln for ln in _norm if "TORTISE_HOST_CHECK" in ln]
+        assert export_writes == [write_line], (
+            "the `Host preflight` step MENTIONS `TORTISE_HOST_CHECK` on "
+            f"{len(export_writes)} CODE line(s): {export_writes}. It must appear "
+            "on exactly one, as the live export above. Grading only the "
+            "`NAME=` spelling left three measured defeats green: a later "
+            "`echo \"TORTISE_HOST_CHECK\"= >> \"$GITHUB_ENV\"` (the quoted name "
+            "slips a name-immediately-before-`=` pattern), and the runner "
+            "applies appended `GITHUB_ENV` lines in order, so a later empty "
+            "write overrides the 1 — the tortoise half then skips green and "
+            "nothing else fetches the product URL (#8605, measured).")
+        # ⛔ THE DESTINATION IS PART OF THE EXPORT, AND IT IS GRADED BY MENTION,
+        # NOT BY SPELLING. Any second write to the env file — `truncate -s 0
+        # "$GITHUB_ENV"` below the export is the measured one — empties what the
+        # export just filled, and no `NAME=`-shaped pattern can see it because
+        # it names no operand.
+        # ⛔ THE FIRST FORM OF THIS PIN COUNTED THE `"$GITHUB_ENV"` SPELLING,
+        # and a single missing QUOTE defeated it: `truncate -s 0 ${GITHUB_ENV}`
+        # adds a writer while adding ZERO `"$GITHUB_ENV"` occurrences, so it
+        # left all 10 pins in this class GREEN (measured) and emptied the env
+        # file anyway — the #8605 false PASS this pin exists to refuse,
+        # restored by one character. Grade the NAME, live, whatever the quoting.
+        live_code = "\n".join(_live)
+        assert live_code.count("GITHUB_ENV") == 1, (
+            "the `Host preflight` step MENTIONS `GITHUB_ENV` on "
+            f"{live_code.count('GITHUB_ENV')} live code line(s); it must be "
+            "exactly once, in the export. A second writer needs no operand name "
+            "(`truncate -s 0 \"$GITHUB_ENV\"`, `: > \"$GITHUB_ENV\"`), and it "
+            "does not even need the quotes (`truncate -s 0 ${GITHUB_ENV}`), so "
+            "grading the `\"$GITHUB_ENV\"` spelling alone left that unquoted "
+            "writer green — the measured effect is an EMPTY env file after a "
+            "green preflight: the #8605 false PASS with every other pin green.")
+        # ⛔ THE MENTION COUNT GRADES THE NAME, SO A RUN-TIME-BUILT DESTINATION
+        # NAMES NOTHING. Measured, one inserted line AFTER the export and every
+        # pin in this class green:
+        #     G=GITHUB_; F="${G}ENV"; : > "${!F}"
+        # the env file went from `TORTISE_HOST_CHECK=1` (21 bytes) to EMPTY, the
+        # flag never reached the suite, and the tortoise half skipped green —
+        # the same #8605 shape, one indirection further out. So grade the WRITER
+        # side too: after the export this step has no reason to redirect
+        # anywhere, and a redirect it does not own is a write to a file no pin
+        # here can name. `/dev/null` sinks and fd duplications (`2>&1`) are
+        # spelled out as allowed, so only a real file target reds.
+        def _redirects_to_a_file(ln: str) -> bool:
+            bare = re.sub(r"(?:[0-9]?&?>>?|&>)\s*/dev/null\b", "", ln)
+            bare = re.sub(r"[0-9]?>&[0-9-]", "", bare)
+            return ">" in bare or re.search(r"\btruncate\b", bare) is not None
+
+        # The index comes from the NORMALISED list (the assertion above proves
+        # the export is in it), so a re-spacing of the export cannot raise here.
+        _after_export = _live[_norm.index(write_line) + 1:]
+        _late_writers = [ln for ln in _after_export if _redirects_to_a_file(ln)]
+        assert _late_writers == [], (
+            "the `Host preflight` step REDIRECTS to a file after the export: "
+            f"{_late_writers}. The export's destination is a NAME this class "
+            "grades; a writer after it needs no name at all (measured: "
+            "`G=GITHUB_; F=\"${G}ENV\"; : > \"${!F}\"` emptied the env file "
+            "after a green preflight while every other pin here stayed green, "
+            "so TORTISE_HOST_CHECK never reached the suite and the tortoise "
+            "half skipped green — #8605). Nothing after the export needs a "
+            "redirect; `/dev/null` and `2>&1` are allowed.")
+        # (The `GITHUB_ENV=/dev/null` rebind pin that used to sit here is
+        # SUBSUMED by the mention count above: a rebind is a second mention, so
+        # it reds there first and a second assertion could never fire.)
+        # (5) EVERY fail-closed arm must BOTH emit `::error::` AND EXIT NON-ZERO.
+        # The step has four fail-closed arms (product URL not 200, marker miss,
+        # hop answers a wrong/3xx/4xx status, hop's 301 target wrong). Neutering
+        # the PRODUCT-URL arm alone is the same false PASS: the step announces an
+        # error, does not fail the job, `TORTISE_HOST_CHECK=1` is never written,
+        # and the deploy's own product page is asserted by nothing. Pinning only
+        # the marker arm left that one undetected (measured: `exit 1` → `exit 0`
+        # on the product-URL arm passed the whole pin).
+        #
+        # ⛔ EACH ARM IS ANCHORED BY A PHRASE FROM ITS OWN MESSAGE, and the
+        # `::error::` test is applied AT that anchor. The earlier form built the
+        # scan from `"::error::" in line` instead: a downgrade to `::warning::`
+        # then removed the arm from the scan altogether, so the pin reported green
+        # over an arm that certified nothing. Measured by mutation on the
+        # committed step — the hop-status arm AND the hop-location arm (the gate's
+        # ONLY deduction) both downgraded to `::warning::` + `exit 0` left ALL
+        # SEVEN pins in this class green. Anchoring on the message makes a
+        # downgrade a red instead of a silent gap.
+        arm_lines_code = code.splitlines()
+        arm_anchors = (
+            ("product URL not 200",
+             "after 3 attempts — the canonical product URL"),
+            ("product root-marker missing",
+             "without the product root-marker"),
+            ("hop answered a wrong/3xx/4xx status",
+             "instead of the 301 fixture — this is treated as the deployed map"),
+            ("hop's 301 target wrong",
+             "answers 301 but redirects to"),
+        )
+        for arm_name, anchor in arm_anchors:
+            at = next(
+                (i for i, ln in enumerate(arm_lines_code) if anchor in ln), None)
+            assert at is not None, (
+                f"the `Host preflight` step has no arm matching {arm_name!r} — "
+                f"its message anchor {anchor!r} is gone. This pin reads the arm's "
+                "VERDICT off that message, so a deleted arm (or a rewritten one) "
+                "must be a red here, not a silently unchecked gap.")
+            assert "::error::" in arm_lines_code[at], (
+                f"the {arm_name!r} arm no longer emits `::error::` at its "
+                "message line — it was downgraded to `::warning::`, so GitHub "
+                "annotates and the step continues: `TORTISE_HOST_CHECK=1` is "
+                "never written, the tortoise-host half skips green and nothing "
+                "else fetches the product URL — the #8605 false PASS on that arm.")
+            # ⛔ THE VERDICT MUST BE THE ARM'S OWN NEXT STATEMENT — not "some
+            # `exit 1` occurs nearby". Both looser forms measured GREEN over an
+            # arm that warn-and-continues:
+            #   - a fixed 3-line window reds a CORRECT arm once a comment is
+            #     inserted below its message, and can borrow the NEXT arm's exit;
+            #   - a window truncated at the arm's first `fi` is worse still: a
+            #     nested `if [ -n "$STRICT" ]; then exit 1; fi` inside the arm ends
+            #     the window, its stray `exit 1` satisfies the test, and the arm's
+            #     REAL `exit 0` — the one that decides the job — sits outside the
+            #     slice. Measured on the hop-location arm (the gate's ONLY
+            #     deduction): that edit left ALL SEVEN pins in this class green
+            #     while the step exported TORTISE_HOST_CHECK=1 with a wrong
+            #     redirect target.
+            # Requiring the statement IMMEDIATELY after the message to BE the
+            # verdict leaves no room for either. Blank lines are already gone
+            # (comment lines were dropped when `code` was built), so the next
+            # non-empty line is the next code statement.
+            nxt = next(
+                (ln.strip() for ln in arm_lines_code[at + 1:] if ln.strip()), None)
+            assert nxt is not None and re.fullmatch(r"exit\s+1\s*(;;)?", nxt), (
+                f"the {arm_name!r} arm does not exit non-zero as its NEXT "
+                f"statement after its `::error::` message (found {nxt!r}):\n"
+                + "\n".join(arm_lines_code[at:at + 6]) + "\n"
+                "GitHub annotates the error and the step continues, so "
+                "TORTISE_HOST_CHECK=1 is never written, the tortoise-host half "
+                "skips green and nothing else fetches the product URL — the "
+                "#8605 false PASS on that arm. An `exit 1` that merely sits "
+                "SOMEWHERE in the arm does not count either: a nested "
+                "`if … exit 1 … fi` ends the slice early while the arm's real "
+                "`exit 0` decides the job.")
+
+        # (5b) THE SELECTORS, not only the arms. (5) anchors each arm by its
+        # message and requires `::error::` + `exit 1` as its NEXT statement; that
+        # grades what an arm SAYS, never what makes it FIRE. Four one-line edits
+        # that leave every arm's message and adjacency intact were measured GREEN
+        # on the committed step (0 of the 7 pins in this class red), and each is a
+        # false PASS:
+        #   - the hop probe gains `-L` → curl follows the fixture's 301, so
+        #     `HOP_CODE` reads `200`, the `200|5??` warn arm fires, the step exits
+        #     0 and `TORTISE_HOST_CHECK=1` is never written — #8605 restored;
+        #   - the warn label widens `200|5??)` → `200|3??|5??)` → the non-301 3xx
+        #     class silently moves from `::error::` to warn+skip;
+        #   - the marker `if` gains `|| true` → the check is ALWAYS true, so a
+        #     marker-less product page passes the one assertion that exists to
+        #     catch it;
+        #   - an `exit 0` inserted immediately above the export → the export is
+        #     dead code and the tortoise half skips green forever.
+        # The export pin above says the export must be a LIVE line; these say the
+        # statements that GATE it still select the arms this step's comments
+        # describe.
+        hop_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if ln.strip().startswith("HOP=$(curl")), None)
+        assert hop_at is not None, (
+            "the `Host preflight` step no longer assigns `HOP=$(curl …` — the "
+            "tortoise-host probe moved, so the selector pins below cannot find "
+            "the line that decides which arm runs")
+        hop_probe = arm_lines[hop_at]
+        assert "tortoise.premiselabs.co/" in hop_probe, (
+            "the `HOP=` probe no longer targets `tortoise.premiselabs.co/` "
+            f"(found {hop_probe.strip()!r}), so the 301 fixture this step "
+            "certifies is no longer what it reads")
+        # `-L` as its own token, the fused `-sL` form, AND `--location-trusted`:
+        # curl accepts all of them, and `_follows_redirects` is the ONE place the
+        # spellings are listed (a second copy here is how the `--location-trusted`
+        # form stayed green — see that function's docstring).
+        assert not _follows_redirects(hop_probe.split()), (
+            "the tortoise-host probe follows redirects "
+            "(`-L`/`--location`/`--location-trusted`). "
+            "curl then lands on the fixture's 301 target and reports `200`, the "
+            "`200|5??` warn arm fires, the step exits 0 and "
+            "`TORTISE_HOST_CHECK=1` is never written — the tortoise half then "
+            "skips green while this step claims the host was verified, which is "
+            "the #8605 false PASS restored. Probe with `curl -s` (no `-L`).")
+        # The marker `if` must still HENCE its branch on grep's status. Comments
+        # are already stripped from `code`, so a `|| true` on this line is code.
+        marker_probe = arm_lines[gidx]
+        assert "|| true" not in marker_probe, (
+            "the product root-marker check is defused with `|| true` — grep's "
+            "status is discarded, the `then` branch is taken unconditionally, "
+            "and a product page carrying NO root marker passes the one "
+            "assertion that exists to catch it. That is the #8605 false PASS "
+            "with the check still spelled out on the line.")
+        assert marker_probe.rstrip().endswith("; then"), (
+            "the product root-marker `if` no longer ends in `; then` "
+            f"(found {marker_probe.strip()!r}), so it no longer branches on "
+            "grep's status")
+        case_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if ln.strip() == 'case "$HOP_CODE" in'), None)
+        assert case_at is not None, (
+            "the `Host preflight` step no longer branches on `$HOP_CODE` via "
+            '`case "$HOP_CODE" in` — the propagation split moved, so the '
+            "warn-arm label pin below cannot find it")
+        esac_at = next(
+            (i for i in range(case_at + 1, len(arm_lines))
+             # A trailing `# …` is a COMMENT, not part of the `esac` — the same
+             # rule the `fi` handler applies two hundred lines up, where
+             # `fi  # end of marker check` is named as a measured false RED.
+             # Requiring the bare token redded an annotated close with a message
+             # saying the `case` had NO `esac` at all (measured).
+             if re.sub(r"\s+#.*$", "", arm_lines[i]).strip() == "esac"), None)
+        assert esac_at is not None, (
+            'the `case "$HOP_CODE" in` has no `esac` — the pin cannot bound the '
+            "arm set it grades")
+        # ⛔ THE WHOLE ARM SET, not the first label. Two measured holes in the
+        # single-label form this replaces:
+        #   * it read `strip().endswith(")")`, so a trailing COMMENT — the style
+        #     `301) ;;  # the fixture …` uses two lines below — made the label
+        #     line stop `endswith(")")` and the pin then graded the NEXT label,
+        #     reporting "found '*'", a FALSE RED accusing the contract of a
+        #     change that did not happen;
+        #   * and it could only catch the SAME label widening, so adding a NEW
+        #     arm (`3??)` → `::warning::` → `exit 0 ;;`) left all 8 pins green
+        #     while the non-301 3xx class moved out of the fail-closed `*)` arm
+        #     into warn+skip.
+        # The step's own comment says the set is CLOSED, so grade the SET.
+        # ⛔ The label match tolerates SPACE BEFORE the `)` (`3?? )` is the same
+        # arm to the shell as `3??)`): requiring the paren to abut the pattern
+        # let an inserted `3?? )` arm leave the set unchanged and the exit count
+        # silent — measured GREEN — which is exactly the hole this assertion
+        # exists for. The exit count scans the JOINED case body, not per line,
+        # so an INLINE arm (`3?? ) echo …; exit 0 ;;`) is counted too.
+        # ⛔ AND SPACE AROUND THE `|` IS FORMATTING TOO: `200 | 5??)` is the same
+        # label as `200|5??)` (bash-verified), and a pattern requiring the pipe to
+        # abut both words read it as a MISSING `200|5??` arm — measured 1 failed,
+        # 9 passed on a shell-identical re-spacing, the false-RED class this PR
+        # exists to remove. Normalise the pipe's padding before comparing.
+        labels = {
+            re.sub(r"\s*\|\s*", "|", m.group(1)).strip()
+            for ln in arm_lines[case_at + 1:esac_at]
+            if (m := re.match(r"^([^\s)]*(?:\s*\|\s*[^\s)]*)*)\s*\)",
+                              _strip_shell_comment(ln.strip())))
+        }
+        assert labels == {"200|5??", "301", "*"}, (
+            "the propagation `case` no longer selects exactly the three measured "
+            f"labels — found {sorted(labels)}. ⛔ THE SET IS CLOSED, so this "
+            "grades the whole arm set: reading only the first label caught the "
+            "same-label widening it named and nothing else, so a NEW arm "
+            "(`3??)` → `::warning::` → `exit 0 ;;`) left every pin green while "
+            "the non-301 3xx class moved out of the fail-closed `*)` arm into "
+            "warn+skip. Widen only with a run id, in the step's own comment.")
+        case_body = " ".join(
+            _strip_shell_comment(ln.strip())
+            for ln in arm_lines[case_at + 1:esac_at])
+        case_exits0 = re.findall(r"(?<![\w$])exit\s+0(?![\w.\d])", case_body)
+        assert len(case_exits0) == 1, (
+            f"the propagation `case` carries {len(case_exits0)} `exit 0` "
+            "arm(s); it needs exactly one — the single warn-and-skip its "
+            "comment describes. Each extra one is a status class that stops "
+            "failing the job. (Graded on the JOINED body, so an inline arm "
+            "`3?? ) echo …; exit 0 ;;` counts.)")
+        # The EXPORT must be reachable: no step-level `exit`/`return` between the
+        # hop-location compare and the export. The compare's OWN nested `exit 1`
+        # is deeper-indented and is the arm's verdict, so indent decides.
+        loc_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if 'if [ "$HOP_LOC" != "$CANONICAL_PRODUCT_URL" ]' in ln), None)
+        assert loc_at is not None, (
+            "the `Host preflight` step no longer compares `$HOP_LOC` against "
+            "`$CANONICAL_PRODUCT_URL` — the gate's only DEDUCTION moved or was "
+            "removed, so a 301 onto the wrong target is no longer checked")
+        export_at = next(
+            (i for i, ln in enumerate(arm_lines)
+             if _statements_of_a_line(
+                 _strip_shell_comment(ln)) == write_line),
+            None)
+        assert export_at is not None and export_at > loc_at, (
+            "`TORTISE_HOST_CHECK=1` is not exported AFTER the hop-location "
+            "compare, so the host-map comparison cannot gate the export")
+        # ⛔ THE WINDOW WAS ONE LINE SHORT (measured, review round 4). Scanning
+        # only `loc_at + 1 … export_at` left every step-level exit ABOVE the
+        # compare invisible: `exit 0` inserted immediately above `HOP=$(curl …`,
+        # above `case "$HOP_CODE" in`, or above the compare itself kept all ten
+        # pins green (`10 passed`; the last of the three also `260 passed` on the
+        # whole file). Driven on the real step body, the compare placement was
+        # worse than the first: a host map landing on `https://evil.example/
+        # tortoise` returned **rc=0 with no `::error::`** and wrote NO
+        # `TORTISE_HOST_CHECK=1` — the gate's only deduction dead, the tortoise
+        # half skipping green. So the reachability scan covers the WHOLE body up
+        # to the export, and an exit is step-level when its indent is the body's
+        # BASE indent (the arms' `exit 0`/`exit 1` sit inside `if`/`case`, one
+        # level deeper, and are untouched).
+        # ⛔ THE INDENT IS THE COMPARE'S, NOT THE SLICE'S MINIMUM. `_deploy_
+        # preflight_body()` keeps the step's `- name:` line, whose indent is FOUR
+        # SHALLOWER than the body's statements; taking `min(...)` read the
+        # step-level indent as 6 and matched nothing at 10 — the pin was still
+        # blind and reported 10 passed over all three placements (measured on the
+        # first cut of this very fix, which is why it is stated here).
+        loc_indent = len(arm_lines[loc_at]) - len(arm_lines[loc_at].lstrip())
+        stray = next(
+            (ln.strip() for ln in arm_lines[:export_at]
+             if re.match(r"^(?:exit|return)\b", _strip_shell_comment(ln).strip())
+             and (len(ln) - len(ln.lstrip())) <= loc_indent), None)
+        assert stray is None, (
+            f"a step-level `{stray}` sits ABOVE the `TORTISE_HOST_CHECK=1` export "
+            "(before the hop-location compare, or between it and the export), so "
+            "the export is DEAD CODE or the compare never runs: the step exits 0 "
+            "before enabling the tortoise half or before checking the redirect "
+            "target, and that half then skips green while every assertion above "
+            "this line stays perfect. Measured: an `exit 0` above the compare let "
+            "a wrong-target 301 (`https://evil.example/tortoise`) pass with rc=0, "
+            "no `::error::`, and an empty env file. The export pin alone cannot "
+            "see this — it reads that the line exists, not that it is reachable. "
+            "(Exits nested in `if`/`case` are the arms' own verdicts and are not "
+            "matched; step-level means the body's base indent.)")
+
+        # (6) The step is not the OUTERMOST layer either. `verify-legal` carries
+        # no job-level `continue-on-error` today; a truthy one is a SIBLING of
+        # `runs-on:` that keeps every assertion above true while making the job
+        # unable to fail — measured: appending it to the committed job left the
+        # whole pin 7 passed. Scoped to THIS job on purpose: `verify-blog`
+        # legitimately declares `continue-on-error: true` (warn-only, #1800), so
+        # a blanket rule would red an intended setting.
+        job = _verify_legal_job()
+        assert not _coe_truthy(job.get("continue-on-error")), (
+            "the `verify-legal` JOB carries `continue-on-error: "
+            f"{job.get('continue-on-error')!r}`. GitHub then reports the job as a "
+            "warning: every step still runs and still exits 1, `if: always()` "
+            "still holds, and the RUN does not fail — so the preflight's "
+            "`::error::`/`exit 1` arms, the marker check, the product-URL check "
+            "and `TORTISE_HOST_CHECK=1` are all irrelevant, the tortoise-host "
+            "half skips green and no other leg fetches the product URL: the "
+            "#8605 false PASS at the outermost layer. (`continue-on-error: "
+            "false` is inert and allowed.)")
+        # …and the job's OTHER outermost key. `if: always()` is not decoration
+        # (#4050): with `needs: deploy` alone the job SKIPS when the deploy step
+        # fails after the upload, so nothing verifies what actually shipped, and a
+        # credential gate (the fail-closed purge) masks the verification — that is
+        # exactly what #4050 fixed. Measured: deleting the key, or writing
+        # `if: false` / `if: github.event_name == 'schedule'`, left the whole pin
+        # **7 passed** while the step-level `if:` pins red correctly — the
+        # asymmetry was at the job key.
+        job_if = job.get("if")
+        job_if = None if job_if is None else _strip_shell_comment(str(job_if)).strip()
+        assert job_if in ("always()", "${{ always() }}"), (
+            "the `verify-legal` JOB carries `if: {job_if!r}` (or none). Without "
+            "`always()` the job SKIPS whenever the `deploy` step fails after its "
+            "upload — so a failed purge credential, or any deploy-step failure "
+            "after the site shipped, silently switches off the ONLY post-deploy "
+            "verification of what was published (#4050). That is a green skip, "
+            "not a verdict.")
+
+        # (7) The POLL step this change rewrote is pinned by nothing else: a
+        # grep for its name or for MAX_ATTEMPTS finds no test, so a
+        # step-level `continue-on-error`, an `if:` narrower than the job's, or a
+        # fail-closed arm neutered to `exit 0` would leave every suite green
+        # while `verify-legal` stopped being able to red on an incomplete
+        # deploy. The same three shapes as the preflight, same reasons.
+        poll = _deploy_step("Poll deploy completion")
+        assert not _coe_truthy(poll.get("continue-on-error")), (
+            "the `Poll deploy completion` step carries `continue-on-error: "
+            f"{poll.get('continue-on-error')!r}` — an incomplete deploy would "
+            "then annotate an error that cannot fail the job, and `verify-legal` "
+            "would report green over a generation that never reached the host "
+            "contract this poll exists to certify.")
+        poll_if = poll.get("if")
+        poll_if = None if poll_if is None else _strip_shell_comment(str(poll_if)).strip()
+        assert poll_if in (None, "always()", "${{ always() }}"), (
+            "the `Poll deploy completion` step carries an `if:` narrower than "
+            f"`always()` ({poll_if!r}); a condition that can skip the poll "
+            "certifies nothing and skips the rest of the job with it.")
+        poll_code = "\n".join(
+            ln for ln in str(poll.get("run") or "").splitlines()
+            if not ln.lstrip().startswith("#"))
+        # ⛔ ANCHORED ON THE ARM'S OWN MESSAGE, and the verdict must be that arm's
+        # NEXT statement — not "some non-zero exit occurs nearby". This pin first
+        # shipped built from `"::error::" in ln` plus a fixed 3-line window, which
+        # carries BOTH measured holes the arm pins above were corrected for:
+        #   - a downgrade to `::warning::` REMOVES the arm from the scan instead of
+        #     failing it, so the pin goes green over a step that cannot red at all;
+        #   - a nested `if … exit 1 … fi` inside the arm satisfies a window while
+        #     the arm's REAL `exit 0` — the one that decides the job — sits outside
+        #     it.
+        # Anchoring on the message makes the first a red; requiring adjacency makes
+        # the second unreachable.
+        poll_lines = poll_code.splitlines()
+        at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if "deploy did not complete after" in ln), None)
+        assert at is not None, (
+            "the `Poll deploy completion` step no longer reports a deploy that "
+            "never completed — this leg can then certify a deploy it never "
+            "confirmed.")
+        assert "::error::" in poll_lines[at], (
+            "the `Poll deploy completion` exhaustion arm no longer emits "
+            "`::error::` at its message — it was downgraded to `::warning::`, so "
+            "`verify-legal` can no longer red on a deploy that never completed.")
+        nxt = next((ln.strip() for ln in poll_lines[at + 1:] if ln.strip()), None)
+        assert nxt is not None and re.fullmatch(r"exit\s+[1-9]\d*", nxt), (
+            "the `Poll deploy completion` exhaustion arm does not exit non-zero "
+            f"as its NEXT statement after its `::error::` message (found {nxt!r}):\n"
+            + "\n".join(poll_lines[at:at + 5]) + "\n"
+            "GitHub annotates the error and the step continues, so this leg "
+            "certifies a deploy it never confirmed.")
+
+        # (8b) The loops must still REACH their own conditions. Every pin above
+        # reads text: the arms, the messages, the two condition literals. A
+        # `break` inserted as the FIRST statement of the poll's attempt loop
+        # satisfies all of them — measured: `pytest -k "ProductRootMarker or
+        # preflight"` was **7 passed**, and driving the mutated body certified a
+        # RETIRED-direction deploy (the pre-#12031 target) and a TOTAL network
+        # failure, both `exit 0`. That is `if true; then` under another spelling,
+        # and it is the shape this block's own comment lists as closed.
+        #
+        # So: the three probes must be issued BEFORE the condition that reads
+        # them, and the loop's only `break` must sit inside the success branch —
+        # after that condition, before its `fi`. A poll that exits on attempt 1
+        # without having looked at the host contract is not a poll.
+        cond_at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if ln.strip().startswith('if [ "$C" = "301')), None)
+        assert cond_at is not None, (
+            "the `Poll deploy completion` step no longer starts a condition "
+            "with `if [ \"$C\" = \"301…`. The loop's success test moved, so "
+            "this pin can no longer tell which statement decides the deploy.")
+        loop_at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if ln.strip().startswith("for i in")), None)
+        assert loop_at is not None, (
+            "the `Poll deploy completion` step no longer loops over attempts "
+            "(`for i in $(seq 1 $MAX_ATTEMPTS)`). Without the loop the poll "
+            "answers about ONE instant and calls a mid-migration deploy "
+            "incomplete.")
+        breaks = [i for i, ln in enumerate(poll_lines) if ln.strip() == "break"]
+        assert len(breaks) == 1, (
+            f"the `Poll deploy completion` loop carries {len(breaks)} bare "
+            "`break` statements; it needs exactly one — the success branch's. "
+            "Each extra `break` is a way to leave the loop without the host "
+            "contract having been confirmed (measured: one inserted as the "
+            "loop's first statement certified a retired-direction deploy and a "
+            "total network failure, `exit 0`, with every other pin green).")
+        assert breaks[0] > cond_at, (
+            "the `Poll deploy completion` loop `break`s BEFORE its success "
+            f"condition (break at line {breaks[0]}, condition at {cond_at}). "
+            "That exits on attempt 1 whatever the hosts answered, so the poll "
+            "certifies every deploy — including a retired-direction one and a "
+            "total network failure — while printing 'deploy complete'.")
+        # ⛔ `break` IS NOT THE ONLY WAY OUT OF THE LOOP (measured, review round 4
+        # of this change). Refusing extra `break`s left the SIBLING keywords free:
+        # inserting `continue` — or `exit 0` — as the loop body's FIRST statement
+        # kept all ten pins green (`10 passed`, and the whole file `260 passed`),
+        # and DRIVEN on the real step body under `bash -e` (stubbed `curl`, 20
+        # attempts, a host contract that never resolves) it issued **0 probes, 0
+        # waits, printed nothing and exited 0** — where the committed body issues
+        # 60 probes, waits 19 times and exits 1 with `::error::`. So `verify-legal`
+        # certified a deploy it never looked at. The guard is therefore on the
+        # CLASS — any early exit from the loop — not on the keyword.
+        early_exits = [
+            _strip_shell_comment(ln).strip()
+            for ln in poll_lines[loop_at + 1:cond_at]
+            if re.match(r"^(?:exit|return)\b", _strip_shell_comment(ln).strip())
+        ]
+        assert not early_exits, (
+            "the `Poll deploy completion` loop exits BEFORE its success condition "
+            f"({early_exits}) — a `break` under another keyword. `continue` skips "
+            "the probes and re-loops, `exit 0` ends the step outright; measured, "
+            "either one as the loop body's first statement left every other pin "
+            "green while the driven step issued zero probes and exited 0, so an "
+            "unconfirmed deploy reported 'complete'. The only exit from this loop "
+            "is the success branch's `break` or the exhaustion guard's `exit 1`.")
+        continues = [
+            _strip_shell_comment(ln).strip()
+            for ln in poll_lines
+            if re.match(r"^continue\b", _strip_shell_comment(ln).strip())
+        ]
+        assert not continues, (
+            "the `Poll deploy completion` loop carries a bare `continue` "
+            f"({continues}). Nothing in the committed step needs one, and each is "
+            "a way to reach the loop's end (and so its exit 0) without the host "
+            "contract having been confirmed: the probes are skipped and the "
+            "exhaustion guard — which lives at the END of the body — is never "
+            "reached.")
+        probes = [i for i, ln in enumerate(poll_lines) if ln.strip().startswith("C=")]
+        assert probes and probes[0] > loop_at and probes[0] < cond_at, (
+            "the `Poll deploy completion` step reads `$C` in its success "
+            "condition without issuing the `/docs` probe first (a probe "
+            "statement must sit between the `for` and the `if`). A condition "
+            "reading an unset variable can never match, and the poll then reds "
+            "a correct deploy.")
+
+        # (8c) THE EXHAUSTION GUARD ITSELF, not only the arm it guards. (8) pins
+        # the arm's `::error::` message and its next-statement `exit 1`; (8b) pins
+        # the `break`, the probes and their order. Every one of them survives a
+        # guard that can never FIRE — measured on the committed step:
+        # `if [ "$i" -eq "$MAX_ATTEMPTS" ]` → `if [ "$i" -eq 9999 ]` left the
+        # whole pin suite green, and the loop then ENDS after 20 failed attempts
+        # without ever reaching the `::error::`/`exit 1` (now unreachable), so the
+        # step exits 0 having certified a deploy it never confirmed — a silent
+        # false PASS on a post-merge check, and the mirror of the `break` hole (8b)
+        # closes. The asymmetry mattered: the preflight got its equivalent pin and
+        # the poll — the step this change rewrote — did not.
+        guard_at = next(
+            (i for i, ln in enumerate(poll_lines)
+             if ln.strip() == 'if [ "$i" -eq "$MAX_ATTEMPTS" ]; then'), None)
+        assert guard_at is not None, (
+            "the `Poll deploy completion` exhaustion guard is gone or rewritten "
+            "(expected the line `if [ \"$i\" -eq \"$MAX_ATTEMPTS\" ]; then`). "
+            "Without it the loop ends after $MAX_ATTEMPTS failed attempts "
+            "WITHOUT the `::error::`/`exit 1`, so `verify-legal` exits 0 having "
+            "certified a deploy it never confirmed. Pinning the arm's message "
+            "and its `exit 1` cannot see this: an unreachable arm keeps both.")
+        done_at = next(
+            (i for i, ln in enumerate(poll_lines) if ln.strip() == "done"), None)
+        assert done_at is not None, (
+            "the `Poll deploy completion` `for` loop has no `done` — the pin "
+            "cannot tell whether the exhaustion guard is inside the loop")
+        assert guard_at > cond_at and guard_at < done_at, (
+            "the `Poll deploy completion` exhaustion guard is outside the loop "
+            f"body (guard at {guard_at}, success condition at {cond_at}, `done` "
+            f"at {done_at}). Before the success branch it reds a deploy that "
+            "completed on the final attempt; after `done` it never runs at all.")
+
+
+        # (8) The poll's SUBSTANTIVE condition, not just its failure arm. Pinning
+        # the `::error::`/`exit 1` shape alone certifies that an exhausted poll
+        # reds; it says nothing about WHAT the poll accepts, and the acceptance is
+        # the whole change. Measured, with the arm pins untouched and all of them
+        # green:
+        #   - the RETIRED direction (`[ "$P" = "301" ]`) → 7 passed. That is the
+        #     false RED this PR exists to remove, silently restored.
+        #   - `[ "$P" = "200" ]` alone (drops the Function-produced hop) → 7 passed,
+        #     i.e. the poll certifies a deploy as complete on a static asset the
+        #     PREVIOUS generation also serves — it grades the generation before.
+        #   - `if true; then` → 7 passed: every deploy is certified on attempt 1.
+        #   - the tortoise half `[ "$T" != "301 …" ]` → `[ -z "$T" ]` → 7 passed,
+        #     silencing the stale-host warning.
+        # So the two exact comparisons ARE the contract; assert them literally, on
+        # the whitespace-normalized body so a reindent is free but a different
+        # status, host or path is not.
+        #
+        # ⛔ A LINE WRAP IS FORMATTING, not a semantic change: the backslash-newline
+        # continuation is joined FIRST, so the same condition written over two
+        # source lines still satisfies the pin. (Without this join, a wrap reds
+        # with a message that accuses the contract of a change it did not make —
+        # a false RED on a correct edit, measured.)
+        poll_flat = re.sub(r"[ \t]+", " ", re.sub(r"\\\n[ \t]*", " ", poll_code))
+        for needle, why in (
+            ('if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && '
+             '[ "$P" = "200" ]; then',
+             "the Function-produced `/docs` hop (301 onto the product set) AND the "
+             "company-root `/privacy` 200, in ONE condition"),
+            ('if [ "$T" != "301 https://premiselabs.co/privacy" ]; then',
+             "the tortoise host's PERMANENT 301 onto the company root"),
+        ):
+            assert needle in poll_flat, (
+                "the `Poll deploy completion` step no longer asserts " + why +
+                ". The expected line is:\n  " + needle + "\n"
+                "Without it the poll certifies the wrong deploy: the retired "
+                "direction is the false RED this change removes, a bare `/privacy "
+                "200` (or a bare `/docs` status) grades the PREVIOUS generation "
+                "because it is a static answer, and `if true; then` certifies "
+                "every deploy on attempt 1.")
+
+        # (10) The two REACHES the arm/message pins still could not see, plus the
+        # step's `env:`, all measured GREEN at `7a6f180d54` before this block:
+        #   - `if [ "$i" -eq "$MAX_ATTEMPTS" ]; then` → `if false; then`: the poll's
+        #     ONLY fail-closed arm becomes unreachable, 7 passed, and the driven
+        #     body certifies a retired-direction deploy after printing all 20
+        #     attempt lines (`exit 0`).
+        #   - `MAX_ATTEMPTS=20` → `MAX_ATTEMPTS=0`: `seq 1 0` is empty, the loop
+        #     body executes nothing at all, exit 0, 7 passed.
+        #   - a step-level `env: {GITHUB_ENV: /dev/null}` on `Host preflight`: the
+        #     export still runs, the line is live, the pin reads `>> "$GITHUB_ENV"`
+        #     — and nothing is written. 7 passed, and the tortoise half skips.
+        #   - widening the hop `case` arm to `200|5??|*)`: the warn arm swallows
+        #     every status, the fail-closed arm is unreachable, 7 passed.
+        # Each is one line in the guarded file, none touches a message or an
+        # `exit`, and each restores the #8605 false PASS — the same argument as
+        # every pin above, so they are pinned the same way: by the literal.
+        # A trailing `# …` is a COMMENT and a trailing `;` is a SEPARATOR, not part
+        # of the literal (same rule as every other pin in this class): grading the
+        # raw text redded a comment-only or `;`-only edit with a message about the
+        # literal being gone (measured), which tells the next author to weaken the
+        # pin.
+        attempts = re.search(
+            r"^\s*MAX_ATTEMPTS=(\d+)\s*;?\s*(?:#.*)?$", poll_code, re.M)
+        assert attempts and int(attempts.group(1)) > 0, (
+            "the `Poll deploy completion` step's `MAX_ATTEMPTS` is not a positive "
+            f"integer literal (found {attempts.group(1) if attempts else None!r})."
+            " At 0, `seq 1 0` yields nothing, the loop body never runs, and the "
+            "step exits 0 without polling anything — a green deploy check that "
+            "checked nothing.")
+        assert 'if [ "$i" -eq "$MAX_ATTEMPTS" ]; then' in poll_flat, (
+            'the `Poll deploy completion` step no longer gates its exhaustion arm '
+            'on `if [ "$i" -eq "$MAX_ATTEMPTS" ]; then`. Any other condition '
+            "(`if false`, a variable that never matches) makes the ONLY fail-closed "
+            "arm unreachable while its `::error::` message and `exit 1` stay intact "
+            "for the pins above to read: the loop then answers every deploy with "
+            "`exit 0` after printing every attempt line.")
+        for pinned_step, label in ((poll, "Poll deploy completion"),
+                                   (_deploy_preflight_step(), "Host preflight")):
+            step_env = str((pinned_step or {}).get("env") or "")
+            assert "GITHUB_ENV" not in step_env, (
+                f"the `{label}` step binds `GITHUB_ENV` in its own `env:` "
+                f"({step_env!r}). The export line still runs and still LOOKS live, "
+                "but it writes wherever that binding points (`/dev/null` is one "
+                "line), so `TORTISE_HOST_CHECK=1` never reaches the suite, the "
+                "tortoise half skips green and nothing else fetches the product "
+                "URL — the #8605 false PASS, one `env:` key wide.")
+        assert 'if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then' in code, (
+            'the `Host preflight` step no longer classifies NO ANSWER with '
+            '`if [ -z "$HOP_CODE" ] || [ "$HOP_CODE" = "000" ]; then`. Any other '
+            "condition turns the no-answer propagation arm into dead code: a "
+            "unreachable host then falls into the `case`, where `000` has no arm, "
+            "so `*)` reds a stale-DNS deploy that #677 says must not red.")
+        _pre = code.splitlines()
+        # A trailing `# …` is a COMMENT, not part of the pattern (same rule as the
+        # warn-label pin below): grading the raw text redded a comment-only edit
+        # as a widening (measured).
+        _pre_labels = [_strip_shell_comment(ln).strip() for ln in _pre]
+        # ⛔ Tolerate SPACE around the pattern, the same rule the arm-set pin in
+        # `test_the_preflight_asserts_the_product_page_before_any_skip_arm`
+        # applies: `200|5?? )` AND `200 | 5??)` are the same label to the shell
+        # (bash-verified), and grading the exact string redded them (measured)
+        # while that pin accepted the first and — until it was fixed in the same
+        # commit — refused the second, i.e. contradictory verdicts inside one
+        # test for one cosmetic space. Both pins now normalise the same way.
+        assert any(re.fullmatch(r"200\s*\|\s*5\?\?\s*\)", ln)
+                   for ln in _pre_labels), (
+            "the `Host preflight` step's warn arm no longer has the status set it "
+            "was measured against — `200|5??` and nothing else. Widening it "
+            "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
+            "the fail-closed `*)` arm below is unreachable while its `::error::` "
+            "message and `exit 1` keep the arm pins green: a 301 onto the wrong "
+            "target, a non-301 3xx and a 4xx all warn-and-skip, and the tortoise "
+            "half skips green.")
+
+        # (9) The PREFLIGHT's two substantive conditions as well — the arms above
+        # are pinned by their messages, which stay intact when the CONDITION dies
+        # or the certified arm stops certifying. Measured with every arm pin green:
+        #   - `if [ "$TARGET_CODE" != "200" ]; then` → `if false; then` was 7
+        #     passed: the deploy's own product page becomes unasserted while the
+        #     `::error::` / `exit 1` text sits there for the pin to read.
+        #   - `301) ;;` → `301) exit 0 ;;` was 7 passed: a healthy 301 now leaves
+        #     the step before the Location compare, so `TORTISE_HOST_CHECK=1` is
+        #     never written and the whole tortoise half skips green — #8605.
+        pre_lines = code.splitlines()
+        assert any(
+            ln.strip() == 'if [ "$TARGET_CODE" != "200" ]; then'
+            for ln in pre_lines), (
+            "the `Host preflight` step's product-URL guard is no longer "
+            '`if [ "$TARGET_CODE" != "200" ]; then`. Any other condition (a '
+            "`true`, a redeclared variable, a status set that includes 301) turns "
+            "the step's OWN-artifact assertion into dead code while its "
+            "`::error::`/`exit 1` arm stays intact for the arm pins to read — so "
+            "a deploy that shipped without its product page reds nothing.")
+        case_at = next(
+            (i for i, ln in enumerate(pre_lines)
+             if ln.strip() == 'case "$HOP_CODE" in'), None)
+        assert case_at is not None, (
+            'the `Host preflight` step no longer switches on `case "$HOP_CODE" '
+            'in` — the hop-status classification this pin pairs with is gone')
+        # ⛔ SPACE BEFORE THE `)` IS FORMATTING: `301 )` is the same arm as`301)`
+        # to the shell, and requiring the paren to abut the pattern redded it
+        # (measured 1 failed, 9 passed) — the same false RED the label-set pin
+        # was already fixed for.
+        arm_at = next(
+            (i for i in range(case_at, len(pre_lines))
+             if re.fullmatch(r"\s*301\s*\).*", pre_lines[i])), None)
+        assert arm_at is not None, (
+            "the `Host preflight` step's `case` has no `301` arm — the one status "
+            "it certifies")
+        arm_body = _strip_shell_comment(pre_lines[arm_at].strip())
+        assert not re.search(r"\bexit\b", arm_body), (
+            "the `case` `301` arm runs `" + arm_body + "`. A 301 is the fixture "
+            "this step certifies, so that arm must FALL THROUGH to the Location "
+            "compare; an `exit 0` there approves ANY 301 (including a retired "
+            "target) and never writes `TORTISE_HOST_CHECK=1`, so the tortoise "
+            "half skips green — the #8605 false PASS, one word wide.")
+
+
+        # The hop probe still exists and still names the tortoise host, and the
+        # target it is compared against is the URL whose body was fetched.
+        assert "https://tortoise.premiselabs.co/" in body, (
+            "the `Host preflight` step no longer probes "
+            "tortoise.premiselabs.co/ — the 301 comparison this pin pairs with "
+            "has no subject")
+        assert '"$HOP_LOC" != "$CANONICAL_PRODUCT_URL"' in code, (
+            "the 301's target is no longer compared against "
+            "$CANONICAL_PRODUCT_URL. A literal there can drift from the URL "
+            "whose 200 + marker this step actually fetched.")
+
+    def test_no_guarded_operand_can_be_forced_by_an_inserted_line(self):
+        """Every guarded operand is what its PROBE wrote — not what a line forced.
+
+        (9) and (8c) above grade the CONDITION and the ARM. Both survive a line
+        inserted between the probe and the check that FORCES the operand the
+        condition reads, because the condition keeps its exact text and the
+        message and `exit 1` adjacency stay intact. Measured on the committed
+        step, with every other pin green (0 of 7 red):
+
+          * `TARGET_CODE=200` inserted after the retry loop — the product-URL
+            guard passes whatever the fetch answered, so a deploy that shipped
+            without its product page reds nothing;
+          * `HOP_CODE=301` inserted before the `case` — a retired-direction host
+            takes the certifying arm;
+          * `HOP_LOC="$CANONICAL_PRODUCT_URL"` inserted before the compare — the
+            one-hop Location check passes whatever the host redirected to, and
+            `TORTISE_HOST_CHECK=1` is exported over a wrong host map;
+          * `C=…; P="200"` inserted before the poll's condition — the poll
+            certifies every deploy on attempt 1.
+
+        The shapes are not exotic: `|| true` on a guarded `if` was the reflex
+        this very file documents twice, and a forced operand is the same class.
+        Assert the ASSIGNMENT FORMS, so a second writer of any of these names is
+        a red rather than a silently stronger tree. Each of these variables is
+        written by exactly one probe (plus, for `TARGET_CODE`, its empty
+        initialiser), so the count is the pin.
+        """
+        code_lines = [
+            _strip_shell_comment(ln).strip()
+            for ln in _deploy_preflight_body().splitlines()
+            if not ln.lstrip().startswith("#")]
+        poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
+        poll_lines = [_strip_shell_comment(ln).strip()
+                      for ln in poll_run.splitlines()
+                      if not ln.lstrip().startswith("#")]
+
+        # ⛔ `read` WRITES VARS WITHOUT EVER NAMING AN ASSIGNMENT. Measured on the
+        # committed step, every pin in this class green: `read -r HOP_CODE HOP_LOC
+        # <<< "301 $CANONICAL_PRODUCT_URL"` above the hop compare drove the step
+        # to `exit 0` with `TORTISE_HOST_CHECK=1` over a wrong-target 301
+        # (`https://evil.example/`); `read -r TARGET_CODE <<< 200` certified a
+        # product URL that answers 301; `read -r GITHUB_ENV <<< /dev/null`
+        # rebound the destination and left the env file EMPTY; in the poll,
+        # `read -r C <<< "301 …"` made every deploy certify on attempt 1. `read`
+        # is a builtin whose argument list IS an assignment, so the name-bearing
+        # patterns above cannot see it — refuse it against every guarded name.
+        _guarded = ("TARGET_CODE", "HOP", "HOP_CODE", "HOP_LOC", "C", "P",
+                    "T", "GITHUB_ENV", "TORTISE_HOST_CHECK")
+        # ⛔ THE WHOLE BUILTIN FAMILY, AT COMMAND POSITION, NAME-FREE. `read`,
+        # `readarray` and `mapfile` write their argument NAMES with no `=` and no
+        # listed assignment builtin, so no name-bearing pattern here can see a
+        # write they make. Chasing the guarded NAMES was wrong in both
+        # directions, and a review measured both: `readarray -t P <<< 200` and
+        # `read -r "$X" <<< 200` (the name inside a variable — the same
+        # indirection the `declare ${X}=` pin refuses) wrote the operand with
+        # every pin GREEN, while a LOG LINE — `echo "preflight read HOP_CODE from
+        # the hop"` — matched the name list and was reported as an assignment
+        # that does not exist (a false RED whose cheapest fix is to weaken the
+        # pin). These two steps use NO read-builtin at all, so the honest pin is
+        # the invocation itself: adding one means the operand pins above cannot
+        # grade the write, and it must be re-measured then.
+        # ⛔ POSITION-INDEPENDENT, because "command position" is itself a
+        # spelling. A `{ … }` group, an `if …; then`, a `while …; do` and an
+        # `until …; do` all put the builtin after a `{`/`if`/`while`/`until` that
+        # the command-position alternation did not list, so SIX measured forms
+        # stayed GREEN — `{ read -r HOP_CODE HOP_LOC <<< "301
+        # $CANONICAL_PRODUCT_URL"; }` forced both hop operands with all ten pins
+        # passing, and the driven step then exited 0 writing
+        # `TORTISE_HOST_CHECK=1` over a host answering 200 (the #8605 false
+        # PASS); `if read -r P <<< 200; then :; fi` certified a 404 deploy on
+        # attempt 1. The rule the pin's own message states is the right one and
+        # needs no position: these two bodies contain NO read-builtin, so any
+        # occurrence is refused. Quoted spans are blanked first, so a LOG line
+        # that merely says the word (`echo "preflight read HOP_CODE from the
+        # hop"`) is not an assignment — that false RED is what the name list
+        # produced originally.
+        def _unquoted(line: str) -> str:
+            return re.sub(r"'[^']*'|\"[^\"]*\"", "''", line)
+
+        read_invocation = re.compile(r"\b(?:read|readarray|mapfile)\b")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            hits = [ln for ln in lines
+                    if read_invocation.search(_unquoted(ln))]
+            assert hits == [], (
+                f"the `{where}` step invokes a read-builtin "
+                f"(`read`/`readarray`/`mapfile`): {hits}. It writes its "
+                "argument names with no `=` and no listed assignment builtin, so "
+                "the assignment pins above cannot see the write — measured: "
+                "`read -r HOP_CODE HOP_LOC <<< …` forced the hop target, "
+                "`read -r GITHUB_ENV <<< /dev/null` emptied the env file, and "
+                "`readarray -t P <<< 200` / `read -r \"$X\" <<< 200` forced an "
+                "operand, each with every pin in this class green. Neither step "
+                "uses a read-builtin: write the value literally.")
+
+        # ⛔ A `for` LOOP TARGET IS AN ASSIGNMENT TOO, and it is the one spelling
+        # with no `=`, no builtin and no expansion for the patterns above to
+        # read: measured, `for P in 200; do :; done` inserted above the success
+        # condition left all 10 pins GREEN with `P` forced.
+        # ⛔ `read`/`readarray`/`mapfile` are only the NAMED members of the
+        # family. `for P;` and `for P do` bind the operand too — the implicit
+        # `"$@"` spelling, which needs no `in` — so a pattern that requires `in`
+        # left `set -- 200; for P; do :; done` GREEN with the operand forced to
+        # 200 (measured: the poll's success condition then passed while the real
+        # probe answered 404). Both forms are refused, and the committed
+        # `for attempt in 1 2 3` / `for i in $(seq …)` do not match it.
+        # Graded on the JOINED body too, because a `for` whose list starts on the
+        # NEXT line
+        # (`for P` ⏎ `in 200; do :; done`) is valid shell and forced the operand
+        # with every pin green as well (measured).
+        for_write = re.compile(
+            r"(?<![\w$])for\s+(?:" + "|".join(_guarded)
+            + r")(?:\s+in\b|\s*;|\s+do\b)")
+        # ⛔ A NAMEREF WRITES ITS TARGET with no `=` on the guarded name and no
+        # `$`-expanded declaration target: measured on the committed step,
+        # `declare -n REF=P; REF=200` left ALL ten pins GREEN and forced the
+        # operand, and the same shape on `HOP_LOC`/`HOP_CODE` certifies a
+        # wrong-target 301. The guarded name is either the nameref's alias or its
+        # target, and neither spelling is visible to `assignments()`. These two
+        # steps declare NO nameref at all, so — the same rule as the read-builtin
+        # pin above — refuse the DECLARATION itself rather than chase the name.
+        # `-n` is matched inside a combined flag string (`-rn`, `-nr`) too, and
+        # the position-free form covers `declare -n` at any point in a line.
+        nameref = re.compile(
+            r"(?<![\w$])(?:declare|typeset|local)\s+(?:-\w+\s+)*-\w*n\w*\b")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            # Joined body: a `for P` whose list starts on the NEXT line
+            # (`for P` ⏎ `in 200; do :; done`) is valid shell and forced the
+            # operand with every pin green (measured).
+            hits = [m.group(0) for m in for_write.finditer(" ".join(lines))]
+            assert hits == [], (
+                f"the `{where}` step binds a guarded operand as a `for` loop "
+                f"target: {hits}. A loop target is written by the shell with no "
+                "`=`, no builtin and no expansion, so no pattern above can see "
+                "it (measured: `for P in 200; do :; done` left all 10 pins green "
+                "with the operand forced, and so did the same loop with `in 200` "
+                "on the next line).")
+            namerefs = [ln for ln in lines if nameref.search(_unquoted(ln))]
+            assert namerefs == [], (
+                f"the `{where}` step declares a NAMEREF: {namerefs}. A nameref "
+                "writes its target (or the guarded name becomes an alias for "
+                "something else) with no `=` on the guarded name, no listed "
+                "assignment builtin and no `$`-expanded target, so no pattern "
+                "above can see the write (measured: `declare -n REF=P; "
+                "REF=200` left every pin in this class green with the operand "
+                "forced). Neither step uses a nameref: assign literally.")
+
+        # ⛔ A WRITE CAN BE SPELLED WITH THE NAME INSIDE A VARIABLE, and then no
+        # `NAME=` pattern in this class can see it. Measured: `X=HOP_LOC;
+        # declare ${X}="$CANONICAL_PRODUCT_URL"` inserted above the hop compare
+        # left EVERY pin here green and drove the step to `exit 0` with
+        # `TORTISE_HOST_CHECK=1` over a wrong-target 301. The name is decided at
+        # RUN time, so no list of spellings can enumerate it — refuse the
+        # INDIRECTION rather than chase the spelling: any `declare`/`export`/
+        # `readonly`/`typeset`/`local`/`printf -v` whose TARGET is expanded
+        # instead of a literal identifier.
+        indirect = re.compile(
+            r"(?<![\w$])(?:declare|export|readonly|typeset|local)\b"
+            r"(?:\s+-\w+)*\s+[\"']?\$"
+            r"|printf\s+-v\s+[\"']?\$")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            hits = [ln for ln in lines if indirect.search(ln)]
+            assert hits == [], (
+                f"the `{where}` step builds an assignment TARGET by expansion: "
+                f"{hits}. The written NAME is decided at run time, so no "
+                "name-based pattern in this class can see the write — measured: "
+                "`X=HOP_LOC; declare ${X}=…` forced the hop target with every "
+                "pin green. Write the name literally.")
+
+        def assignments(lines: list[str], name: str) -> list[str]:
+            """Every line that WRITES `name`, under any bash spelling.
+
+            ⛔ NOT a `startswith(f"{name}=")` match. That first version was
+            spelling-dependent, and every one of these walked past it GREEN
+            (0 of 8 pins red): `declare -x HOP_CODE=301 HOP_LOC=…`, `export
+            C=… P="200"`, `eval 'C=…; P="200"'`, `printf -v HOP_CODE 301`,
+            `: "${TARGET_CODE:=200}"`, `readonly HOP_CODE=301`. Two of them were
+            driven against the real step bodies and CERTIFIED a false PASS: the
+            `declare -x` form exited 0 with `TORTISE_HOST_CHECK=1` over a
+            retired-direction host map and over a wrong-target 301, and the
+            `export`/`eval` forms made the poll print "deploy complete …
+            (attempt 1)" with `/docs` 200 + `/privacy` 404.
+
+            So detect a WRITE to the name, not a line that begins with it — the
+            rule `_coe_truthy` states for truthiness, for the same reason: an
+            unlisted spelling silently passes. `:-` / `:+` / `:?` are
+            deliberately NOT in the operator set: the step legitimately READS
+            `'${TARGET_CODE:-no answer}'`, and treating a read as a write would
+            false-red the committed file.
+            """
+            write = re.compile(
+                rf"(?<![\w$]){name}(?:\[[^\]]*\])?(?::=|=)")
+            # ⛔ A SUBSCRIPT IS THE SAME ASSIGNMENT: `HOP_LOC[0]=…` writes element 0
+            # of `HOP_LOC` and leaves the scalar read of the bare name returning
+            # that element — so it forces the operand exactly like `HOP_LOC=…`.
+            # The bare-name pattern above (`{name}(?::=|=)`) cannot see the `[`,
+            # and a review measured the hole on the committed step: measured GREEN
+            # on all ten pins, `HOP_LOC[0]="$CANONICAL_PRODUCT_URL"` certifies a
+            # wrong-target 301 with `TORTISE_HOST_CHECK=1` exported, `HOP_CODE[0]`
+            # takes the certifying arm, and `P[0]=200` / `C[0]=…` certify any deploy
+            # on attempt 1. So the subscript is optional between the name and the
+            # operator, never a way around it.
+            # ⛔ The `-v` TARGET may be QUOTED: `printf -v 'P' 200` writes `P`
+            # exactly like the bare form, and the unquoted-only pattern left it
+            # GREEN (measured, all 10 pins passed) while forcing the operand.
+            # ⛔ The `-v` TARGET may be QUOTED **or ATTACHED**: `printf -v 'P' 200`
+            # and `printf -vP 200` both write `P` (measured in bash), and the
+            # unquoted-space-only pattern left both GREEN while forcing the
+            # operand.
+            printf_v = re.compile(rf"printf\s+-v\s*[\"']?{name}[\"']?\b")
+            return [ln for ln in lines
+                    if write.search(ln) or printf_v.search(ln)]
+
+        target = assignments(code_lines, "TARGET_CODE")
+        assert len(target) == 2, (
+            "the `Host preflight` step assigns `TARGET_CODE` on "
+            f"{len(target)} line(s): {target}. It must be written exactly twice "
+            "— the empty initialiser and the curl probe — so that nothing can "
+            "set it to a passing value after the fetch. A forced "
+            "`TARGET_CODE=200` makes the product-URL guard true for a deploy "
+            "that answered nothing, while its `::error::`/`exit 1` arm stays "
+            "intact for the arm pins to read (measured: green with every other "
+            "pin in this class).")
+        assert target[0] == 'TARGET_CODE=""', (
+            "the first `TARGET_CODE` assignment is not the empty initialiser: "
+            f"{target[0]!r}")
+        assert target[1].startswith("TARGET_CODE=$(curl"), (
+            "the second `TARGET_CODE` assignment is not the curl probe: "
+            f"{target[1]!r}. A literal there is the probe's answer replaced by "
+            "a value nothing measured.")
+
+        hop = assignments(code_lines, "HOP")
+        assert len(hop) == 1 and hop[0].startswith("HOP=$(curl"), (
+            "the `Host preflight` step assigns `HOP` on "
+            f"{len(hop)} line(s): {hop}. It must be written exactly once, by "
+            "the tortoise-host curl probe — a second assignment is a forced "
+            "answer.")
+
+        for name, expected in (("HOP_CODE", 'HOP_CODE="${HOP%% *}"'),
+                               ("HOP_LOC", 'HOP_LOC="${HOP#* }"')):
+            got = assignments(code_lines, name)
+            assert got == [expected], (
+                f"the `Host preflight` step assigns `{name}` on {len(got)} "
+                f"line(s): {got}. It must be written exactly once, as "
+                f"`{expected}` — the parameter expansion of `$HOP`. A literal "
+                f"(`{name}=301`, `{name}=\"$CANONICAL_PRODUCT_URL\"`) forces "
+                "the value the `case`/Location check reads, so the host map "
+                "passes whatever the host actually answered (measured: green "
+                "with every other pin in this class).")
+
+        for name in ("C", "P", "T"):
+            got = assignments(poll_lines, name)
+            assert len(got) == 1 and got[0].startswith(f"{name}=$(curl"), (
+                f"the `Poll deploy completion` step assigns `{name}` on "
+                f"{len(got)} line(s): {got}. It must be written exactly once, "
+                "inside the loop, by its own curl probe. A second assignment "
+                "between the probes and the success condition forces the "
+                "operand, so the poll certifies a deploy it never confirmed "
+                "(measured: `C=…; P=\"200\"` inserted above the condition was "
+                "green with every other pin in this class).")
+
+        # ⛔ THE FILE THE DECISIVE ASSERTION READS IS PART OF THE ASSERTION.
+        # `TARGET_CODE` is only half of the product-URL guard: the other half is
+        # `grep -qF 'data-page="product"' "$ROOT_MARKER_FILE"`, and a line that
+        # WRITES that file with a known-good payload defeats the pair without
+        # touching a single guarded operand. Measured on the committed step:
+        # inserting `echo 'data-page="product"' > "$ROOT_MARKER_FILE"` after the
+        # probe left ALL ten pins GREEN while the fetched body was overwritten,
+        # so the arm that exists to red a deploy shipping a marker-less product
+        # page could never fire — the inert-enforcer false PASS.
+        # A REDIRECT is the spelling to refuse (`>`, `>>`, `tee`); the probe's own
+        # `-o "$ROOT_MARKER_FILE"` and the grep's READ are not redirections and
+        # must stay legal, which is why this grades the operator and not the
+        # name.
+        marker_writes = [
+            ln for ln in code_lines
+            if re.search(r">>?\s*\"?\$\{?ROOT_MARKER_FILE\b", ln)
+            or re.search(r"\btee\b[^\n]*\$\{?ROOT_MARKER_FILE\b", ln)]
+        assert marker_writes == [], (
+            "the `Host preflight` step WRITES `$ROOT_MARKER_FILE` with a "
+            f"redirection: {marker_writes}. The marker assertion reads THAT "
+            "file, so a writer can replace the fetched body with a known-good "
+            "marker and the product-page arm can never fire — the marker miss "
+            "this step exists to catch (measured: all ten pins green with the "
+            "fetched body replaced). The probe's `-o \"$ROOT_MARKER_FILE\"` is "
+            "the one legitimate writer.")
+
+    def test_the_effective_date_fetch_keeps_its_own_time_bound(self):
+        """The warn-only date step's `curl` carries `--max-time`, and it stays.
+
+        This one is not a fail-open hole — the step is warn-only by design, so a
+        slow fetch lands in the same `::warning::cannot compare … skipping` arm
+        with or without the bound. It is a HANG bound, and it needs a pin rather
+        than a comment because deleting the flag changes nothing any other pin
+        can see: `SERVED_DATE` appears nowhere else under `tests/`, so the flag
+        could be removed with every assertion in this class still green
+        (measured on the committed workflow: `--max-time 20` deleted from this
+        fetch left the whole `-k "ProductRootMarker or preflight"` selection
+        green).
+
+        What the bound buys: a stalled transfer holds the post-merge
+        `verify-legal` job open for GitHub's 360-minute default until the job
+        timeout kills it (the job declares no `timeout-minutes`), and `|| true`
+        cannot release that — it only runs once curl RETURNS. So the flag is the
+        only thing between a hung socket and a six-hour run. It does NOT block a
+        merge: `verify-legal` is not a required status check on `main` — it runs
+        post-merge, on `push: branches: [main]` — so what is at stake is a burned
+        runner and a stalled run, not a blocked PR.
+
+        Pinned on the `SERVED_DATE` assignment line specifically, not on the step
+        or the file: a `--max-time` elsewhere in `deploy-pages.yml` says nothing
+        about this fetch, and a bound on a different probe is exactly the
+        adjacent-green reading these pins exist to refuse. The BOUND is checked,
+        not the token — `--max-time=0` disables the timeout and `--max-time 9999`
+        outlives the job, and both leave a `"--max-time" in line` pin green.
+        """
+        step = _deploy_step("Effective-date comparison (warn-only)")
+        body = step.get("run")
+        assert isinstance(body, str) and body.strip(), (
+            "the `verify-legal` step 'Effective-date comparison (warn-only)' has "
+            "no `run:` body — the served-date comparison moved or was removed")
+        # Join `\`-continuations FIRST: a rewrap is formatting, and a pin that
+        # reds on it tells the next author to weaken the pin rather than fix the
+        # step. Same join the preflight body uses.
+        joined = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
+        lines = [ln.strip() for ln in joined.splitlines() if ln.strip()]
+        fetch = [ln for ln in lines if ln.startswith("SERVED_DATE=$(curl")]
+        assert len(fetch) == 1, (
+            "the effective-date step no longer has exactly one "
+            f"`SERVED_DATE=$(curl …` assignment (found {len(fetch)}: {fetch}). "
+            "More than one is a second answer deciding whether the comparison "
+            "runs at all.")
+        # The bound is graded by `_curl_time_bounds` — the ONE implementation,
+        # shared with the probe pins below so the two cannot drift apart (its
+        # docstring carries the measured defeats it refuses).
+        bounds = _curl_time_bounds(fetch[0])
+        at_most = (
+            float(bounds[0])
+            if len(bounds) == 1 and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0])
+            else None)
+        assert at_most is not None and 0 < at_most <= 60, (
+            "the served-date `curl` has no usable time bound: "
+            f"{fetch[0]!r} (found {len(bounds)}: {bounds}). It needs exactly one "
+            "`--max-time`/`-m` bound in (0, 60] seconds, and the pin grades what "
+            "curl actually reads: a DUPLICATE wins with its last occurrence "
+            "(`--max-time 20 -m 0` disables it while reading healthy), "
+            "`--max-time=0` DISABLES it, a value past the 360-minute job default "
+            "is no bound at all, and a `--max-time` inside a quoted pattern or a "
+            "trailing comment is never passed to curl. Without a real bound a "
+            "stalled transfer holds the post-merge "
+            "`verify-legal` job open until GitHub's 360-minute job default; "
+            "`|| true` cannot release it, because it only runs once curl "
+            "RETURNS. The step is warn-only, so nothing else in this repo "
+            "notices the flag is gone.")
+    def test_the_retry_budgets_and_probe_flags_are_what_the_comments_promise(self):
+        """The loops must WAIT, and the probes must not follow the fixture.
+
+        Every pin above grades reachability and operands: that the probes are
+        issued, that the guard is reachable, that the arms exist, that nothing
+        re-forces a guarded value. None of them grades the FLAGS the probes carry
+        or HOW LONG the loops are willing to wait, so both can be narrowed to a
+        single instant with all of them green. Measured on the committed steps,
+        each **8 passed**:
+
+          * `-L` added to the `/docs` probe: curl follows the fixture's 301 and
+            reports the TARGET's status (verified live: plain →
+            `301 https://premiselabs.co/tortoise/docs`, with `-L` → `200 `), so
+            `$C` can never equal the pinned literal — 19 attempts, `::error::`,
+            and a CORRECT deploy reds. That is the "assertion that cannot pass
+            on a correct deploy" class this PR removes.
+          * `--max-time` removed from a probe: the poll's own comment says it
+            "bounds the WAIT, so a blackholed connect or a stalled transfer
+            cannot hold the retry loop", and this step runs in a
+            `cancel-in-progress: false` concurrency group with no
+            `timeout-minutes` anywhere in the workflow — one stalled transfer
+            then holds the post-merge `verify-legal` job until GitHub's
+            360-minute default. (`verify-legal` is NOT a required check on
+            `main`; it runs post-merge on push, so the cost is a burned runner
+            and a stalled run, not a blocked PR.)
+          * `MAX_ATTEMPTS=20` → `1` / `2`, `sleep 30` → `sleep 1`,
+            `for attempt in 1 2 3` → `for attempt in 1`, `sleep 5` → `sleep 0`:
+            the retry budget the step comments promise is gone, and a deploy
+            that is merely still propagating reds.
+        """
+        poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
+
+        def _statements(body: str) -> list[str]:
+            """Continuations JOINED, trailing comments stripped, comments dropped.
+
+            A `\\`-continuation is exactly where a cosmetic rewrap lands
+            (`C=$(curl -s \\` + newline + `--max-time 20 …` is the same argv to
+            the shell), and a pin that reds on a rewrap tells the next author to
+            weaken the pin rather than fix the step — the rule `code` and
+            `poll_flat` above already follow. Trailing comments are stripped so
+            a commented-out `sleep 30` cannot satisfy a literal.
+            """
+            flat = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
+            return [
+                _strip_shell_comment(ln).strip()
+                for ln in flat.splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+
+        poll_lines = _statements(poll_run)
+        pre_lines = _statements(_deploy_preflight_body())
+
+        # ⛔ EVERY PROBE THAT DECIDES SOMETHING, not only the ones the poll reads.
+        # `TARGET_CODE` is the product-URL fetch — the preflight's PRIMARY
+        # assertion — and it was the one probe with no flag pin: deleting its
+        # `--max-time` left every pin green (measured). `-L` there is worse in the
+        # other direction: curl follows a 301 and reports the target's 200, so a
+        # URL that does not answer 200 at all passes.
+        for name, lines, where in (
+                ("C", poll_lines, "poll's"),
+                ("P", poll_lines, "poll's"),
+                ("T", poll_lines, "poll's"),
+                ("HOP", pre_lines, "preflight's hop"),
+                ("TARGET_CODE", pre_lines, "preflight's product-URL")):
+            probes = [ln for ln in lines
+                      if re.search(rf"(?:^|\s){name}=\$\(curl", ln)]
+            assert len(probes) == 1, (
+                f"the {where} `{name}` probe is not exactly one curl "
+                f"assignment: {probes}")
+            probe = probes[0]
+            assert not _follows_redirects(probe.split()), (
+                f"the {where} `{name}` probe follows redirects "
+                f"(`-L`/`--location`/`--location-trusted`): {probe!r}. curl then "
+                "reports the "
+                "redirect TARGET's status instead of the fixture's own, so a "
+                "status this step decides on is read from somewhere else: in "
+                "the poll the success condition can never match and a CORRECT "
+                "deploy reds after exhausting the attempts, and on the "
+                "product-URL probe it passes for a URL that does not answer 200 "
+                "at all.")
+            bounds = _curl_time_bounds(probe)
+            at_most = (
+                float(bounds[0])
+                if len(bounds) == 1
+                and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0]) else None)
+            assert at_most is not None and 0 < at_most <= 60, (
+                f"the {where} `{name}` probe has no usable time bound: "
+                f"{probe!r} (found {len(bounds)}: {bounds}). The step's own "
+                "comment says `--max-time` bounds the WAIT so a blackholed "
+                "connect cannot hold the loop, and the poll step runs in a "
+                "`cancel-in-progress: false` concurrency group with no "
+                "`timeout-minutes` anywhere in the workflow — one stalled "
+                "transfer then holds the post-merge `verify-legal` job until "
+                "GitHub's 360-minute default. The BOUND is graded, not the "
+                "token: `--max-time 0` DISABLES it and `--max-time 9999` "
+                "outlives the job (both measured GREEN on a `\"--max-time\" in "
+                "line` pin), and `-m` is the same flag in its short spelling.")
+
+        # ⛔ Quoting is cosmetic: `sleep "30"` and `for attempt in "1" "2" "3"`
+        # are the same words to the shell, so the token comparison below runs on
+        # the words the shell SEES — the same class as the quoted
+        # `--max-time "20"` that `_curl_time_bounds` already accepts (measured:
+        # both quoted forms were RED on the raw-text comparison).
+        def _spoken(line: str) -> str:
+            return re.sub(r"([\"'])(\d+(?:\.\d+)?)\1", r"\2", line)
+
+        said = [_spoken(ln) for ln in pre_lines + poll_lines]
+
+        def _carries(literal: str, lines: list[str]) -> bool:
+            """Does some line carry `literal` as WHOLE tokens?
+
+            A raw substring match accepts a SUPERSET as the same budget:
+            `sleep 30` → `sleep 300` reads GREEN on `literal in ln` (measured),
+            and a tenfold longer wait is not the budget the comment promises
+            either. `;` is folded to a separator so `for attempt in 1 2 3; do`
+            still carries the tokens `1 2 3`.
+            """
+            want = literal.replace(";", " ").split()
+            for ln in lines:
+                have = ln.replace(";", " ").split()
+                for i in range(len(have) - len(want) + 1):
+                    if have[i:i + len(want)] == want:
+                        return True
+            return False
+
+        for literals, why in (
+                (("for i in $(seq 1 $MAX_ATTEMPTS); do",),
+                 "the poll's attempt loop. Pinning `MAX_ATTEMPTS=20` alone left "
+                 "the LOOP free, and narrowing it is a false PASS rather than a "
+                 "false RED: `for i in 1; do` means `$i` can never reach "
+                 "`$MAX_ATTEMPTS`, so the exhaustion arm never fires and the "
+                 "step exits 0 with no `::error::` after one attempt (measured: "
+                 "404 everywhere, exit 0, no annotation, all 10 pins green)"),
+                (("MAX_ATTEMPTS=20",),
+                 "the poll's attempt budget. A `1`/`2` budget checks one or two "
+                 "instants and reds a deploy that is still propagating, while "
+                 "the step comment still promises ~10 minutes"),
+                (("for attempt in 1 2 3", "for attempt in {1..3}"),
+                 "the preflight's 3 bounded attempts. One attempt reds a correct "
+                 "deploy on a single blip — the class this PR removes. "
+                 "`{1..3}` is the same three attempts in a different spelling, "
+                 "so it is accepted rather than redded"),
+                (("sleep 5",),
+                 "the preflight's inter-attempt wait, whose comment promises "
+                 "'3 attempts, 5s'")):
+            assert any(_carries(lit, said) for lit in literals), (
+                f"the retry loops no longer carry `{literals[0]}` — {why}. The "
+                "pins above grade reachability only, so the wait can be narrowed "
+                "to a single instant with every one of them green (measured: 8 "
+                "passed with this literal changed). Lines are compared as WHOLE "
+                "tokens after joining continuations and stripping a trailing "
+                "`# …`, so a comment or a re-spacing of the same loop is not a "
+                "budget change, and `sleep 300` is not `sleep 30`.")
+
+        # ⛔ ANCHORED, NOT SEARCHED (measured, and reproduced here). The literals
+        # above are only as good as WHERE they are found, and a body-wide search
+        # is satisfied by a decoy: narrow the poll's loop to `for i in 1; do` AND
+        # insert `for i in $(seq 1 $MAX_ATTEMPTS); do :; done` into the preflight
+        # (or into a dead `if false` branch INSIDE the poll), and the search above
+        # stays GREEN over exactly the false PASS it exists to refuse — driven,
+        # the step exited 0 after ONE attempt with no `::error::`.
+        # So each literal is graded on the ONE line that SPENDS it, and that line
+        # must be unique in its own step: a second copy anywhere is a decoy.
+        def _spoken_line(ln: str) -> str:
+            """One canonical spelling for token comparison (`;` as a separator)."""
+            return " ".join(_spoken(ln).replace(";", " ").split())
+
+        def _only_index(lines: list[str], pattern: str, what: str) -> int:
+            hits = [i for i, ln in enumerate(lines) if re.search(pattern, ln)]
+            assert len(hits) == 1, (
+                f"the {what} is not exactly one line of its own step "
+                f"(found {len(hits)}: {[lines[i] for i in hits]}). A second "
+                "line — a decoy in this step, or the same statement copied into "
+                "the sibling step — satisfies a body-wide search while the REAL "
+                "statement is narrowed: the inert-enforcer false PASS these "
+                "pins refuse.")
+            return hits[0]
+
+        _poll_loop_at = _only_index(
+            poll_lines, r"^for\s+i\s+in\b", "poll's attempt loop")
+        assert _carries("for i in $(seq 1 $MAX_ATTEMPTS); do",
+                        [_spoken_line(poll_lines[_poll_loop_at])]), (
+            "the poll's attempt loop is not "
+            f"`for i in $(seq 1 $MAX_ATTEMPTS); do` "
+            f"(found {poll_lines[_poll_loop_at]!r}). Narrowing it (e.g. "
+            "`for i in 1; do`) leaves `MAX_ATTEMPTS=20` intact and makes `$i` "
+            "unable to REACH it, so the only fail-closed arm never fires and the "
+            "step exits 0 with no `::error::` — measured: exit 0 after one "
+            "attempt, no annotation, every other pin green.")
+        _budget_at = _only_index(
+            poll_lines, r"^MAX_ATTEMPTS=", "poll's `MAX_ATTEMPTS` budget")
+        assert _carries("MAX_ATTEMPTS=20",
+                        [_spoken_line(poll_lines[_budget_at])]), (
+            "the poll's attempt budget is not `MAX_ATTEMPTS=20` "
+            f"(found {poll_lines[_budget_at]!r}). A `1`/`2` budget checks one or "
+            "two instants and reds a deploy that is still propagating, while "
+            "the step comment still promises ~10 minutes.")
+        # The WAIT is graded by POSITION, not by the tokens appearing somewhere:
+        # `sleep 30 &` keeps both tokens and returns immediately — measured wall
+        # 1.0 s against the committed 570.7 s, with every pin green — and the
+        # body's last statement is the only place the wait does its job.
+        _done_at = _only_index(poll_lines, r"^done$", "poll's loop terminator")
+        _wait = _spoken_line(poll_lines[_done_at - 1])
+        assert _wait == "sleep 30", (
+            "the poll's inter-attempt wait is not the loop body's last statement, "
+            f"as a plain blocking `sleep 30` (found {poll_lines[_done_at - 1]!r}). "
+            "A shorter or BACKGROUNDED wait (`sleep 30 &`, `timeout 1 sleep 30`, "
+            "or the sleep moved after `done`) turns the documented ~10-minute "
+            "budget into seconds while the step comment still promises it — "
+            "measured: `sleep 30 &` spent 1.0 s where the committed step spent "
+            "570.7 s.")
+        _pre_loop_at = _only_index(
+            pre_lines, r"^for\s+attempt\s+in\b", "preflight's attempt loop")
+        _pre_loop = _spoken_line(pre_lines[_pre_loop_at])
+        assert any(_carries(lit, [_pre_loop])
+                   for lit in ("for attempt in 1 2 3",
+                               "for attempt in {1..3}")), (
+            "the preflight's attempt loop is not three attempts "
+            f"(found {pre_lines[_pre_loop_at]!r}; `{{1..3}}` is the same three "
+            "and is accepted). One attempt reds a correct deploy on a single "
+            "blip — the class this PR removes.")
+        _pre_spoken = [_spoken_line(ln) for ln in pre_lines]
+        _only_index(
+            _pre_spoken, r"\bsleep\s+5\b", "preflight's inter-attempt wait")
+        # ⛔ ANCHORED TOO, and this one was not: `\bsleep\s+5\b` matches ANY
+        # line carrying the tokens, so one decoy (`if false; then sleep 5; fi`)
+        # became the graded line while the real wait was narrowed to `sleep 1` —
+        # measured GREEN. The wait that matters is the loop body's LAST
+        # STATEMENT, so grade that: the tail before `done` is JOINED (a
+        # `\`-rewrap or a three-line `if` is the same statement to bash —
+        # measured: grading the literal previous line redded a correct wait with
+        # "found 'fi'") and matched WHOLE, which is what refuses the spend-nothing
+        # spellings `sleep 5 &`, `timeout 1 sleep 5` and a `-lt 0` guard that is
+        # never true (all three measured GREEN under a token carry).
+        _pre_done_at = _only_index(
+            _pre_spoken, r"^done$", "preflight's loop terminator")
+        _pre_tail = " ".join(_pre_spoken[max(0, _pre_done_at - 3):_pre_done_at])
+        # ⛔ `_spoken_line` strips the `;` SEPARATORS (they are formatting to the
+        # shell), so the canonical body is `if [ "$attempt" -lt 3 ] then sleep 5
+        # fi` — one line or three, it normalises to the same statement.
+        _PRE_WAIT = r'(?:if \[ "\$attempt" -lt 3 \] then )?sleep 5(?: fi)?'
+        assert re.search(_PRE_WAIT + r"$", _pre_tail), (
+            "the preflight's inter-attempt wait is not `sleep 5` as the loop "
+            f"body's last statement (found {_pre_tail!r}), which is what its "
+            "comment promises ('3 attempts, 5s'). A decoy `sleep 5` elsewhere "
+            "in the step is not the wait, and `sleep 5 &` / `timeout 1 sleep 5` "
+            "/ a `-lt 0` guard spend nothing.")
+        assert [ln for ln in _pre_spoken
+                if re.search(r"\bsleep\b", ln)
+                and not re.fullmatch(_PRE_WAIT, ln)] == [], (
+            "the preflight step invokes `sleep` somewhere other than its "
+            "inter-attempt wait — a decoy the position pin would not reach.")
+        # ⛔ A SHADOWING DEFINITION SPENDS NOTHING WHILE THE LINE STILL READS
+        # RIGHT. `sleep() { :; }` inserted in either body leaves `sleep 30` / the
+        # wait textually intact and the retries run back-to-back (measured:
+        # GREEN). Same family as the `read`-builtin pin: the step invokes no
+        # shell function of its own, so any `sleep`/`read` definition is
+        # refused.
+        _shadowed = [
+            ln for ln in pre_lines + poll_lines
+            if re.search(
+                r"\b(?:function\s+(?:sleep|read|curl)\b"
+                r"|(?:sleep|read|curl)\s*\(\s*\)"
+                r"|alias\s+(?:sleep|read|curl)\b)", ln)]
+        assert _shadowed == [], (
+            "a step DEFINES `sleep`/`read`/`curl` as a shell function or alias: "
+            f"{_shadowed}. The pinned statements still read right while spending "
+            "nothing — `sleep() { :; }` runs the retry loop back-to-back, so the "
+            "documented ~10-minute budget is zero and a deploy that is merely "
+            "propagating reds (measured GREEN on every pin in this class).")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
@@ -17087,3 +18948,230 @@ class TestCssDesktopReachAndSpecificity:
                 f"`{mutant}` applies at 1440x900 but the reach reader did not "
                 "see `.pricing-card .btn { margin-top: 0 }`, so the CTA rows "
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
+
+
+class TestTheDeployGateStepsAreDrivenNotJustRead:
+    """Grade the two step bodies' EFFECT, not the text a pin can read.
+
+    ⛔ WHY THIS CLASS EXISTS (measured, review round 6 of PR #14999). Everything
+    in `TestProductRootMarkerContract` grades TEXT: a line's opening keyword, its
+    indent, whether a window of lines contains a statement. The shell grades
+    something else — statements and process lifetime — and the gap is not
+    theoretical. Each of these kept every text pin GREEN over a `Poll deploy
+    completion` / `Host preflight` body that no longer enforced anything
+    (`pytest -k "ProductRootMarker or preflight"` = 10 passed, whole file 260
+    passed), and each was DRIVEN to show the effect:
+
+      * `true; exit 0` (or `{ :; exit 0; }`, `false || exit 0`) as the poll
+        loop's first statement — the pin matched `^exit\\b`, the line starts with
+        `true` — driven: rc=0, ZERO probes, no `::error::`;
+      * `exit 0` written ONE SPACE deeper than the compare — the pin treated
+        indent as meaning, the shell does not — driven: a wrong-target 301
+        (`https://evil.example/tortoise`) accepted, rc=0, no `::error::`, and
+        `TORTISE_HOST_CHECK=1` never written;
+      * `trap 'exit 0' EXIT` — the body runs IN FULL (probes, messages,
+        `::error::` and all) and only the process status flips — driven: rc=0
+        with 60 probes and an `::error::` in the log;
+      * `exec /bin/true` — driven: rc=0, 0 probes, not one assertion reached;
+      * `exit 0` immediately after the success branch's `fi` — outside the pin's
+        window — driven: rc=0 after 3 probes, the exhaustion guard dead code.
+
+    No enumeration of spellings closes that set: every round of this PR has added
+    one more and the next round found another (the durable form is filed as
+    #14995). What DOES close it is the property this class asserts — run the real
+    `run:` body and check what the PROCESS did. A defusal of any spelling flips
+    one of: the exit status, the number of probes issued, or whether
+    `TORTISE_HOST_CHECK=1` reached `$GITHUB_ENV`.
+
+    The stubs are the bound, and they are named here so the class cannot be read
+    as more than it is: `curl` answers from a table keyed by URL and honours
+    `-o`/`-w` exactly as these two bodies use them (a URL absent from the table
+    is a harness ERROR, exit 99, never a plausible status), and `sleep` returns
+    immediately so 20 attempts cost nothing. What is NOT modelled: TLS, real
+    redirect chains, `--max-time` expiry, and any curl flag these bodies do not
+    pass. The bodies are run under `bash -e`, which is the shell the job's own
+    logs record (`/usr/bin/bash -e {0}`).
+    """
+
+    CURL_STUB = """#!/usr/bin/env bash
+    # Answer from $STUB_FILE (`<url> <code> <location|->`) and log every probe.
+    # An unstubbed URL is a HARNESS error: a step that starts fetching somewhere
+    # else must not be graded green by a stub that guessed.
+    args=("$@")
+    fmt=""; out=""; i=0
+    while [ "$i" -lt "${#args[@]}" ]; do
+      case "${args[$i]}" in
+        -w) i=$((i + 1)); fmt="${args[$i]}" ;;
+        -o) i=$((i + 1)); out="${args[$i]}" ;;
+      esac
+      i=$((i + 1))
+    done
+    url="${args[$((${#args[@]} - 1))]}"
+    printf '%s\\n' "$url" >> "$PROBE_LOG"
+    code=""; loc=""
+    while read -r u c l; do
+      if [ "$u" = "$url" ]; then code="$c"; loc="$l"; fi
+    done < "$STUB_FILE"
+    if [ -z "$code" ]; then
+      echo "harness-error: unstubbed url $url" >&2
+      exit 99
+    fi
+    if [ -n "$out" ] && [ "$out" != "/dev/null" ] && [ "$loc" = "-" ]; then
+      printf '<html><body data-page="product">stub</body></html>' > "$out"
+    fi
+    case "$fmt" in
+      *redirect_url*)
+        if [ "$loc" = "-" ]; then printf '%s ' "$code"; else printf '%s %s' "$code" "$loc"; fi ;;
+      *) printf '%s' "$code" ;;
+    esac
+    """
+
+    def _run_step(
+        self,
+        run_body: str,
+        contract: dict[str, tuple[str, str]],
+        tmp_path: Path,
+    ) -> tuple[int, str, str, list[str]]:
+        """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes)."""
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        curl = bin_dir / "curl"
+        curl.write_text(textwrap.dedent(self.CURL_STUB))
+        curl.chmod(0o755)
+        # A real `sleep 30` x 19 would make this test a 10-minute one.
+        sleep_stub = bin_dir / "sleep"
+        sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+        sleep_stub.chmod(0o755)
+
+        stub_file = tmp_path / "stub.txt"
+        stub_file.write_text(
+            "".join(f"{url} {code} {loc}\n" for url, (code, loc) in contract.items()))
+        probe_log = tmp_path / "probes.txt"
+        probe_log.write_text("")
+        env_file = tmp_path / "github_env.txt"
+        env_file.write_text("")
+
+        script = tmp_path / "step.sh"
+        script.write_text(run_body)
+        environ = dict(os.environ)
+        environ.update(PATH=f"{bin_dir}{os.pathsep}{environ.get('PATH', '')}",
+                       STUB_FILE=str(stub_file), PROBE_LOG=str(probe_log),
+                       GITHUB_ENV=str(env_file), RUNNER_TEMP=str(tmp_path))
+        done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
+            ["bash", "-e", str(script)], capture_output=True, text=True,
+            env=environ, timeout=120, check=False)
+        probes = [ln for ln in probe_log.read_text().splitlines() if ln]
+        return (done.returncode, done.stdout + done.stderr,
+                env_file.read_text(), probes)
+
+    # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
+    PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+        "https://premiselabs.co/tortoise": ("200", "-"),
+        "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
+    }
+    POLL_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+        "https://premiselabs.co/docs": ("301", "https://premiselabs.co/tortoise/docs"),
+        "https://premiselabs.co/privacy": ("200", "-"),
+        "https://tortoise.premiselabs.co/privacy": ("301", "https://premiselabs.co/privacy"),
+    }
+
+    def test_the_preflight_enables_the_tortoise_half_only_on_a_healthy_map(
+        self, tmp_path: Path,
+    ) -> None:
+        """Healthy: rc=0 AND the export written. Wrong target: rc!=0, no export."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        assert "TORTISE_HOST_CHECK=1" in body, (
+            "the `Host preflight` step no longer writes TORTISE_HOST_CHECK — "
+            "this driver has lost its subject")
+
+        rc, out, env_text, probes = self._run_step(body, self.PREFLIGHT_CONTRACT, tmp_path / "ok")
+        assert (rc, "TORTISE_HOST_CHECK=1" in env_text) == (0, True), (
+            "driving the committed `Host preflight` body against a HEALTHY host "
+            f"map did not enable the tortoise half (rc={rc}, "
+            f"export={'TORTISE_HOST_CHECK=1' in env_text}, out={out[-400:]!r}). "
+            "Those five tests then SKIP green, so the host map is graded by "
+            "nothing — the #8605 false PASS this step exists to retire.")
+        assert probes, "the driven preflight issued no probe at all"
+
+        wrong = dict(self.PREFLIGHT_CONTRACT)
+        wrong["https://tortoise.premiselabs.co/"] = ("301", "https://evil.example/tortoise")
+        (tmp_path / "wrong").mkdir()
+        rc, out, env_text, _ = self._run_step(body, wrong, tmp_path / "wrong")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a 301 onto the "
+            "WRONG target exited 0 — the step's only deduction (the "
+            f"`$HOP_LOC` compare) did not fire: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "the wrong-target 301 still enabled the tortoise half, so a host map "
+            "landing anywhere at all passes")
+
+    def test_the_preflight_warns_and_skips_on_a_stale_map(self, tmp_path: Path) -> None:
+        """#677: a stale subdomain must never red the job — and must not enable."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        stale = dict(self.PREFLIGHT_CONTRACT)
+        stale["https://tortoise.premiselabs.co/"] = ("200", "-")
+        (tmp_path / "stale").mkdir()
+        rc, out, env_text, _ = self._run_step(body, stale, tmp_path / "stale")
+        assert rc == 0, (
+            "driving the committed `Host preflight` body against a STALE map "
+            f"(a 200 from the retired site) red the job (rc={rc}) — #677 rules "
+            f"that a stale subdomain must not: out={out[-400:]!r}")
+        assert "::warning::" in out, (
+            "the stale map did not produce the `::warning::` #677 requires, so "
+            f"the skip is silent: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "a STALE map enabled the tortoise half — the tests then run against "
+            "whatever the retired site serves")
+
+    def test_the_preflight_reds_on_a_missing_marker(self, tmp_path: Path) -> None:
+        """A 200 with no product marker is a deploy that shipped no product page."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        markerless = dict(self.PREFLIGHT_CONTRACT)
+        markerless["https://premiselabs.co/tortoise"] = ("404", "-")
+        (tmp_path / "missing").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body, markerless, tmp_path / "missing")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a product URL "
+            f"that answers 404 exited 0: out={out[-400:]!r} — a deploy without "
+            "its product page would report green")
+        assert "TORTISE_HOST_CHECK=1" not in env_text
+
+    def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
+        self, tmp_path: Path,
+    ) -> None:
+        """The poll's two verdicts, from the process: break on success, rc=1 at exhaustion."""
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        assert "MAX_ATTEMPTS" in body, (
+            "the `Poll deploy completion` step no longer carries MAX_ATTEMPTS — "
+            "this driver has lost its subject")
+
+        (tmp_path / "healthy").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, self.POLL_CONTRACT, tmp_path / "healthy")
+        assert rc == 0 and "deploy complete" in out, (
+            "driving the committed poll against a HEALTHY deploy did not report "
+            f"completion (rc={rc}, out={out[-400:]!r}) — a correct deploy would "
+            "red the job")
+        assert len(probes) == 3 * 1, (
+            f"the healthy poll issued {len(probes)} probes; a first-attempt "
+            "success issues three (the `/docs`, `/privacy` and tortoise probes) "
+            "and then BREAKS. More means it kept polling a live deploy; fewer "
+            "means it certified without looking.")
+
+        unsatisfiable = dict(self.POLL_CONTRACT)
+        unsatisfiable["https://premiselabs.co/docs"] = ("200", "-")
+        (tmp_path / "dead").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, unsatisfiable, tmp_path / "dead")
+        assert rc != 0, (
+            "driving the committed poll against a host contract that NEVER "
+            f"resolves exited 0: out={out[-400:]!r} — the step certified a "
+            "deploy it never confirmed (an inert fail-closed guard)")
+        assert "::error::" in out, (
+            f"the exhausted poll said nothing: out={out[-400:]!r}")
+        assert len(probes) == 3 * 20, (
+            f"the exhausted poll issued {len(probes)} probes, not 3 x 20 = 60: "
+            "the retry budget or the loop changed, and a shorter budget reds a "
+            "deploy that is still propagating while the comment promises ~10 min")

@@ -2201,8 +2201,18 @@ def _sweep_org(
     try:
         graphs = _sweep_graph_list(registry, org_id)
     except Exception as e:
-        return {"status": "error", "org_id": org_id, "error": str(e),
-                "resolution": True}
+        # #6977, one level up from the per-graph arm: a graph-list read that
+        # dies on a torn-down connection is a TRANSPORT failure, not a finding
+        # about the org's data — and this is the path where the class matters
+        # most, because NOTHING of the org was even attempted. Classified HERE
+        # rather than at the consumer: `run_backup_sweep`'s org arm carries
+        # `error_kind` through, and a consumer-side branch that no producer
+        # ever feeds is dead code that reads as coverage (#12136, round-3).
+        failure: dict[str, Any] = {"status": "error", "org_id": org_id,
+                                   "error": str(e), "resolution": True}
+        if is_instance_unavailable(e):
+            failure["error_kind"] = "transport"
+        return failure
 
     graph_results: dict[str, Any] = {}
     any_backed_up = False
@@ -2601,6 +2611,11 @@ def run_backup_sweep(
                 # aborts the sweep for the others (review P3-2)
                 logger.exception("sweep of %s failed: %s", org_id, e)
                 res = {"status": "error", "org_id": org_id, "error": str(e)}
+                # #6977, the same rule as `_sweep_org`'s graph-list arm: a
+                # raised teardown IS the transport class, and the org arm's
+                # `error_kind` pass-through exists to publish it (#12136).
+                if is_instance_unavailable(e):
+                    res["error_kind"] = "transport"
             results[org_id] = res
             if res.get("resolution"):
                 # Graph-list resolution failure (vanished org, missing
@@ -2645,11 +2660,56 @@ def run_backup_sweep(
     graphs_attempted = 0
     graphs_backed_up = 0
     graph_errors = 0
+    org_errors = 0
     graph_failures: list[dict[str, Any]] = []
     streaks: dict[str, int] = {}
     for org_id, res in results.items():
         org_graphs = res.get("graphs") if isinstance(res, dict) else None
         if not isinstance(org_graphs, dict):
+            # ⛔ AN ORG-LEVEL RESULT CARRIES NO GRAPH MAP, SO IT MUST BE COUNTED
+            # HERE (#12136). A failed graph-list resolution, a busy per-org lock
+            # and a raised per-org sweep ALL return `{"status": "error", …}`
+            # with no `graphs` key — this loop `continue`d on exactly that shape,
+            # so none of them ever reached the roll-up, and the published
+            # `graph_totals.errors` / `graph_failures` described only the orgs
+            # whose graphs had resolved. MEASURED (drive run 46300489223, sweep
+            # of 2026-11-29T19:25:29Z): the driver logged `error=68` beside
+            # `(graph_totals: attempted 47, backed up 10)` while the `last_sweep`
+            # every later run reads back carried `"errors": 0` and
+            # `"graph_failures": []` — 68 of the 112 orgs THAT RUN enumerated
+            # (`last_team_count` 112 on its own roll-up; the concurrent census
+            # read 116) had failed and
+            # the one persisted surface an operator reads said the run was
+            # clean. `errors` is that surface; a partial control-plane failure
+            # must not read as zero.
+            #
+            # The partial case is the one that went silent: the EVERY-org-failed
+            # case already has its own alarm (KIND_GRAPH_NAME_RESOLUTION_FAIL).
+            if isinstance(res, dict) and res.get("status") == "error":
+                org_errors += 1
+                org_failure: dict[str, Any] = {
+                    "org_id": org_id,
+                    "scope": "org",
+                    "error": str(res.get("error") or "")[:300],
+                }
+                # Same rule as the per-graph arm below: carry the cause class
+                # only when the result named one, and never invent a `graph_id`
+                # for a failure that never reached a graph — `scope` is what
+                # tells a reader which unit failed.
+                if res.get("error_kind"):
+                    org_failure["error_kind"] = res["error_kind"]
+                if res.get("resolution"):
+                    org_failure["resolution"] = True
+                # NO `streak`, deliberately (#12136 review P3): streaks are
+                # keyed `org:graph` and an org-level failure never reached a
+                # graph. Minting a synthetic graph id to give it one would put
+                # a unit that cannot fail that way into the per-graph map.
+                # `org_error_count` is the COMPLETE per-scope count; this entry is a
+                # capped 20-slot SAMPLE (see the ordering note below), so a
+                # per-org cause is identifiable only while the sample has room —
+                # it can never carry a recurrence count, and must not be read
+                # as one.
+                graph_failures.append(org_failure)
             continue  # resolution/error results carry no graph map
         graphs_attempted += len(org_graphs)
         for gid, gr in org_graphs.items():
@@ -2682,7 +2742,87 @@ def run_backup_sweep(
             streaks.pop(next(iter(streaks)), None)
     graph_totals = {"attempted": graphs_attempted,
                     "backed_up": graphs_backed_up,
-                    "errors": graph_errors}
+                    # `errors` is FAILED UNITS, graph OR org: an org-level
+                    # failure is a graph set that produced no backup, so it
+                    # belongs in the field an operator reads as "did this run
+                    # work". The two scopes stay separable through
+                    # `org_error_count` + `graph_failures[].scope`.
+                    "errors": graph_errors + org_errors}
+    # Provenance of the split, present ONLY when an org-level failure
+    # contributed — every historical fixture shape (and the meaning of
+    # `errors`) stays byte-identical on a clean run.
+    if org_errors:
+        # ⛔ Named `org_error_count`, NOT `org_errors`: `tortoise/
+        # activation_scorecard.py` already publishes an `org_errors` and it is a
+        # LIST of `{"org_id", "reason"}` records (its docstring says so at
+        # :1541, and `docs/runbook/b7-activation-scorecard.md` documents that
+        # shape), never a count. The key paths differ, so this is a naming
+        # defect rather than a correctness one — but one word for two shapes is
+        # how a consumer picks the wrong one, which is the rule this file already
+        # states for `error_kind` vs `kind` below.
+        graph_totals["org_error_count"] = org_errors
+        # `attempted` counts GRAPHS while `errors` counts graph+org UNITS, so a
+        # run with an org-level failure has two denominators and
+        # `errors / attempted` can read above 100%. ⚠️ NO persisted roll-up has
+        # ever carried that shape — say what was MEASURED, or this reads as
+        # production evidence it is not (#14996 review round 5): the persisted
+        # one carried `errors: 0` BESIDE 68 org failures, which is the defect.
+        # The 68 comes from the DRIVER's log line, not from `graph_totals`
+        # (measured, run 46300489223: `error=68 (graph_totals: attempted 47,
+        # backed_up 10)`), and the 47 graph units are fully accounted for
+        # (backed_up 10 + data_loss_candidate 27 + empty_skipped 9 +
+        # aborted_size_guard 1), so the post-fix summation WOULD publish
+        # `errors: 68` against `attempted: 47` — a derivation from two measured
+        # numbers, never an observed roll-up. Nothing here is published for the
+        # ratio (see the two bullets below); this comment is the only place it
+        # is stated, and it must not claim a reading it does not have.
+        # ⛔ `orgs_enumerated`, NOT a "denominator": it counts EVERY enumerated
+        # org, resolved ones included, and a resolved org's graphs are already
+        # inside `attempted`. So `attempted + orgs_enumerated` OVER-counts the
+        # units attempted (this run's own measured shape: 47 + 112 = 159 —
+        # `orgs_enumerated` is 112, the run's `last_team_count` — against
+        # 47 + 68 = 115, the two unit classes actually attempted).
+        # The unit denominator is `attempted + org_error_count` — the sum of the
+        # two unit classes actually attempted — and it is derivable, so nothing
+        # here is published for the ratio. This field answers a different and
+        # still useful question ("how many orgs were looked at") and is equal to
+        # the sibling `last_team_count` in this same object.
+        graph_totals["orgs_enumerated"] = len(results)
+    # ⛔ SCOPE-AWARE ORDER (#12136 review P2): an org-level entry is
+    # high-cardinality — one per failed org — so in result order a partial
+    # control-plane failure fills all 20 persisted slots and pushes EVERY
+    # per-graph cause out. That is the one place a per-graph error survives —
+    # the `_backup_graph` arms that return `_graph_read_error` WITHOUT logging
+    # (the mirror leg and a raised per-graph sweep are already logged, so those
+    # causes survive elsewhere) — so losing it loses the cause at its only home.
+    # Pinned by
+    # `test_org_scope_failures_never_displace_a_graph_cause_from_the_cap`, which
+    # composes 24 org failures + 1 graph failure and asserts the graph cause is
+    # INSIDE the real 20-slot cap (`len(persisted) == 20` is asserted, not
+    # implied). ⛔ The counterfactual — 24 org entries + 1 graph failure
+    # persisting 20 org entries and no graph cause UNDER RESULT ORDER — is NOT an
+    # assertion of that test, and must not be described as one (#14996 review
+    # round 5, item 3): the test asserts the FIXED order and never executes
+    # result order. That counterfactual was measured by REVERTING the ordering
+    # on a copy of the tree (mutation provenance), which is a different claim
+    # from a pinned one. Graph causes now sort first, so a graph failure can
+    # never be displaced by org failures. The clean-run shape is untouched (both
+    # lists empty).
+    #
+    # ⚠️ THE BOUND THIS RANKS AGAINST (#12136 review P3): `graph_failures` is a
+    # capped 20-entry SAMPLE, not a ledger. With 20+ GRAPH causes no org entry is
+    # persisted at all; with 20+ org failures only 20 of them are. The COMPLETE
+    # counts are `graph_totals.errors` and `graph_totals.org_error_count` — the list
+    # identifies a cause, it never counts recurrence.
+    #
+    # ONE order for both copies (#12136 review P3): the cap is a PERSISTENCE
+    # bound (`[:20]` below), not part of the order, so the returned list is the
+    # same sequence uncapped — one run never publishes two orders of the same
+    # entries.
+    ordered_failures = (
+        [f for f in graph_failures if f.get("scope") != "org"]
+        + [f for f in graph_failures if f.get("scope") == "org"]
+    )
     with _OPS_STATE_LOCK:  # #2560: serialize the real-run roll-up write
         _write_json(
             storage, OPS_STATE_KEY,
@@ -2693,7 +2833,7 @@ def run_backup_sweep(
                 "source": resolved_source,  # #2823: which control plane
                 "last_run_source": resolved_source,  # the same run, by definition
                 "graph_totals": graph_totals,
-                "graph_failures": graph_failures[:20],
+                "graph_failures": ordered_failures[:20],
                 "graph_error_streaks": streaks,
             },
         )
@@ -2705,6 +2845,14 @@ def run_backup_sweep(
     # but a run where any ACTIVE graph errored is degraded — never a bare
     # "backed_up". (Custom-only failures with a failing default already
     # read no_work via the org surface; graph_totals carries the detail.)
+    #
+    # #12136 (review P2 — the decision, stated where the gate is): this
+    # headline is a GRAPH-health signal, and it is deliberately NOT moved by an
+    # ORG-level failure. Org scope is surfaced where an operator reads counts —
+    # `graph_totals.errors` (failed units, graph OR org), `graph_totals.
+    # org_error_count`, and `graph_failures[].scope == "org"` — not by re-labelling
+    # a run whose graphs backed up. Pinned by
+    # tests/test_backup_sweep.py::test_org_level_errors_reach_the_persisted_rollup.
     status = "backed_up" if backed_up else "no_work"
     if graph_errors and backed_up:
         status = "degraded"
@@ -2713,7 +2861,7 @@ def run_backup_sweep(
         "teams_backed_up": backed_up,
         "source": resolved_source,
         "graph_totals": graph_totals,
-        "graph_failures": graph_failures,
+        "graph_failures": ordered_failures,
         "graph_error_streaks": streaks,
         "results": results,
         "incidents": incidents,

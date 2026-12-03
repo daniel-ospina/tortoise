@@ -63,24 +63,32 @@ The hosted endpoint is `https://api.premiselabs.co/mcp/`. Your agent reaches it 
 One command writes the entry AND verifies it with a live call:
 
 ```bash
-# `pi`: writes the `mcp-client` EXTENSION's files (.mcp.json / ~/.pi/agent/.mcp.json).
-# If pi's BUILT-IN loader is what runs on your box, it reads .pi/mcp.json and
-# ~/.pi/agent/mcp.json instead — put the same entry there (pi 1.2.0:
-# `dist/extensions/mcp/config.js:107-108`). `tortoise mcp-status --harness pi`
-# reports which layer it graded.
+# `pi`: writes the config of the loader that ACTUALLY RUNS on your box —
+# `.mcp.json` (project) / `~/.pi/agent/.mcp.json` (user) when the `mcp-client`
+# extension is installed, and `.pi/mcp.json` / `~/.pi/agent/mcp.json` when pi's
+# BUILT-IN loader is the one running. The output names the loader and the file.
 tortoise onboard --harness pi   # claude | codex | cursor | pi
 ```
 
-> ⚠️ **`--harness pi` targets the `mcp-client` extension's files** (`.mcp.json` and
-> `~/.pi/agent/.mcp.json`). pi's **built-in** MCP loader reads `.pi/mcp.json`
-> instead, so on a pi install without that extension the file is written but never
-> loaded. `tortoise mcp-status` says which file it read and what it graded, and its
-> green line names the extension: it proves the **endpoint** answered, not that
-> your agent reads the file. Verify the load the only way it can be verified —
-> restart the client and look for the `tortoise_*` tools.
+> **`--harness pi` asks which loader runs before it writes** (#14904). pi ships with
+> its own MCP loader ON, and the `mcp-client` extension is a *second*, independent
+> one — they read different files, so a fixed path greens the wrong file on half the
+> boxes. The installer detects the loader, writes **its** layers with **its** eager
+> key (`lazy: false` + `timeoutMs` for the extension; `exposure: "direct"` +
+> `timeout` for the built-in, whose default `codemode` would leave the tools
+> reachable only from a script), and prints which loader it detected. `tortoise
+> mcp-status` refuses to green a file no running loader reads
+> (`loader-ignores-file`) or a project layer that is ignored until project trust
+> (`project-not-trusted` — which is an ABSTENTION, and is answered from pi's own
+> `~/.pi/agent/trust.json` rather than assumed). The loader NAME is not yet on the
+> `mcp-status` surface (#14939); the installer is what prints it. If you want the
+> layer pi reads on every session regardless of trust, `--scope user`; if you want
+> the reviewable project file, `--scope project` (and trust the project once in pi).
 >
-> The entry the installer writes **on `pi`** carries **`"lazy": false`** and
-> **`"timeoutMs": 60000`**. That is not decoration: the extension connects a
+> The entry the installer writes **on `pi` when the `mcp-client` extension is the
+> running loader** carries **`"lazy": false`** and **`"timeoutMs": 60000`** (the
+> built-in's own eager pair is `exposure: "direct"` + `timeout: 60`, described two
+> paragraphs above). That is not decoration: the extension connects a
 > server at session start unless its entry says `lazy`, and it merges the files
 > with *the project's entry winning each field it SETS and inheriting each field it
 > OMITS* — so an entry that merely omits `lazy` inherits `true` from

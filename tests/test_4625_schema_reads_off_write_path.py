@@ -36,6 +36,7 @@ so a future edit cannot keep the fix and silently drop the refresh.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -489,11 +490,44 @@ _PARTIAL_OMITTED = "20261018000001_record_point_money_value_2782.sql"
 #: The PARTIAL case for the third reader, whose own reader
 #: (`_jsonb_columns_for_dir`) fails closed on a tree with NO record table and
 #: cannot see one that is merely missing a file (#4625 review, F2). Measured on
-#: this head: omitting this migration removes SEVEN `jsonb` names the full set
-#: carries (`about_entities`, `keywords`, `participants`, `payload`,
-#: `provenance_spans`, `topics`, `url_aliases`) and raises nothing — the SHORT,
-#: plausible answer the memo must not freeze.
+#: this head: omitting this migration removes SIX `jsonb` names the full set
+#: carries (`about_entities`, `keywords`, `participants`, `provenance_spans`,
+#: `topics`, `url_aliases`) and raises nothing — the SHORT, plausible answer the
+#: memo must not freeze. ⛔ `payload` is NOT one of them any more: `graph_event`
+#: (`20261201000001_record_graph_event.sql`) declares a `payload jsonb` of its own
+#: and is in `THE_RECORD_TABLES`, so the name survives the omission — which is why
+#: the witness below is `about_entities` and not `payload`.
 _PARTIAL_JSONB_OMITTED = "20261012000001_record_event_stream.sql"
+
+#: ⛔ THE WITNESS IS A NAME ONLY THE OMITTED FILE DECLARES (review of `#13094`).
+#: These two arms used `payload`, and that stopped discriminating the moment
+#: `20261201000001_record_graph_event.sql` also declared a `payload jsonb` column:
+#: with the event-stream file removed the name was still in the set (from
+#: `graph_event`), so the fixture no longer produced a PARTIAL read and BOTH arms
+#: began failing with "the fixture does not create a partial read" — the pin was
+#: right and its witness had gone ambiguous. `about_entities` is declared by
+#: `source` in that one file and by nothing else, and the file-level assertion
+#: below keeps that true rather than trusting this comment.
+_PARTIAL_JSONB_WITNESS = "about_entities"
+
+
+def test_the_partial_read_witness_is_declared_by_the_omitted_file_alone():
+    """The witness above must stay a witness, and this is what keeps it one.
+
+    A name declared by TWO migrations is present as soon as either file is, so
+    omitting the one under test no longer produces a partial read — the two arms
+    below then fail with a message about the FIXTURE, which is the right diagnosis
+    and a bad way to learn it (`#13094`'s `graph_event.payload` did exactly that to
+    `payload`). Read off the files, not restated.
+    """
+    source = _real_migrations()
+    declaring = [name for name in rp.RECORD_MIGRATIONS
+                 if re.search(rf"\b{re.escape(_PARTIAL_JSONB_WITNESS)}\s+jsonb",
+                              (source / name).read_text(encoding="utf-8"))]
+    assert declaring == [_PARTIAL_JSONB_OMITTED], (
+        f"`{_PARTIAL_JSONB_WITNESS}` is declared by {declaring} — the witness must "
+        f"be declared by {_PARTIAL_JSONB_OMITTED} alone, or the fixture stops "
+        "creating a partial read")
 
 
 def test_a_partially_present_schema_heals_without_the_refresh_verb(monkeypatch, tmp_path):
@@ -563,9 +597,11 @@ def test_a_partial_jsonb_read_does_not_freeze_the_name_set(monkeypatch, tmp_path
     container is not), with no error anywhere.
 
     FALSIFIER (executed): drop ONLY the `if complete:` gate in `jsonb_columns` and
-    the assertion below reds on `payload` — one of the names the short read DROPS.
-    (`embedding` would NOT discriminate here: it survives the omission, so an
-    earlier revision of this docstring named the wrong witness.)
+    the assertion below reds on `_PARTIAL_JSONB_WITNESS` (`about_entities`) — one of
+    the names the short read DROPS. ⛔ `payload` was this docstring's witness until
+    `graph_event` started declaring a `payload jsonb` of its own: it now SURVIVES the
+    omission, so naming it here would describe an arm that no longer reds.
+    (`embedding` would not discriminate either, for the same reason: it survives.)
     """
     source = _real_migrations()
     tree = tmp_path / "migrations"
@@ -577,12 +613,14 @@ def test_a_partial_jsonb_read_does_not_freeze_the_name_set(monkeypatch, tmp_path
     rp._release_schema_cache()
     try:
         short = rp.jsonb_columns()
-        assert "payload" not in short, (
+        assert _PARTIAL_JSONB_WITNESS not in short, (
             "the omitted migration's `jsonb` names are present without its file, "
-            "so the fixture does not create a partial read")
+            "so the fixture does not create a partial read (if a LATER migration "
+            "started declaring this name, pick another witness — one only the "
+            "omitted file declares)")
         shutil.copy(source / _PARTIAL_JSONB_OMITTED, tree / _PARTIAL_JSONB_OMITTED)
         healed = rp.jsonb_columns()
-        assert "payload" in healed, (
+        assert _PARTIAL_JSONB_WITNESS in healed, (
             "a partially-present schema froze the `jsonb` NAME SET: the names "
             "the absent migration declares is missing for the life of the "
             "process, so every parameter bound to it is encoded on the wrong "
@@ -629,7 +667,7 @@ def test_an_edit_under_a_resolved_schema_cannot_split_the_three_readers(
 
         # (1) REMOVAL under the resolved entry.
         (tree / _PARTIAL_JSONB_OMITTED).unlink()
-        assert "payload" in rp.jsonb_columns(), (
+        assert _PARTIAL_JSONB_WITNESS in rp.jsonb_columns(), (
             "a REMOVAL under an already-resolved schema changed the `jsonb` name "
             "set while the column map kept the column: the resident readers are "
             "reading different things, so a value bound to that column is written "
@@ -644,7 +682,7 @@ def test_an_edit_under_a_resolved_schema_cannot_split_the_three_readers(
         rp._release_schema_cache()
         with pytest.raises(rp.RecordProjectionError, match="not on disk"):
             rp.table_columns()
-        assert "payload" not in rp.jsonb_columns(), (
+        assert _PARTIAL_JSONB_WITNESS not in rp.jsonb_columns(), (
             "after `_release_schema_cache()` the removal should be VISIBLE — if "
             "it is not, the verb does not re-resolve the jsonb reader either")
     finally:

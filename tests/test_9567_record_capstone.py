@@ -124,6 +124,12 @@ CLIENT_IMAGES = ("mirror.gcr.io/postgres:16", "postgres:16")
 #: populated `journal_event` and an allocator that restarts at 1 (round-1 B3).
 RECORD_TABLES_DECLARED = (
     "event",
+    # #13094 steps 1–2: the change feed's record home, and D8's own reason for
+    # including it is the `record_cursor` reason one level over — a dump without
+    # the feed's rows returns a tenant whose change feed is EMPTY in the restored
+    # record while the graph still holds it, i.e. a mirror that has to be
+    # re-taken and no artifact that says so.
+    "graph_event",
     "journal_event",
     "node_identity",
     "object",
