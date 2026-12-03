@@ -19545,10 +19545,28 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
     the disarm test already applies (`_REACH_PREFIX_WORDS`, `_REACH_ASSIGNMENT`).
     A leading `!` inverts. A single-literal arithmetic test (`(( 1 ))`, `(( 0 ))`)
     is resolved; a COMPUTED one (`(( n > 2 ))`) is not, and stays None.
+
+    ⛔ AN ASSIGNMENT'S STATUS IS NOT ITS VALUE. `NAME=value` returns 0 (or the
+    status of its last command substitution), so a bare assignment is the
+    constant TRUE whatever its right-hand side says. Resolving the value's own
+    tokens as the operand was measured wrong in BOTH directions:
+    `x=1 && exit 0`, `MAX=$(( 0 + 0 )) && exit 0` and `x=$(( 0 )) && exit 0` all
+    run the exit under bash (status 0, so `&&` fires) while the walk read the
+    value and reported no disarm — FAIL-OPEN; and `x=$(( 0 )) || exit 0` never
+    runs the exit while the walk graded it — a false RED that prescribes
+    deleting a correct line. shlex hands `$(…` back SPLIT from the assignment
+    token (`x=$` + `(`, or `x=$` + `(` + `(` for an arithmetic expansion), so the
+    value's span is consumed here as a VALUE. An arithmetic expansion still
+    leaves the status 0; a COMMAND substitution (`x=$(false)`, `HOP=$(cmd ||
+    true)`) makes it the substitution's status, which this walk cannot resolve —
+    that returns None, and is named in `_unconditional_disarms_before`'s
+    out-of-scope list.
     """
     i = 0
     negate = False
     saw_prefix = False
+    saw_assignment = False
+    substitution = False
     while i < len(tokens):
         token = tokens[i]
         if token == "!":
@@ -19559,6 +19577,27 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
             i += 1
             continue
         if _REACH_ASSIGNMENT.fullmatch(token):
+            saw_assignment = True
+            # `x=$(( … ))` / `x=$( … )`: shlex splits the assignment from the
+            # expansion it opens, so the span belongs to the VALUE. Consume it
+            # whole, and remember only whether it was a COMMAND substitution.
+            if token.endswith("$") and i + 1 < len(tokens) and tokens[i + 1] == "(":
+                arithmetic = i + 2 < len(tokens) and tokens[i + 2] == "("
+                depth = 0
+                while i < len(tokens):
+                    if tokens[i] == "(":
+                        depth += 1
+                    elif tokens[i] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            i += 1
+                            break
+                    i += 1
+                if not arithmetic:
+                    substitution = True
+                continue
+            if "`" in token:
+                substitution = True
             i += 1
             continue
         if token in _REACH_PREFIX_WORDS:
@@ -19571,17 +19610,20 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
         break
     rest = tokens[i:]
     value: bool | None
+    if not rest:
+        # Assignment-ONLY statement: bash's status is 0 unless the value ran a
+        # command substitution (measured: `X=1 && exit 0` is rc 0 and the next
+        # line never runs, so the `&&` always fires). Nothing after a prefix word
+        # alone is not decidable.
+        if not saw_assignment:
+            return None
+        if substitution:
+            return None
+        return not negate
     if rest in (["true"], [":"]):
         value = True
     elif rest == ["false"]:
         value = False
-    elif not rest:
-        # A BARE ASSIGNMENT is a command whose status is 0, so `X=1 && exit 0`
-        # runs the exit (measured: rc 0, the next line never runs). The prefix
-        # loop had already skipped the assignment, leaving nothing to compare and
-        # reporting the operand as UNKNOWN — a fail-open on the one-line insert
-        # `X=1 && exit 0`.
-        value = True
     elif (len(rest) == 5 and rest[0] == "(" and rest[1] == "("
             and rest[3] == ")" and rest[4] == ")"
             and re.fullmatch(r"\d+", rest[2]) is not None):
@@ -19601,11 +19643,23 @@ def _reach_loop_body_runs(header: str, cond: list[str]) -> bool:
     is the fail-closed direction and an accepted over-catch (named in the
     residuals).
 
+    A `for` whose list is EMPTY is the one decidable zero-iteration case: bash
+    runs the body zero times, so `for i in ; do exit 0; done` reaches the anchor.
+    Grading it was measured FALSE RED (the walk graded the body and told a
+    maintainer to delete correct shell). `for name; do` — no `in` at all —
+    iterates over the positional parameters, which this walk cannot know, so it
+    grades.
+
     Measured before this rule: `while false; do exit 0; done` and `until true; do
     exit 0; done` each redded a pin while bash reached the anchor and the driven
     class stayed green — the message then told a maintainer to DELETE correct,
     behaviour-preserving code.
     """
+    if header == "for":
+        # `for NAME in ; do`: `cond` is the header's condition tokens, so the
+        # list is empty exactly when `in` is the last of them.
+        return not ("in" in cond and cond.index("in") == len(cond) - 1)
+
     outcome = _reach_operand_constant(cond)
     if header == "while":
         # The body runs only if the condition CAN be true, so a constant FALSE
@@ -20079,6 +20133,7 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 # runs (measured), while the walk graded it and told a maintainer
                 # to delete a correct line.
                 finish(background=(token == "&"))
+                operand = _reach_operand_constant(previous)
                 list_value = _reach_and_or_value(
                     list_value, pending_op, _reach_operand_constant(previous))
                 # A condition joined by `&&`/`||` is a LIST, and its operands never
@@ -20421,6 +20476,46 @@ class TestGatedStepsAreReachable:
         # abort it. Pinned here because the docstring names it as a residual; a
         # depth-aware rule is the deliberate change that would move this row.
         assert self._reach_disarms("MAX_ATTEMPTS=3\ncontinue") == [(1, "continue")]
+        # …and `break` with it: one WORD test grades both, and at depth 0 neither
+        # ends the step (`bash -c 'break; echo AFTER'` prints the
+        # "only meaningful in a loop" error and runs AFTER). Pinned separately so
+        # the docstring's "both `continue` and `break`" cannot become false.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nbreak") == [(1, "break")]
+        # ⛔ AN ASSIGNMENT'S STATUS IS 0, NOT ITS VALUE — the one P1 a review round
+        # found in this helper (measured). `x=1` and `MAX=$(( 0 + 0 ))` both return
+        # 0, so a following `&&` ALWAYS fires and the exit runs; reading the value
+        # made `x=$(( 0 )) || exit 0` a false RED at the same time. `X=$(… || true)`
+        # is the declared residual: the status is the substitution's, which this
+        # walk cannot resolve, so it stays green (pinned in
+        # `test_the_declared_residuals_stay_green`).
+        for assignment in ("x=1 && exit 0", "MAX=$(( 0 + 0 )) && exit 0",
+                           "x=$(( 0 )) && exit 0"):
+            assert self._reach_disarms("MAX_ATTEMPTS=3\n" + assignment) == [
+                (1, assignment)], (
+                f"{assignment!r}: bash runs the exit — an assignment returns 0 "
+                "and an arithmetic expansion leaves it 0 — but the walk "
+                "reported no disarm (the FAIL-OPEN the assignment rule closes).")
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nx=$(( 0 )) || exit 0") == [], (
+            "`x=$(( 0 )) || exit 0` never runs the exit (status 0 ⇒ `||` is "
+            "skipped), so grading it is a false RED.")
+        # A SPACED redirection is the same fail-open as the attached one: `>` and
+        # `/dev/null` arrive as two tokens, and breaking on the target reported no
+        # disarm while bash ran the exit.
+        for spaced in ("> /dev/null exit 0", "2> /dev/null exit 0",
+                       "> f exit 0"):
+            assert self._reach_disarms("MAX_ATTEMPTS=3\n" + spaced) == [
+                (1, spaced)], (
+                f"{spaced!r} drops the redirection and runs the exit (measured): "
+                "the spaced spelling must be graded like the attached one.")
+        # A `then` arm whose condition is a constant AND/OR LIST can never skip the
+        # arm: the operator is not appended to the condition's token list, so
+        # resolving only the last operand reported this as conditional.
+        assert self._reach_disarms(
+            "MAX_ATTEMPTS=3\nif true && true; then exit 0; fi") == [
+            (1, "if true && true; then exit 0; fi")]
+        # …while the fail-closed guard this file writes must STAY ungraded.
+        assert self._reach_disarms(
+            'MAX_ATTEMPTS=3\nif [ -z "$X" ]; then exit 1; fi') == []
         # A command PREFIX still runs the exit it prefixes, option included.
         assert self._reach_disarms("MAX_ATTEMPTS=3\ntime -p exit 0") == [
             (1, "time -p exit 0")]
@@ -20983,6 +21078,26 @@ class TestGatedStepsAreReachable:
                 # class. This is the pair that falsified "any spelling".
                 "$'\\x65xit' 0",
                 "$'ex'it 0",
+                # `for i in ; do` iterates ZERO times, and the empty list is
+                # decidable — grading its body was a measured false RED.
+                "for i in ; do exit 0; done",
+                # A COMMAND substitution in an assignment makes the statement's
+                # status the substitution's, which a token walk cannot resolve.
+                # Declared (never claimed): `X=$(cmd || true) && exit 0` really
+                # runs the exit under bash, and this walk stays green.
+                "X=$(cmd || true) && exit 0",
+                # A COMPOUND operand with a constant status is not modelled: the
+                # block is closed before the `&&` is reached, so the operand list
+                # is empty. All three really run the exit (measured) and all
+                # three are declared rather than modelled.
+                "{ true; } && exit 0",
+                "(true) && exit 0",
+                "if true; then true; fi && exit 0",
+                # `eval` and `return` are declared fail-opens, and the class
+                # docstring calls them GREEN here — so they are pinned like their
+                # siblings rather than held green by prose alone.
+                'eval "exit 0"',
+                "return",
                 # A heredoc BODY is stdin text, not statements: nothing on these
                 # lines runs as a command, so grading one is a FALSE RED.
                 "cat <<'EOF'\nexit 0\nEOF",
