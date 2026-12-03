@@ -1776,6 +1776,27 @@ def _stdout_redirected(cmd: str) -> bool:
     return False
 
 
+def _pass_through(stage: str) -> bool:
+    """Is `stage` an operand-less `cat` with fd 1 intact — the ONE stage a pipeline can walk over?
+
+    ⛔ THE FALLBACK IS A CHAIN WALK, NOT A LIST WALK (#15023 review round 20, P1/A —
+    MEASURED). `$(echo hi | cat >/dev/null | cat; echo resolve)` was GREEN on the pin while
+    bash handed the substrate `ARG1=[resolve]`: the fallback collected EVERY earlier stage and
+    `continue`d over the discarded middle one, so it reached `echo hi` and put `hi` in the verb
+    slot — deleting the live `echo resolve` behind it. A stage's output reaches the substitution
+    only if every stage to its RIGHT is this kind of pass-through, so the walk STOPS at the
+    first stage that is not. Sixteen further shapes reproduced under the same root cause
+    (`| head -1 >/dev/null | cat`, `| true | cat`, `| grep -q . | cat`, `| cat /dev/null | cat`,
+    `| cat &>/dev/null | cat`, …).
+    """
+    if _stdout_redirected(stage):
+        return False
+    _words = _strip_redirect_tokens(_split_args(stage))
+    if len(_words) != 1:
+        return False
+    return _unquoted(_words[0]).rsplit("/", 1)[-1] == "cat"
+
+
 def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
     """The first word any command in `body` emits that bash would actually pass on.
 
@@ -1801,16 +1822,17 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
         _stages = _pipeline_stages(stmt)
         if _stdout_redirected(_stages[-1]):
             continue
-        # ⛔ THE EARLIER-STAGE FALLBACK IS FOR A PASS-THROUGH TAIL ONLY (#15023 review round
-        # 19, P1/A — MEASURED). `$(echo resolve | cat)` must stay RED, so `cat` has to hand the
-        # earlier word up; but a tail that CONSUMES or TRANSFORMS what it reads emits none of
-        # it — `printf %s hi | grep -q .` prints nothing at all, and falling back to `hi` put
-        # a word in verb position that bash never passes, hiding the live `echo resolve` after
-        # it (`outside=[]` while a stub received `ARG1=[resolve]`). For any other tail the
-        # pipeline simply contributes no word, and a later statement decides the verb.
-        _tail = (_unquoted(_stages[-1].split() [0] if _stages[-1].split() else "").rsplit("/", 1)[-1])
-        _cands = [_stages[-1], *reversed(_stages[:-1])] if _tail == "cat" else [_stages[-1]]
-        for cmd in _cands:
+        # ⛔ THE DECIDING STAGE IS FOUND BY WALKING THE CHAIN, NOT BY SKIPPING HITS (#15023
+        # review round 20, P1/A — MEASURED). Only an operand-less `cat` passes its input
+        # through untouched, so only `cat` may be stepped over; the first stage that is not a
+        # pass-through is the one whose output the substitution captures. `$(echo resolve |
+        # cat)` therefore still decides from `echo resolve`, while
+        # `$(echo hi | cat >/dev/null | cat; echo resolve)` stops at the discarded middle stage
+        # (which emits nothing) and lets the LIVE `echo resolve` after it decide the verb.
+        _d = len(_stages) - 1
+        while _d > 0 and _pass_through(_stages[_d]):
+            _d -= 1
+        for cmd in [_stages[_d]]:
             # ⛔ A STAGE THAT REDIRECTS ITS OWN STDOUT CONTRIBUTES NOTHING (#15023 review
             # round 16, P1 — MEASURED). Checked BEFORE the emitter, because `_emitted_word`
             # answers "which word would this command print", and the answer does not matter
@@ -7247,6 +7269,44 @@ class TestARedReadingStillFailsLoudly:
                 f"— bash cannot observe this edit: {respelt!r}. Got "
                 f"{_green_arm_line_span(_rl)!r}, expected {_pristine_span!r}")
 
+    def test_a_helper_whose_NAME_is_built_from_a_binding_is_read_with_the_bindings(self):
+        r"""The helper-name reader must carry the step's bindings, and NOTHING graded it.
+
+        ⛔ AN UNGRADED ARGUMENT IS A RULE THAT CAN BE DELETED SILENTLY (#15023 review round 20,
+        P2/B — MEASURED). `f2091b39` changed this reader to `_flatten(norm, _env)`, which does
+        two things: it decodes ANSI-C (graded by its own row) and it EXPANDS THE STEP'S
+        BINDINGS (not graded). Reverting only the `env` argument left the suite fully green —
+        `122 passed` — while the shape below flipped RED → GREEN on a line where bash really
+        closes the ledger (recording stub: `ARG1=[resolve]`). The one measurement that separates
+        the two heads is this row.
+
+        ⛔ AND THE DEFINITION IS HOISTED ABOVE THE GUARD ON PURPOSE. The first cut of this row
+        put the definition on the RED arm next to the call, which proved NOTHING: the
+        definition's own body is then scanned directly, so the row was RED for a reason that
+        survives the revert (`122 passed` on the reverted head — measured, and it is the exact
+        "a row that grades nothing" defect this file refuses). With the definition in the inert
+        region, the body is reachable ONLY through the call, and the call is reachable only
+        through a NAME the reader has to build from `p_probe=probe` — so the `env` argument is
+        load-bearing for the row's verdict.
+        """
+        _lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(_lines)
+        _hoist = "hoist_probe() { bash .github/scripts/auto-file-issue.sh resolve --title t; }"
+        _call = 'p_probe=probe; fn_probe=hoist_$p_probe; "$fn_probe" "$drift_title" "red"'
+        _mutated = "\n".join([
+            *_lines[:_start - 1],
+            "  " + _hoist,
+            *_lines[_start - 1:_end + 1],
+            "  " + _call,
+            *_lines[_end + 1:],
+        ]) + "\n"
+        _, _outside = _ledger_resolve_scan(_mutated)
+        assert _outside, (
+            "a hoisted helper that resolves the ledger was invisible because the CALL's name "
+            "was built from a binding the name reader did not expand — `p_probe=probe; "
+            "fn_probe=hoist_$p_probe; \"$fn_probe\"` really reaches `resolve`, so this is a "
+            f"false PASS: {_outside!r}")
+
 
 class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     """END TO END: each mutant the review MEASURED on the RED arm must red the pin.
@@ -7414,6 +7474,30 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'bash .github/scripts/auto-file-issue.sh "$(printf %s hi | grep -q .; echo resolve)" --title t',
         'v_probe=$(echo hi | cat >/dev/null; echo resolve); '
         'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
+        # ⛔ THE FALLBACK IS A CHAIN WALK, NOT A LIST WALK (#15023 review round 20, P1/A —
+        # MEASURED). Round 19's fix treated only the TAIL as a pass-through: the fallback still
+        # collected every earlier stage and `continue`d over a discarded MIDDLE one, so
+        # `$(echo hi | cat >/dev/null | cat; echo resolve)` reached `echo hi` and put `hi` in the
+        # verb slot — GREEN on the pin while a recording stub received `ARG1=[resolve]`. Sixteen
+        # further shapes reproduced (: `| head -1 >/dev/null | cat`, `| true | cat`,
+        # `| grep -q . | cat`, `| cat /dev/null | cat`, `| sort >/dev/null | cat`,
+        # `| cat &>/dev/null | cat`, `| cat >/dev/null | cat | cat`). A stage's output reaches
+        # the substitution only when EVERY stage to its right is an operand-less `cat`, so the
+        # decider is found by walking that chain and stopping at the first non-pass-through.
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat /dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | true | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | grep -q . | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | head -1 >/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat &>/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | sort >/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null | cat | cat; echo resolve)" --title t',
+        # ⛔ THE PASS-THROUGH CHAIN IS THE OTHER DIRECTION, AND NOTHING GRADED IT (#15023 review
+        # round 20, P2/B — MEASURED): reverting `_pipeline_stages` to `[stmt]` left 111 passed
+        # while THIS line flipped RED → GREEN on a line where bash passes `resolve`. A rule that
+        # decides a real spelling must have a row that reds when it is reverted.
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | cat | cat)" --title t',
         'x_probe=$(echo hi; af_close_issue 5)',
         # the same, in the backtick spelling the fold normalises
         'x_probe=`echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t`',
