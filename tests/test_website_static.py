@@ -15854,8 +15854,17 @@ def _targets_hero_video(selector: str) -> bool:
     # `:has(…)` is blanked by `_negations_blanked` — ONE owner for that
     # predicate, rather than a second `:has(` regex here (cycle 6, finding 5).
     subject = _negations_blanked(subject)
-    return bool(_HERO_VIDEO_ID_RE.search(subject)
-                or _HERO_VIDEO_TYPE_RE.search(subject))
+    if _HERO_VIDEO_ID_RE.search(subject):
+        return True
+    if not _HERO_VIDEO_TYPE_RE.search(subject):
+        return False
+    # ⛔ A CLASS-QUALIFIED TYPE IS NOT THE HERO (#15049 review 9, finding 1,
+    # measured). `video.thumb` names SOME video on the page; crediting it let a
+    # `contain` on an unrelated element satisfy the page's `blocked_by`, so a
+    # conditional-only override read as unconditional. A bare `video` is still
+    # accepted (it is the only `<video>` here). Class-qualified forms are
+    # rejected, which fails CLOSED rather than open.
+    return "." not in subject
 
 
 #: Conditional group rules that can switch a nested style rule OFF are already
@@ -15875,7 +15884,7 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
     the guard needs and `_css_all_rules` cannot supply.
 
     The walk is REPEATED here rather than widened there on purpose:
-    `_css_all_rules` is read by some 270 rows across this module, and it returns
+    `_css_all_rules` has exactly TWO call sites in this module, and it returns
     a bare `inside_media` from a lowercase `@media` scan. Widening it would
     silently change what every one of those rows means; this guard is the only
     caller that needs each rule's POSITION, which is what pairs a rule with the
@@ -16467,9 +16476,16 @@ def _hero_video_inline_object_fit(html: str) -> str | None:
         return None
     for attribute in _inline_style_attributes(tag):
         declarations = attribute.partition("=")[2].strip().strip("\"'")
-        value = _effective_decl(declarations, "object-fit")
-        if value is not None:
-            return value.strip()
+        # ⛔ IMPORTANCE-AWARE, like every other reader in this class (#15049
+        # review 9, finding 2, measured). `_effective_decl` is last-wins, so
+        # `style="object-fit: contain !important; object-fit: cover"` — the
+        # ordinary hardening, and the very edit this file's own `!important`
+        # docstring calls out — returned `cover` while a browser applies
+        # `contain`: the inline frame is LETTERBOXED and the row guarding the
+        # owner's 2026-11-26 ruling reports it intact.
+        ranked = _effective_decl_ranked(declarations, "object-fit")
+        if ranked is not None:
+            return ranked[1].strip()
     return None
 
 
@@ -16557,11 +16573,18 @@ def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
         ]
         if not members:
             continue
-        raw = _effective_decl(body, "object-fit")
-        if raw is None:
+        # ⛔ IMPORTANCE-AWARE (#15049 review 9, finding 2, measured). This read
+        # `_effective_decl`, which is last-wins, so an earlier `!important` in
+        # the same block was invisible: `.video .frame video { object-fit:
+        # contain !important; object-fit: cover }` returned `cover` and the row
+        # guarding the owner's ruling passed, while a browser applies `contain`
+        # and letterboxes the 224px inline frame. Importance is compared before
+        # specificity and source order (CSS Cascade 5 §6.1) everywhere else in
+        # this class; these two readers were the exception.
+        ranked = _effective_decl_ranked(body, "object-fit")
+        if ranked is None:
             continue
-        important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
-        value = re.sub(r"\s*!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
+        important, value = ranked
         specificity = max(
             (_fullscreen_specificity(member) or _MOST_SPECIFIC)
             for member in members)
@@ -16664,21 +16687,48 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
 
 
 def _has_base_scope_contain(text: str, pseudo: str) -> bool:
-    """Is there an UNCONDITIONAL `contain` for `pseudo` on the hero video?
+    """Does an UNCONDITIONAL `contain` WIN the base-scope cascade for `pseudo`?
 
-    The question the page rows actually need: a base-scope override letterboxes
-    at every viewport, so a redundant *conditional* restatement of the same
-    value changes nothing and must not red the page (#15049 review 8,
-    finding 1, measured).
+    The question the page rows actually need: a base-scope override letterboxes at
+    every viewport, so a redundant *conditional* restatement of the same value
+    changes nothing and must not red the page (#15049 review 8, finding 1,
+    measured).
+
+    ⛔ IT IS THE BASE-SCOPE **WINNER**, NOT "ANY BASE-SCOPE `contain`" (#15049
+    review 9, finding 1, measured). Merely finding one anywhere failed OPEN two
+    ways: a base-scope `contain` that LOSES the base cascade to a stronger
+    `cover` (`.video .frame #video:fullscreen { cover }`, specificity (1,3,0))
+    suppressed the verdict while a browser centre-cropped below the media query;
+    and a `contain` on a DIFFERENT element — `video.thumb`, credited through the
+    bare type subject — did the same. `_base_scope_winners` applies the same
+    cascade rank and subject binding as the full reader, so "the base winner is
+    `contain`" is the only thing that sets `blocked_by=None`.
     """
-    for _index, _specificity, body, blocked_by in _fullscreen_rule_members(
-            text, pseudo, include_merged=True):
-        if blocked_by is not None:
-            continue
-        ranked = _effective_decl_ranked(body, "object-fit")
-        if ranked is not None and ranked[1].strip().lower() == "contain":
-            return True
-    return False
+    return _base_scope_winners(text, pseudo).get("object-fit") == "contain"
+
+
+def _base_scope_winners(text: str, pseudo: str) -> dict[str, str]:
+    """Per property, the value that wins WITHOUT any conditional wrapper.
+
+    Same rank as `_winning_fullscreen_decl_ranked` (importance, specificity,
+    rule index) but restricted to `blocked_by is None` members, so it answers
+    "what applies unconditionally" rather than "what applies overall".
+    """
+    winners: dict[str, tuple[tuple[int, tuple[int, int, int], int], str]] = {}
+    for prop in ("object-fit",):
+        for index, specificity, body, blocked_by in _fullscreen_rule_members(
+                text, pseudo, include_merged=True):
+            if blocked_by is not None:
+                continue
+            ranked = _effective_decl_ranked(body, prop)
+            if ranked is None:
+                continue
+            important, value = ranked
+            rank = (1 if important else 0, specificity, index)
+            held = winners.get(prop)
+            if held is None or rank > held[0]:
+                winners[prop] = (rank, value.strip().lower())
+    return {prop: value for prop, (_rank, value) in winners.items()}
 
 
 def _relative(path) -> str:
@@ -17390,7 +17440,7 @@ class TestHeroVideoFullscreenLetterboxes:
             # ⛔ `_css_rules_with_scope(...)[-1]` would be the LAST rule whose
             # prelude names the selector, whether or not it declares
             # `object-fit` — the hazard `_css_last_declaring_body` documents at
-            # :5636 and :17826 (#14406 round 13), which false-REDs the moment a
+            # :5638 and :18710 (#14406 round 13), which false-REDs the moment a
             # later `.video .frame video { … }` rule is added for another
             # property. Read the last body that DECLARES the property.
             declaring = [
