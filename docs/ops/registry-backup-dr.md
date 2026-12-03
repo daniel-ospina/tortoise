@@ -287,8 +287,9 @@ of numbered, and then nothing can move them.
 
 Mechanism (i) is **CLOSED in #14984**, and it needed no producer redesign
 either: the read now has to be able to say it does not know. Both DR
-enumerators (`backup_sweep.enumerate_orgs` — the census the sweep, the watcher
-and the collapse guard all consume — and `backup_sweep.enumerate_eligible_orgs`
+enumerators (`backup_sweep.enumerate_orgs` — the WATCHER's census, and the
+sweep's plus the collapse guard's by default (see the per-counter bullet below)
+— and `backup_sweep.enumerate_eligible_orgs`
 — this gate's own feed) read `organizations` through
 `backup_sweep._certified_org_rows`, which is `query_all` when the seam has it
 (a keyset walk with an EMPTY page as the only end-of-walk signal: it both

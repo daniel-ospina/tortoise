@@ -1169,10 +1169,12 @@ def enumerate_orgs(source) -> list[str]:
     read is certified (``_certified_org_rows``) or it raises, so a truncated
     page cannot be published as the census — nor seeded into the #8040
     high-water mark, nor read as a population of DEPARTED orgs. ⚠️ Exactly: a
-    page the store itself counts as short, or a walk that will not certify. A
-    store that states NO count, and a source exposing neither certification
-    seam, are the recorded residual (`_certified_org_rows` names it) and keep
-    the pre-#14984 behaviour.
+    page the store itself counts as short, or a walk that will not certify. The
+    residual is narrower than "no count": a ``query_with_total``-only store that
+    states NO total falls back to the plain single page, and a source exposing
+    neither seam keeps that same pre-#14984 read — while a ``query_all`` seam
+    certifies on the empty page with no total at all, so it is NOT affected by
+    an absent count.
     """
     try:
         _refuse_wrong_dialect(source)
