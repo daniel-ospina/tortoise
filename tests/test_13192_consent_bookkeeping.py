@@ -231,6 +231,14 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     the first one at the GUARD's own indent, so the block survives the arm being re-indented
     as a whole. A shape this cannot read raises an ASSERTION naming what it measured, never
     a bare `StopIteration` (#15022 review, P3).
+
+    Residual, stated rather than hidden (#15022 review cycle 10, P3 — MEASURED): the guard
+    and its `fi` must sit at the SAME indent, so re-indenting EITHER boundary line alone
+    (cosmetic in bash, and something an editor's "indent block" can do) reds with "no
+    closing `fi` at the same indentation". A uniform arm re-indent, a body-only re-indent,
+    and a comment on either line are all green. Deriving the arm by `if`/`fi` nesting depth
+    would remove the residual, at the cost of a keyword scan that a quoted `if` in prose
+    could fool; the current rule is what the two scan pins are graded against.
     """
     starts = [i for i, ln in enumerate(lines)
               if ln.strip().startswith(_GREEN_ARM_GUARD)]
@@ -326,20 +334,29 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     """
     lines = step_text.splitlines()
     guard_start, guard_end = _green_arm_line_span(lines)
-    def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
-    close_tail = _bash_fn_close_tail(lines, "resolve_ledger").strip()
-    # ⛔ A `\` AT THE END OF A COMMENT DOES NOT CONTINUE THE LINE (#15022 review cycle 6,
-    # P1 — MEASURED). Bash terminates a `#` comment at the PHYSICAL newline, so
-    # `} # note \` + `resolve_ledger …` on the next line RUNS the resolve (verified on this
-    # box: `f() { return 0; } # note \` newline `resolve_ledger "T" "W"` prints IN-FN).
-    # Treating that close line as inert dropped the continuation-JOINED line, so a live
-    # resolve outside the green arm read GREEN here while `origin/main` reds it — a
-    # fail-open, the direction this file calls unacceptable. Counting the joined line is
-    # the fail-closed choice; a continuation that carries nothing executable contributes no
-    # token and is still not counted.
-    close_continues = lines[def_last].rstrip().endswith("\\")
-    close_line_inert = ((close_tail == "" or close_tail.startswith("#"))
-                        and not close_continues)
+    # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S SPAN, NOT ONE NAME'S (#15022 review cycle 10,
+    # P2 — MEASURED). Excluding only `resolve_ledger`'s span made this rule name-specific:
+    # an inert `bookkeep() { resolve_ledger "$1" "$2"; }` hoisted above the guard — never
+    # called, behaviourally identical — red both scan pins with "a HOISTED inert definition
+    # reds the pin", asserting a live hazard that does not exist. The rule the pin's own
+    # message states ("a shell function resolves nothing until it is CALLED") is general, so
+    # the exclusion is too.
+    def_spans: list[tuple[int, int, bool]] = []
+    for _m in re.finditer(r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)[ \t]*\{",
+                          step_text):
+        _name = _m.group(1)
+        _first, _last = _bash_fn_line_span(lines, _name)
+        if any(_first == f for f, _l, _i in def_spans):
+            continue
+        _tail = _bash_fn_close_tail(lines, _name).strip()
+        # ⛔ A `\` AT THE END OF A COMMENT DOES NOT CONTINUE THE LINE (#15022 review
+        # cycle 6, P1 — MEASURED). Bash terminates a `#` comment at the PHYSICAL newline,
+        # so `} # note \` + a resolve on the next line RUNS it; counting that joined line is
+        # the fail-closed choice, and a continuation carrying nothing executable still
+        # contributes no token.
+        _inert = ((_tail == "" or _tail.startswith("#"))
+                  and not lines[_last].rstrip().endswith("\\"))
+        def_spans.append((_first, _last, _inert))
     calls: list[tuple[int, str]] = []
     for i, text in _step_logical_lines(lines):
         norm = " ".join(text.split())
@@ -360,9 +377,11 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # the verb.
         # Residual, declared at `_RESOLVE_NEEDLE`: a path or verb held in a VARIABLE needs
         # dataflow, is #15023's scope, and is not claimed here.
+        # Also declared: a word SPLIT across a continuation (`resolve_le\` newline
+        # `dger`) is invisible to any line-oriented needle and is measured GREEN.
         if not _RESOLVE_NEEDLE.search(norm):
             continue
-        if def_first <= i < def_last or (i == def_last and close_line_inert):
+        if any(f <= i < l_ or (i == l_ and inert) for f, l_, inert in def_spans):
             continue
         calls.append((i, norm))
     inside = [i for i, _ in calls if guard_start < i < guard_end]
@@ -2285,7 +2304,8 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
             "the substrate pass-through arm emitted an ERROR annotation on a GREEN "
             f"reading: {_streams(done)!r}")
         passthrough = [ln for ln in _streams(done).splitlines()
-                       if "matched" in ln and "look-alike" in ln]
+                       if "matched" in ln and "look-alike" in ln
+                       and not ln.lstrip().startswith("+ ")]
         assert passthrough, (
             f"the substrate's warning never reached the log: {done.stderr!r}")
         assert all(ln.lstrip().lower().startswith("::warning::") for ln in passthrough), (
@@ -2842,10 +2862,13 @@ class TestARedReadingStillFailsLoudly:
             "crafted input — the row does not discriminate the derivations")
 
         # ---- (d) the unreadable shape fails LOUDLY -----------------------------------
-        # Names the helper rather than escaping as a bare StopIteration (#15022 P3).
+        # Names the helper rather than escaping as a bare StopIteration (#15022 P3). The
+        # loud failure lives in the EXTRACTOR: `_ledger_resolve_scan` no longer requires
+        # `resolve_ledger` to exist (it excludes EVERY definition's span), so the arms that
+        # need the definition are what must name the shape they cannot read.
         without_def = "\n".join(lines[:def_first] + lines[def_last + 1:]) + "\n"
         with pytest.raises(AssertionError, match="defines no"):
-            _ledger_resolve_scan(without_def)
+            _resolve_ledger_fn_text(without_def)
 
         # ---- (e) the definition's close LINE is only mostly inside the definition -----
         # The definition ends AT its `}`, not at the end of that line. Excluding the whole
@@ -3204,19 +3227,37 @@ class TestARedReadingStillFailsLoudly:
             if fn.name == "test_the_red_arm_scan_is_graded_on_crafted_inputs":
                 continue
             # Names that hold the STEP TEXT, closed over derivations of one another.
-            step_names = {"script", "reindented"}
+            # `_script` seeds the set so `_script().splitlines()` is a derivation too.
+            step_names = {"script", "reindented", "_script"}
+            # ⛔ PROPAGATE ONLY THROUGH TEXT-PRESERVING PROJECTIONS (#15022 review cycle 10,
+            # P2 — MEASURED). A "references a step name anywhere" fixpoint ran away: `after =
+            # _bash(script, …)` pulled in `after`, then `_pfx`, then `text` … and row (f)
+            # accused `_pfx.rfind(")")`, a clause-boundary scan. Only expressions that still
+            # CARRY the step text count — `_script`, `.splitlines()`/`.split()`/`.strip()`
+            # on one, and `"\n".join(…)` of one — plus subscripts of those.
+            def _is_step_expr(node, _names=step_names) -> bool:
+                if isinstance(node, _ast.Name):
+                    return node.id in _names
+                if isinstance(node, _ast.Subscript):
+                    return _is_step_expr(node.value)
+                if isinstance(node, _ast.Call):
+                    f = node.func
+                    if isinstance(f, _ast.Name) and f.id == "_script":
+                        return True
+                    if isinstance(f, _ast.Attribute):
+                        if f.attr in {"splitlines", "split", "strip", "rstrip", "lstrip"}:
+                            return _is_step_expr(f.value)
+                        if f.attr == "join" and node.args:
+                            return _is_step_expr(node.args[0])
+                return False
+
             changed = True
             while changed:
                 changed = False
                 for node in _ast.walk(fn):
                     if not isinstance(node, _ast.Assign):
                         continue
-                    refs = {n.id for n in _ast.walk(node.value)
-                            if isinstance(n, _ast.Name)}
-                    direct = (isinstance(node.value, _ast.Call)
-                              and isinstance(node.value.func, _ast.Name)
-                              and node.value.func.id == "_script")
-                    if not (refs & step_names or direct):
+                    if not _is_step_expr(node.value):
                         continue
                     for t in node.targets:
                         if isinstance(t, _ast.Name) and t.id not in step_names:
@@ -3227,12 +3268,7 @@ class TestARedReadingStillFailsLoudly:
                         and isinstance(node.func, _ast.Attribute)
                         and node.func.attr in {"index", "find", "rindex", "rfind"}):
                     continue
-                recv = node.func.value
-                is_step = ((isinstance(recv, _ast.Name) and recv.id in step_names)
-                           or (isinstance(recv, _ast.Call)
-                               and isinstance(recv.func, _ast.Name)
-                               and recv.func.id == "_script"))
-                if is_step:
+                if _is_step_expr(node.func.value):
                     legacy_calls.append((node.lineno, node.func.attr))
         assert not legacy_calls, (
             "a test arm restates a hard-coded span over the step text instead of using "
