@@ -26968,8 +26968,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         # ⛔ AND THE SHORT LEXICON GETS THE SAME LITERAL INVENTORY, ONE LETTER AT A
         # TIME. The comment above `_VALUE_SHORT` says a missing entry is the UNSAFE
-        # direction, but only six of its 27 letters had a case (an earlier round
-        # pinned `D` alone). Measured, review round 24: deleting `H`, `E`, `d`,
+        # direction, but only six of its 26 distinct letters had a case (`E` is
+        # listed twice in the string; an earlier round pinned `D` alone).
+        # Measured, review round 24: deleting `H`, `E`, `d`,
         # `X`, `m`, `F`, `A`, `b`, `c`, `u`, `x`, `T`, `K`, `U`, `r`, `z`, `Y`,
         # `y`, `o` or `w` EACH left the class `12 passed`, and the loss is not
         # arithmetic — with `H` gone, `_curl_url_words('curl -s -H
