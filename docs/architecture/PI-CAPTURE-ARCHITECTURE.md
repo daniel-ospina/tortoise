@@ -236,8 +236,8 @@ own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
 | Condition | `ok` | `reason` | Where it lands |
 |---|---|---|---|
 | every attempt raised, nothing filed (`FlushSummary.filing_crashed`) | `false` | `entry_failed` | `capture: DRAINING (n queued), store-sync FAILED (entry_failed)` |
-| a pass that ATTEMPTED NOTHING over a recorded failure | holds the prior record | prior | the failure is not erased by silence |
-| a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one | `no_header_id` cannot mask a crash |
+| a pass that ATTEMPTED NOTHING over a recorded failure | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by silence |
+| a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one (a raw read/parse error included) | `no_header_id` cannot mask a crash, and one header-less file cannot demote a real error |
 
 The rule is `attempted > 0`, `filed == 0`, and the `entry_failed` ledger count at
 least the attempt count **less `capacity_yields`** (a capacity refusal retries the
@@ -250,12 +250,40 @@ verdict never implies data loss and never blocks a retry; it only stops the
 - a pass that **attempted nothing** may not CLEAR a recorded failure (the next
   sweep after a crash sees only entries inside their backoff, and used to
   overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
-  that attempts and succeeds writes `ok` again.
+  overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
+  that attempts and succeeds writes `ok` again, and an **empty** spool clears the
+  verdict outright — nothing left to file is not a failure. The hold requires work
+  still WAITING (`held_by_backoff`/`held_back`/`terminal`/`deferred`/`skipped`),
+  because `attempted == 0` over an empty spool is permanent, and a red that nothing
+  can clear is the false-BLOCK direction. The write itself is never suppressed: the
+  record must keep advancing `at` and its counts while it holds a verdict, or the
+  line reports a stale backlog for ever.
 - a **transport outage does not raise** — `_session_post` converts every transport
   failure into a `PostOutcome` with `ok=false` — so those entries land in
   `deferred` and this verdict does not fire for them. That case has its own
   verdict on the log half (see the table above); it is named here so the spool
   rule is not read as covering it.
+
+#### REACH — which caller this verdict actually covers (measured, not assumed)
+
+This verdict rides `store_sync`'s spool half, which runs only when the sweep was
+invoked WITHOUT `--no-spool`. Two callers matter and they differ:
+
+| caller | spool half | this verdict |
+|---|---|---|
+| the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire — `receipt["spool"]` is `None` |
+| a human/other `tortoise store-sync` (spool half on) | on | fires, persisted to `sweep-status.json` |
+
+The drain that runs on every Pi `SessionStart` is `tortoise session drain` →
+`flush_spool` → `capture_spool._record_capture_status`, whose `attempted > 0`
+arm still writes `state: ok` for a fully crashed pass. So on the AUTOMATED
+cadence this file's `capture: …` line does **not** yet carry a crashed-drain
+verdict — that needs a term on the line itself (the renderer `capture_health` and
+its Pi mirror, pinned together by the cross-leg parity test), which is a separate
+change. Tracked with its measurement as **#15055**. Stated here because the
+earlier claim that the health line "carried no failure term at all" was both
+true and incomplete: it was the MANUAL `store-sync` record that lied in the
+measurement below, and the automated drain's lie is the one still open.
 
 **One refusal is deliberately NOT a failure, and the skip is PER FILE.**
 `window_shrunk` refuses ONE dead file by design (shipping the shorter window would

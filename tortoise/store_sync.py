@@ -645,24 +645,36 @@ def _reason_token(errors: list[Any]) -> str | None:
     one header-less session file, persisted ``reason: "no_header_id"`` — the
     ``entry_failed`` verdict dropped from the only surface the operator reads.
 
-    ⛔ Skipped here is not DROPPED: :func:`_non_actionable_token` is consulted as
-    the LAST resort, after every actionable source, so a sweep whose only problem
-    is a benign per-file refusal still names it instead of falling through to the
-    generic "worker exited non-zero".
+    ⛔ The skip is PER ERROR, and only when EVERY error is benign does this return
+    ``None``. Returning ``None`` as soon as ONE benign refusal was seen dropped a
+    co-present RAW error (an unreadable/unparseable session file arrives as
+    ``"<path>: <message>"``, which matches no known class and falls through as
+    text) — one header-less file would then demote every real read error in the
+    same sweep, which is the masking this function is here to stop, merely
+    pointing the other way (measured).
+
+    ⛔ Skipped here is not DROPPED: :func:`_non_actionable_token` is consulted
+    further down the chain, so a sweep whose only problem is a benign per-file
+    refusal still names it instead of falling through to the generic
+    "worker exited non-zero".
     """
     if not errors:
         return None
     for error in errors:
         text = str(error)
+        benign = False
         for needle, token in _REASON_TOKENS:
             if needle in text:
                 if token in _NON_ACTIONABLE_REFUSALS:
-                    break            # keep looking at the next error
+                    benign = True
+                    break        # a later needle may still name a real class
                 return token
-    first = str(errors[0])
-    if _non_actionable_token(errors) is not None:
-        return None
-    return first
+        if benign:
+            continue
+        # No known class: raw text, which is ACTIONABLE by default — this is the
+        # unreadable/unparseable file the worker reports as `<path>: <message>`.
+        return text
+    return None              # EVERY error was a benign refusal
 
 
 def _non_actionable_token(errors: list[Any]) -> str | None:
@@ -698,18 +710,20 @@ def _status_tmp_path(target: Path) -> Path:
     return target / f"sweep-status.json.tmp.{os.getpid()}"
 
 
-def _prior_record_is_failed(target: Path) -> bool:
-    """Whether the record already on disk says a sweep FAILED.
+def _prior_failure(target: Path) -> dict | None:
+    """The FAILING record already on disk, or ``None``.
 
     Best-effort by contract, like every writer in this module: an unreadable or
     absent prior record is not a failure (and must never fail a sweep), so it
-    answers ``False`` — which leaves the ordinary write path to replace it.
+    answers ``None`` — which leaves the ordinary write path to replace it.
     """
     try:
         prior = json.loads((Path(target) / "sweep-status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return isinstance(prior, dict) and prior.get("ok") is False
+        return None
+    if isinstance(prior, dict) and prior.get("ok") is False:
+        return prior
+    return None
 
 
 def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
@@ -828,12 +842,34 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # leaves `spool` None). A log-only cadence must keep being able to clear a
         # standing failure; it is the spool's silence that proves nothing.
         spool_half = receipt.get("spool")
+        # ⛔ IT STILL WRITES. Suppressing the write entirely froze the whole
+        # record — `at` and the queue counts included — so the line reported a
+        # stale backlog for ever, and the "self-healing" claim below was false on
+        # the one box that matters: an EMPTY spool never attempts anything, so
+        # `attempted == 0` is permanent there and a suppressed write would be
+        # permanent too (measured: sweeps 3-5 over an empty spool kept the old
+        # record and never advanced `at`). `_record_capture_status` already paid
+        # for this shape in the other direction (#14423 cycle-8: a pass that wrote
+        # nothing left the operator reading a stale obstruction) — the remedy is to
+        # WRITE, carrying the verdict forward, not to skip.
+        #
+        # So `at`/counts refresh and only the VERDICT is held; and it is held only
+        # while the spool still holds something (`attempted == 0` with work left is
+        # the backoff case that must not clear it). Once nothing is left to file,
+        # the record clears: an empty spool is not proof of health, but it is proof
+        # of nothing, and freezing a red on it would be the false-block direction.
+        held = None
         if (bool(receipt.get("ok"))
                 and isinstance(spool_half, dict)
                 and "attempted" in spool_half
-                and not spool_half.get("attempted")
-                and _prior_record_is_failed(target)):
-            return
+                and not spool_half.get("attempted")):
+            waiting = sum(int(spool_half.get(key) or 0) for key in (
+                "held_by_backoff", "held_back", "terminal", "deferred", "skipped"))
+            if waiting > 0:
+                held = _prior_failure(target)
+        if held is not None:
+            payload["ok"] = False
+            payload["reason"] = held.get("reason")
         tmp = _status_tmp_path(target)
         tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         # `write_text` uses the umask (0644), while the extension writes the

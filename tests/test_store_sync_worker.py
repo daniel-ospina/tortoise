@@ -1056,7 +1056,9 @@ def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
     a standing failure.
 
     MUTATION THAT REDS THIS: delete the `attempted` guard before the write in
-    `write_sweep_status` → the second call overwrites the failure.
+    `write_sweep_status` → the second call overwrites the failure. Suppressing the
+    WRITE instead of carrying the verdict also reds it, on the `at` assertion: the
+    record must keep advancing while it holds a red.
     """
     from tortoise.store_sync import write_sweep_status
 
@@ -1065,7 +1067,8 @@ def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
               "log": {"ok": True, "errors": [], "shipped": 0},
               "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}}
     write_sweep_status(failed, cursor)
-    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+    first = json.loads((cursor / "sweep-status.json").read_text())
+    assert first["reason"] == "entry_failed"
 
     # The next pass: the entry is on backoff, nothing is attempted, nothing is wrong.
     quiet = {"ok": True,
@@ -1075,6 +1078,10 @@ def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
     status = json.loads((cursor / "sweep-status.json").read_text())
     assert status["ok"] is False, "a pass that attempted nothing cleared a recorded failure"
     assert status["reason"] == "entry_failed", status
+    # ⛔ AND THE RECORD IS REFRESHED, not frozen: suppressing the write left `at`
+    # and the queue counts stale for ever, which is the opposite lie (a stale
+    # backlog is as misleading as a clear one).
+    assert status["at"] > first["at"], "the held verdict froze the whole record"
 
     # ...and a pass that DID attempt something and succeeded clears it, so a
     # repaired box cannot inherit a permanent red.
@@ -1082,6 +1089,37 @@ def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
               "log": {"ok": True, "errors": [], "shipped": 0},
               "spool": {"filed": 1, "attempted": 1}}
     write_sweep_status(healed, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, status
+    assert status["reason"] is None, status
+
+
+def test_an_EMPTY_spool_clears_a_held_verdict(tmp_path):
+    """The other half of the hold: `attempted == 0` over an EMPTY spool is permanent.
+
+    `_flush_one` increments `attempted` only immediately before a POST, so a spool
+    with nothing left in it never attempts anything — for ever. If the hold keyed
+    on `attempted == 0` alone, a crashed drain's red would be un-clearable on
+    exactly the box that has been repaired and has no work left: the false-BLOCK
+    direction. The hold therefore requires WORK STILL WAITING.
+
+    MUTATION THAT REDS THIS: drop the `waiting > 0` condition → the empty-spool
+    sweep keeps the old red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    empty = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 0,
+                       "terminal": 0, "deferred": 0, "skipped": 0}}
+    write_sweep_status(empty, cursor)
     status = json.loads((cursor / "sweep-status.json").read_text())
     assert status["ok"] is True, status
     assert status["reason"] is None, status
