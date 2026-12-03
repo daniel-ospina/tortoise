@@ -4746,39 +4746,79 @@ class TestProductRootMarkerContract:
             "which certifies whatever deployment happens to be live while the "
             "new one uploads.")
 
+        # ⛔ ONE DECISION, ONE PLACE — and the pin is on the SINGLE SOURCE, not on
+        # two messages that could disagree. Review round 2 measured the two-state
+        # form's defect: with `/tortoise` answering `503` while a stale `$SHA_BODY`
+        # still held this commit's marker, the message asserted "the miss is the
+        # routing contract" on a line whose own `/docs` was 301 — a contradiction
+        # with its own evidence. It also measured that no pin graded the clause's
+        # DIRECTION (inverting its two branches stayed 19 passed). Both are closed
+        # by computing the state once and having the acceptance and the message
+        # read it: there is no second author of the direction to invert.
+        state_lines = [
+            ln.strip() for ln in poll_code.splitlines()
+            if ln.strip().startswith("SHA_STATE=")]
+        assert len(state_lines) == 3, (
+            "the `Poll deploy completion` step must decide the commit state in "
+            "exactly one three-branch chain (`SHA_STATE=` × 3: carries / does NOT "
+            f"carry / could not be read); found {state_lines!r}. A message that "
+            "re-derives the state can name a half it did not observe.")
+        assert any("does NOT carry THIS commit" in ln for ln in state_lines), (
+            "the commit-state chain has no `does NOT carry THIS commit` branch — "
+            "the stale-deploy direction, which is the one the whole change is "
+            "about")
+        assert any("could not be read" in ln for ln in state_lines), (
+            "the commit-state chain folds a non-200 `/tortoise` into one of the "
+            'two "which half" claims instead of saying the document could not be '
+            "read (measured round 2: `/tortoise '503'` was reported as "
+            "`carries THIS commit, so the miss is the routing contract above` "
+            "while `/docs` was 301 on that same line)")
+
         # The commitment must be NESTED INSIDE the generation condition and
         # before the break, i.e. it is an ADDITIONAL requirement, never a
-        # replacement for the `/docs` + `/privacy` assertions.
+        # replacement for the `/docs` + `/privacy` assertions. The ACCEPTANCE is
+        # the state test, and the state's own inputs are decided BEFORE the
+        # condition so the condition reads a value rather than re-probing.
         cond_at = next(
             (i for i, ln in enumerate(poll_code.splitlines())
              if ln.strip().startswith('if [ "$C" = "301')), None)
-        marker_check_at = next(
+        state_at = next(
             (i for i, ln in enumerate(poll_code.splitlines())
-             if 'grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"' in ln), None)
+             if ln.strip().startswith("SHA_STATE=")), None)
+        acceptance_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip() == 'if [ "$SHA_STATE" = "carries THIS commit" ]; then'), None)
         break_at = next(
             (i for i, ln in enumerate(poll_code.splitlines())
              if ln.strip() == "break"), None)
-        assert None not in (cond_at, marker_check_at, break_at), (
-            "the `Poll deploy completion` step lost its generation condition, "
-            "its commit check or its success `break`")
-        assert cond_at < marker_check_at < break_at, (
-            f"the commit-marker check sits outside the success path (condition "
-            f"at {cond_at}, marker check at {marker_check_at}, break at "
-            f"{break_at}) — a check placed before the generation condition can "
-            "pass on a retired-direction host, and one after the `break` never "
-            "runs.")
+        assert None not in (state_at, cond_at, acceptance_at, break_at), (
+            "the `Poll deploy completion` step lost its commit-state chain, its "
+            "generation condition, its acceptance test or its success `break`")
+        assert state_at < cond_at < acceptance_at < break_at, (
+            f"the commit decision does not precede the acceptance that reads it "
+            f"(state at {state_at}, condition at {cond_at}, acceptance at "
+            f"{acceptance_at}, break at {break_at}) — a decision computed after "
+            "the condition it decides can only report, never gate")
         assert "https://premiselabs.co/tortoise" in poll_flat, (
             "the poll's commit-scoped probe no longer reads "
             "https://premiselabs.co/tortoise — the URL is the document the "
             "deploy step writes the marker into, so it cannot drift from it")
-        assert "THIS commit" in next(
-            ln for ln in poll_code.splitlines()
-            if "deploy did not complete after" in ln), (
-            "the poll's EXHAUSTION message no longer says which half missed "
-            "(`THIS commit`). Graded on that line specifically, not on the whole "
-            "body: the success echo also contains the phrase, so a whole-body "
-            "assertion stayed GREEN when the exhaustion clause was deleted "
-            "(measured) — it pinned the wrong line.")
+
+        exhaustion_line = next(
+            (ln for ln in poll_code.splitlines()
+             if "deploy did not complete after" in ln), None)
+        assert exhaustion_line is not None, (
+            "the poll no longer reports a deploy that never completed")
+        assert "$SHA_STATE" in exhaustion_line, (
+            "the poll's EXHAUSTION message no longer reports the single "
+            "`$SHA_STATE` decision — it re-derives or asserts the half instead, "
+            "which is how it came to contradict its own `/docs`/`/privacy` "
+            "evidence (measured round 2)")
+        assert "grep" not in exhaustion_line, (
+            "the poll's exhaustion message greps for the marker ITSELF instead of "
+            "reading `$SHA_STATE` — a second decision point for the same fact, "
+            "free to disagree with the acceptance above")
+
 
         # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
         deploy_run = str(
@@ -19729,9 +19769,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "document carrying ANOTHER commit's deploy-sha exited 0 — the poll "
             "certified a deploy of a commit that was not served (#14965): "
             f"out={out[-400:]!r}")
-        assert "::error::" in out and "THIS commit" in out, (
-            "the stale-commit exhaustion said nothing about which half missed — "
-            f"out={out[-400:]!r}")
+        assert "::error::" in out and "does NOT carry THIS commit" in out, (
+            "the stale-commit exhaustion did not say the document carries ANOTHER "
+            "commit — the direction of the message is what makes a red "
+            f"diagnosable: out={out[-400:]!r}")
         assert len(probes) == 4 * 20, (
             f"the stale-commit poll issued {len(probes)} probes, not 4 x 20 = 80: "
             "it must keep waiting for its own upload, not stop early")
@@ -19768,6 +19809,12 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a `/tortoise` answering 503 was certified as this commit's deploy: "
             f"out={out[-400:]!r}")
         assert "::error::" in out
+        assert "could not be read" in out, (
+            "a non-200 `/tortoise` was reported as one of the two 'which half' "
+            "claims instead of 'could not be read' — measured round 2, the "
+            "two-state form printed `carries THIS commit, so the miss is the "
+            "routing contract above` on a line whose own `/docs` was 301: "
+            f"out={out[-400:]!r}")
         assert "deploy complete" not in out
 
 

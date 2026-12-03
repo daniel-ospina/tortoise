@@ -1602,8 +1602,24 @@ jobs:
             # `pipefail` makes the pipeline's status 141 — the file race the
             # preflight step documents at its own marker check.
             D=$(curl -s --max-time 20 -o "$SHA_BODY" -w '%{http_code}' https://premiselabs.co/tortoise || true)
+            # ⛔ ONE DECISION, ONE PLACE (review round 2, measured). The commit
+            # state is computed HERE and both the acceptance and the exhaustion
+            # message read it, so the message cannot invert its direction and
+            # cannot name a half it did not observe. `[ "$D" = "200" ]` is part
+            # of the DECISION, not of the message: a `503` whose stale `$SHA_BODY`
+            # still holds this commit's marker is neither "this commit is served"
+            # nor "the routing contract is wrong", and the two-state form printed
+            # exactly that contradiction (`/docs` 301 + `/privacy` 200 on the same
+            # line, `carries THIS commit, so the miss is the routing contract`).
+            if [ "$D" = "200" ] && grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY" 2>/dev/null; then
+              SHA_STATE="carries THIS commit"
+            elif [ "$D" = "200" ]; then
+              SHA_STATE="does NOT carry THIS commit"
+            else
+              SHA_STATE="answered '$D', so it could not be read"
+            fi
             if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ] && [ "$P" = "200" ]; then
-              if [ "$D" = "200" ] && grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY" 2>/dev/null; then
+              if [ "$SHA_STATE" = "carries THIS commit" ]; then
                 if [ "$T" != "301 https://premiselabs.co/privacy" ]; then
                   echo "::warning::company hop live, but the tortoise host answered '$T' (expected '301 https://premiselabs.co/privacy'; stale DNS?) — deploy considered complete, verify manually"
                 fi
@@ -1613,19 +1629,14 @@ jobs:
               # Generation live, THIS commit not: say which half missed and fall
               # through to the retry tail below — one sleep per attempt, never
               # two, and no `continue` (the loop has exactly one exit path).
-              echo "generation live but this commit is not yet served — /tortoise '$D', deploy-sha marker ${DEPLOY_SHA_MARKER} absent (attempt $i)"
+              echo "generation live but this commit is not yet served — /tortoise '$D' $SHA_STATE (attempt $i)"
             fi
             if [ "$i" -eq "$MAX_ATTEMPTS" ]; then
-              # ⛔ NAME THE HALF THAT MISSED, from what was OBSERVED. An
-              # unconditional "production is not serving this commit's upload"
-              # LIES when the miss is the routing contract and `/tortoise` does
-              # carry this commit (measured: `/docs` answering 200 with a correct
-              # marker printed exactly that contradiction). The clause is chosen
-              # by the marker state, which is the one fact the message already
-              # reads — a second copy of the generation condition here would also
-              # give the reachability walk two identical anchors (it fails closed
-              # on an ambiguous anchor, measured).
-              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P'; /tortoise '$D' $(grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY" 2>/dev/null && echo 'carries THIS commit, so the miss is the routing contract above' || echo 'does NOT carry THIS commit, so the miss is the upload')"
+              # ⛔ THE HALF IS READ, NOT ASSERTED: `$SHA_STATE` is decided above
+              # from the observed status AND marker, and this line only reports
+              # it beside the routing values, so the message cannot contradict
+              # its own evidence and the direction has one source.
+              echo "::error::deploy did not complete after $MAX_ATTEMPTS attempts (~$((MAX_ATTEMPTS * 30 / 60)) min) — company:/docs '$C', company:/privacy '$P' (the routing contract), /tortoise '$D' $SHA_STATE"
               exit 1
             fi
             echo "attempt $i/$MAX_ATTEMPTS: company:/docs '$C' company:/privacy '$P' tortoise:'$T' deploy-sha:'$D', retrying in 30s..."
