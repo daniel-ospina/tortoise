@@ -58,12 +58,15 @@ jobs:
     # It is NOT adopted, on two measurements (#15069 review round 6 — these invert an earlier draft
     # that did adopt it at 15, and that value was a false red waiting to happen):
     #
-    #  1. A SAFE VALUE CANNOT BIND. This step's recorded HEALTHY saves are not all 2s: run
-    #     37348573400 (run and `deploy` job BOTH `success`) spent **12m48s** in it — cache saved
-    #     17:49:39Z for a post step that began 17:36:51Z — with 574s and 499s elsewhere. A bound must
-    #     therefore clear ~13m with a margin, and this repo's own rule for exactly this is
-    #     `docs/ops/ci-wall-clock.md:488`: the cap is the observed SUM × 1.5, rounded UP to the next
-    #     10m — 769s × 1.5 → **20 min**. A 15-minute bound would have KILLED that green run.
+    #  1. AT 15 IT LEAVES NO HEADROOM — and an earlier draft of this comment said the bound "would
+    #     have KILLED that green run", which is false (second reviewer, round 6b). This step's
+    #     recorded HEALTHY saves are not all 2s: run 37348573400 (run and `deploy` job BOTH `success`)
+    #     spent **12m48s (768s)** in it — cache saved 17:49:39Z for a post step that began 17:36:51Z
+    #     — with 574s and 499s elsewhere. So 900s would NOT have killed it (it finished 132s inside);
+    #     it would have left **1.17x / 17% of headroom**, under the 1.5x margin this repo applies to
+    #     cache-save caps (`docs/ops/ci-wall-clock.md:488` — the ratio and the round-up are what
+    #     transfer here, not that rule's own 3.6 GB-archive predicate, which would size this job at
+    #     40 min). 768s x 1.5 → 1152s → **20 min**.
     #  2. AT 20 MINUTES IT CANNOT FIRE FIRST. On the measured park the post step does not START until
     #     714s into the job (job 14:24:58Z → post step 14:36:52Z), so a 20-minute step bound would have
     #     had to fire at 714 + 1200 = 1914s — AFTER this job's 1500s (25m) cap. It beats the cap only
@@ -86,8 +89,9 @@ jobs:
     # inside one post step**, in a job whose median completion is **45s** over the most recent 58
     # successful executions of THIS JOB (2026-11-04 → 2026-12-03; min 34s, max 365s — method-free
     # figures that three independent reviewers reproduced exactly, and the window is part of the
-    # method, not a footnote: over the full 593-successful-execution population the same job's median
-    # is 35s and its max 1258s). Two index conventions for the 90th percentile disagree here (67s vs
+    # method, not a footnote: over this workflow's full history (≈600 successful executions of this
+    # job as of 2026-12-03, a count that grows with every deploy) the median is 35s and the max
+    # 1258s). Two index conventions for the 90th percentile disagree here (67s vs
     # 71s), so neither is quoted as the figure — a number two readers compute differently is the
     # defect class this comment has been reviewed for twice. The job only concluded at 14:51:26Z (14m34s after that
     # post step began) because a manual `gh run cancel` was the only thing that ended it. The SAME
@@ -1144,7 +1148,13 @@ jobs:
     # POST phase (runner `StepsRunner`/`ActionRunner`) — but that instrument is DELIBERATELY NOT USED
     # here, and the `deploy` comment above says why: at a value safe for a healthy 12m48s cache save
     # it cannot fire before THIS cap, and a killed step is RED where a capped job concludes
-    # `cancelled`. So the JOB cap is the bound, and the narrow instrument is recorded as the first
+    # `cancelled`. ⛔ BUT THAT ARITHMETIC IS `deploy`'S AND DOES NOT TRANSFER HERE (#15069 review
+    # round 6, second reviewer): this job's cap is 1800s and its post step starts ~57s in (measured:
+    # job 14:25:26Z, post steps 14:26:22Z), so a 20-minute bound WOULD fire at ≈1257s — 543s (9m03s)
+    # before the cap — against healthy saves of 574s and 499s. A measured 20-minute step bound on THIS
+    # job is therefore a legitimate future improvement, not something to refuse: the pin admits any
+    # value at or above the 1.5x house margin and reds only a value below it.
+    # So the JOB cap is the bound as shipped, and the narrow instrument is recorded as the first
     # thing to revisit if these caps change. The
     # CONSEQUENCE of the cap firing does NOT transfer, and that is the half that decides whether this
     # is a bound or a gate-deleter:
@@ -1211,8 +1221,10 @@ jobs:
     # 45856593110 at 15m32s, whose RUN-level conclusion is `failure` because
     # `verify-legal`/`verify-blog` failed; a sample of "successful runs" cannot contain it, which is
     # why the label is the job's — #15069 review, P3). The WINDOW is part of the method: over the
-    # full 524-successful-execution population the same job's median is 51s. 50 of the 58 exceed a
-    # minute. 15 steps, `cache: npm` at its setup-node — the same shape that stalled in `deploy` on
+    # this workflow's full history (≈530 successful executions of this job as of 2026-12-03, a count
+    # that grows with every deploy) the same job's median is 51s. 50 of the 58 exceed a minute. The
+    # job has 15 steps and its `actions/setup-node` declares `cache: npm` — the same cache-save shape
+    # that stalled in `deploy` on
     # run 47126056579 (#11063). The 90th percentile is 92s at index 51 of 58 or 97s under strict
     # nearest-rank, so NEITHER convention is quoted as the figure — a number two readers compute
     # differently is the defect class this comment keeps being reviewed for.

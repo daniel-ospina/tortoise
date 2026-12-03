@@ -27234,7 +27234,8 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     completion is **45s** over the most recent 58 successful executions of THIS JOB
     (2026-11-04 → 2026-12-03; min 34s, max 365s) — method-free figures that three independent
     reviewers reproduced exactly, and the WINDOW is part of the method rather than a footnote: over
-    the full 593-execution population the same job's median is 35s and its max 1258s. The two index
+    this workflow's full history (≈600 successful executions of this job as of 2026-12-03, a count
+    that grows with every deploy) the median is 35s and its max 1258s. The two index
     conventions for the 90th percentile disagree here (67s vs 71s), so neither is quoted as the
     figure; a number two readers compute differently is the defect class this docstring has now
     been reviewed for twice. The job itself only
@@ -27484,19 +27485,25 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
         A `timeout-minutes` on the `uses: actions/setup-node@v4` step does bound that action's POST
         phase (the npm-cache save), so the obvious move is to bound the step instead of the job.
-        Round 6 measured why that is the wrong trade here and an earlier draft's `15` was a false red
-        waiting to happen — the arithmetic is in the `deploy:` comment and summarised:
+        Round 6 measured why that is the wrong trade ON `deploy`, and an earlier draft's `15` was the
+        wrong number everywhere — the arithmetic is in the `deploy:` comment and summarised:
 
-          * this step's HEALTHY saves reach 12m48s (run 37348573400, run and job both `success`), so
-            a safe bound is the repo's 1.5x house margin -> 20m;
+          * this step's HEALTHY saves reach 12m48s / 768s (run 37348573400, run and job both
+            `success`), so a safe value is the repo's 1.5x house margin -> 20m. A 15 would NOT have
+            killed that run (it finished 132s inside) — it left 17% headroom, which is the real
+            objection to it;
           * on the measured park the post step does not start until 714s into the job, so a 20m step
-            bound would fire at 1914s — AFTER `deploy`'s 25m (1500s) cap. It cannot fire first;
+            bound would fire at 1914s — AFTER `deploy`'s 25m (1500s) cap. On THAT job it cannot fire
+            first (it would need a post-step start inside the first ~5 minutes);
           * and its polarity is the opposite of the job cap's: a killed STEP fails the job (RED),
             while the job cap concludes `cancelled`, which this repo reads as bounded-not-broken.
 
-        So a step bound here adds a red surface without ending any park earlier. If someone adds one
-        back, this must red and force them to redo the arithmetic — including the job-cap offset —
-        rather than quietly reintroducing the 15-minute false red.
+        ⛔ NONE OF THAT TRANSFERS TO `deploy-dashboard`, and an earlier version of this pin forbade
+        EVERY value, so it over-blocked (#15069 review round 6, second reviewer). On that job the cap
+        is 1800s and the post step starts ~57s in, so a 20-minute bound fires at ≈1257s — 543s BEFORE
+        the cap — against healthy saves of 574s and 499s. So the assertion below is a FLOOR: it
+        admits a measured house-margin value on the dashboard and reds only a value below the margin,
+        such as the 15 withdrawn here.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
@@ -27512,15 +27519,22 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                     continue
                 if not str(step.get("uses", "")).startswith("actions/setup-node"):
                     continue
-                assert "timeout-minutes" not in step, (
-                    f"`jobs.{job_name}`'s `actions/setup-node` step carries "
-                    f"`timeout-minutes: {step.get('timeout-minutes')!r}`. That step's POST phase is "
-                    "the npm-cache save and it CAN be bounded this way (a post step inherits its "
-                    "`uses:` step's bound — ActionRunner.Timeout / StepsRunner.EvaluateStepTimeout), "
-                    "but on this workflow it is the wrong instrument and a 15-minute value reds a "
-                    "healthy 12m48s save (run 37348573400). Redo the two measurements in the "
-                    "`deploy:` comment — the 1.5x house margin AND the post-step offset against each "
-                    "job's cap — before adding it back (#15069 review round 6)")
+                bound = step.get("timeout-minutes")
+                if bound is None:
+                    continue
+                assert isinstance(bound, int) and not isinstance(bound, bool), (
+                    f"`jobs.{job_name}`'s `actions/setup-node` step carries a non-int "
+                    f"`timeout-minutes` ({bound!r})")
+                assert bound >= 20, (
+                    f"`jobs.{job_name}`'s `actions/setup-node` step is bounded at {bound} minutes. A "
+                    "post step DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
+                    "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way is "
+                    "legitimate — but the value must clear this step's recorded HEALTHY saves, which "
+                    "reach 12m48s / 768s (run 37348573400, run and job both `success`), by this "
+                    "repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 min. The 15 this PR withdrew "
+                    "left only 132s of headroom on that run, not a kill. Also redo the "
+                    "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the job "
+                    "(measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
 
     #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
     #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
