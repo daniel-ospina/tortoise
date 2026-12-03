@@ -1210,15 +1210,40 @@ def _printf_template(fmt: str, operands: list[str]) -> str | None:
                 out.append("%")      # `%%` consumes no operand
                 i += 2
                 continue
-            # A conversion: its operand is emitted verbatim, so a `resolve` operand stays
-            # visible in the token stream instead of being deleted.
-            out.append(operands[idx])
-            idx += 1
+            # A conversion: `%c` and a PRECISION take a PREFIX of the operand — bash emits
+            # `res` for `%.3s resolve` and `r` for `%c resolve` (MEASURED). Emitting the
+            # operand verbatim red an artifact where bash passes `res`: a false BLOCK that
+            # contradicted the "computed the way bash computes it" claim above. Width is
+            # ignored on purpose — it only pads with spaces, and an unquoted substitution is
+            # word-split, so the first field is unaffected.
+            j = i + 1
+            while j < len(fmt) and fmt[j] in "-+ #0":
+                j += 1
+            _prec = None
+            if j < len(fmt) and fmt[j] == ".":
+                j += 1
+                k = j
+                while j < len(fmt) and fmt[j].isdigit():
+                    j += 1
+                _prec = int(fmt[k:j]) if j > k else 0
+            while j < len(fmt) and fmt[j].isdigit():
+                j += 1
+            _conv = fmt[j:j + 1]
+            # ⛔ AN EXHAUSTED OPERAND IS THE EMPTY STRING, NOT AN IndexError (#15023 review
+            # round 12, P1 — MEASURED). `printf '%s%s' resolve` emits `resolve` (bash
+            # substitutes nothing for the second directive), and indexing past the list
+            # raised instead of deciding — a helper crash where the pin owes a verdict.
+            _operand = operands[idx] if idx < len(operands) else ""
+            if idx < len(operands):
+                idx += 1
+            if _conv == "c":
+                out.append(_operand[:1])
+            elif _prec is not None:
+                out.append(_operand[:_prec])
+            else:
+                out.append(_operand)
             consumed += 1
-            i += 1
-            while i < len(fmt) and fmt[i] in "-+ #0.0123456789":
-                i += 1
-            i += 1                       # the conversion character itself
+            i = j + 1
         if consumed == 0:
             break                        # a format with no directive emits once
     text = "".join(out).rstrip("\n")     # command substitution strips trailing newlines
@@ -1385,6 +1410,15 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
             # `test_the_red_arm_scan_is_graded_on_crafted_inputs`. Interior spaces are
             # KEPT (`v=" resolve"`), because bash's word splitting turns them into a
             # separate word the substrate still reads as `$1`.
+            # ⛔ AND THE VALUE IS FLATTENED WITH THE BINDINGS IN HAND (#15023 review round
+            # 12, P1 — MEASURED). Flattening with NO `env` stripped the QUOTES before the
+            # expansion, so `v=reso; v="$v"lve` glued the reference to the letters that
+            # follow it and stored the single unresolved name `$vlve`, which matches
+            # nothing — while bash stores `resolve` and hands it to the substrate (recording
+            # stub: `resolve --title t`). Its braced twin `v="${v}lve"` was already RED, so
+            # the pair disagreed only on the spelling. This is `_flatten`'s own ordering
+            # rule (substitute on the text that still has its quotes, THEN flatten) applied
+            # at the one call site that flattens a stored VALUE.
             _flat_value = _flatten(value, env)
             # ⛔ RESOLVE AGAINST WHAT IS ALREADY KNOWN, AT STORE TIME (#15023 review
             # cycle 2, P2 — MEASURED). Storing the value RAW left two live holes:
@@ -1724,7 +1758,7 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
         read -r v <<< resolve    ·  printf -v v resolve  ·  arrays (`a=(resolve)`, `${a[0]}`)
         set -- resolve; … "$1"   ·  `for v in resolve` loop variance
         a verb supplied by the workflow's ambient `env:` rather than bound in the step
-        a substitution needing execution (`$(printf 'res%s' olve)`, a function call)
+        a substitution needing execution (a function call this scan cannot evaluate)
 
     Folding any of them would mean guessing, and a fabricated reading in a gate is worse
     than a declared gap. What IS closed is `NAME=<literal>`, chains of those,
@@ -5404,6 +5438,11 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' "hello world") --title x',
             'bash .github/scripts/auto-file-issue.sh "$resolve" --title x',
             'bash .github/scripts/auto-file-issue.sh $$resolve --title x',
+            # …and a PRECISION or `%c` takes a PREFIX, so these resolve nothing and are
+            # correct GREENs (#15023 review round 12, P2 — MEASURED: bash passes `res`, `r`).
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%.3s\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%c\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%.1s\' resolve) --title x',
             f"{_B}</dev/null file --title x",
         ):
             _, m2e_safe_out = _ledger_resolve_scan(script + "\n" + m2e_safe + "\n")
@@ -6228,6 +6267,21 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'bash .github/scripts/auto-file-issue.sh $(printf \'%s%s\' re solve) --title x',
         'bash .github/scripts/auto-file-issue.sh $(printf \'re%s\' solve) --title x',
         'bash .github/scripts/auto-file-issue.sh $(printf \'resolve%s\' \'\') --title x',
+        # ⛔ THE VALUE IS RESOLVED WITH THE BINDINGS IN HAND, AT STORE TIME (#15023 review
+        # round 12, P1 — MEASURED at `028bb17`). Flattening the stored value with no `env`
+        # stripped its quotes BEFORE the expansion, gluing `$v` to the letters that follow
+        # and storing the single unresolved name `$vlve` — GREEN, while bash stores
+        # `resolve` and hands it over (recording stub: `resolve --title t`). The braced twin
+        # `"${v}lve"` was already RED, so the pair disagreed only on the spelling.
+        'v_probe=reso; v_probe="$v_probe"lve; '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
+        'v_probe=reso; v_probe=$v_probe"lve"; '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
+        # ⛔ A DIRECTIVE WITH NO OPERAND LEFT IS THE EMPTY STRING (#15023 review round 12,
+        # P1 — MEASURED). Bash emits `resolve` for `printf '%s%s' resolve` — the second
+        # directive substitutes nothing — and the template walk indexed past the operand
+        # list and raised IndexError, so the pin owed NO VERDICT on a live red-arm resolve.
+        'bash .github/scripts/auto-file-issue.sh $(printf \'%s%s\' resolve) --title t',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
