@@ -671,6 +671,8 @@ def test_the_lifetime_baseline_excludes_the_sample_at_the_query(tmp_path):
 #: the claim's subject, and importing the API module for it would pull the whole
 #: stack into a fast suite.
 _PIVOT = 30264
+||||||| parent of a5a468ce50 (fix(13989): re-state the hosted-api cite census at the pivot #15117 moved)
+_PIVOT = 30229
 
 #: The one pattern that defines a "cite target" lives in
 #: ``tools/hosted_api_cite_census.py`` — ONE implementation, so the note's stated
