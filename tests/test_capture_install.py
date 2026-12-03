@@ -9011,18 +9011,24 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # all: both operands are historical constants, so no re-cut under the live
     # number can ever red it. Retargeted to 37 when the bump landed (#14965 review,
     # measured: the 36-operand form stayed green under every re-cut mutant).
-    assert _GENERATION_DIGESTS[34] != _GENERATION_DIGESTS[37], (
-        "generation 34 must NOT carry this branch's bytes — that is the re-cut that "
-        "reads as modified-artifact for an install made from main")
-    assert _GENERATION_DIGESTS[35] != _GENERATION_DIGESTS[37], (
-        "nor may 35: it SHIPPED on main (#15026), so a byte change under its number "
-        "grades every install made from main as a blocking `modified-artifact`")
-    assert _GENERATION_DIGESTS[36] != _GENERATION_DIGESTS[37], (
-        "nor may 36: it shipped on main (#15051) with exactly its recorded digest, "
-        "so re-cutting it here would block every install made from main")
-    assert _READ_SEAM_GENERATION_DIGESTS[34] != _READ_SEAM_GENERATION_DIGESTS[37]
-    assert _READ_SEAM_GENERATION_DIGESTS[35] != _READ_SEAM_GENERATION_DIGESTS[37]
-    assert _READ_SEAM_GENERATION_DIGESTS[36] != _READ_SEAM_GENERATION_DIGESTS[37]
+    # ⛔ EVERY EARLIER GENERATION, NOT JUST 34/35/36 (review at `bf4bafdd`, measured).
+    # This used to enumerate three literal pairs, so the mutation contract printed in
+    # the docstring — "set `_GENERATION_DIGESTS[33]` (or `_READ_SEAM_GENERATION_DIGESTS
+    # [33]`) to this branch's digest" — applied VERBATIM left the file at `299 passed`:
+    # a shipped generation <= 33 could be re-pointed at the live bytes with nothing red,
+    # and 33 is the very generation this row exists because of. Enumerating history by
+    # hand is how a freeze gate grows a hole at the oldest end, so the invariant is
+    # stated instead: the live digest may appear under the live number and NOWHERE else.
+    assert [g for g, d in _GENERATION_DIGESTS.items()
+            if d == _GENERATION_DIGESTS[37]] == [37], (
+        "a generation other than 37 carries this branch's digest, so a shipped "
+        "generation has been re-cut: every install made from `main` then grades as a "
+        "blocking `modified-artifact` (33 is the case this row was written for)")
+    assert [g for g, d in _READ_SEAM_GENERATION_DIGESTS.items()
+            if d == _READ_SEAM_GENERATION_DIGESTS[37]] == [37], (
+        "a READ-seam generation other than 37 carries this branch's digest — the "
+        "same re-cut on the read half, which blocks installs exactly as the write "
+        "half does")
 
 
 def test_pi_symlink_refusal_receipt_states_the_seam_it_installed(home):
