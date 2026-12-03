@@ -363,8 +363,20 @@ SPECS: dict[str, KindSpec] = {
         WRITER_UNSPECIFIED, meaning="the dump manifest did not name its graph"),
     KIND_NO_ELIGIBLE_TEAMS: _spec(
         WRITER_UNSPECIFIED, meaning="team sweep enabled, 0 eligible teams (#655)"),
+    #: ⛔ CARRIES A RECOVERY WINDOW since #8040, and that is the point: the
+    #: collapse form is a THRESHOLD reading (`<= half the high-water mark`), so a
+    #: census hovering at the boundary would otherwise be cleared by ONE lucky
+    #: run — measured shape: 112 peak, a run at 50 fires (50 <= 56), the next run
+    #: at 57 emits nothing, and a single-reading resolve would close the incident
+    #: with 55 of 112 orgs still gone, then re-file on the run after. The
+    #: `KindSpec.resolve_streak` docstring names exactly this class
+    #: ("a threshold-driven measurement can hover at its boundary and must not be
+    #: cleared by one lucky reading"), and every other threshold-driven DR kind
+    #: declares this window. The zero form inherits it too — harmless (its own
+    #: recovery is a one-way transition) and it suppresses a flapping
+    #: enumeration's open/close pairs.
     KIND_ENUM_DELTA: _spec(
-        WRITER_UNSPECIFIED,
+        WRITER_UNSPECIFIED, resolve_streak=DR_RECOVERY_STREAK,
         meaning="team enumeration collapsed — went >0 -> 0 (#669), or lost "
                 "half or more of its high-water mark in one run (#8040)"),
     KIND_GRAPH_NAME_RESOLUTION_FAIL: _spec(

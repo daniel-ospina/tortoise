@@ -573,7 +573,7 @@ def test_sweep_zero_org_acceptance_rebaselines_the_watermark(monkeypatch, shared
     store = MemoryStorage()
     store.upload(OPS_STATE_KEY, json.dumps({
         "last_team_count": 112, "census_peak": 112,
-        "census_peak_source": "all",
+        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["all"],
     }).encode())
     monkeypatch.setenv("TORTOISE_SUPPRESS_ENUM_DELTA", "1")
     res = run_backup_sweep(
@@ -611,9 +611,9 @@ def test_sweep_census_peak_is_reseeded_on_a_population_definition_change(shared_
     store = MemoryStorage()
     store.upload(OPS_STATE_KEY, json.dumps({
         "last_team_count": 112, "census_peak": 112,
-        "census_peak_source": "all",
+        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["all"],
     }).encode())
-    # Same numbers, DIFFERENT enumerator: must not fire, and must re-seed.
+    # Same numbers, DIFFERENT population definition: must not fire, and must re-seed.
     res = run_backup_sweep(
         db=proj.db, registry=reg, storage=store,
         config=_config(org_sweep_enabled=True),
@@ -622,7 +622,35 @@ def test_sweep_census_peak_is_reseeded_on_a_population_definition_change(shared_
     assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"]), res["incidents"]
     state = read_ops_state(store)
     assert state["census_peak"] == 1, state
-    assert state["census_peak_source"] == "eligible", state
+    assert state["census_peak_source"] == backup_sweep._CENSUS_POPULATIONS["eligible"], state
+
+
+def test_sweep_suppression_above_half_does_not_rebaseline(monkeypatch, shared_proj):
+    """#8040: the lever only accepts a COLLAPSE, not every suppressed run.
+
+    The acceptance arm re-states the ratio on purpose (it runs before the split,
+    so it cannot simply reuse `_enumeration_collapse`'s None). Without that
+    clause, a suppressed run at 60 of a 112 peak — ordinary churn, not a
+    collapse — would permanently lower the watermark to 60 and blunt every later
+    reading.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, json.dumps({
+        "last_team_count": 112, "census_peak": 112,
+        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["all"],
+    }).encode())
+    monkeypatch.setenv("TORTOISE_SUPPRESS_ENUM_DELTA", "1")
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[f"team_{i}" for i in range(60)],
+    )
+    assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"])
+    assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
 
 
 def test_sweep_unreadable_ops_state_is_loud_not_silent(shared_proj, caplog):
