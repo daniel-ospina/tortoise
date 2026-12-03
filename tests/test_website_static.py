@@ -7718,12 +7718,43 @@ def _heading_levels(html: str) -> list[int]:
 
 
 def _brace_block(text: str, open_index: int) -> str:
-    """The `{...}` block that opens at `open_index`, brace-counted to its end."""
-    depth, i = 0, open_index
+    """The `{...}` block that opens at `open_index`, brace-counted to its end.
+
+    ⛔ A BRACE INSIDE A QUOTED STRING DOES NOT COUNT (#15049 review 26, finding
+    3, MEASURED). CSS Syntax 3 §4.3.5: a `"`/`'` opens a string token, and
+    `{`/`}` inside it are STRING code points, not block delimiters. Counting them
+    anyway truncated the body at the first `}` in a value, so everything after it
+    was invisible — including the declarations that decide the verdict:
+
+        #video:fullscreen { object-fit: contain; background: #000;
+                            content: "}"; object-fit: cover; }
+
+    read as `(' object-fit: contain; background: #000; content: "', None)` —
+    `contain`, bar `#000`, and the real page ROW GREEN — while Chrome 156
+    computes `cover` (the trailing plain declaration wins) and paints `#000`,
+    i.e. the crop live with the letterbox certified. An ESCAPED quote (`\\"`)
+    is consumed as part of the string, so `content: "\\" "` does not end the
+    string early and leave the `}` of a nested block exposed back in main text.
+
+    The one-string-at-a-time walk is sufficient because a string cannot nest; an
+    UNTERMINATED string simply never closes the block, which falls through to the
+    same end-of-text return as an unclosed brace — the reader then sees the whole
+    tail, which is the fail-closed direction for every caller.
+    """
+    depth, i, quote = 0, open_index, ""
     while i < len(text):
-        if text[i] == "{":
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 2
+                continue
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
             depth += 1
-        elif text[i] == "}":
+        elif char == "}":
             depth -= 1
             if depth == 0:
                 return text[open_index + 1:i]
@@ -16592,7 +16623,7 @@ _SCRIPT_CONTENT_SPAN_RE = re.compile(
     r"<script\b[^>]*>.*?(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL)
 
 _INERT_CONTENT_SPAN_RE = re.compile(
-    r"<(noscript|template)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+    r"<(noscript|template)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.IGNORECASE | re.DOTALL)
 
 #: A character an engine will not accept UNESCAPED in a selector: any whitespace
 #: outside CSS Syntax 3 §3.3's set (U+00A0, U+000B, U+2003, U+2028, U+3000 …)
@@ -17233,7 +17264,16 @@ def _fullscreen_rule_members(text: str, pseudo: str,
 
 #: Quoted CSS strings, blanked before a STRUCTURAL scan so a `{` inside a
 #: `content: "…"` value cannot be mistaken for a nested rule.
-_CSS_STRING_RE = re.compile(r'"[^"\n]*"|\'[^\'\n]*\'')
+#: ⛔ AN ESCAPED QUOTE DOES NOT END THE STRING (#15049 review 26, finding 4,
+#: MEASURED). `"[^"\n]*"` terminated at the `"` of `"\\" "`, mis-paired the
+#: next quote with the one after it, and blanked a REAL nested block between
+#: them: `content: "\\" "; & { object-fit: cover }; font-family: "x"` left the
+#: nested-cover arm nothing to see, so the outer `contain` was credited and the
+#: real page row went GREEN over a browser that applies `cover`. The string body
+#: is now `(?:\\.|[^"\\\n])*` — a backslash consumes the next character, which is
+#: CSS Syntax 3 §4.3.5's own rule for a string token.
+_CSS_STRING_RE = re.compile(
+    r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
 
 
 #: A NESTED rule block inside a declaration body (`& { … }`, `&:hover { … }`).
@@ -17305,7 +17345,21 @@ def _effective_decl_ranked(body: str, prop: str) -> tuple[bool, str] | None:
     best: tuple[bool, int, str] | None = None
     for order, declaration in enumerate(blanked.split(";")):
         name, sep, value = declaration.partition(":")
-        if not sep or name.strip().lower() != prop.lower():
+        if not sep:
+            continue
+        # ⛔ THE NAME IS A TOKEN TOO (#15049 review 26, finding 1, MEASURED).
+        # `str.strip()` removes U+00A0 / U+2003 / U+000B because PYTHON calls
+        # them whitespace, while CSS Syntax 3 §4.3.4 makes them NAME code
+        # points: `object-fit\u00a0: contain` is the property
+        # `object-fit<NBSP>`, an unknown property, so the declaration is
+        # DROPPED. Measured before this arm: the reader answered
+        # `(False, 'contain')` for it, and the real page row went GREEN with all
+        # four declarations renamed that way while Chrome 156 computes `cover`.
+        # A non-CSS space in the name is REJECTED, exactly as it is in the value
+        # (below) and in the prelude.
+        if _NON_CSS_SPACE_RE.search(name):
+            continue
+        if name.strip(" \t\n\r\f").lower() != prop.lower():
             continue
         if _NON_CSS_SPACE_RE.search(value):
             continue
@@ -17328,7 +17382,12 @@ def _last_decl_index(body: str, prop: str) -> int | None:
     found: int | None = None
     for i, decl in enumerate(_css_blanked(body).split(";")):
         name, sep, _value = decl.partition(":")
-        if sep and name.strip().lower() == prop.lower():
+        # Same name-token rule as `_effective_decl_ranked`: a non-CSS space in
+        # the property name makes the declaration dead, so it must not occupy a
+        # later position in the block (#15049 review 26, finding 1).
+        if not sep or _NON_CSS_SPACE_RE.search(name):
+            continue
+        if name.strip(" \t\n\r\f").lower() == prop.lower():
             found = i
     return found
 
@@ -19261,6 +19320,32 @@ class TestHeroVideoFullscreenLetterboxes:
             "#060b14", None), (
             "the bar colour was read out of an unterminated `<script>` body; "
             "that declaration is dead, so the inline `#060b14` paints.")
+        # ⛔ AND THE SAME EOF LESSON FOR THE INERT CONTAINERS (#15049 review 26,
+        # finding 2, MEASURED). `_INERT_CONTENT_SPAN_RE` required the closing
+        # tag, so an UNCLOSED `<noscript>`/`<template>` left its tail to be read
+        # as markup — while both are raw containers whose content runs to EOF
+        # when never closed, so a browser never applies that rule. Measured:
+        # wrapping the holder in an unclosed `<noscript>` read `contain` for both
+        # spellings and drove the real row GREEN; Chrome 156 reports the sheet
+        # inert and computes `cover`. The `|\Z` arm the `<script>` span already
+        # carries was on one of the two homes.
+        for container in ("noscript", "template"):
+            unclosed_container = f"{competitor}\n<{container}><style>{live}"
+            assert f"</{container}>" not in unclosed_container
+            assert _fullscreen_object_fit_declarations(unclosed_container)[
+                ":fullscreen"] == ("cover", None), (
+                    f"a `:fullscreen` rule parked in an UNTERMINATED "
+                    f"<{container}> was read as coverage. Its content runs to "
+                    "EOF, so no browser applies that rule — the live sheet is "
+                    "the inline `cover` and the crop ships. "
+                    "`_INERT_CONTENT_SPAN_RE` must span to the end of the "
+                    "document when the tag is never closed, exactly as "
+                    "`_SCRIPT_CONTENT_SPAN_RE` does.")
+            assert _winning_fullscreen_bar_colour(
+                unclosed_container, ":fullscreen") == ("#060b14", None), (
+                    f"the bar colour was read out of an unterminated "
+                    f"<{container}>; that declaration is dead, so the inline "
+                    "`#060b14` paints.")
         # ⛔ A U+00A0 IN A PRELUDE MAKES THE SELECTOR INVALID (#15049 review 24,
         # finding 3, MEASURED): `CSS.supports('selector(#v:fullscreen\u00a0)')`
         # is FALSE in Chrome, so the rule is dropped and `cover` paints — while
@@ -19667,24 +19752,30 @@ class TestHeroVideoFullscreenLetterboxes:
             finally:
                 monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [benign])
 
-    def test_a_non_css_space_in_the_declaration_value_is_not_coverage(
+    def test_a_non_css_space_in_a_declaration_is_not_coverage(
             self, tmp_path, monkeypatch):
-        r"""A value the ENGINE DROPS is not the fix — reject it, do not trim it.
+        r"""A declaration the ENGINE DROPS is not the fix — reject it, don't trim.
 
-        ⛔ THE PRELUDE'S LESSON, ONE FIELD OVER (#15049 review 25, finding 1,
-        MEASURED). The prelude arm (review 24) rejected a `#video:fullscreen\u00a0`
-        selector because a non-CSS space invalidates the selector and an engine
-        drops the whole rule. The declaration VALUE had the same hole on the
-        other side of the colon: `_effective_decl_ranked` normalised with
-        `str.strip()`, which removes U+00A0 because Python calls it whitespace,
-        while CSS Syntax 3 §4.3.4 makes it a NAME code point — `object-fit:
-        contain\u00a0` tokenises as the single ident `contain\u00a0`, which is not
-        an `object-fit` keyword, so the declaration is dropped and the `cover`
-        crop is back. Measured before the fix: the reader answered
-        `(False, 'contain')` and the real page row stayed GREEN with both
-        fullscreen declarations dropped by the engine.
+        ⛔ THE PRELUDE'S LESSON, ONE FIELD OVER, TWICE (#15049 review 25,
+        finding 1; review 26, finding 1 — both MEASURED). The prelude arm
+        (review 24) rejected a `#video:fullscreen\u00a0` selector because a non-CSS
+        space invalidates the selector and an engine drops the whole rule. The
+        declaration had the same hole on BOTH sides of the colon, because
+        `_effective_decl_ranked` normalised with `str.strip()` — which removes
+        U+00A0 because PYTHON calls it whitespace, while CSS Syntax 3 §4.3.4
+        makes it a NAME code point:
 
-        Both directions are pinned: the NBSP spelling must NOT be credited, and
+          value side: `object-fit: contain\u00a0` is one ident `contain\u00a0`, not
+                      an `object-fit` keyword -> declaration dropped
+          name side:  `object-fit\u00a0: contain` is the property
+                      `object-fit<NBSP>` -> unknown property -> declaration
+                      dropped
+
+        Measured before each fix: the reader answered `(False, 'contain')` for
+        both spellings and the real page row stayed GREEN with every fullscreen
+        declaration dropped by the engine (Chrome 156 computes `cover`).
+
+        All four directions are pinned: each spelling must NOT be credited, and
         the same sheet with a CSS space must still be.
         """
         nbsp_sheet = (
@@ -19697,47 +19788,77 @@ class TestHeroVideoFullscreenLetterboxes:
             "The inline `cover` applies. `str.strip()` is not a CSS trim here "
             "— the character invalidates the declaration, exactly as it "
             "invalidates the prelude.")
-        control_sheet = nbsp_sheet.replace("\u00a0", " ")
-        assert set(_fullscreen_object_fit_declarations(control_sheet)) == set(
-            FULLSCREEN_PSEUDO_CLASSES), (
-                "the accept side broke: the same sheet with a CSS space must "
-                "still read as coverage for both spellings, or the rejection "
-                "is a blanket refusal rather than a non-CSS-space one.")
+        nbsp_name_sheet = (
+            "#video:fullscreen { object-fit\u00a0: contain; background: #000 }\n"
+            "#video:-webkit-full-screen { object-fit\u00a0: contain; "
+            "background: #000 }")
+        assert _fullscreen_object_fit_declarations(nbsp_name_sheet) == {}, (
+            "a declaration whose PROPERTY NAME carries a non-CSS space was "
+            "credited. `object-fit\u00a0` is an unknown property (U+00A0 is a "
+            "NAME code point, CSS Syntax 3 §4.3.4), so the declaration is "
+            "dropped and the inline `cover` applies — the same hole as the "
+            "value side, on the other side of the colon.")
+        for nbsp in ("\u00a0", "\u000b", "\u2003"):
+            spaced = (f"#video:fullscreen {{ object-fit{nbsp}: contain }};"
+                      f"#video:-webkit-full-screen {{ object-fit: contain }}")
+            assert _fullscreen_object_fit_declarations(spaced).get(
+                ":fullscreen") is None, (
+                    f"`object-fit{nbsp.encode('unicode_escape').decode()}` was "
+                    "credited as `object-fit`. Every code point outside CSS "
+                    "Syntax 3 §3.3's whitespace set is a name code point, so "
+                    "the property is unknown and the declaration is dead.")
+        assert set(_fullscreen_object_fit_declarations(
+            nbsp_name_sheet.replace("\u00a0", " "))) == set(
+                FULLSCREEN_PSEUDO_CLASSES), (
+                    "the accept side broke: the same sheet with a CSS space "
+                    "must still read as coverage for both spellings, or the "
+                    "rejection is a blanket refusal rather than a "
+                    "non-CSS-space one.")
 
         module = sys.modules[__name__]
         original = HERO_VIDEO_PAGES[0].read_text(encoding="utf-8")
         monkeypatch.setattr(module, "_relative", lambda path: str(path))
-        mutated = original.replace("object-fit: contain",
-                                   "object-fit: contain\u00a0")
-        assert mutated.count("contain\u00a0") == 2, (
-            "the NBSP mutation did not apply to both fullscreen rules — a "
-            "page edited in one place only would still carry the fix in the "
-            "other, so this row would be vacuous.")
-        page = tmp_path / "nbsp-declaration-value.html"
-        page.write_text(mutated, encoding="utf-8")
-        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [page])
-        try:
-            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
-        except AssertionError as exc:
-            # ⛔ EITHER MESSAGE IS THE RIGHT RED, and the second is the common
-            # one: dropping the declared value lets the rule fall THROUGH to
-            # the base `.video .frame video { object-fit: cover }` member, so
-            # the row normally reds naming `cover` rather than naming an absent
-            # rule. Grade that it reds on the `object-fit` question, not which
-            # of the two wordings it reached.
-            message = str(exc)
-            assert "object-fit" in message and (
-                "declares no `object-fit` rule" in message
-                or "not `contain`" in message), (
-                "the row red for the wrong reason over a page whose "
-                f"`object-fit` values the engine drops: {exc}")
-        else:
-            raise AssertionError(
-                "the row PASSED over a page whose two fullscreen `object-fit` "
-                "values end in U+00A0 — the engine drops both declarations, "
-                "the inline `cover` applies and 64.8% of the clip's height is "
-                "cropped. A non-CSS space must be REJECTED in the value, as "
-                "it already is in the prelude.")
+        # BOTH spellings, end to end, for BOTH sides of the colon.
+        mutations = {
+            "value": original.replace("object-fit: contain",
+                                      "object-fit: contain\u00a0"),
+            "name": original.replace("object-fit: contain",
+                                     "object-fit\u00a0: contain"),
+        }
+        for side, mutated in mutations.items():
+            assert mutated != original, (
+                f"the {side}-side mutation did not apply — the page has no "
+                "`object-fit: contain` to rewrite, so this phase would be "
+                "vacuous.")
+            page = tmp_path / f"nbsp-declaration-{side}.html"
+            page.write_text(mutated, encoding="utf-8")
+            monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [page])
+            try:
+                self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+            except AssertionError as exc:
+                # ⛔ EITHER MESSAGE IS THE RIGHT RED, and the second is the
+                # common one: dropping the declared value lets the rule fall
+                # THROUGH to the base `.video .frame video { object-fit: cover }`
+                # member, so the row normally reds naming `cover` rather than
+                # naming an absent rule. Grade that it reds on the `object-fit`
+                # question, not which of the two wordings it reached.
+                message = str(exc)
+                assert "object-fit" in message and (
+                    "declares no `object-fit` rule" in message
+                    or "not `contain`" in message), (
+                    f"the row red for the wrong reason over a page whose "
+                    f"`object-fit` {side} the engine drops: {exc}")
+            else:
+                raise AssertionError(
+                    f"the row PASSED over a page whose two fullscreen "
+                    f"`object-fit` {side} spellings carry U+00A0 — the engine "
+                    "drops all four declarations, the inline `cover` applies "
+                    "and 64.8% of the clip's height is cropped. A non-CSS "
+                    "space must be REJECTED on both sides of the colon, as it "
+                    "already is in the prelude.")
+            finally:
+                monkeypatch.setattr(module, "HERO_VIDEO_PAGES",
+                                    [HERO_VIDEO_PAGES[0]])
 
     def test_a_nested_override_inside_the_credited_rule_is_not_coverage(
             self, tmp_path, monkeypatch):
@@ -19782,6 +19903,25 @@ class TestHeroVideoFullscreenLetterboxes:
                 "`object-fit` must leave the rule credited, or the nesting arm "
                 "false-REDs a correct page.")
 
+        # ⛔ AND THE STRUCTURAL SCAN IS STRING-CORRECT (#15049 review 26,
+        # finding 4, MEASURED). The nested-block scan runs on
+        # `_css_strings_blanked`, whose first version was `"[^"\n]*"` — it ended
+        # at the quote of `"\\" "`, mis-paired the NEXT quote with the one after
+        # it, and blanked a REAL nested block between them. Measured on the real
+        # page: `content: "\\" "; & { object-fit: cover }; font-family: "x"`
+        # read `contain` (bar `#000`) and the row went GREEN, while Chrome 156
+        # computes `cover` — CSS Syntax 3 §4.3.5 makes a backslash consume the
+        # next character, so the string does not end early.
+        escaped_quote = (
+            '#video:fullscreen { object-fit: contain; background: #000; '
+            'content: "\\" "; & { object-fit: cover }; font-family: "x" }')
+        assert _fullscreen_object_fit_declarations(escaped_quote) == {}, (
+            "an ESCAPED quote (`content: \"\\\" \"`) mis-paired the string "
+            "reader, blanked the nested `& { object-fit: cover }` block with "
+            "it, and certified `contain`. A backslash consumes the next "
+            "character in a CSS string, so the string ends AFTER the escaped "
+            "quote and the nested block is real text.")
+
         module = sys.modules[__name__]
         original = HERO_VIDEO_PAGES[0].read_text(encoding="utf-8")
         monkeypatch.setattr(module, "_relative", lambda path: str(path))
@@ -19825,6 +19965,81 @@ class TestHeroVideoFullscreenLetterboxes:
                 "`& { object-fit: cover }` inside the `contain` rule — the "
                 "nested block wins in every engine that parses it, so the "
                 "crop is live with the guard green.")
+
+    def test_a_brace_inside_a_css_string_does_not_close_the_rule(
+            self, tmp_path, monkeypatch):
+        r"""A `}` in a QUOTED VALUE is a string code point, not a block close.
+
+        ⛔ THE BRACE COUNTER WAS QUOTE-BLIND (#15049 review 26, finding 3,
+        MEASURED). CSS Syntax 3 §4.3.5 makes `{`/`}` inside a `"`/`'` string
+        ordinary STRING code points, but `_brace_block` counted them over raw
+        text — so the first `}` in a value truncated the graded body and
+        everything after it was invisible:
+
+            #video:fullscreen { object-fit: contain; background: #000;
+                                content: "}"; object-fit: cover; }
+
+        read as `contain` / bar `#000` — the row GREEN — while Chrome 156
+        applies the trailing plain `cover` (later declaration, same
+        specificity) and paints `#000`: the crop live, the letterbox certified.
+        And the truncation also HID the nested block the neighbouring arm must
+        refuse, so the two defects compounded.
+
+        Both directions: the `}`-in-a-string sheet must NOT read as `contain`,
+        and the same sheet without the trailing declaration must still read as
+        coverage (a fix that refused every quoted brace would false-RED a page
+        that prints a brace).
+        """
+        truncated = ("#video:fullscreen { object-fit: contain; "
+                     'background: #000; content: "}"; object-fit: cover; }')
+        assert _fullscreen_object_fit_declarations(truncated)[":fullscreen"] == (
+            "cover", None), (
+                "a `}` inside `content: \"}\"` closed the rule early, so the "
+                "trailing `object-fit: cover` was never read and `contain` was "
+                "certified. An engine keeps the whole block (the brace is a "
+                "string code point) and applies the LATER declaration — "
+                "`cover`, the crop.")
+        control = ("#video:fullscreen { object-fit: contain; "
+                   'background: #000; content: "}" }')
+        assert _fullscreen_object_fit_declarations(control)[":fullscreen"] == (
+            "contain", None), (
+                "the accept side broke: a quoted `}` with nothing after it must "
+                "still read as coverage, or the quote-aware brace counter "
+                "refuses a correct page.")
+
+        module = sys.modules[__name__]
+        original = HERO_VIDEO_PAGES[0].read_text(encoding="utf-8")
+        monkeypatch.setattr(module, "_relative", lambda path: str(path))
+        spans = _base_scope_hero_fullscreen_rule_spans(original)
+        assert len(spans) == 2, (
+            f"expected the two base-scope fullscreen rules to mutate, found "
+            f"{len(spans)} — the mutation cannot apply and this row would be "
+            "vacuous.")
+        mutated = original
+        for _start, end in reversed(spans):
+            mutated = (mutated[:end - 1]
+                       + ' content: "}"; object-fit: cover; '
+                       + mutated[end - 1:])
+        assert mutated.count('content: "}"') == 2, (
+            "the quoted-brace mutation did not land in both fullscreen rules.")
+        page = tmp_path / "brace-in-string.html"
+        page.write_text(mutated, encoding="utf-8")
+        monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [page])
+        try:
+            self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+        except AssertionError as exc:
+            message = str(exc)
+            assert "object-fit" in message and (
+                "declares no `object-fit` rule" in message
+                or "not `contain`" in message), (
+                "the row red for the wrong reason over a page whose fullscreen "
+                f"rules print a brace in a quoted value: {exc}")
+        else:
+            raise AssertionError(
+                "the row PASSED over a page whose fullscreen rules carry "
+                "`content: \"}\"; object-fit: cover` — the quoted brace does "
+                "not close the block, the trailing declaration wins and the "
+                "crop is live.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
