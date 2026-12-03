@@ -16088,6 +16088,36 @@ def _fullscreen_rule_members(text: str, pseudo: str,
     return out
 
 
+def _effective_decl_ranked(body: str, prop: str) -> tuple[bool, str] | None:
+    """`(important, value)` for the winning `prop` INSIDE one declaration block.
+
+    `_effective_decl` is last-wins, which is correct for the ordinary case and
+    WRONG once `!important` is involved: within one block an earlier
+    `object-fit: contain !important` beats a later plain `object-fit: cover`
+    (CSS Cascade 5 §6.1 — importance is compared BEFORE specificity and source
+    order). Grading `_effective_decl`'s answer made
+    `{ object-fit: cover !important; object-fit: contain }` read as `contain`
+    while a browser applies `cover` — the crop, live, with every row green — and
+    mirrored it into a false RED for the opposite order (#15049 review 5,
+    finding 3, both measured).
+
+    Ranked by `(important, source order)`. Importance is STRIPPED from the
+    value, so `contain !important` is the same fix rather than a different
+    string.
+    """
+    best: tuple[bool, int, str] | None = None
+    for order, declaration in enumerate(_css_blanked(body).split(";")):
+        name, sep, value = declaration.partition(":")
+        if not sep or name.strip().lower() != prop.lower():
+            continue
+        important = bool(re.search(r"!\s*important\s*$", value, re.IGNORECASE))
+        cleaned = re.sub(r"\s*!\s*important\s*$", "", value,
+                         flags=re.IGNORECASE).strip()
+        if best is None or (important, order) > (best[0], best[1]):
+            best = (important, order, cleaned)
+    return None if best is None else (best[0], best[2])
+
+
 def _last_decl_index(body: str, prop: str) -> int | None:
     """Position of the LAST `prop` declaration inside one rule body, or `None`.
 
@@ -16120,11 +16150,13 @@ def _winning_fullscreen_decl_ranked(
     ) = None
     for index, specificity, body, blocked_by in _fullscreen_rule_members(
             text, pseudo, include_merged=include_merged):
-        raw = _effective_decl(body, prop)
-        if raw is None:
+        # The VALUE comes from the importance-aware read, not from
+        # `_effective_decl`'s last-wins answer — an earlier `!important`
+        # declaration is the one a browser applies.
+        ranked = _effective_decl_ranked(body, prop)
+        if ranked is None:
             continue
-        important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
-        value = re.sub(r"\s*!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
+        important, value = ranked
         # ⛔ THE DECLARATION INDEX IS PART OF THE RANK (#15049 review cycle 5,
         # finding 1, both directions measured). Two declarations in ONE rule
         # tie on rule index, and CSS then orders them by their position in the
@@ -16464,26 +16496,28 @@ def _hero_video_tag(html: str) -> str | None:
     return None
 
 
-#: An `object-fit` assigned at RUNTIME from script. An inline declaration
-#: out-ranks the sheet whether it arrives as a `style=` ATTRIBUTE or as a
-#: property write, so `video.style.objectFit = 'contain'` in the play handler
-#: letterboxes the inline frame against the owner's 2026-11-26 ruling while
-#: `_hero_video_inline_object_fit` — which reads the attribute only — returns
-#: `None` and every row stays green. MEASURED at #15049 review 7, finding 2.
-_RUNTIME_OBJECT_FIT_RE = re.compile(
-    r"\.style\s*(?:\.objectFit|\[\s*['\"]objectFit['\"]\s*\])\s*=\s*"
-    r"([^;\n}]*)",
-    re.IGNORECASE)
-
-
-def _runtime_object_fit_assignments(html: str) -> list[str]:
-    """Every value assigned to `objectFit` from script on the page.
-
-    Read from `_live_markup` — JS comments removed — because the natural way to
-    disable such an assignment is to comment it out.
-    """
-    return [match.group(1).strip()
-            for match in _RUNTIME_OBJECT_FIT_RE.finditer(_live_markup(html))]
+# ⛔ DECLARED LIMIT — an `object-fit` assigned at RUNTIME from script is NOT
+# read (#15049 review 8, findings 2 and 3). An inline declaration out-ranks the
+# sheet whether it arrives as a `style=` ATTRIBUTE or as a property write, so
+# `video.style.objectFit = 'contain'` in the play handler would letterbox the
+# 224px frame against the owner's 2026-11-26 ruling, and
+# `video.style.objectFit = 'cover'` would restore the fullscreen crop — both
+# invisible here, because `_hero_video_inline_object_fit` reads the HTML
+# attribute and no CSS reader can see a runtime write.
+#
+# A first attempt read `\.style.objectFit = …` textually and failed any value
+# containing `contain`. It was REMOVED rather than extended, for three measured
+# reasons: it caught one of four idiomatic spellings
+# (`setProperty('object-fit', …)` and `style.cssText = …` were invisible, and a
+# value held in a variable read as the variable NAME, so
+# `var v = 'contain'; video.style.objectFit = v` passed); it was not bound to an
+# ELEMENT, so `document.querySelector('.logo').style.objectFit = 'contain'`
+# REDdened the owner's-ruling row over a different element — a false block, the
+# direction this guard must not fail in; and it was one-sided, so a runtime
+# `'cover'` that defeats the fix was not flagged. A partial reader here is worse
+# than none: it advertises coverage the guard does not have. Closing it properly
+# needs the page's script evaluated against the hero element, which is not a
+# static-sheet question.
 
 
 def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
@@ -16617,8 +16651,34 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
         elif resolved_value != "contain":
             found[pseudo] = (resolved_value, resolved_blocked)
         else:
-            found[pseudo] = ("contain", resolved_blocked or coverage_blocked)
+            # ⛔ THE QUESTION `blocked_by` ANSWERS IS "IS THERE A BASE-SCOPE
+            # `contain`?", NOT "IS THE WINNING DECLARATION CONDITIONAL?"
+            # (#15049 review 8, finding 1, measured). Taken off the winner, a
+            # correct page whose two base-scope rules were ALSO restated
+            # verbatim inside `@media` RED, with a message claiming the override
+            # does not hold everywhere — false for that page, whose base rules
+            # letterbox at every viewport.
+            found[pseudo] = ("contain", None if _has_base_scope_contain(
+                text, pseudo) else (resolved_blocked or coverage_blocked))
     return found
+
+
+def _has_base_scope_contain(text: str, pseudo: str) -> bool:
+    """Is there an UNCONDITIONAL `contain` for `pseudo` on the hero video?
+
+    The question the page rows actually need: a base-scope override letterboxes
+    at every viewport, so a redundant *conditional* restatement of the same
+    value changes nothing and must not red the page (#15049 review 8,
+    finding 1, measured).
+    """
+    for _index, _specificity, body, blocked_by in _fullscreen_rule_members(
+            text, pseudo, include_merged=True):
+        if blocked_by is not None:
+            continue
+        ranked = _effective_decl_ranked(body, "object-fit")
+        if ranked is not None and ranked[1].strip().lower() == "contain":
+            return True
+    return False
 
 
 def _relative(path) -> str:
@@ -17398,21 +17458,6 @@ class TestHeroVideoFullscreenLetterboxes:
                 "2026-11-26 that the inline appearance must not change. A "
                 "base-scope `#video { object-fit: contain }` is enough: "
                 "specificity (1,0,0) beats `.video .frame video` (0,2,1).")
-
-            # ⛔ AND AN `object-fit` ASSIGNED FROM SCRIPT (#15049 review 7,
-            # finding 2, measured). An inline declaration out-ranks the sheet
-            # whether it arrives as a `style=` ATTRIBUTE or as a property write,
-            # so `video.style.objectFit = 'contain'` in the play handler
-            # letterboxes the 224px frame while the attribute reader above —
-            # and so every row — stays green. The page's own handler already
-            # sets `video.controls = true`, so this is the same seam.
-            for assigned in _runtime_object_fit_assignments(html):
-                assert "contain" not in assigned.lower(), (
-                    f"{name}: the script assigns `objectFit = {assigned}` at "
-                    "runtime. An inline declaration out-ranks every rule in "
-                    "the sheet, so this letterboxes the 224px-wide 9/16 frame "
-                    "against the owner's 2026-11-26 ruling, and the `style=` "
-                    "attribute reader cannot see it.")
 
         # The two shapes, pinned on the reader with no page edit needed, so a
         # simplification back to "read the `.video .frame video` rule" reddens.
