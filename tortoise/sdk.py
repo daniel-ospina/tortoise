@@ -17402,6 +17402,7 @@ class TortoiseSDK:
     def _create_point(self, kind: str, content: str, *, is_episodic: bool | None = None,
                       credibility: str | int | float | None = None,
                       claim_class: str | None = None,
+                      _identity_out: dict | None = None,
                       **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -17899,6 +17900,21 @@ class TortoiseSDK:
                     len(_key_hits), _supplied_key, kind, _key_hits, _key_hits[0])
             if existing_id:
                 pid = existing_id
+                # #15144 / S3: report the FOLD rather than leaving the caller to
+                # infer it. `_identity_out` is a private out-param because a
+                # dedup hit has several return points below and none of them may
+                # lose the fact — the caller sees the id it already had.
+                if _identity_out is not None:
+                    _identity_out.update(
+                        outcome="merged",
+                        id=existing_id,
+                        node="Point",
+                        basis=(
+                            "a Point already held this claim's identity, so the "
+                            "write folded onto it instead of minting a second "
+                            "(#6110: the identity is (pointKind, content_hash), "
+                            "plus (pointKind, key) when a key is supplied)"),
+                    )
                 # ── #7819 + #10368: a dedup hit must not WRITE onto a dead claim
                 # The check sits at the TOP of this branch because the fold has
                 # two write legs and only one of them is `update_point`: the
@@ -23021,7 +23037,8 @@ class TortoiseSDK:
                        "which is PROSE about the mechanism, not a meaning",
     }
 
-    def link_entities(self, relation: str, from_id: str, to_id: str, *,
+    def link_entities(self, relation: str | None = None, from_id: str | None = None,
+                      to_id: str | None = None, *,
                       operator: bool | None = None,
                       direction: str | None = None,
                       confidence: float | None = None,
@@ -23066,9 +23083,29 @@ class TortoiseSDK:
             (see :meth:`create_edge`), so a caller who names the entity label gets
             the anchored writer. ``create_edge`` remains reachable, but only when
             the caller does not ask for the anchor.
+          - a **pack-DECLARED domain verb** (``decomposesInto``, ``blocks``,
+            ``contains`` …) → the writer the relation's own declaration binds,
+            resolved through ``pack_registry.relation_write_paths`` — the same
+            verdict the extractor's relation path consumes (#14263, §9). See the
+            ``#15144`` block below.
           - anything else → :meth:`create_edge` (a typed structural edge, PLAIN —
             the relation is validated there against the declared-relations set,
             so an unknown relation is a refusal from the writer, not a guess here).
+
+        ⛔ ``#15144`` — A PACK-DECLARED VERB IS WRITABLE, AND ``relation`` MAY BE
+        OMITTED. Measured at this issue's head: ``dev:epic -> dev:issue`` — a pair
+        ``packs/dev`` declares for ``decomposesInto`` — could not be linked at all.
+        The pack's verb was REFUSED by the plain-edge writer (its allow-list is
+        structuraal), with advice to call ``create_operator`` /
+        ``create_direct_edge``; both are RETIRED from the approved surface
+        (``#12901``), so the refusal's third part named an action the caller could
+        not perform — the admission test in ``docs/ax/ax-principles.md`` §1 Rule 2.
+        The door now routes the verb itself. Two spellings of the same intent:
+        name the verb (the declaration fixes mechanism + meaning + path, and the
+        reply echoes ``relation_write``), or OMIT it and name only the two nodes —
+        when the declarations offer exactly ONE verb for the pair it is used and
+        echoed as ``relation_inferred``. An ambiguous or empty pair is refused
+        WITH the candidates named, which is a correction the caller can act on.
 
         ``operator`` is the ONE explicit override: it exists because IMPL/NAND is
         the only relation with two legitimate storages (with or without a
@@ -23112,9 +23149,30 @@ class TortoiseSDK:
         """
         rel = (relation or "").strip()
         if not rel:
-            raise ValueError("link_entities: relation is required")
+            # ── #15144: infer the verb from the pair, or refuse with the list ──
+            # The caller named two nodes and no meaning, which is a legible
+            # intent when the packs declare exactly one relation for their kinds
+            # (AX Rule 1: supplying a MEANING is echoed, never silent). Anything
+            # else is refused with a third part the caller CAN perform — the
+            # candidate list, or "pass the verb you mean".
+            rel = self._inferred_relation(from_id, to_id)
+            _inferred = True
+        else:
+            _inferred = False
         if not from_id or not to_id:
-            raise ValueError("link_entities: from_id and to_id are required")
+            raise ValueError(
+                "link_entities: from_id and to_id are required — the two nodes "
+                "to connect, by their graph ids (the id a write returned). "
+                "Resubmit with both.")
+        # `_inferred_relation` returns the verb; a refill of the caller's own
+        # spelling goes through here so both paths share one normalisation.
+        rel = (rel or "").strip()
+        if not rel:
+            raise ValueError(
+                "link_entities: relation is required when the declarations "
+                "offer no single verb for this pair — pass relation='<verb>' "
+                "(a structural predicate from the writer's set, or any verb a "
+                "pack declares).")
 
         # What each arm can actually RECORD (#4282). A parameter the caller set
         # that the chosen writer has no home for is refused by `_dispatch`
@@ -23289,8 +23347,76 @@ class TortoiseSDK:
                     direction=direction or "bidirectional",
                     promote_source=promote_source))
 
-        return _dispatch(
+        # ── #15144 / #14263 / §9: the pack-DECLARED domain verb ─────────────
+        # Reached only when the verb is declared but the plain-edge writer CANNOT
+        # write it (`structural` is not one of its declared paths), so every
+        # write that landed before this arm landed lands exactly as it did. The
+        # routing is the registry's verdict, consumed — never re-derived.
+        _plan = self._declared_verb_plan(rel, from_id=from_id, to_id=to_id)
+        if _plan is not None:
+            _verb = _plan["predicate"]
+            _echo: dict = {"relation_write": {
+                "predicate": _verb,
+                "mechanism": _plan["mechanism"],
+                "path": _plan["door"],
+                "semantics": _plan.get("semantics"),
+                "basis": "pack declaration (packs/*/manifest.yaml relations)",
+                "declaredFor": [
+                    {"fromKind": one, "toKind": two}
+                    for one, two in _plan["pairs"]],
+            }}
+            if _inferred:
+                _echo["relation_inferred"] = {
+                    "relation": _verb,
+                    "from": _plan.get("from_id"), "to": _plan.get("to_id"),
+                    "from_kind": _plan.get("from_kind"),
+                    "to_kind": _plan.get("to_kind"),
+                    "basis": (
+                        "the only relation the installed packs declare "
+                        "between these two kinds"),
+                }
+            if label is not None and label.strip() and label.strip() != _verb:
+                raise ValueError(
+                    f"link_entities: relation {rel!r} routes to the domain verb "
+                    f"{_verb!r}, and a different `label` ({label!r}) was also "
+                    f"passed — the label IS the domain verb on this writer, so "
+                    f"two different words are two different edges. Resubmit "
+                    f"with the verb as `relation` and no `label`, or with "
+                    f"`label={_verb!r}`.")
+            if _plan["door"] == "create_operator":
+                _res = _dispatch(
+                    "create_operator",
+                    lambda: self._create_operator(
+                        _plan["mechanism"], from_id, [to_id], label=_verb,
+                        direction=direction or "bidirectional",
+                        promote_source=promote_source,
+                        semantics=_plan.get("semantics")))
+            else:
+                _res = _dispatch(
+                    "create_direct_edge",
+                    lambda: self._create_direct_edge(
+                        _plan["mechanism"], from_id, to_id, direction=direction,
+                        confidence=confidence, weight=weight, label=_verb,
+                        batch_id=batch_id, promote_source=promote_source))
+            if isinstance(_res, dict):
+                return {**_res, **_echo}
+            return _res
+
+        _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
+        if _inferred and isinstance(_res, dict):
+            # A verb the caller did not state was supplied from the declarations,
+            # so it is ECHOED (AX Rule 1: supplying a meaning is never silent).
+            _kinds = self._endpoint_kind_map([from_id, to_id])
+            return {**_res, "relation_inferred": {
+                "relation": rel,
+                "from": from_id, "to": to_id,
+                "from_kind": _kinds.get(from_id, (None, None))[1],
+                "to_kind": _kinds.get(to_id, (None, None))[1],
+                "basis": ("the only relation the installed packs declare "
+                          "between these two kinds"),
+            }}
+        return _res
 
     def update_knowledge(self, id: str, *, valid_until: str | None = None,
                          invalid_at: str | None = None,
@@ -55065,7 +55191,6 @@ class TortoiseSDK:
     def _entity_identity_for(self, label: str, name: str, *,
                              explicit_id: str | None = None) -> str:
         """The id a create must write: the live holder's, or a freshly MINTED one.
-
         #3590 R1/R2 (the model change): identity is an opaque id minted once at
         creation; ``name`` is a mutable natural key, never the identity. So a
         create resolves the name to its single LIVE holder (the #452 idempotent
@@ -55086,6 +55211,26 @@ class TortoiseSDK:
         from .entity_identity import resolve_or_mint
         return resolve_or_mint(self._get_proj().g, label, name,
                                explicit_id=explicit_id)[0]
+
+    def _entity_identity_decision_for(self, label: str, name: str, *,
+                                      explicit_id: str | None = None
+                                      ) -> tuple[str, bool]:
+        """``(id, created)`` — the same answer as :meth:`_entity_identity_for`.
+
+        Split out for ``#15144``: the S3 RESOLVE step decides *minted* vs
+        *resolved*, and a reply that does not say which happened leaves the
+        caller unable to tell an idempotent re-mention from a second node — the
+        exact blindness I1 exists to prevent. ``created is False`` means a LIVE
+        holder already carried this name, so the write RESOLVED onto it.
+        ⚠️ ``created is True`` means an id was minted, which includes the
+        ``#3590`` ADOPT path (one live id-less legacy holder gets the minted id):
+        there the caller's write lands on the existing node, and the reply's
+        ``identity.basis`` names the flag this answer came from rather than
+        claiming a fresh node.
+        """
+        from .entity_identity import resolve_or_mint
+        return resolve_or_mint(self._get_proj().g, label, name,
+                               explicit_id=explicit_id)
 
     def _assert_supersession_names_a_successor(self, id_val: str, props: dict,
                                                point_ids) -> None:
@@ -58023,6 +58168,13 @@ class TortoiseSDK:
                 "'_server_id' is a server-managed field and cannot be set "
                 "via props.")
         t = _type_text(type)
+        # ── #15144 / S3 RESOLVE: say WHICH the door did (I1) ────────────────
+        # The entity arms resolve before minting (`resolve_or_mint`), so the
+        # write already behaves per I1 — but it did so SILENTLY, which left the
+        # caller unable to tell an idempotent re-mention from a second node.
+        # `_identity` is filled by the arm that decided, and rides the shared
+        # reply below. `None` means the arm does not mint by name (event).
+        _identity: dict | None = None
         # ── #12060: the KIND GUARD — redirect a mis-filed write, never refuse ──
         # Runs BEFORE the kind<->layer routing below, because a guard decides
         # WHICH KIND (and therefore which layer) the write belongs at, while
@@ -58201,8 +58353,19 @@ class TortoiseSDK:
             # (`_source_merge_locks` + `create_source`).
             from .entity_identity import entity_create_lock
             with entity_create_lock("Subject", name):
-                _subject_id = self._entity_identity_for(
-                    "Subject", name, explicit_id=_server_id)
+                _subject_id, _subject_created = (
+                    self._entity_identity_decision_for(
+                        "Subject", name, explicit_id=_server_id))
+                _identity = {
+                    "outcome": "minted" if _subject_created else "resolved",
+                    "id": _subject_id,
+                    "node": "Subject",
+                    "name": name,
+                    "basis": ("no live Subject carried this name (an id was "
+                              "minted)" if _subject_created else
+                              "a live Subject already carried this name, so "
+                              "the write RESOLVED onto it (I1)"),
+                }
                 # ⛔ #12047 round-3 P1: the SELF-EDGE refusal runs HERE — after
                 # the role's id is resolved and BEFORE `_create_entity` writes
                 # anything. `wire_holds_role` refuses the same edge, but it runs
@@ -58305,6 +58468,17 @@ class TortoiseSDK:
                 _obj_target, _obj_created = resolve_or_mint(
                     self._get_proj().g, "Object", name,
                     explicit_id=_server_id)
+                # #15144 / I1: the reply says WHICH happened.
+                _identity = {
+                    "outcome": "minted" if _obj_created else "resolved",
+                    "id": _obj_target,
+                    "node": "Object",
+                    "name": name,
+                    "basis": ("no live Object carried this name (an id was "
+                              "minted)" if _obj_created else
+                              "a live Object already carried this name, so "
+                              "the write RESOLVED onto it (I1)"),
+                }
                 # ⛔ THE SAME QUESTION THE `lands` THUNK ASKS, asked ONCE so the
                 # two guards cannot disagree (#12869): does this call's declared
                 # `status` REACH a node, or is it dropped by the merge lane? The
@@ -58696,6 +58870,7 @@ class TortoiseSDK:
         return {
             "node": node,
             **_kind_guard_payloads(_guard),
+            **({"identity": _identity} if _identity else {}),
             "nudges": self._nudge_candidates(
                 name, exclude_ids=[node.get("id") or node.get("eventId")]),
             **_merge_advisories(
@@ -59058,6 +59233,9 @@ class TortoiseSDK:
         # the "deletes the door and keeps the name, with no capability behind
         # either" failure the door-retirement suite exists to catch.
         declared_kind = props.pop("pointKind", None)
+        # #15144: the identity receipt — the dedup branch fills it IN PLACE, so
+        # an empty dict after the write IS the answer "nothing folded".
+        _point_identity: dict = {}
         if declared_kind is None:
             declared_kind = props.pop("point_kind", None)
         if t == "diary":
@@ -59100,11 +59278,27 @@ class TortoiseSDK:
             # the door did.
             props.setdefault("dedup", True)
         point = self._create_point(
-            point_kind, name, is_episodic=is_episodic, **props)
-        return self._absorbed_point_result(point, name, guard)
+            point_kind, name, is_episodic=is_episodic,
+            _identity_out=_point_identity, **props)
+        # `_point_identity` is filled by the dedup branch; absent means the write
+        # minted. Either way the reply SAYS which (I1: an unresolved identity is
+        # never asserted new — and a resolved one is never reported as new).
+        if not _point_identity:
+            _point_identity = {
+                "outcome": "minted",
+                "id": point.get("id"),
+                "node": "Point",
+                "basis": ("no Point held this claim's identity"
+                          if props.get("dedup") else
+                          "dedup was not requested on this write"),
+            }
+        _point_identity["id"] = _point_identity.get("id") or point.get("id")
+        return self._absorbed_point_result(
+            point, name, guard, identity=_point_identity)
 
     def _absorbed_point_result(self, point: dict, text: str,
-                               guard: object | None = None) -> dict:
+                               guard: object | None = None,
+                               identity: dict | None = None) -> dict:
         """The container's reply for a POINT-shaped arm (#11609).
 
         The two arms that relay to `create_point` (`type="point"` and
@@ -59136,6 +59330,7 @@ class TortoiseSDK:
         return {
             "node": node,
             **_kind_guard_payloads(guard),
+            **({"identity": identity} if identity else {}),
             "nudges": self._nudge_candidates(
                 text, exclude_ids=[node.get("id")]),
             **({"advisories": advisories} if advisories else {}),
@@ -63156,6 +63351,113 @@ class TortoiseSDK:
             return canonical_predicate(predicate)
         except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
             return None
+
+    def _inferred_relation(self, from_id, to_id) -> str:
+        """The ONE verb the packs declare for this pair — or a refusal naming them.
+
+        ``#15144``'s ``link_entities`` half: a caller who names two nodes and no
+        meaning has stated a legible intent *when the declarations leave one
+        option*. Supplying a MEANING is echoed, never silent (``docs/ax/
+        ax-principles.md`` §1), so the caller sees ``relation_inferred`` in the
+        reply.
+
+        Every refusal here carries all three parts Rule 2 requires, and the third
+        part is always performable: name one of the candidate verbs, or name the
+        verb you mean. Never a guess between two declared relations — that is a
+        meaning, and §2 forbids choosing one.
+        """
+        from tortoise.relation_guards import predicates_between
+
+        kinds = self._endpoint_kind_map([from_id, to_id]) \
+            if isinstance(from_id, str) and isinstance(to_id, str) else {}
+        _src_label, src_kind = kinds.get(from_id, (None, None)) \
+            if isinstance(from_id, str) else (None, None)
+        _tgt_label, tgt_kind = kinds.get(to_id, (None, None)) \
+            if isinstance(to_id, str) else (None, None)
+        candidates = predicates_between(src_kind, tgt_kind)
+        if len(candidates) == 1:
+            return candidates[0]
+        if candidates:
+            raise ValueError(
+                "link_entities refused: `relation` was omitted and the installed "
+                f"packs declare {len(candidates)} relations between "
+                f"{src_kind!r} and {tgt_kind!r} — {', '.join(candidates)} — so "
+                "choosing one would be inventing the meaning the caller did not "
+                "state. Resubmit with relation=<one of the verbs above>.")
+        where = (f"{src_kind!r} and {tgt_kind!r}" if src_kind and tgt_kind
+                 else "these two nodes' kinds (unresolved: the endpoint ids did "
+                      "not resolve to a node with a declared kind)")
+        raise ValueError(
+            "link_entities refused: `relation` was omitted and the installed "
+            f"packs declare NO relation between {where}, so there is nothing to "
+            "infer. Resubmit with relation='<verb>' — a structural predicate "
+            "(hasPart, dependsOn, ownedBy, references, produces …) or any verb a "
+            "pack declares (packs/*/manifest.yaml `relations`).")
+
+    def _declared_verb_plan(self, rel: str, *, from_id, to_id) -> dict | None:
+        """How the packs' own declaration says to WRITE ``rel`` — or ``None``.
+
+        ``#15144``: the plain-edge writer's allow-list is the STRUCTURAL
+        vocabulary, so a pack's DOMAIN verb (``decomposesInto``, ``blocks``,
+        ``contains`` …) was refused there with advice to call two writers the
+        approved surface has RETIRED. A refusal whose third part cannot be
+        performed must not exist (``docs/ax/ax-principles.md`` §1 Rule 2), so the
+        door writes it.
+
+        ``None`` for every verb this arm must not touch:
+
+        * the verb is not declared at all — the caller's writers own the answer;
+        * the declaration binds the STRUCTURAL path, where ``create_edge`` is the
+          right writer and this arm would be a second spelling of it;
+        * the declarations are unreadable or disagree with each other (the
+          registry's verdict is consumed, never guessed — ``#12060`` R4).
+
+        The returned dict is a ROUTING DECISION, not a write: ``door`` is the
+        ``_honours`` key the caller then dispatches, and ``mechanism`` is the
+        declaration's own ``op_type`` — the one thing ``create_operator`` /
+        ``create_direct_edge`` need and the caller cannot know.
+        """
+        try:
+            from tortoise.relation_guards import PLAN_WRITABLE, declared_write_plan
+        except Exception:  # noqa: BLE001, RUF100 — unreadable → the caller's writers own it
+            return None
+        plan = declared_write_plan(rel)
+        if not plan or plan.get("state") != PLAN_WRITABLE:
+            return None
+        paths = plan.get("paths") or []
+        if "structural" in paths:
+            return None
+        if "operator" not in paths:
+            return None
+        mechanism = plan["mechanisms"][0]
+        meaning = plan["meanings"][0] if plan.get("meanings") else None
+        # The ontology's reification rule, not a preference: a carrying operator
+        # exists iff there is a mitigation or the edge is Point↔Point
+        # support/contradict. Every other mechanism is the operator-LESS half,
+        # which is `create_direct_edge` — the same routing
+        # `relation_write.plan_relation_edges` uses for the extractor.
+        _SUPPORT_MEANINGS = ("supports", "refutes", "mutuallySupportive",
+                             "mutuallyExclusive")
+        door = "create_direct_edge"
+        if meaning in _SUPPORT_MEANINGS:
+            kinds = self._endpoint_kind_map([from_id, to_id])
+            labels = [kinds.get(from_id, (None, None))[0],
+                      kinds.get(to_id, (None, None))[0]]
+            if labels == ["Point", "Point"]:
+                door = "create_operator"
+        return {
+            "door": door,
+            "mechanism": mechanism,
+            "semantics": meaning,
+            "predicate": plan["predicate"],
+            "pairs": plan.get("pairs") or [],
+            "from_id": from_id,
+            "to_id": to_id,
+            "from_kind": (self._endpoint_kind_map([from_id])
+                          .get(from_id, (None, None))[1]),
+            "to_kind": (self._endpoint_kind_map([to_id])
+                        .get(to_id, (None, None))[1]),
+        }
 
     def _relation_pair_notes(self, *, predicate, source_id, target_ids,
                              direction=None) -> list[dict]:

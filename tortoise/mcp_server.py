@@ -7314,7 +7314,8 @@ def _link_entities_scalar_abuse_weight(result, args, kwargs) -> int:
     return 1 if (upper in epistemic or kwargs.get("operator") is True) else 0
 
 
-def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
+def tortoise_link_entities(relation: str | None = None, from_id: str = "",
+                           to_id: Any = None, *,
                            target_ids: Any = None,
                            operator: Any = None,
                            direction: str | None = None,
