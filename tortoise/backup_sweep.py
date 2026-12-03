@@ -302,10 +302,16 @@ def _int_field_usable(value: Any) -> bool:
     if value is None or value == "":
         return True
     try:
-        int(value)
+        parsed = int(value)
     except (TypeError, ValueError, OverflowError):
         return False
-    return True
+    # ⛔ A COUNT is never negative, and `_census_peak`/`prev_team_count` both
+    # clamp with `max(0, int(...))` — so a negative value reads as 0 to every
+    # consumer. Grading it "usable" here left exactly the silent re-seed this
+    # predicate exists to make loud: `{"census_peak": -5}` set no flag, logged
+    # nothing, seeded `peak = 0`, and the next real run persisted the collapsed
+    # population as the new monotone mark.
+    return parsed >= 0
 
 
 def _census_peak(ops_state: Any) -> int:
@@ -2785,9 +2791,11 @@ def _noop_ops_state(ops_state: Any, now: datetime,
         # `last_team_count` (to 0, here), so a no-op that merely reads the floor
         # and does not persist it consumes the only copy — the next run then sees
         # a peak of 0, fails to fire, and `sweep_resolutions` clears a live
-        # `ENUM_DELTA` while most of the fleet is still missing. Seeding is safe
-        # against the monotone invariant because the key is ABSENT: there is
-        # nothing on disk for it to lower (a present peak always wins, below).
+        # `ENUM_DELTA` while the fleet is still down by at least that much.
+        # Seeding is safe
+        # against the monotone invariant because a present, USABLE peak always
+        # wins: nothing is seeded over the value a reader would honour (see the
+        # gate below).
         out[_CENSUS_PEAK_KEY] = census_floor
         if census_source is not None:
             out[_CENSUS_PEAK_SOURCE_KEY] = census_source
