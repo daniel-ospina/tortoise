@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kprfix-prd-daniel-ospina-tortoise-15066-1796315860-p3549544-7dd085b1",
+  "_sha": "fa469904a72b99ab94adb5acb94149d2052f2172",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-15066.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15044-short-lexicon-witness"
+    },
+    {
+      "kind": "sha",
+      "value": "3b7e9e3be428e28138944951592171cf71d96b7a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-15066"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 18945,
+  "ended_at": 1796334805,
+  "exit_code": 0,
+  "heartbeat_at": 1796334805,
+  "host": "cmux",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "cmux.kprfix-prd-daniel-ospina-tortoise-15066-1796315860-p3549544-7dd085b1",
+  "lease_until": 1796371405,
+  "pid": 3549544,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796315860,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-15066",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-15066"
+}
