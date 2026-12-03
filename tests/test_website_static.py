@@ -16606,7 +16606,7 @@ def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
 
     Returns `(value, where)` or `None` if nothing declares `object-fit`.
     """
-    winner: tuple[tuple[int, tuple[int, int, int], int], str] | None = None
+    winner: tuple[tuple[int, tuple[int, int, int], int], str, str] | None = None
     for index, (prelude, body, _blocked_by) in enumerate(_hero_video_rules(css)):
         members = [
             member for member in _selector_list_members(prelude)
@@ -16634,8 +16634,13 @@ def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
             for member in members)
         rank = (1 if important else 0, specificity, index)
         if winner is None or rank > winner[0]:
-            winner = (rank, value)
-    return None if winner is None else (winner[1], "a style rule")
+            winner = (rank, value, prelude)
+    # ⛔ `where` IS THE WINNING PRELUDE, NOT A CONSTANT (#15049 review 11,
+    # finding 6, measured). It used to be the literal string `"a style rule"`,
+    # which no production caller reads and no page mutation can change — a pin
+    # on a constant certifies nothing. The prelude VARIES, so the pin names the
+    # rule the value actually came from.
+    return None if winner is None else (winner[1], winner[2])
 
 
 def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str | None]]:
@@ -16783,6 +16788,48 @@ def _base_scope_winners(text: str, pseudo: str) -> dict[str, str]:
     return {prop: value for prop, (_rank, value) in winners.items()}
 
 
+def _has_base_scope_black(text: str, pseudo: str) -> bool:
+    """Does an UNCONDITIONAL black WIN the base-scope bar-colour rank?
+
+    The bar-colour half of `_has_base_scope_contain` — and the same question
+    (#15049 review 11, finding 3, measured). The row asserted
+    `background_blocked_by is None` off the WINNING declaration, so a page whose
+    base rules paint `#000` at every viewport, plus a verbatim `@media`
+    restatement of the SAME black, REDdened with a message claiming the bars
+    revert to the inline `#060b14` outside the condition — false for that page,
+    and byte-for-byte the non-defect commit 2455db8 ruled on for `object-fit`.
+    A redundant conditional restatement changes nothing; what the row needs is
+    whether an unconditional black exists at all.
+
+    Ranked by `(importance, specificity, rule index)` among base-scope members,
+    with `background`/`background-color` ranked against each other as they are
+    for the value reader (the shorthand sets the longhand).
+    """
+    winner: tuple[tuple[int, tuple[int, int, int], int], str] | None = None
+    for prop in ("background", "background-color"):
+        best: tuple[tuple[int, tuple[int, int, int], int], str] | None = None
+        for index, specificity, body, blocked_by in _fullscreen_rule_members(
+                text, pseudo, include_merged=False):
+            if blocked_by is not None:
+                continue
+            ranked = _effective_decl_ranked(body, prop)
+            if ranked is None:
+                continue
+            important, value = ranked
+            rank = (1 if important else 0, specificity, index)
+            if best is None or rank > best[0]:
+                best = (rank, value)
+        if best is None:
+            continue
+        resolved = _variables_resolved(text, best[1])
+        colour = resolved if prop == "background-color" else (
+            resolved if _COLOUR_TOKEN_RE.search(resolved)
+            or "var(" in resolved.lower() else "transparent")
+        if winner is None or best[0] > winner[0]:
+            winner = (best[0], colour)
+    return winner is not None and _is_black_colour(winner[1])
+
+
 def _relative(path) -> str:
     return str(path.relative_to(REPO_ROOT))
 
@@ -16816,6 +16863,21 @@ class TestHeroVideoFullscreenLetterboxes:
     pseudo-class (silently correct in Chromium, broken in older WebKit), and
     `contain` being hoisted onto the inline rule, which would change the
     appearance the owner ruled on.
+
+    ⛔ DECLARED LIMIT — a RUNTIME `video.style.objectFit = …` is NOT read
+    (#15049 review 11, finding 5, measured: `var o = 'contain';
+    video.style.objectFit = o;` in the play handler leaves every row green).
+    An inline-origin declaration from script out-ranks the whole sheet exactly
+    as a `style=` attribute does, so a runtime `contain` letterboxes the 224px
+    frame and reverses the 2026-11-26 ruling unguarded. No static sheet reader
+    can see it: a textual `objectFit = …` property-write reader was REMOVED rather
+    than extended because it caught one of four idiomatic spellings
+    (`setProperty('object-fit', …)`, `style.cssText`, and a value held in a
+    variable were all invisible), was not bound to an ELEMENT (it false-REDded
+    another element's assignment — the direction this guard must not fail in),
+    and was one-sided. So these rows hold every STYLESHEET and `style=`-attribute
+    route to the ruling; closing the script route needs the page's script
+    evaluated against the hero element, which is not a static-CSS question.
     """
 
     def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
@@ -16897,25 +16959,57 @@ class TestHeroVideoFullscreenLetterboxes:
             "{ object-fit: contain; background: #000 }")
         for page in HERO_VIDEO_PAGES:
             page_text = page.read_text(encoding="utf-8")
-            _stripped = _MERGEABLE_FULLSCREEN_RULE_RE.sub("", page_text)
+            # ⛔ THE STRIP MUST REMOVE EXACTLY THE TWO BASE-SCOPE RULES, AND
+            # NOTHING ELSE (#15049 review 11, finding 4, measured). The regex
+            # is scope-BLIND and the removal was un-counted: applied to
+            # `@media (min-width: 900px) { #video:fullscreen { … } }` it deleted
+            # the rule INSIDE the block and left `@media { }` behind, so the
+            # "swap the pair for a merged prelude" mutation silently rewrote a
+            # sheet the mutation was never about — a mutant that does not apply
+            # what it claims, the trap MEMORY.md now records for #15049. A
+            # count alone is not enough either: it made a page carrying a
+            # redundant CONDITIONAL restatement (the non-defect below) fail this
+            # row, so the removal is restricted to BASE SCOPE and counted.
+            _conditional = _conditional_at_rule_spans(page_text)
+            _sites = [
+                _match for _match in
+                _MERGEABLE_FULLSCREEN_RULE_RE.finditer(page_text)
+                if not any(start <= _match.start() < end
+                           for start, end in _conditional)]
+            assert len(_sites) >= 1, (
+                f"{_relative(page)} carries NO base-scope fullscreen rule "
+                "matching the shipped pair, so this pin has gone stale.")
+            _stripped = page_text
+            for _match in reversed(_sites):
+                _stripped = (_stripped[:_match.start()]
+                             + _stripped[_match.end():])
             assert _stripped != page_text, (
-                f"{_relative(page)} does not carry the two shipped fullscreen "
-                "rules, so this pin has gone stale.")
+                f"{_relative(page)}: the strip removed nothing, so the "
+                "mutation below is a no-op.")
             _mutated = _stripped.replace(
                 "</style>", f"  {_merged_only}\n</style>", 1)
-            assert _fullscreen_object_fit_declarations(_mutated) == {} \
-                or all(
-                    value.strip().lower() != "contain"
-                    for value, _blocked in
-                    _fullscreen_object_fit_declarations(_mutated).values()), (
-                f"{_relative(page)} with its two rules swapped for the merged "
-                "prelude was read as `contain` for both spellings. Gecko drops "
-                "that prelude WHOLE (one unparseable member), keeps the inline "
-                "`object-fit: cover`, and centre-crops 64.8% of the 9:16 "
-                "clip's height in fullscreen — the defect this guard exists "
-                "for, with every row green. The inline `cover` rule is a "
-                "COMPETITOR, never coverage of the fullscreen state (#15049 "
-                "review cycle 8).")
+            # ⛔ THE CLAIM IS THE DELTA THE MERGED RULE CONTRIBUTES, NOT "NO
+            # `contain` ANYWHERE" (#15049 review 11, finding 4, measured). The
+            # old shape fired on ANY surviving `contain` reaching the video —
+            # a hoisted inline `contain`, a base `#video { contain }`, a
+            # letterboxing `style=` attribute — and blamed the merged prelude
+            # every time, naming a cause the page does not contain while the
+            # correctly-named rows passed. Grade the two readers' DIFFERENCE.
+            _before = _fullscreen_object_fit_declarations(_stripped)
+            _after = _fullscreen_object_fit_declarations(_mutated)
+            for _pseudo, (_value, _blocked) in _after.items():
+                _already = (_before.get(_pseudo) or ("", None))[0]
+                assert not (
+                    _value.strip().lower() == "contain"
+                    and _already.strip().lower() != "contain"), (
+                    f"{_relative(page)}: the MERGED prelude ALONE moved "
+                    f"`{_pseudo}` to `contain`. Gecko drops that prelude WHOLE "
+                    "(one unparseable member), keeps the inline `object-fit: "
+                    "cover`, and centre-crops 64.8% of the 9:16 clip's height "
+                    "in fullscreen — the defect this guard exists for, with "
+                    "every row green. The inline `cover` rule is a COMPETITOR, "
+                    "never coverage of the fullscreen state (#15049 review "
+                    "cycle 8).")
         assert set(_fullscreen_object_fit_declarations(forgiving)) == set(
             FULLSCREEN_PSEUDO_CLASSES), (
             "`:is()`/`:where()` are FORGIVING selector lists (Selectors 4 "
@@ -17460,12 +17554,26 @@ class TestHeroVideoFullscreenLetterboxes:
                     "as a smudge rather than a bar (measured 467px each side "
                     "at 1440x900). Deleting it crops nothing, so the rows above "
                     "stay green while the fix stops being visible.")
-                assert background_blocked_by is None, (
-                    f"{name}: the fullscreen rule for `{pseudo}` sets its bar "
-                    f"colour inside `{background_blocked_by}`. The crop is not "
-                    "viewport-dependent, so neither are its bars: outside the "
-                    "condition they revert to the inline `#060b14` smudge — "
-                    "measured 75px top/bottom bars at 390x844.")
+                # ⛔ A REDUNDANT CONDITIONAL RESTATEMENT IS NOT A DEFECT HERE
+                # EITHER (#15049 review 11, finding 3, measured) — the ruling
+                # commit 2455db8 applied to `object-fit`, left half-applied for
+                # the bar colour. With the base rules painting `#000` at every
+                # viewport, a verbatim `@media` restatement of the SAME black
+                # REDdened this row claiming the bars revert to the inline
+                # smudge outside the condition — FALSE for that page (measured:
+                # base-scope `contain` + a verbatim `@media` restatement →
+                # `1 failed, 3 passed` over a page that paints black
+                # everywhere). The question is the `object-fit` one — is there
+                # an UNCONDITIONAL black? — not "is the winning declaration
+                # conditional".
+                if not _has_base_scope_black(css, pseudo):
+                    assert background_blocked_by is None, (
+                        f"{name}: the fullscreen rule for `{pseudo}` sets its "
+                        f"bar colour inside `{background_blocked_by}`. The crop "
+                        "is not viewport-dependent, so neither are its bars: "
+                        "outside the condition they revert to the inline "
+                        "`#060b14` smudge — measured 75px top/bottom bars at "
+                        "390x844.")
 
     def test_the_inline_frame_still_covers(self):
         """The owner's 2026-11-26 ruling: the inline appearance must not change.
@@ -17477,6 +17585,11 @@ class TestHeroVideoFullscreenLetterboxes:
         the owner ruled on. Scoping is the invariant, so scoping is what is
         graded — this row reds if the fullscreen value is hoisted onto the
         inline rule.
+
+        ⛔ WHAT IT DOES NOT COVER: a runtime `video.style.objectFit = …` write
+        from the page's play handler. That is inline-origin and out-ranks this
+        sheet too, and no static reader sees it — the limit is stated in full
+        in the class docstring (#15049 review 11, finding 5, measured).
 
         ⛔ THE ANCESTOR CHECK IS `blocked_by`, NOT A LOWERCASE `@media` SCAN
         (#15049 F1c, same class as the fullscreen row, still open here while
@@ -17570,10 +17683,13 @@ class TestHeroVideoFullscreenLetterboxes:
                 "out-ranks every rule in the sheet, so this letterboxes the "
                 "224px-wide 9/16 frame — the appearance the owner ruled on "
                 "2026-11-26 must not change.")
+            # ⛔ NO `is not None` GUARD HERE (#15049 review 11, finding 6,
+            # measured). `declaring` was asserted non-empty above, and every
+            # rule in it satisfies this reader's own member filter (a bare
+            # `video` subject, no fullscreen pseudo), so that guard could only
+            # fire if the reader itself were broken — an assertion no page edit
+            # can move, which reads as coverage and is not.
             inline_winner = _inline_object_fit_winner(html)
-            assert inline_winner is not None, (
-                f"{name}: no rule selecting the hero video declares "
-                "`object-fit`, so this gate's subject is gone.")
             resolved, _where = inline_winner
             assert resolved.strip().lower() == "cover", (
                 f"{name}: the hero video RESOLVES to `object-fit: {resolved}` "
@@ -17587,9 +17703,11 @@ class TestHeroVideoFullscreenLetterboxes:
         # simplification back to "read the `.video .frame video` rule" reddens.
         shipped_inline = ".video .frame video { object-fit: cover }"
         assert _inline_object_fit_winner(shipped_inline) == (
-            "cover", "a style rule"), (
+            "cover", ".video .frame video"), (
             "the shipped inline rule must resolve to `cover` — reddening it "
-            "would make the correct page unshippable.")
+            "would make the correct page unshippable. The second element is the "
+            "prelude the value came FROM, pinned so the `where` half varies "
+            "(#15049 review 11, finding 6).")
         assert _inline_object_fit_winner(
             "#video { object-fit: contain }\n" + shipped_inline)[0] == "contain", (
             "a base-scope `#video { object-fit: contain }` was not seen as the "
