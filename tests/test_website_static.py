@@ -19784,7 +19784,12 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
         if _REACH_REDIRECTION.match(token):
             if (re.fullmatch(r"(?:\d+|&)?[<>]+", token) is not None
                     and i + 1 < len(tokens)):
-                i += 2
+                # `2>` + `&` + `1` is ONE redirection (`2>&1`): that `&` is the
+                # OPERATOR's, not a target and not a background separator, so it
+                # is skipped WITH its fd. Skipping it as the target (the plain
+                # `> /dev/null` shape) left the fd word as the command and lost
+                # the exit — measured on `2>&1 exit 0`.
+                i += 3 if tokens[i + 1] == "&" and i + 2 < len(tokens) else 2
             else:
                 i += 1
             continue
