@@ -63,9 +63,11 @@ Two things follow, and both are instrument findings:
 model call — and `--check` reds if a NAND count ever exceeds the artifact's own
 `structure.operators`.
 
-## 2. The three-way classification — all 131 rows, nothing sampled
+## 2. The classification (four-way since #14924) — all 131 rows, nothing sampled
 
 Full table, row by row, with both statements verbatim and the reason: [`TABLE.md`](TABLE.md).
+⛔ **Class (d) `constraint_derived` was added by #14924** and is decided BEFORE the matrix, from the operator's structured `constraint` record rather than from a role pair — a constraint-derived NAND (60 % + 70 % of one budget) was previously filed as *spurious*, which is why a precision bar over this population could not reward the right answer. The narrative below predates it; the class tables in [`TABLE.md`](TABLE.md) carry the (d) column.
+
 The class comes from a **declared per-tier role matrix** (`classify_nand.py` — roles recognised by
 keyword sets, class read off the role pair), so the adjudication is auditable: a reader who disagrees
 with one matrix cell can see every operator that cell decided. A row whose roles do not both resolve
