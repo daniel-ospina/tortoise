@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "8019bd9c325d046ae6186dc25d9f735751bea1859d3f38c5ff094fe9f2feb56c")
+    35, "a05d69c5d552487a9c9c0d4553f98fde7bc74b745d5e05f1281981109124d8fc")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7691,7 +7691,14 @@ _GENERATION_DIGESTS = {
     # start and a working CLI further along PATH was never reached: the backstop
     # inert on a box that HAS the CLI. `_defaultExecutable` now requires a regular
     # file on every platform; the win32 arm is unaffected (no exec bit there).
-    35: "8019bd9c325d046ae6186dc25d9f735751bea1859d3f38c5ff094fe9f2feb56c",
+    #
+    # SIXTH re-cut (last of this review): rung 1 (`$TORTOISE_CLI`) was the one rung
+    # NOT run through `_wrapBatch`, so a Windows operator pointing it at their `npm`
+    # `.cmd` got the file resolved and then refused by `spawn` (`UV_EINVAL`) —
+    # `cli_unrunnable`, backstop inert, for the file the PATH rung handles. And
+    # `ComSpec: ""` defeated the fallback via `??` (`spawn("")` → ENOENT), so the
+    # hard-coded default was unreachable in exactly the case it exists for.
+    35: "a05d69c5d552487a9c9c0d4553f98fde7bc74b745d5e05f1281981109124d8fc",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",

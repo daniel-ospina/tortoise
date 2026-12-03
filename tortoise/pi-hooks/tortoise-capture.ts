@@ -740,7 +740,7 @@ function _batchNames(name: string, platform: NodeJS.Platform): string[] {
  *  `shell: true`, which would re-quote the argv we control. */
 function _wrapBatch(file: string, platform: NodeJS.Platform, env: Env): string[] {
   if (platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return [file];
-  const comspec = String(env.ComSpec ?? env.COMSPEC ?? process.env.ComSpec ?? "cmd.exe");
+  const comspec = String(env.ComSpec || env.COMSPEC || process.env.ComSpec || "cmd.exe");
   return [comspec, "/d", "/s", "/c", file];
 }
 
@@ -801,7 +801,13 @@ export function resolveTortoiseCli(
   for (const key of TORTOISE_CLI_ENV_KEYS) {
     const explicit = String(env[key] ?? "").trim();
     if (!explicit) continue;
-    if (isExecutable(explicit)) return { argv: [explicit], kind: "path", source: `$${key}` };
+    if (isExecutable(explicit)) {
+      // A `.cmd`/`.bat` override is a batch target too: `spawn` refuses one
+      // (`UV_EINVAL`, `IsWindowsBatchFile`), so the rung a Windows operator is MOST
+      // likely to use — their `npm` shim — would record `cli_unrunnable` and leave
+      // the backstop inert, while the identical file on `PATH` was handled.
+      return { argv: _wrapBatch(explicit, platform, env), kind: "path", source: `$${key}` };
+    }
     // Ignored, not obeyed: say so where the operator will look.
     seams.onReject?.(key, explicit);
   }

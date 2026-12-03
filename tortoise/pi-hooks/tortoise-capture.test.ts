@@ -9352,6 +9352,29 @@ test("#15002 (defect 2): a WIN32 box resolves `tortoise.exe`, where no file has 
     "a batch shim is run through ComSpec, never handed to spawn directly");
   assert.equal(wrapped?.argv[4], shim);
   assert.equal(wrapped?.argv.length, 5, "and the shim is the LAST argv element");
+
+  // ⛔ RUNG 1 IS WRAPPED TOO. A Windows operator who sets `$TORTOISE_CLI` to their
+  // `npm` shim is the LIKELIEST batch case, and leaving that rung unwrapped
+  // re-creates `cli_unrunnable` for the file the PATH rung below already handles.
+  // MUTATION THAT REDS THIS: rung 1 returns `[explicit]` instead of the wrap.
+  const viaEnv = resolveTortoiseCli(
+    { PATH: join(dir, "empty"), TORTOISE_CLI: shim, ComSpec: "C:\\Windows\\system32\\cmd.exe" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(viaEnv?.source, "$TORTOISE_CLI");
+  assert.deepEqual(viaEnv?.argv.slice(0, 4),
+    ["C:\\Windows\\system32\\cmd.exe", "/d", "/s", "/c"],
+    "a batch `$TORTOISE_CLI` goes through ComSpec as well");
+  assert.equal(viaEnv?.argv[4], shim);
+
+  // An EMPTY `ComSpec` is ABSENT, not a command: with `??` the chain stopped at `""`,
+  // `spawn("")` failed ENOENT, and the hard-coded default was unreachable in exactly
+  // the case it exists for. MUTATION THAT REDS THIS: `||` → `??`.
+  const emptySpec = resolveTortoiseCli(
+    { PATH: cmdOnly, ComSpec: "" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(emptySpec?.argv[0], "cmd.exe", "an empty ComSpec falls back to the default");
 });
 
 test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {
