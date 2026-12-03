@@ -16243,6 +16243,15 @@ def _is_black_colour(value: str | None) -> bool:
         r"|(?:lab|lch|oklab|oklch)\(\s*(?:0|0%)(?:\s*,\s*|\s+)(?:0|0%|0\.0+%?)"
         r"(?:\s*,\s*|\s+)(?:0|0%|0deg|none|0\.0+)"
         r"(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # ⛔ `color()` IS BLACK WHEN ITS CHANNELS ARE ZERO (#15049 review cycle 7,
+        # finding 4, measured). `color(display-p3 0 0 0)` is opaque black and
+        # `_COLOUR_TOKEN_RE` already lists `color(…)` among the colour tokens, so
+        # omitting it here rejected a correct page with a message asserting the
+        # colour "is not black" — a false BLOCK on the very property this row
+        # protects, and the same inconsistency the line above records.
+        r"|color\(\s*[-\w]+\s+(?:0|0%)(?:\s+|\s*,\s*)(?:0|0%)"
+        r"(?:\s+|\s*,\s*)(?:0|0%)"
+        r"(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
         # ⛔ `hwb()` IS NOT IN THAT FAMILY (#15049 review cycle 6, finding 1,
         # measured). Its 2nd/3rd components are whiteness and blackness mixed
         # INTO the hue, so the zeros are the HUE's colour: CSS Color 4 §8.1
@@ -16319,7 +16328,8 @@ def _winning_fullscreen_bar_colour(
             # finding 4).
             value = _variables_resolved(text, value)
             colour = value if prop == "background-color" else (
-                value if _COLOUR_TOKEN_RE.search(value) else "transparent")
+                value if _COLOUR_TOKEN_RE.search(value) or "var(" in value.lower()
+            else "transparent")
             if winner is None or rank > winner[0]:
                 winner = (rank, colour, blocked_by)
         if winner is not None:
@@ -16474,7 +16484,7 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
     prelude empties BOTH keys — the fail-closed direction, because that form
     letterboxes in Chromium only.
 
-    Each value is the CASCADE WINNER (`_winning_fullscreen_decl`), not the last
+    Each value is the CASCADE WINNER (`_winning_fullscreen_decl_ranked`), not the last
     rule written: an earlier, more specific `cover` out-ranks a later `contain`
     in a browser and used to read as green here (#15049 review cycle 2,
     finding 2).
@@ -16725,10 +16735,14 @@ class TestHeroVideoFullscreenLetterboxes:
             "#video:fullscreen { object-fit: contain; background: var(--lb) }",
         ):
             assert _winning_fullscreen_bar_colour(ambiguous, ":fullscreen") == (
-                "transparent", None), (
+                "var(--lb)", None), (
                 "a `var()` whose winning declaration cannot be decided from the "
-                "sheet resolves to the fallback/text, so the row REDS and names "
-                "the variable instead of guessing the first declaration.")
+                "sheet must RED **naming the variable**. Reporting the literal "
+                "string `transparent` (the previous behaviour) told the "
+                "maintainer to hunt a `transparent` background that appears "
+                "nowhere in the page, while the actual defect is a variable "
+                "declared twice — an unclueable red (#15049 review cycle 7, "
+                "finding 5, measured).")
 
         # ⛔ ...BUT A BLACK *AND AN IMAGE* IS NOT A BLACK BAR (#15049 review
         # cycle 6, finding 5, measured). A `background` shorthand carrying a
@@ -17055,6 +17069,30 @@ class TestHeroVideoFullscreenLetterboxes:
                     "5000px)` never hold at all, so the rule is dead while "
                     "reading as the fix.")
                 colour = _winning_fullscreen_bar_colour(css, pseudo)
+                # ⛔ AN INLINE `object-fit` ON THE TAG OUT-RANKS THE RULE
+                # (#15049 review cycle 7, finding 2, measured). A
+                # `style="object-fit: cover"` on the real `<video>` is an
+                # inline-origin declaration: it beats `#video:fullscreen {
+                # object-fit: contain }` in EVERY browser, so the crop returns
+                # with all four rows green — neither this row nor the inline row
+                # models the interaction, because each reads only the sheet. The
+                # only thing that can beat it is `!important`, so that is what
+                # is required here. `cover` in the attribute stays legal (it is
+                # the inline default) — this assertion only fires when the
+                # attribute says something else.
+                inline_fit = _hero_video_inline_object_fit(css)
+                if (inline_fit is not None
+                        and inline_fit.strip().lower() not in ("", "contain")):
+                    winner = _winning_fullscreen_decl_ranked(
+                        css, pseudo, "object-fit")
+                    assert winner is not None and winner[0][0] == 1, (
+                        f"{name}: the hero `<video>` carries "
+                        f"`style=\"object-fit: {inline_fit}\"`, an inline-origin "
+                        "declaration that out-ranks every non-`!important` "
+                        "rule in the sheet — so the fullscreen `contain` on "
+                        f"`{pseudo}` loses and the 64.8%-height crop comes "
+                        "back, with every row green. Only "
+                        "`object-fit: contain !important` can beat it.")
                 assert colour is not None, (
                     f"{name}: no fullscreen rule declares a `background` or "
                     f"`background-color` for `{pseudo}`. The pillar bars ARE "
