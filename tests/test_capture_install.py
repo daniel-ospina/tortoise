@@ -7111,7 +7111,7 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
 _EXPECTED_INSTALL_CONTRACT = {"claude": 12, "codex": 4, "cursor": 5,
-                             "pi": 34}
+                             "pi": 35}
 
 
 @pytest.mark.parametrize("harness", sorted(_EXPECTED_INSTALL_CONTRACT))
@@ -7233,7 +7233,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
     artifact, move the generation, update this pair — all three in one commit").
     What is never rewritten is a SHIPPED entry in ``_GENERATION_DIGESTS``.
     """
-    assert hook_install.read_hook_version(_PI_SRC) == 34
+    assert hook_install.read_hook_version(_PI_SRC) == 35
     assert hook_install.count_canonical_markers(_PI_SRC) == 1, (
         "the Pi seam must carry exactly ONE column-0 marker (a second one is a "
         "site marker that would be mistaken for the contract)")
@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    34, "90af077eb5a0dad59c789c8e1acd8b987168f23932d754132e0638d0e57b0f22")
+    35, "cc698302953b1c290ba53964c1f2d0b74d2e99e5e6d325f75791c0aaca461d84")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7630,6 +7630,109 @@ _GENERATION_DIGESTS = {
     # generation rather than a re-cut of 33 because 33 SHIPPED — see the block above
     # `_PINNED_PI_SEAM_INSTALL_CONTRACT`. The entry above is `main`'s, frozen.
     34: "90af077eb5a0dad59c789c8e1acd8b987168f23932d754132e0638d0e57b0f22",
+    # Generation 35 (#15002): the two defects the owner read off his own pane.
+    # (1) the extension's status/diagnostic lines route to `ctx.ui.setStatus` plus
+    # `<spool-parent>/capture-status.log` instead of `console.log` — which nothing
+    # redirects in an interactive session (`takeOverStdout()` runs only when
+    # `appMode != "interactive"`), so those lines landed on the terminal the TUI
+    # was drawing on and interleaved with the editor the owner was typing into;
+    # (2) the store-sync
+    # sweep RESOLVES the CLI through the chain the shell hooks use instead of a bare
+    # `spawn("tortoise")`, so a box whose CLI is only `python -m tortoise` stops
+    # recording `cli_missing` forever. Behaviour moved on shipped bytes and 34 has
+    # SHIPPED, so a generation-34 copy must read STALE ("reinstall"), never
+    # `modified-artifact` ("local edit").
+    # Re-cut IN PLACE, and the reason is measured rather than assumed: generation 35
+    # has never shipped ON MAIN (`origin/main` carries marker 34 and digest 90af077e…),
+    # so no install MADE FROM MAIN can be carrying "marker 35, different bytes" and no
+    # `modified-artifact` grading can be tripped by re-cutting it. The scope matters:
+    # a copy installed from an earlier head of this branch DOES carry them
+    # (`c623458ade`, capture digest b4854c9f…) and reads `modified-artifact` until it
+    # is reinstalled — which is this file's grading doing its job, not a defect. The byte change is
+    # the #15026 review's comment corrections — the inverted `takeOverStdout` causal
+    # claim (it runs only when `appMode != "interactive"`, so an interactive session
+    # is polluted because NOTHING redirects `console.log`), the `hook-src-dir`
+    # record's real owner (a shell-hook install; a Pi install writes none, #4680), and
+    # the sweep's "nothing resolved" warning now naming `$TORTOISE_SRC_DIR`, the one
+    # route a Pi-only box can act on. Behaviour otherwise untouched. If generation 35
+    # ever ships, this entry is frozen and a further comment edit must move the
+    # generation.
+    #
+    # SECOND re-cut of the same generation (same #15026 review, after the three
+    # corrections above): the byte change is the `_liveSweepChildren` tracker plus
+    # `_drainRealSweep`, a TEST seam on the same footing as `_resetStatusRouting` —
+    # without it a row's real sweep child emits its `close` warning on a later tick
+    # and the warning lands in the NEXT row's footer (measured: `store-sync sweep
+    # exited 0 but wrote no fresh status` overwriting a held-back line, order- and
+    # timing-dependent, ~2 failures in 3 full runs). No capture behaviour changes.
+    #
+    # THIRD re-cut (same #15026 review): the resolver regressed WINDOWS. `_which`
+    # required a POSIX exec bit and probed the bare name, but libuv reports
+    # 0o666/0o444 for a runnable `tortoise.exe` and `pip` installs the console
+    # script WITH the extension — so every rung failed on win32 and the backstop
+    # recorded `cli_missing` forever, the #15002 symptom the fix exists to remove.
+    # The old `spawn("tortoise")` let libuv resolve through PATHEXT, so this was a
+    # REGRESSION, not a pre-existing gap. The platform now decides what a console
+    # script is (`_cliNames`, `.venv/Scripts/`, existence instead of an exec bit),
+    # with `platform`/`delimiter` seams so the Windows shape is testable on POSIX.
+    # Still never shipped on main, so still a re-cut and not a bump.
+    #
+    # FOURTH re-cut (same #15026 review, on the win32 fix itself): probing `.cmd`/
+    # `.bat` while spawning them DIRECTLY is not a fix — Node's `process_wrap.cc`
+    # returns `UV_EINVAL` for an `IsWindowsBatchFile` target, so a `tortoise.cmd`
+    # would be found, refused, and recorded `cli_unrunnable` (inert, and worse than
+    # not finding it). The batch names are now a SECOND rung, run through `ComSpec`
+    # (`/d /s /c`), and the `;` PATH split plus the "bare name is still a candidate"
+    # arm are pinned by the same row.
+    #
+    # FIFTH re-cut (same #15026 review, merged with the win32 work): a `tortoise`
+    # DIRECTORY earlier on PATH satisfies an exec-bit test, and `_which` returned
+    # the first match — so the resolver pinned rung 2 to something `execvp` cannot
+    # start and a working CLI further along PATH was never reached: the backstop
+    # inert on a box that HAS the CLI. `_defaultExecutable` now requires a regular
+    # file on every platform; the win32 arm is unaffected (no exec bit there).
+    #
+    # SIXTH re-cut (last of this review): rung 1 (`$TORTOISE_CLI`) was the one rung
+    # NOT run through `_wrapBatch`, so a Windows operator pointing it at their `npm`
+    # `.cmd` got the file resolved and then refused by `spawn` (`UV_EINVAL`) —
+    # `cli_unrunnable`, backstop inert, for the file the PATH rung handles. And
+    # `ComSpec: ""` defeated the fallback via `??` (`spawn("")` → ENOENT), so the
+    # hard-coded default was unreachable in exactly the case it exists for.
+    #
+    # SEVENTH re-cut (#15026 review finding 1, P1): `/s` was combined with NODE's
+    # automatic argv quoting, and `cmd /?` rule 2 (which `/S` forces) strips the
+    # leading quote plus the LAST quote on the line — so a shim path containing a
+    # space had its quotes eaten, the child failed to start, and the Windows backstop
+    # went inert: the #15002 symptom, on the platform the rung exists for. The spawn
+    # now builds ONE pre-quoted command line and passes
+    # `windowsVerbatimArguments: true`, so the pair `/s` strips is the one this seam
+    # added (the `cross-spawn` shape). The same byte set also stops `_wrapBatch`
+    # reading `process.env.ComSpec` a second time — the resolver is a seam and must
+    # see only the `env` it was handed, which is what made one suite row green on
+    # POSIX and red on every Windows host. Generation 35 has never shipped on `main`
+    # (main's marker is 34), so this re-cuts 35 in place under the entry's own rule.
+    # Re-cut again here (#15026): `sweepSpawnArgs` returned `tail` for a NON-batch
+    # CLI, which silently dropped the module rung's `-m tortoise` prefix — spawning
+    # `python store-sync …`, inert forever on the checkout-only box #15002 was filed
+    # about. Fixed and pinned by a MODULE-rung row (the end-to-end row cannot see it:
+    # a console script's prefix is empty).
+    # Re-cut again (#15026): `_cmdQuote` "escaped" `"` with a backslash, which cmd
+    # does not honour — it toggles on `"`, so a quote-bearing token ended the quoted
+    # run and every following `&`/`|` became a command separator (an injection inside
+    # the owner's process). A quoted cmd token CANNOT carry a `"` at all, so the seam
+    # now refuses such a token (`unsafe_batch_arg`, no spawn) instead of building a
+    # line whose parse differs from its intent. And rung 2 now scans DIRECTORY-major
+    # like `cmd.exe`/libuv: previously a stale `Python\Scripts\tortoise.exe` later on
+    # PATH could beat a fresh `%APPDATA%\npm\tortoise.cmd` earlier on it.
+    # Re-cut once more to the review's last point: `sweepSpawnArgs` now returns
+    # `null` (not `[]`) when a batch token cannot be represented, so the caller can
+    # tell REFUSED from "nothing to run" and cannot spawn a bare `cmd.exe`; a new
+    # end-to-end row drives the refusal and asserts the recorded reason, that nothing
+    # was spawned, and that the spool queue is untouched.
+    # Re-cut to the review's last point: an EMPTY token is unrepresentable too (it joins
+    # to nothing, so `--cursor-dir` would swallow the following flag) and is refused —
+    # a shorter line than intended is still a different parse.
+    35: "cc698302953b1c290ba53964c1f2d0b74d2e99e5e6d325f75791c0aaca461d84",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
@@ -7869,13 +7972,18 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # the PAIR as one contract and answers None when the two markers disagree, so
     # the read half carries the same number (the generation-24 precedent).
     34: "469eb352af535d6803f20917f6ab11d1f65b396aec838802fc1a086c7c5211b2",
+    # Generation 35 (#15002): NO behaviour change on the read half — the behaviour
+    # lives in the capture half — but `contract_version_for("pi")` grades the PAIR
+    # as one contract and answers None when the markers disagree. Its bytes move
+    # for the marker plus comment corrections from the #15026 review.
+    35: "4e767754ec0e5b222724e52b2d1913f7d08501697a501f58415182e48409d38a",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    34, "469eb352af535d6803f20917f6ab11d1f65b396aec838802fc1a086c7c5211b2")
+    35, "4e767754ec0e5b222724e52b2d1913f7d08501697a501f58415182e48409d38a")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():
@@ -8858,14 +8966,14 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # 33 is `main`'s, not this branch's: the markers moved past it and the entry is
     # the digest `main` ships. Both halves are asserted because either one alone is
     # satisfiable by a re-cut that blocks installs.
-    assert hook_install.read_hook_version(_PI_SRC) == 34, (
-        "the capture artifact must be a NEW generation, because 33 already shipped")
-    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 34, (
+    assert hook_install.read_hook_version(_PI_SRC) == 35, (
+        "the capture artifact must be a NEW generation, because 34 already shipped")
+    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 35, (
         "the read seam moved with it")
-    assert _GENERATION_DIGESTS[33] != _GENERATION_DIGESTS[34], (
-        "generation 33 must NOT carry this branch's bytes — that is the re-cut that "
+    assert _GENERATION_DIGESTS[34] != _GENERATION_DIGESTS[35], (
+        "generation 34 must NOT carry this branch's bytes — that is the re-cut that "
         "reads as modified-artifact for an install made from main")
-    assert _READ_SEAM_GENERATION_DIGESTS[33] != _READ_SEAM_GENERATION_DIGESTS[34]
+    assert _READ_SEAM_GENERATION_DIGESTS[34] != _READ_SEAM_GENERATION_DIGESTS[35]
 
 
 def test_pi_symlink_refusal_receipt_states_the_seam_it_installed(home):

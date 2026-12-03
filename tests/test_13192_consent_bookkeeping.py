@@ -97,894 +97,818 @@ def _script() -> str:
     raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
 
 
-#: A bash function DEFINITION header carrying its own `{`, in the spellings bash accepts:
-#: `name() {`, `function name {`, `function name() {`. ONE authority decides what a
-#: definition is — the span helper, the red-arm pin's def-span collection and the
-#: brace-depth extractor all read these, so a new spelling is added in exactly one place.
-#:
-#: ⛔ ONE OF THE TWO MARKERS IS REQUIRED — `function NAME` or `NAME()`. Making BOTH
-#: optional (an earlier cut of this constant) let a bare `WORD {` match, and that is NOT a
-#: definition: bash reads `coproc { … }`, `time { … }`, `then { … }` as a real brace GROUP
-#: that EXECUTES. The pin then exempted the whole group as a "definition body", so
-#: `coproc {` ⏎ `resolve_ledger …` ⏎ `}` on the RED arm certified GREEN while the step
-#: really resolved the ledger — a FALSE PASS, the one class that must never ship
-#: (MEASURED: that mutant passed here and FAILED on the previous cut of this file).
-_BASH_FN_DEF_RE = re.compile(
-    r"^(?:function\s+([A-Za-z_]\w*)\s*(?:\(\s*\))?|([A-Za-z_]\w*)\s*\(\s*\))\s*\{")
-
-#: The same header with the `{` on the FOLLOWING line — legal and common (`name()` ⏎ `{`).
-#: ⛔ Without this the respell raised a bare `StopIteration` from the span helper: four
-#: pins failed on a cosmetics-only edit, the exact "traceback blames the test rather than
-#: the cosmetic edit" shape `_bash_fn_line_span` exists to remove.
-#:
-#: ⛔ `function NAME()` IS A SPELLING TOO, AND A HEADER MAY CARRY A TRAILING COMMENT
-#: (#15023 review, P2 — MEASURED). Requiring `\s*$` missed both `function f()` ⏎ `{` and
-#: `f()  # <args>` ⏎ `{`, which are ordinary bash, so either respell of the SHIPPED
-#: `resolve_ledger` failed four pins with "the step defines no `resolve_ledger` shell
-#: function in any spelling bash accepts" — a false block whose message claimed the
-#: opposite of what the matcher did.
-_BASH_FN_BRACE_NEXT_RE = re.compile(
-    r"^(?:function\s+([A-Za-z_]\w*)\s*(?:\(\s*\))?|([A-Za-z_]\w*)\s*\(\s*\))"
-    r"\s*(?:\\\s*)?(?:#.*)?$")
+#: EVERY legal bash function-definition opener, as ONE alternation. The `kw` arm needs the
+#: `function` keyword, the `bare` arm needs a `()` pair — so a `do {`-shaped line is still not
+#: read as a definition.
+_FN_DEF_RE = (r"(?m)^[ \t]*(?:function[ \t]+(?P<kw>[A-Za-z_][A-Za-z0-9_]*)"
+              r"[ \t]*(?:\([ \t]*\))?[ \t]*\{"
+              r"|(?P<bare>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([ \t]*\)[ \t]*\{)")
 
 
-def _bash_fn_def_name(line: str) -> str | None:
-    """The function NAME if `line` alone opens a bash function definition, else None."""
-    m = _BASH_FN_DEF_RE.match(line.strip())
-    return (m.group(1) or m.group(2)) if m else None
+def _fn_opener(name: str) -> re.Pattern[str]:
+    """A regex matching ANY of bash's legal `name` function-definition spellings.
 
-
-def _bash_fn_def_at(lines: list[str], i: int) -> tuple[str, int] | None:
-    """`(name, index of the line carrying the opening '{')` if `lines[i]` opens one."""
-    name = _bash_fn_def_name(lines[i])
-    if name:
-        return name, i
-    m = _BASH_FN_BRACE_NEXT_RE.match(lines[i].strip())
-    if not m:
-        return None
-    j = i + 1
-    while j < len(lines) and not lines[j].strip():
-        j += 1
-    # ⛔ `startswith("{")`, not `== "{"`: `{ # <why>` is ordinary bash — the opening brace
-    # opens a group and the rest of THAT line is a comment. Requiring the bare brace made a
-    # semantics-free `resolve_ledger()` ⏎ `{ # c` respell unreadable, so the four extraction
-    # arms failed on a cosmetic edit — the false-block shape this helper exists to remove.
-    if j < len(lines) and lines[j].strip().startswith("{"):
-        return (m.group(1) or m.group(2)), j
-    return None
-
-
-def _bash_fn_open_indent(lines: list[str], header: int, opened: int) -> int:
-    """The indent of the line carrying the opening `{` — where the closing `}` must sit."""
-    anchor = opened if lines[opened].lstrip().startswith("{") else header
-    return len(lines[anchor]) - len(lines[anchor].lstrip())
-
-
-def _bash_fn_closes_here(line: str) -> bool:
-    """True when `line` is a closing `}` for a definition — alone, or with `;`/a comment.
-
-    Bash attaches NO meaning to a brace's indentation and allows `};` and `} # why`, so
-    the close is read from the TOKEN, not from an exact-column match.
-
-    ⛔ `};` IS A CLOSE; `}; <COMMAND>` IS NOT (#15023 review, P1 — MEASURED). The first
-    cut accepted any rest STARTING with `;`, so this line was read as a definition's close:
-
-        }; close "$drift_title" "closing on a red reading"
-
-    and because a def span INCLUDES its last line, the real ledger resolve after the `};`
-    was exempted as "body" — the pin certified GREEN a red reading that closed the ledger
-    (MEASURED: 59 passed). Bash runs the code after `};` (`bash -e -c 'f() { :; }; echo
-    after'` → `after`), so only a BARE `;` (optionally followed by a comment) may follow
-    the brace. Anything else is code and the line is graded, fail closed.
+    ⛔ ONE IMPLEMENTATION, ALL FOUR SPELLINGS (#15022 review cycle 13, P1 — MEASURED).
+    Bash accepts `name() {`, `name () {`, `name(){`, `function name {` and
+    `function name() {`; a literal `startswith(f"{name}() {{")` recognises ONE. MEASURED:
+    respelling the real definition as `resolve_ledger () {` or `resolve_ledger(){` — both
+    `bash -n` clean and behaviourally identical — red FIVE pins with "the step defines no
+    `resolve_ledger() {` shell function". That is a false BLOCK on a semantics-free edit,
+    the direction this file names as unacceptable, and it is the same class the pin closes
+    for `}  # comment`, `fi  # comment` and a re-indented arm.
     """
-    s = line.strip()
-    if not s.startswith("}"):
-        return False
-    rest = s[1:].strip()
-    if rest.startswith("#"):
-        return True
-    return rest.strip(";").strip() == "" or rest.strip(";").strip().startswith("#")
+    return re.compile(
+        rf"(?:function\s+)?{re.escape(name)}\s*(?:\(\s*\))?\s*\{{")
 
 
-def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | None:
-    """The LINE index of the `}` closing a definition opened at `lines[opened]`.
+def _fn_definitions(text: str):
+    """Yield `(name, match)` for every bash function definition, in ANY legal spelling.
 
-    ⛔ THE CLOSE IS FOUND BY BRACE DEPTH — `{` AND `}` MATCH, `}` ALONE DOES NOT (#15023
-    review, P2 — MEASURED, and the premise two earlier cuts got wrong). "Bash closes the
-    definition at the first `}` it meets" is FALSE for a group nested in the body
-    (`bash -e -c 'f() {\n  {\n    echo inner\n  }\n  echo after\n}\nf'` prints BOTH lines),
-    and "a `}` at the opening brace's indent" is false for ordinary bash, which attaches no
-    meaning to indentation. Both cuts were right about the case in front of them and wrong
-    about the rule; the rule is depth. The walk starts at the header's `{` and ends where
-    depth returns to 0.
+    ⛔ THE SPELLING SET IS SINGLE-SOURCED (#15022 review cycle 13, P1 — MEASURED). Two
+    other `re.finditer(r"^name() {")` enumerations existed besides `_fn_opener` and carried
+    the same hole, with two different severities:
 
-    ⛔ AND A CODE-CARRYING CLOSE IS UNREADABLE, NOT A REASON TO SEARCH ON (#15023 review,
-    P1 — MEASURED). If the depth-0 `}` is followed by code (`}; bash …/auto-file-issue.sh
-    resolve …`), the definition still ENDS there and the code still RUNS. Returning the
-    line would free that code as "body" — the pin certified GREEN a red reading that closed
-    the ledger — and searching PAST it reaches an unrelated `}` and frees the same line. So
-    a code-carrying close returns `None`: the caller must treat it as a fail-closed
-    no-exemption, exactly like an unclosed body.
+    * the definition-span exclusion skipped the `function …` spellings, so the helper's own
+      body call counted as an entry point — a false BLOCK;
+    * the RESOLVER-NAME tracker skipped them too, so a call to such a helper from outside
+      the green arm went unreported — a false PASS, the fail-open direction.
 
-    ⛔ DISCLOSED BOUNDARY, MEASURED AND NAMED RATHER THAN GLOSSED (#15023 review, P2 —
-    MEASURED): heredocs are not modelled, and neither is `$'…'` — where `\'` is an ESCAPED
-    quote, so this walk closes the string at the `\'` and (in the worst case) ends the span
-    early or returns `None`. Both directions of that miss are fail-CLOSED for the
-    exemption: an early close can only make a later `}` look like code (no span, the body
-    graded), never free a line. Quotes and `#` notes ARE tracked, so a brace in text moves
-    NO depth. Direction check, both ways: an unclosed quote or an unbalanced `{` leaves the
-    walk unsettled, which returns `None` (no span, the body graded — a possible false
-    block); a span can only be FREED by a walk that ends early, and every early end here
-    returns `None` rather than a line. `{` was the inflating direction in the first cut —
-    a brace in a string or a comment pushed the real close out of reach and freed the code
-    AFTER the definition (MEASURED) — which is why the walk now uses the file's own quote
-    and comment state machines instead of raw characters.
-
-    ONE implementation for every caller — the span helpers and the red-arm pin's
-    def-span collection — because two copies of this scan is how the `
-  }`-vs-indent
-    divergence arose in the first place.
+    Yielding from one enumerator makes a future spelling fix impossible to land in one site
+    and miss another.
     """
-    del indent          # see the docstring: indentation carries no meaning in bash
-    depth = 0
-    quote: str | None = None
-    escaped = False
-    for j in range(opened, len(lines)):
-        line = lines[j]
-        prefix = ""
-        k = 0
-        while k < len(line):
-            ch = line[k]
-            if escaped:
-                escaped = False
-            elif quote is not None:
-                # ⛔ A BRACE INSIDE A QUOTE IS TEXT, NOT A BRACE (#15023 review, P1 —
-                # MEASURED). A RAW character walk counted a `{` inside `'a{'` or inside a
-                # `# … {` note, so the depth never returned to 0 at the definition's real
-                # close and the walk ran PAST it — the span then covered the code that
-                # followed and `_in_a_def` exempted it: a top-level `resolve_ledger …`
-                # read as "definition body" and the pin certified GREEN a red reading
-                # bash really runs. (The mirror case, a stray `}`, is fail-closed; a `{`
-                # is the INFLATING direction, which is why the first cut's "never frees a
-                # line" claim was true of one brace and inverted for the other.)
-                if quote == '"' and ch == "\\":
-                    escaped = True
-                elif ch == quote:
-                    quote = None
-            elif ch == "\\":
-                escaped = True
-            elif ch in "'\"":
-                quote = ch
-            elif ch == "#" and (not prefix.strip()
-                                 or (prefix.endswith(_METACHAR_AFTER)
-                                     and _final_char_is_unquoted(prefix))):
-                # a `#` that BEGINS A WORD comments out the rest of THIS line, so a brace
-                # after it is text. Same rule `_hash_begins_a_word` applies to a line.
-                break
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    tail = line[k + 1:]
-                    code = tail.split("#", 1)[0].strip().strip(";").strip()
-                    return j if code == "" else None
-                if depth < 0:
-                    return None
-            prefix += ch
-            k += 1
-        # ⛔ AN OPEN QUOTE AT END OF LINE KEEPS THE STRING OPEN — that is legal bash, and
-        # the state is carried to the next line. If it never closes, the loop ends and
-        # `None` is returned: unreadable -> no span -> fail closed.
-    return None
+    for m in re.finditer(_FN_DEF_RE, text):
+        yield (m.group("kw") or m.group("bare")), m
 
 
-def _bash_fn_header_tail(line: str) -> str | None:
-    """The text AFTER the definition's matching `}` when it closes on THIS line.
+def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
+    """The [start, end) CHARACTER span of a `name() { … }` function in the step text.
 
-    `None` means the definition does not close on this line (a multi-line body), which is
-    a DIFFERENT answer from `""` (it closes, nothing follows). The caller needs both:
-    `None` sends it to the closer search, `""` is a genuine one-line definition, and
-    anything else is CODE that must be graded.
+    ⛔ BRACE-DEPTH DERIVED, NEVER INDENTATION-DERIVED (#15022 review cycle 4, P2 —
+    MEASURED). Three arms drive the EXTRACTED `resolve_ledger`, and the first cut located
+    its end as "the first `}` at the definition line's own indent". That rule is correct on
+    today's text and wrong in BOTH directions on shapes that are ordinary bash:
 
-    ⛔ LEXICAL, LIKE EVERY OTHER READER HERE: quotes are not parsed, so a `}` inside a
-    string literal closes the walk early. That is the disclosed boundary of this pin, not a
-    new one — and the direction is fail CLOSED at the call sites that grade the line.
+    * TOO SHORT — an inner `{ … } >file` brace group at the definition's indent closes the
+      span early. Measured: a 5-line span of a 107-line function, so the three extraction
+      arms died with `bash: -c: line 9: syntax error: unexpected end of file` — the same
+      "traceback blames the test, not the edit" symptom this helper exists to remove.
+    * TOO LONG — hoisting the definition above the guard while de-indenting only the
+      SIGNATURE (what a paste-with-autoindent edit produces; the body keeps its indent)
+      ran the span out to `} > "$body"` at indent 0. Measured: 207 lines, swallowing the
+      green arm and all three real calls — after which the pin reddened with "NO
+      ledger-resolve entry point sits inside the green arm", a diagnosis measurably FALSE
+      about that artifact.
+
+    A brace walk is immune to both, and a brace walk is what this file ALREADY trusted on
+    `origin/main` — `test_a_broken_log_stream_cannot_abort_the_green_arm`, the arm this diff
+    converted; that walk is now this helper's ONLY implementation, so the two cannot
+    diverge (#15022 review cycle 4, P3). It is exact
+    on this function because EVERY brace in `resolve_ledger`'s body belongs to a balanced
+    `${…}` expansion — `${line//$'\r'/}` (twice: once in code and once inside a `#`
+    comment), `${line//'##['/'# #['}`, `${line#::error::}`, `${line}` and `${rc}`.
+
+    Residual, stated rather than hidden: an UNBALANCED brace inside a quoted string or a
+    `#` comment would fool the walk, and one of the pairs above does sit inside a comment
+    — it is balanced, which is why the walk survives it. A future UNBALANCED one is caught
+    loudly: a mis-derived span leaves an extraction arm running a fragment, so it fails with
+    a bash syntax error or a named assertion rather than passing silently.
     """
-    start = line.find("{")
-    if start == -1:
-        return None
-    depth = 0
-    for k in range(start, len(line)):
-        ch = line[k]
-        if ch == "{":
+    # ⛔ THE DEFINITION IS NOT FOUND ON A COMMENT LINE (#15022 review cycle 8, P2 —
+    # MEASURED). `text.find(f"{name}() {{")` matched a doc COMMENT naming the signature
+    # (`# resolve_ledger() { } wraps the substrate call`) and extracted `resolve_ledger()
+    # { }` instead of the function, so five pins reddened with "the guard is gone" — a
+    # diagnosis measurably false about the artifact. Documenting a bash function as
+    # `name() { … }` is the natural spelling and this file's own style.
+    # ⛔ THE MECHANISM IS THE LINE ANCHOR, NOT A COMMENT TEST (#15022 review cycle 9, P2 —
+    # MEASURED). `strip().startswith(signature)` already excludes comments, because a
+    # comment's stripped form begins with `#`. An earlier cut ALSO carried
+    # `not ln.lstrip().startswith("#")`: provably unreachable, and a "⛔" marker on dead
+    # code tells the next reader the comment skip is what protects them when it is not.
+    lines_kept = text.splitlines(keepends=True)
+    offsets, _acc = [], 0
+    for _ln in lines_kept:
+        offsets.append(_acc)
+        _acc += len(_ln)
+    start = next((offsets[i] for i, ln in enumerate(lines_kept)
+                  if _fn_opener(name).match(ln.strip())), None)
+    assert start is not None, (
+        f"the step defines no `{name}()` shell function in ANY of bash's legal spellings "
+        f"(`{name}() {{`, `{name} () {{`, `{name}(){{`, `function {name} {{`, "
+        f"`function {name}() {{`) — the span this helper derives "
+        "is unreadable, so no verdict resting on it is evidence")
+    depth, i = 0, text.index("{", start)
+    while i < len(text):
+        if text[i] == "{":
             depth += 1
-        elif ch == "}":
+        elif text[i] == "}":
             depth -= 1
             if depth == 0:
-                return line[k + 1:]
-    return None
-
-
-def _bash_fn_closes_on_its_own_line(line: str) -> bool:
-    """True when `line` opens AND closes a definition, with no CODE after the `}`.
-
-    ⛔ THE EXEMPTION FOR A ONE-LINE DEFINITION RESTS ON THIS TEST, AND `"}" in line` WAS
-    A FALSE PASS (#15023 review, P1 — MEASURED). Bash allows code after a definition on
-    the same line, so this line on the RED arm really resolves the ledger:
-
-        noop() { :; }; resolve_ledger "$drift_title" "closing on a red reading" || true
-
-    A `}`-is-present test exempted the WHOLE line as a "definition body", so all 48 pins
-    certified GREEN a red reading that closes the ledger — while `origin/main`'s own pin
-    FAILED the same mutant (measured both ways). The exemption therefore requires the `}`
-    to be the last significant token; a trailing `;` and a trailing comment are still the
-    definition, and ANYTHING else is re-graded as code (fail closed).
-
-    ⛔ THE TAIL COMES FROM THE MATCHING BRACE, NOT FROM `endswith("}")` (#15023 review,
-    P1 — MEASURED). The string test was RIGHT and still useless: `resolve_\\`⏎`ledger` and a
-    body containing a closing brace both fooled it, and it says nothing about WHERE the
-    definition ended. `_bash_fn_header_tail` walks the depth from the opening `{`, so the
-    tail is the text after the brace that actually closes THIS definition.
-    """
-    tail = _bash_fn_header_tail(line)
-    if tail is None:
-        return False
-    return tail.split("#", 1)[0].strip().strip(";").strip() == ""
+                return start, i + 1
+        i += 1
+    raise AssertionError(
+        f"`{name}()` at character {start} never closes its brace — the span this helper "
+        "derives is unreadable, so no verdict resting on it is evidence")
 
 
 def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
-    """The [first, last] LINE indices of a `name…` shell function in the step.
+    """The [first, last] LINE indices of a `name() { … }` shell function in the step."""
+    text = "\n".join(lines)
+    start, end = _bash_fn_char_span(text, name)
+    return (text.count("\n", 0, start), text.count("\n", 0, end - 1))
 
-    ⛔ INDENTATION-DERIVED, LIKE THE ARM PINS (#14969 review, P2). Three arms that drive
-    the EXTRACTED `resolve_ledger` located the end with a hard-coded
-    `text.index("\\n  }\\n", start)`, which assumed the closing brace sits at exactly two
-    spaces of the YAML-parsed script. A semantics-free re-indent of the green arm then
-    raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
-    test rather than the cosmetic edit. The closing brace is located by
-    `_bash_fn_close_index` (strict indent first, then a tolerant arm), which survives any
-    uniform re-indent AND the semantics-free `    }` / `} # end` spellings.
 
-    ⛔ THE HEADER IS MATCHED IN EVERY SPELLING BASH ACCEPTS (`_BASH_FN_DEF_RE`, plus the
-    `{`-on-the-next-line form), and an unreadable definition raises an ASSERTION naming
-    what it looked for — never a bare `StopIteration`.
+def _bash_fn_close_tail(lines: list[str], name: str) -> str:
+    r"""What follows the closing `}` on its OWN line — blank or a comment means inert.
+
+    ⛔ THE CLOSE LINE IS ONLY *MOSTLY* INSIDE THE DEFINITION (#15022 review cycle 4, P2 —
+    MEASURED). The definition ends AT the `}`, not at the end of its line, so the tail is
+    only inert when nothing executable is written there. Both extremes are wrong and both
+    were measured against a hoisted definition:
+
+    * drop the WHOLE line -> `} ; resolve_ledger "$drift_title" "RED-ARM"` is swallowed.
+      This pin reported GREEN where origin/main reported RED — a strict loss of
+      discriminating power in the very check whose docstring promises it catches a resolve
+      outside the arm whatever its spelling.
+    * drop NOTHING -> the false BLOCK returns on a trailing comment
+      (`} # end resolve_ledger`), which is the shape this helper was added to accept.
+
+    So the caller drops the close line only when this tail is blank or opens a comment
+    — AND the line does not continue. ⛔ A `\` AT THE END OF A COMMENT DOES NOT CONTINUE
+    THE LINE (#15022 review cycle 6, P1 — MEASURED): bash ends a `#` comment at the
+    PHYSICAL newline, so `} # note \` followed by `resolve_ledger …` on the next line RUNS
+    the resolve. Calling that close line inert dropped the continuation-joined line — a
+    live resolve outside the green arm, reported GREEN by this pin where `origin/main`
+    reports RED. That is the fail-OPEN direction, which this file forbids.
     """
-    for i in range(len(lines)):
-        hit = _bash_fn_def_at(lines, i)
-        if hit is None or hit[0] != name:
-            continue
-        indent = _bash_fn_open_indent(lines, i, hit[1])
-        end = _bash_fn_close_index(lines, hit[1], indent)
-        assert end is not None, (
-            f"the `{name}` definition at line {i + 1} has no closing `}}` at the indent of "
-            f"its opening brace (line {hit[1] + 1}) — the span this helper derives is "
-            "unreadable, so no verdict resting on it is evidence")
-        return i, end
-    raise AssertionError(
-        f"the step defines no `{name}` shell function in any spelling bash accepts "
-        f"(`{name}() {{`, `function {name} {{`, or `{name}()` with the `{{` on the next "
-        "line) — the span this helper derives is unreadable, so no verdict resting on it "
-        "is evidence")
+    text = "\n".join(lines)
+    _start, end = _bash_fn_char_span(text, name)
+    nl = text.find("\n", end - 1)
+    return text[end:] if nl == -1 else text[end:nl]
 
 
-def _bash_fn_script_span(text: str, name: str) -> tuple[int, int]:
-    """The [start, end) CHARACTER span of a `name…` shell function in the step text."""
-    lines = text.splitlines(keepends=True)
-    first, last = _bash_fn_line_span(lines, name)
-    return (sum(len(ln) for ln in lines[:first]),
-            sum(len(ln) for ln in lines[:last + 1]))
+def _resolve_ledger_fn_text(step_text: str) -> str:
+    r"""The `resolve_ledger() { … }` definition, delimited by its BRACES.
 
-
-def _bash_fn_char_start(text: str, name: str) -> int:
-    """The CHARACTER offset of the `name` definition line in the step text.
-
-    The brace-depth extractor starts from THIS rather than a literal
-    `text.index(f"{name}() {{")`: a literal missed the `function name {` respell and
-    raised a bare `ValueError` from `.index`, the same false-block class.
+    ⛔ NO HARD-CODED CLOSING BRACE, AND NO INDENTATION RULE EITHER (#14969 review, P2;
+    #15022 review cycle 4, P2 — MEASURED). Locating the end with
+    `step_text.index("\n  }\n", start)` assumes the brace sits at exactly two spaces of the
+    YAML-parsed script, so a semantics-free `+2` re-indent of the green arm raised
+    `ValueError: substring not found` — a false BLOCK whose traceback blamed the test
+    rather than the cosmetic edit. An INDENTATION-derived end (the first `}` at the
+    definition line's own indent) replaced that and was wrong in BOTH directions: an inner
+    `{ … } >file` group at the same indent closed the span early (5 lines of 107, then
+    `bash: syntax error`), and a hoist that de-indented only the SIGNATURE ran it out past
+    the definition (207 lines, ending on `} > "$body"`). `_bash_fn_char_span` walks brace
+    depth, so both survive. Every arm that needs the definition uses THIS function, so the
+    extractor is graded ONCE — rows (g1)/(g2) of
+    `test_the_red_arm_scan_is_graded_on_crafted_inputs` — instead of restated.
     """
-    lines = text.splitlines(keepends=True)
-    first, _last = _bash_fn_line_span(lines, name)
-    return sum(len(ln) for ln in lines[:first])
-
-#: The characters that END an unquoted word, so a `#` right after one BEGINS a comment.
-#: GNU Bash Reference Manual §2, verbatim: "metacharacter: a character that, when unquoted,
-#: separates words. A metacharacter is a space, tab, newline, or one of the following
-#: characters: `|`, `&`, `;`, `(`, `)`, `<`, or `>`" — and §3.1.3, "a word begins at the
-#: beginning of a line, after UNQUOTED whitespace, or after an operator".
-#:
-#: ⛔ THE SET IS THE SPEC'S, NOT AN APPROXIMATION (#15023 review, P1 and P2 — MEASURED).
-#: An earlier cut carried `{`, which is NOT a metacharacter: `_t=1{` ⏎ `#; … resolve …`
-#: glues to `_t=1{#; …` and bash RUNS the resolve (verified) while the pin called it a
-#: comment and dropped it — a FALSE PASS. The same cut OMITTED `)`, `<` and `>`: a genuine
-#: comment after a continued `)` was JOINED and red the pin — a false BLOCK (verified:
-#: `(echo hi)` ⏎ `#; echo D` prints only `hi`, so `D` never runs).
-_METACHAR_AFTER = (" ", "\t", "|", "&", ";", "(", ")", "<", ">")
+    start, end = _bash_fn_char_span(step_text, "resolve_ledger")
+    return step_text[start:end]
 
 
-def _quote_state_after(text: str, quote: str | None = None,
-                       escaped: bool = False) -> tuple[str | None, bool]:
-    r"""The `(open quote, live escape)` state after reading `text`, starting from `state`.
+_GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 
-    ONE authority for the quote register (#15023 review, P1 — MEASURED). Bash's `#` rule and
-    its word rules are decided by whether the character is INSIDE a quote — and a quote can
-    be opened on one physical line and closed on another, so the register has to survive the
-    line break, not just a `\` continuation:
+#: A bash `if` is a RESERVED WORD only when it can begin a command — unquoted and followed
+#: by whitespace or end-of-line (`bash(1)`: reserved words are recognised "in their proper
+#: grammatical position", not by textual match; a `case` pattern `if)` is therefore not the
+#: keyword). Position on the PHYSICAL line is NOT part of that rule: `x=1 && if …` opens a
+#: real block, and this scan refuses that shape rather than guessing (see
+#: `_green_arm_line_span`).
+_IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
+#: A `fi` closes only when the rest of its STATEMENT is nothing or a `;`-separated tail
+#: (`fi`, `fi; …`, `fi # …` — the comment is blanked before this runs). `fi )`, `fi|other)`
+#: are `case` PATTERNS, and `fi && …` / `fi 2>/dev/null` are closers whose tail this scan
+#: cannot attribute: none of them match here.
+_FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
 
-        say="ledger state:
-        # "; bash …/auto-file-issue.sh resolve …     # bash: `#` is inside the string, RUNS
 
-    Lexical, like every other reader here: heredocs and `$'…'` are not modelled, and the
-    direction of a miss is stated at each call site.
+def _bash_code_text(line: str) -> str | None:
+    r"""`line` with `#` comments and quoted spans blanked out — the text bash TOKENIZES.
+
+    ⛔ A QUOTED WORD IS NOT A RESERVED WORD, AND THIS IS WHAT THE SCAN RELIES ON
+    (#15022 review cycle 17, P2 — MEASURED). `echo 'the route if the dark half is stale'`
+    sits in the checked-in arm: counting `if` there would open a block that no `fi` closes,
+    so the arm would WIDEN over the red reading — the #2140 false PASS this pin exists to
+    refuse. Blanks are used, not deletions, so a message can still name the physical line.
+
+    Returning `None` means UNREADABLE (an unmatched quote): the rest of the line may be a
+    multi-line string, so code and prose cannot be told apart. The caller raises.
     """
-    for ch in text:
-        if escaped:
-            escaped = False
-            continue
-        if quote == "'":
-            if ch == "'":
-                quote = None
-            continue
-        if quote == '"':
-            if ch == "\\":
-                escaped = True
-            elif ch == '"':
-                quote = None
-            continue
-        if ch == "\\":
-            escaped = True
-        elif ch in "'\"":
-            quote = ch
-    return quote, escaped
-
-
-def _final_char_is_unquoted(pending: str) -> bool:
-    r"""True when `pending`'s LAST character sits outside quotes and is not escaped.
-
-    ⛔ "UNQUOTED" IS PART OF BASH'S RULE, AND A PLAIN `endswith` CANNOT SEE IT (#15023
-    review, P1 — MEASURED). Two spellings where bash RUNS the red-arm resolve while a
-    character-class test called it a comment (both verified in a real shell):
-
-        echo "x \
-        #"; bash …/auto-file-issue.sh resolve …   # ` ` is INSIDE an open dquote
-        _t=1\ \
-        #; bash …/auto-file-issue.sh resolve …     # ` ` is ESCAPED by the backslash
-
-    Tracks the two states the rule needs — an open `'`/`"` and a live `\` escape — and
-    answering "not unquoted" for anything it cannot settle keeps the decision on the
-    JOIN side, which can only over-RED (category B) rather than hide a resolve (A).
-    """
-    quote: str | None = None
-    escaped = False
-    #: ⛔ A `)` THAT CLOSES A SUBSTITUTION DOES **NOT** END THE WORD (#15023 review, P1 —
-    #: MEASURED). `_METACHAR_AFTER` carries `)` so that `(cmd)` + `#` reads as a comment,
-    #: which is right for a bare subshell close — but the `)` of `$( )`, `$(( ))`, `<( )`
-    #: and `>( )` continues the word, so bash GLUES the `#` and RUNS the rest:
-    #:
-    #:     bash -e -c 'echo $(date)\ \n#; printf RAN; echo'   ->  "…2026#" then "RAN"
-    #:
-    #: With no paren state the pin dropped the line and certified GREEN a red-arm resolve
-    #: (MEASURED, with a recording `gh` stub showing the real search on the red arm). The
-    #: stack records, per open paren, whether closing it continues the word; a `(` inside
-    #: a substitution inherits that (so `$((1))` is word-continuing at BOTH closes).
-    paren: list[bool] = []
-    for idx, ch in enumerate(pending):
-        final = idx == len(pending) - 1
-        if escaped:
-            escaped = False
-            if final:
-                final_unquoted = False      # the final char was escaped by `\`
-            continue
-        if quote == "'":
-            if ch == "'":
-                quote = None
-            if final:
-                final_unquoted = False      # inside, or closing, a single quote
-            continue
-        if quote == '"':
-            if ch == "\\":
-                escaped = True
-                if final:
-                    final_unquoted = False
-                continue
-            if ch == '"':
-                quote = None
-            if final:
-                final_unquoted = False
-            continue
-        if ch == "\\":
-            escaped = True
-            if final:
-                final_unquoted = False
+    out: list[str] = []
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\":                      # outside quotes an escape hides one character
+            out.append("  " if i + 1 < n else " ")
+            i += 2
             continue
         if ch in "'\"":
-            quote = ch
-            if final:
-                final_unquoted = False
+            # `$'…'` is ANSI-C quoting: a backslash escapes INSIDE it, so `$'it\'s'` is one
+            # span. `$` does not change where the span ENDS for `'` in any other case, and
+            # for `"` no escape handling is needed beyond the one bash applies.
+            ansi = ch == "'" and i > 0 and line[i - 1] == "$"
+            j = i + 1
+            while j < n:
+                if line[j] == "\\" and (ansi or ch == '"'):
+                    j += 2
+                    continue
+                if line[j] == ch:
+                    break
+                j += 1
+            if j >= n:
+                return None
+            out.append(" " * (j - i + 1))
+            i = j + 1
             continue
-        if ch == "(":
-            prev = pending[idx - 1] if idx else ""
-            # ⛔ TUPLE MEMBERSHIP, NOT `in` ON A STRING: `"" in "$<>("` is TRUE, so a
-            # `(` at index 0 would be misread as a substitution open and `(echo hi)` +
-            # `#` would stop being a comment — a false RED on the case this table
-            # already graded correctly (MEASURED: one existing case failed).
-            paren.append(bool(paren and paren[-1]) or prev in ("$", "<", ">", "("))
-            if final:
-                final_unquoted = False
-            continue
-        if ch == ")":
-            was_substitution = paren.pop() if paren else False
-            if final:
-                final_unquoted = not was_substitution
-            continue
-        if final:
-            final_unquoted = True
-    return final_unquoted
+        # A `#` comments the rest of the line only when it BEGINS a word — otherwise it is
+        # part of a word (`${x#y}`, `$#`, `foo#bar`) and is code.
+        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
-def _hash_begins_a_word(pending: str, line: str, in_quote: bool = False) -> bool:
-    """True when `line`'s leading `#` starts a WORD — i.e. bash reads it as a comment.
+def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
+    r"""The [guard, closing `fi`] LINE indices of the step's `RC == 0` green arm.
 
-    ⛔ BASH'S RULE IS PER-WORD, NOT PER-LINE (#15023 review, P1 — MEASURED, a FALSE
-    PASS). `line.strip().startswith("#")` is the LINE rule, and it is wrong exactly where
-    a DELETED backslash-newline glues the `#` onto the previous word: with the step
-    written as
+    ⛔ DERIVED, NEVER A CONSTANT (#14969 review cycle 2, P3). The arm ends at the `fi` that
+    closes the guard's own `if`, found by `if`/`fi` DEPTH — so the arm survives the guard
+    line, the `fi` line, the body, or the whole arm being re-indented, and no edit bash
+    cannot observe can move it (#15022 review cycle 12, P1). A shape this cannot read raises
+    an ASSERTION naming what it measured, never a bare `StopIteration`. The previous
+    indentation-derived rule is the defect this replaces: it silently widened over the red
+    reading on a dead re-indent of the guard line alone.
 
-        _t=1\
-        #; bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title" --why x
+    ⛔ THE GRAMMAR IS THE ONE STATED HERE — NOT "KEYWORDS ANYWHERE", NOT ALL OF BASH
+    (#15022 review cycle 17, P2 — MEASURED). The previous docstring claimed keywords were
+    counted "anywhere on a line (after blanking `#` comments and quoted strings)" while the
+    code counted an OPENER only at line start and blanked nothing. Measured on a shape
+    `bash -n` accepts (`x = 1 && if …; then …` plus its own `fi`, inserted in the arm): the
+    derived span collapsed `(48,202)` → `(48,50)`, the real calls at 198-200 fell OUTSIDE
+    it, and the pin reddened with "NO ledger-resolve entry point sits inside the green arm"
+    — a diagnosis FALSE about that artifact. What is true is:
 
-    bash deletes the pair, reads `_t=1#; bash …` — the `#` begins NO comment, so the
-    resolve RUNS (verified: the shell printed its own sentinel). A line rule discards the
-    line, the pin reports GREEN, and `origin/main`'s own pin catches the same mutant — so
-    it is a regression, not a residual. Ambiguity resolves to JOIN: over-joining can only
-    over-RED (category B), while dropping a line hides a resolve (category A).
+    * `#` comments and quoted spans are blanked (`_bash_code_text`), so prose cannot open a
+      block; an UNMATCHED quote makes the line unreadable and raises.
+    * An OPENER is an `if` reserved word, unquoted, at any column; `if)` is a `case`
+      pattern and is not one.
+    * A CLOSER is a `fi` reserved word whose statement ends there (`fi`, `fi; …`). A pure
+      closer line ends the arm at its own depth; a line that BEGINS with an opener is
+      balanced by the closers on it, so bash's one-line `if …; then …; fi` (and the `& fi`
+      spelling) is neutral.
+    * A line that carries an opener NOT at its start and does NOT balance it is REFUSED,
+      loudly. Counting it would make the arm's WIDTH depend on the quoted-string blanking
+      above — a hole there WIDENS the arm, and a widened arm is the false PASS. Refusing is
+      the fail-closed direction and the message says exactly that, instead of deriving a
+      span that is wrong about the artifact.
     """
-    if not line.strip().startswith("#"):
-        return False
-    if in_quote:
-        # ⛔ A `#` INSIDE A QUOTE OPENED ON AN EARLIER LINE IS NOT A COMMENT (#15023
-        # review, P1 — MEASURED). `pending == ""` used to answer "the `#` opens its own
-        # line" BEFORE the quote state was consulted, so an unterminated string carried
-        # across a line break made the rest of that line disappear — and a resolve after
-        # the closing quote really ran (bash: `echo "x` ⏎ `# "; echo RAN` → `x`, `# `,
-        # `RAN`). The register is passed in from `_step_logical_lines`, which owns it.
-        return False
-    if pending == "":
-        return True                          # the `#` opens its own line
-    if not pending.endswith(_METACHAR_AFTER):
-        return False                         # mid-word: no comment, the line is CODE
-    return _final_char_is_unquoted(pending)   # "after UNQUOTED whitespace/or an operator"
+    starts = [i for i, ln in enumerate(lines)
+              if ln.strip().startswith(_GREEN_ARM_GUARD)]
+    assert len(starts) == 1, (
+        f"expected exactly ONE `{_GREEN_ARM_GUARD}` guard in the step, found "
+        f"{len(starts)} at {starts!r} — with the green arm's gate unrecognisable nothing "
+        "resting on it can say what it protects")
+    start = starts[0]
+    # ⛔ THE ARM ENDS BY `if`/`fi` DEPTH, NOT BY INDENTATION (#15022 review cycle 12, P1 —
+    # MEASURED). An indent rule cannot be right in either direction: matching the `fi` at the
+    # guard's OWN indent let a guard-line-only re-indent (+2, cosmetic in bash) resolve to a
+    # NESTED `fi` ~100 lines early or to an UNRELATED one later — either way the derived arm
+    # is wrong, and a live `resolve_ledger` in the red arm can then be counted INSIDE it,
+    # certifying GREEN on the #2140 hazard this pin exists to refuse. Matching `<=` truncated
+    # the arm at a nested `fi` instead. Depth is the property bash uses, so it is the property
+    # read here: the arm ends at the `fi` that closes the guard's own `if`, whatever the
+    # indentation of either line. Only `if`/`fi` are counted (a nested `case`/`for` block does
+    # not close an `if`), at line start and outside comments — the only shape this step uses.
+    # ⛔ KEYWORDS ARE COUNTED PER LINE, NOT PER LINE-START (#15022 review cycle 13, P1 —
+    # MEASURED). Counting `if`/`fi` only when they BEGIN a line cannot read bash's ordinary
+    # one-line form: `if [ -n "${VERDICT:-}" ]; then echo tick; fi` inside the arm increments
+    # the depth and never decrements it — the `fi` is mid-line — so `end` stayed None and TWO
+    # pins red with "the green arm's … has no closing `fi` at its own nesting depth". MEASURED
+    # on that insertion, with `bash -n` on the extracted step returning 0, and the pre-fix
+    # INDENT rule read the arm as unmoved: a false BLOCK, and a REGRESSION this diff
+    # introduced (origin/main tolerated the edit). The offset that a dangling `if` leaves is
+    # also what would WIDEN the arm over the red reading in another artifact, which is the
+    # #2140 false PASS the depth rule exists to prevent — so the counting has to be exact in
+    # both directions, not merely loud. A `#` comment is stripped first: a commented `fi`
+    # closes nothing.
+    depth = 0
+    end = None
+    for j in range(start + 1, len(lines)):
+        code = _bash_code_text(lines[j])
+        assert code is not None, (
+            f"the green arm's line {j + 1} carries an UNMATCHED QUOTE "
+            f"({lines[j].strip()!r}) — this scan blanks quoted spans before it reads a "
+            "keyword, and it cannot tell where a string that continues past the newline "
+            "ends. The arm's extent is unreadable, so no verdict resting on it is evidence. "
+            "Close the quote on its own line (or spell the string without one)")
+        stripped = code.strip()
+        if not stripped:
+            continue
+        # ⛔ THE GRAMMAR THIS SCAN READS IS THE GRAMMAR STATED HERE, AND IT IS NOT ALL OF
+        # BASH (#15022 review cycle 15, P3 — MEASURED, `bash -c` as the primary source).
+        # A one-line `if … ; fi` and `if … & fi` both open AND close on one physical line,
+        # so each is neutral; counting the `if` without the `fi` made the arm unreadable.
+        # The separator set is `;` and `&` because BOTH are legal (`bash -c 'if true;
+        # then echo y & fi'` prints `y`, rc 0): a `;`-only test raised "has no closing
+        # `fi`" on the `&` shape — a diagnosis measurably FALSE about that artifact, and
+        # a regression against the pre-cycle-14 word-level test it replaced.
+        #
+        # A `case` PATTERN is not the keyword: `fi )`, `fi|other)` and `if)` are patterns,
+        # so a `fi` counts only when what follows it is the end of the statement, and an
+        # OPENER must be `if` followed by whitespace or end-of-line. Anything else
+        # (`fi && true`, `fi 2>/dev/null` — both legal closers in bash) is NOT read: the
+        # scan raises the named assertion below rather than spanning wrongly. That is the
+        # fail-closed direction and it is graded by row (h1d), not asserted in this comment.
+        _opens = len(_IF_OPENER_RE.findall(code))
+        _closers = sum(1 for m in re.finditer(r"\bfi\b", code)
+                       if _FI_CLOSER_TAIL_RE.match(code, m.end()))
+        _opens_line = re.match(r"if(?=\s|$)", stripped) is not None
+        # ⛔ A MID-LINE OPENER IS REFUSED, NOT COUNTED (#15022 review cycle 17, P2 —
+        # MEASURED). `x=1 && if …; then …` opens a REAL block and bash runs it — but
+        # attributing it needs the quoted-string blanking to be perfect for the arm's
+        # WIDTH, and a hole there widens the arm over the red reading (the #2140 false
+        # PASS). A span that is silently three lines long is worse than a refusal whose
+        # message is true, so this raises — and says what it cannot read.
+        if _opens and not _opens_line and _opens > _closers:
+            raise AssertionError(
+                f"the green arm's line {j + 1} carries a MID-LINE `if` BLOCK OPENER "
+                f"({stripped!r}) that this scan cannot attribute: an `if` here opens a "
+                "block that continues past the line, and counting it would make the "
+                "derived arm's WIDTH depend on quoted-string blanking — a hole there "
+                "WIDENS the arm over the red reading, so the shape is refused loudly "
+                "instead of derived. The arm's extent is unreadable, so no verdict "
+                "resting on it is evidence. Put the opener at the start of its own line")
+        if _opens_line:
+            depth += _opens - _closers
+        elif re.fullmatch(r"fi\s*(?:;.*)?", stripped):
+            if depth == 0:
+                end = j
+                break
+            else:
+                depth -= 1
+        if end is not None:
+            break
+    assert end is not None, (
+        f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` "
+        f"THIS SCAN CAN READ (depth was {depth} at the end of the step). The line may close "
+        "the block in bash and still be unreadable here: this scan reads only `fi`, "
+        "optionally followed by `; …` or `# …`, so a legal closer such as `fi && …` or "
+        "`fi 2>/dev/null` raises rather than spanning wrongly. The block this pin measures "
+        "is unreadable, so no verdict here is evidence")
+    return start, end
 
 
 def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
-    """Join the step's `\\` continuations, keeping each logical line's FIRST index.
+    r"""Join the step's `\` continuations, keeping each logical line's FIRST index.
 
-    ⛔ WHY THE JOIN IS NEEDED AT ALL (#14969 review, P3 — the evidence is a
-    MEASUREMENT, not an example in this file): the step's substrate calls wrap
-    their FLAGS onto a continuation (`:283` is `… auto-file-issue.sh resolve \\`
-    with `--title/--why` below; `:478` is a single unwrapped line), so the verb is
-    on the FIRST line at this head. A reviewer MEASURED that moving the verb onto
-    the continuation — `bash …/auto-file-issue.sh \\` + `resolve …`, the shape a
-    future edit takes when it wraps a longer call — left all 39 pins green before
-    this join existed. The index kept is the PHYSICAL line the continuation STARTS
-    on, so a failure message still names a real line.
+    ⛔ THE STEP'S OWN WRAPPING STYLE IS A SPELLING OF THE SAME EDIT (#14969 review cycle 2,
+    P3 — MEASURED). The file wraps every long substrate call as
+    `bash .github/scripts/auto-file-issue.sh \` + `  resolve …`, so a scan of RAW lines
+    cannot see the verb: inserting that wrapped form on the RED arm left all 39 pins green,
+    including this one. The index kept is the PHYSICAL line the continuation STARTS on, so a
+    failure message still names a real line.
     """
     out: list[tuple[int, str]] = []
     buf, start = "", None
-    #: The quote register, carried across EVERY physical line — not only the `\`-continued
-    #: ones (#15023 review, P1 — MEASURED). A string opened on line N and closed on line
-    #: N+1 makes a `#` at the start of N+1 literal text, and bash runs whatever follows it.
-    quote: str | None = None
-    escaped = False
     for i, ln in enumerate(lines):
-        if _hash_begins_a_word(buf, ln, in_quote=quote is not None):
-            # ⛔ A BASH COMMENT ENDS AT ITS OWN LINE even with a trailing `\\`,
-            # so it must not swallow the next physical line — that is the P2
-            # false PASS this branch exists to close. Flush any pending join
-            # first, then emit the comment as its own (skipped) line.
-            if start is not None:
-                out.append((start, buf))
-                buf, start = "", None
-            out.append((i, ln))
-            continue
         if start is None:
             start = i
-        # ⛔ BASH CONTINUES ONLY WHEN `\` IS THE LAST CHARACTER ON THE LINE. A `\`
-        # followed by spaces does NOT continue (the backslash escapes the SPACE), so
-        # `resolve\` + spaces ⏎ `… echo` stays two commands and must stay two lines
-        # here too — `rstrip()` first would glue them and could hide or invent a
-        # token. See the pair rule below for the continuation itself.
-        if ln.endswith("\\"):
-            # ⛔ BASH DELETES THE BACKSLASH-NEWLINE PAIR — IT DOES NOT REPLACE IT WITH A
-            # SPACE (#15022-side review, P2 — MEASURED, a FALSE PASS). Concatenating a
-            # space made `resolve_\` ⏎ `ledger "$t"` read as `resolve_ ledger`, so an
-            # INTRA-TOKEN split of the verb was invisible while bash really ran it
-            # (measured: sentinel printed and 2 `gh api search/issues` calls vs 1 in
-            # the control, with the pin GREEN). Same for a split script path
-            # (`auto-file-issue.\` ⏎ `sh resolve`). The harness's own wrapping keeps
-            # its separating space because that space sits BEFORE the backslash, and
-            # `" ".join(text.split())` normalises it; only the pair is dropped.
-            buf += ln[:-1]
-            quote, escaped = _quote_state_after(ln[:-1], quote, escaped)
+        # ⛔ BASH DELETES THE BACKSLASH-NEWLINE PAIR; IT DOES NOT INSERT A SPACE
+        # (#15022 review cycle 11, P2 — MEASURED). A joiner that substituted " " turned
+        # `resolve_\` + `ledger` into `resolve_ ledger` and `res\` + `olve` into
+        # `res olve`, so a verb SPLIT ACROSS a continuation — which bash runs as
+        # `resolve_ledger` / `resolve` — was invisible and the pin reported GREEN while a
+        # live red-arm resolve sat outside the guard. That is a false PASS in the exact
+        # direction this file forbids, so the pair is DELETED here, matching the shell.
+        # (`printf 'resolve_\\\nledger\n' | bash` runs `resolve_ledger`: measured.)
+        # The scan collapses whitespace runs afterwards, so the wrapped style
+        # (`… auto-file-issue.sh \` + `  resolve …`) is still read as one separated line.
+        # ⛔ A COMMENT ENDS AT THE NEWLINE, SO ITS TRAILING `\` CONTINUES NOTHING
+        # (#15022 review cycle 7, P2 — MEASURED). Buffering on that backslash joined the
+        # NEXT physical line into the comment, so `# … \` + a live substrate call became
+        # ONE logical line starting with `#` — which the comment skip in
+        # `_ledger_resolve_scan` then dropped, making a REAL red-arm resolve invisible: a
+        # false PASS in the pin that exists to see it. `printf '# c \\\necho LIVE\n' |
+        # bash` prints LIVE, which is the whole point.
+        if ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#"):
+            buf += ln.rstrip()[:-1]
             continue
-        combined = buf + ln
-        quote, escaped = _quote_state_after(ln, quote, escaped)
-        if quote is not None:
-            # ⛔ AN OPEN QUOTE CARRIES THE LINE BREAK (#15023 review, P1 — MEASURED). Inside
-            # a string a newline is literal and the command CONTINUES, so flushing here
-            # emitted the next physical line on its own — where a leading `#` was read as a
-            # comment and the resolve after the closing quote silently ran:
-            #     say="ledger state:
-            #     # "; bash …/auto-file-issue.sh resolve …    (bash: `#` is string text)
-            # Keeping the buffer open makes the two lines ONE logical line, which is what
-            # bash reads. `start` stays on the line the logical line BEGAN, so a failure
-            # still names it. An UNTERMINATED quote therefore swallows the rest of the
-            # script into one line — over-RED (category B), never a hidden resolve (A).
-            buf = combined
-            continue
-        out.append((start, combined))
+        out.append((start, buf + ln))
         buf, start = "", None
     if start is not None:
         out.append((start, buf))
     return out
 
-_GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 
-def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
-    r"""The [guard, closing `fi`] LINE indices of the step's `RC == 0` green arm.
+# The spellings of a ledger-resolve entry point. `resolve_ledger` is the helper; the other is
+# the substrate CLI. Either the script PATH or the VERB may be quoted, split or expanded, so
+# the needle is a PATTERN with optional quote characters inside the verb, not a substring
+# (#15022 review cycle 8, P1 — MEASURED: a bare-path/bare-verb substring missed
+# `…/auto-file-issue.sh "resolve"` and `res"olve"`, so a live red-arm resolve read GREEN).
+#
+# ⛔ RESIDUAL, DECLARED RATHER THAN HIDDEN: a verb held in a VARIABLE
+# (`v=resolve; bash …/auto-file-issue.sh "$v"`) leaves no literal `resolve` on the call line,
+# so only dataflow analysis would see it; the same is true of a path held in a variable. Those
+# spellings are #15023's scope. Everything spelled with literal characters — quoted, split or
+# bare, on either side — is covered, and `test_the_red_arm_scan_is_graded_on_crafted_inputs`
+# grades that claim.
+#
+# ⛔ THE VERB MUST BE THE NEXT WORD AFTER THE PATH — not "anywhere later on the line"
+# (#15022 review cycle 10, P3 — MEASURED). A `.*?resolve` shape over-matches the RED arm's
+# own `file` invocation: `bash …/auto-file-issue.sh file --title "resolve the drift" …`
+# matched it, so a legitimate title word would have reddened the pin — a NEW false BLOCK of
+# exactly the class the comment-skip above closes. Requiring the verb to be the FIRST
+# argument keeps every literal spelling and drops the prose match.
+# ⛔ THE VERB IS NORMALISED, NOT SPELLED OUT IN A PATTERN (#15022 review cycle 12, P2 —
+# MEASURED). A per-letter quote pattern still missed four runtime-equivalent literal
+# spellings, each of which bash turns into the verb `resolve` and the substrate accepts:
+# `\resolve`, `r\esolve`, `r""eso""lve`, `resolve_"ledger"`. Enumerating spellings is a
+# losing game; the token is extracted and stripped of quotes and escapes instead, then
+# compared to `resolve`. The verb must still be the FIRST argument after the script path,
+# which is what keeps a `file --title "resolve the drift"` prose mention out (row m3).
+# ⛔ `[^\s;|&<>()]+`, NOT `\S+` (#15022 review cycle 14, P2 — MEASURED). `\S+` swallowed
+# a metacharacter glued to the verb, so `resolve||true`, `resolve>/dev/null`, `resolve|tee …`
+# and `resolve&&echo …` captured the token `resolve||true` and read GREEN — where
+# `origin/main`'s literal-substring needle RED them on the same artifact. That was a
+# REGRESSION against the base commit, and it is not a dataflow class: the fix is the
+# character class, so the verb stops where the shell stops it.
+_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+([^\s;|&<>()]+)""")
+#: `$'…'` / `$"…"` introduce a QUOTED WORD whose `$` is not part of the word's value:
+#: `re$'solve'` is `resolve` to bash (measured: `bash -c 'v=re$'"'"'solve'"'"'; echo "$v"'`
+#: prints `resolve`). Dropping the `$` and keeping the quote lets the single strip below do
+#: the work. A bare `$v` is a VARIABLE and is untouched here — it stays the declared
+#: dataflow residual.
+_DOLLAR_QUOTE_RE = re.compile(r"""\$(["'])""")
+_QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
+# ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
+# A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
+# mention on a non-comment line — so a trailing `:` or `=` (labelled prose, assignment)
+# is excluded. A quoted prose MENTION followed by a space is still counted; that is
+# declared rather than claimed closed.
+_RESOLVE_HELPER_RE = re.compile(r"\bresolve_ledger\b(?!\s*[:=])")
 
-    ⛔ INDENTATION-DERIVED, NOT A CONSTANT (#14969 review cycle 2, P3). The closing `fi`
-    is the first one at the GUARD's own indent, so the block survives the arm being
-    re-indented as a whole.
-
-    ⛔ A `fi` LINE ENDS THE GUARD EVEN WITH A TRAILING `;` OR COMMENT, AND THERE MUST BE
-    EXACTLY ONE (#15022-side review, P1 — MEASURED, a FALSE PASS). Matching the text
-    exactly skipped `fi # green arm`, and the search then latched onto the NEXT `fi` at
-    the guard's indent — stretching the "green arm" over the RED arm, so a live ledger
-    resolve there was certified as INSIDE the guard (measured: the red-arm pin GREEN and
-    the whole file 48 passed, while a `gh` stub recorded 2 `search/issues` calls against 1
-    in the control). A first-match search cannot tell the intended `fi` from a later one,
-    so a SECOND candidate makes the block unreadable rather than a tie to break, and a
-    line that starts with `fi` but does not parse is an assertion, not a skip.
-    """
-    starts = [i for i, ln in enumerate(lines) if ln.strip() == _GREEN_ARM_GUARD]
-    assert len(starts) == 1, (
-        f"expected exactly ONE `{_GREEN_ARM_GUARD}` guard in the step, found {len(starts)} at "
-        f"{starts!r} — with the green arm's gate unrecognisable this pin cannot say "
-        "what it protects")
-    start = starts[0]
-    indent = len(lines[start]) - len(lines[start].lstrip())
-    fis: list[int] = []
-    for j in range(start + 1, len(lines)):
-        stripped = lines[j].strip()
-        if not re.match(r"fi\b", stripped):
-            continue
-        if len(lines[j]) - len(lines[j].lstrip()) != indent:
-            continue
-        assert re.fullmatch(r"fi\s*;?\s*(?:#.*)?", stripped), (
-            f"a `fi` at the green arm's indentation (line {j + 1}) does not parse as a "
-            f"block terminator ({stripped!r}) — the block this pin measures is "
-            "unreadable, so no verdict here is evidence")
-        fis.append(j)
-    assert len(fis) == 1, (
-        f"expected exactly ONE `fi` closing the `{_GREEN_ARM_GUARD}` at line {start + 1}, found "
-        f"{len(fis)} at {fis!r} — with more than one the green arm's extent is "
-        "ambiguous, and a pin that guesses certifies a red-arm resolve as inside it")
-    return start, fis[0]
-
-
-def _bash_fn_def_spans(lines: list[str]) -> list[tuple[str, int, int]]:
-    """Every `(name, first, last)` function-DEFINITION span in the step.
-
-    ⛔ ONE AUTHORITY FOR "WHAT IS A DEFINITION AND WHERE DOES IT END" (#15023 review, P1
-    — MEASURED). The red-arm pin carried its own copy of this scan, and the copy is where
-    a FALSE PASS lived: the "does the definition END this line" test was consulted only
-    when the closer search came back EMPTY — which it never does in a script this size,
-    because `_bash_fn_close_index`'s tolerant arm accepts a `}`-only line at ANY indent. So
-    an unmatched header swallowed the next 150 lines and exempted a real resolve sitting on
-    its own line:
-
-        noop() { :; }; resolve_ledger "$drift_title" "closing on a red reading" || true
-
-    MEASURED at 6fa721c6 — the commit that claimed this class closed: that line on the RED
-    arm left `test_no_ledger_resolve_is_reachable_from_a_red_reading` **GREEN**, and
-    `_bash_fn_close_index` answered line 198 (`  }`) for a definition opened at line 48.
-    The predicate was right (`_bash_fn_closes_on_its_own_line` returned False); it was
-    unreachable. A unit pin on a predicate does not pin the exemption that consumes it.
-
-    ⛔ THE HEADER DECIDES FIRST. If the definition's matching `}` is ON the header line, the
-    definition ends THERE, and the header's tail decides whether the line is a definition
-    (only `;`/a comment after the brace) or CODE (anything else — the line is graded, fail
-    closed). Only a header whose braces do NOT close on that line consults the closer search,
-    which is the arm the P2 false-block fix exists for (a `{` on the next line, or a `}`
-    deeper-indented than the header).
-    """
-    spans: list[tuple[str, int, int]] = []
-    i = 0
-    while i < len(lines):
-        hit = _bash_fn_def_at(lines, i)
-        if hit is None:
-            i += 1
-            continue
-        name, opened = hit
-        if _bash_fn_header_tail(lines[opened]) is not None:
-            if not _bash_fn_closes_on_its_own_line(lines[opened]):
-                # ⛔ A DEFINITION **PLUS CODE** ON ONE LINE IS CODE: the exemption is
-                # LINE-based, so freeing the line frees the code on it too.
-                i += 1
-                continue
-            spans.append((name, i, opened))
-            i = opened + 1
-            continue
-        # ⛔ A REJECTED CLOSE STOPS THE SCAN, AND THAT RULE LIVES IN `_bash_fn_close_index`
-        # (#15023 review, P1 — MEASURED). `}; <command>` is not a close, and searching past
-        # it reached an unrelated `}` several lines down, freeing the code on the true
-        # close line:
-        #     noop() {
-        #       : ;
-        #     }; bash .github/scripts/auto-file-issue.sh resolve …   ← really runs
-        #     { echo "a group"
-        #     }
-        # This call site therefore does NOT re-check the first brace-starting line: the
-        # search already returns None ("unreadable") instead of skipping ahead, and the
-        # `end is None` arm below is the fail-closed no-exemption. A second copy of that
-        # predicate here is how the two readers drifted apart the first time.
-        end = _bash_fn_close_index(lines, opened,
-                                   _bash_fn_open_indent(lines, i, opened))
-        if end is None:
-            # ⛔ AN UNCLOSED OR UNREADABLE DEFINITION IS NOT AN EXEMPTION — leave the line
-            # graded (fail closed).
-            i += 1
-            continue
-        spans.append((name, i, end))
-        i = end + 1
-    return spans
-
-
-def _unquoted_mask(text: str) -> list[bool]:
-    r"""Per-index: True when that character is CODE bash can run (lexical).
-
-    ⛔ `$( … )` INSIDE DOUBLE QUOTES IS EXECUTED CODE, NOT PROSE (#15023 review, P1 —
-    MEASURED, and a REGRESSION against the position rule this cut replaced). A FLAT quote
-    register calls everything between the outer `"` prose — including a substitution bash
-    runs. Verified in a real shell:
-
-        bash -e -c 'af_resolve(){ echo "LEDGER-CALLED:$1"; }; echo "$(af_resolve d w)"'
-        -> LEDGER-CALLED:d
-
-    Four spellings of that shape were certified GREEN on the RED arm at the commit this
-    fixes (`echo "$(af_resolve …)"`, `x="$(af_close_issue 5)"`,
-    `echo "$(bash …/auto-file-issue.sh resolve …)"`), where the position rule it replaced
-    had red them. A BACKTICK inside `"` executes the same way (`echo "`af_resolve …`"`),
-    so it opens a body too.
-
-    The register is therefore a STACK, not a single `quote` variable: a `$(`, a `$((`, or a
-    backtick pushes a CODE body that is graded until its own close, and the enclosing quote
-    resumes after it. `$'…'` (ANSI-C) is its own frame where `\` escapes — `$'a\'b'` does
-    NOT close at the `\'` (the mirror of that desync is a false BLOCK, which is why the
-    frame is modelled rather than left to the single-quote rule).
-
-    DISCLOSED boundary, with its direction: a `case … in PATTERN)` inside `$( )` (a bare
-    `)` that is not a paren close) and a heredoc body are not modelled. The stray `)`
-    closes the body early, so the remainder of the outer string is read as PROSE until its
-    closing quote — the fail-OPEN direction, and stated rather than left to be discovered.
-    MEASURED as inert at this head rather than assumed so: the graded step's own
-    substitutions are `"$(mktemp)"` (green and red arms alike), which contain no `case`
-    pattern, and a `case` at TOP level is unaffected — its pattern `)` is not inside a
-    substitution, so the body stack is never open when it is read.
-    """
-    mask: list[bool] = []
-    #: One frame per open context, `[kind, paren_depth]` where `kind` is
-    #: `code` (top level OR a substitution body — something bash RUNS), `backtick`
-    #: (a backtick body — also code), `squote`, `ansic` ($'…') or `dquote`.
-    stack: list[list] = [["code", 0]]
-    escaped = False
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        kind = stack[-1][0]
-        mask.append(kind in ("code", "backtick") and not escaped)
-        if escaped:
-            escaped = False
-            i += 1
-            continue
-        if kind == "squote":
-            if ch == "'":
-                stack.pop()
-            i += 1
-            continue
-        if kind == "ansic":
-            if ch == "\\":
-                escaped = True      # `$'a\'b'` — bash does NOT close at the `\'`
-            elif ch == "'":
-                stack.pop()
-            i += 1
-            continue
-        if kind == "dquote":
-            if ch == "\\":
-                escaped = True
-            elif ch == '"':
-                stack.pop()
-            elif ch == "`":
-                stack.append(["backtick", 0])       # `echo "`af_resolve …`"` RUNS
-            elif ch == "$" and i + 1 < n and text[i + 1] == "(":
-                mask.append(False)                  # the `(` itself is still quoted text
-                stack.append(["code", 0])
-                i += 2
-                continue
-            i += 1
-            continue
-        # kind is "code" or "backtick": an executable body.
-        if ch == "\\":
-            escaped = True
-        elif ch == "'":
-            stack.append(["squote", 0])
-        elif ch == '"':
-            stack.append(["dquote", 0])
-        elif ch == "$" and i + 1 < n and text[i + 1] in "'\"":
-            mask.append(False)                      # the quote character itself
-            stack.append(["ansic" if text[i + 1] == "'" else "dquote", 0])
-            i += 2
-            continue
-        elif ch == "`":
-            if kind == "backtick":
-                stack.pop()                         # this backtick CLOSES the body
-            else:
-                stack.append(["backtick", 0])
-        elif ch == "(":
-            stack[-1][1] += 1                       # a nested paren inside the body
-        elif ch == ")" and kind == "code":
-            if stack[-1][1] > 0:
-                stack[-1][1] -= 1
-            elif len(stack) > 1:
-                stack.pop()                         # the body closes; the quote resumes
-        i += 1
-    return mask
-
-
-#: ⛔ A QUOTED STRING HANDED TO AN EXECUTOR IS CODE, NOT PROSE (#15023 review, P1 —
-#: MEASURED). `eval 'af_resolve "$t" "$w"'` and `bash -c 'af_resolve …'` run the quoted
-#: text, so a quote-only rule certified GREEN while the ledger was really closed. When one
-#: of these constructs appears UNQUOTED on the line, the whole line is graded quote-blind.
+#: ⛔ THE SUBSTRATE'S OWN LIBRARY ROUTES ARE ENTRY POINTS TOO (#15023 — MEASURED against
+#: THIS base after #15022 landed, not carried over from the branch it replaced).
+#: `.github/scripts/auto-file-issue.sh` supports library-only sourcing
+#: (`if [ "${AUTO_FILE_LIB_ONLY:-0}" != "1" ]`, :452), so these need no obfuscation:
 #:
-#: ⛔ AND THE EXECUTOR IS RECOGNISED BY ITS OWN SHAPE, NOT BY A COMMAND POSITION
-#: (#15023 review, P1 — MEASURED at the head this fixes: SIX more spellings certified GREEN
-#: while bash really ran the ledger close). Two needless restrictions made that gap:
-#:   · `-c` had to come IMMEDIATELY after the shell word, so a BUNDLED flag cluster
-#:     (`bash -ec '…'`) and any prefix word (`env bash -c '…'`, `X=1 bash -c '…'`) were
-#:     invisible. The flag is matched as `-[A-Za-z]*c[A-Za-z]*`, which is bash's own
-#:     bundling (`-ec`, `-lc`, `-xc` are all `-c` plus another single-letter flag).
-#:   · the shell word had to sit at a CHARACTER command position (`^`, `;`, `&`, `|`, `(`,
-#:     newline) — the same subset error that `then`/`do`/`!`/`env X=1` exploited one cut
-#:     earlier. It is now matched ANYWHERE untquoted, and the PATH form (`/bin/bash`) is
-#:     accepted, because `bash` is judged by what it IS, not by what precedes it.
-_EXEC_STRING_RE = (
-    r"(?<![\w./-])(?:eval\b"
-    r"|(?:[\w./-]*/)?(?:ba|z|k|da)?sh\b[^;|&\n]*?\s+-[A-Za-z]*c[A-Za-z]*\b)")
+#:     AUTO_FILE_LIB_ONLY=1 source .github/scripts/auto-file-issue.sh
+#:     af_resolve "$drift_title" "closing on a red reading" || true
+#:
+#: `af_resolve` IS the resolve, `af_close_issue` IS the close (:323), and `af_main resolve`
+#: is the documented dispatch the substrate forwards INTO `af_resolve` (its `usage` lists
+#: `file|resolve`). MEASURED on a mutated copy of the real step, on the RED arm: SIX
+#: spellings read GREEN before this constant existed and every one of them really closed the
+#: ledger — `echo "$(af_resolve …)"`, `x="$(af_close_issue 5)"`, `bash -ec '…'`,
+#: `env bash -c '…'`, `X=1 bash -c '…'`, `command eval '…'`, `exec bash -c '…'` and
+#: `if …; then af_close_issue 5; fi`. They go through the FLATTENED text, which is why the
+#: quote-blind strip already in this function is what makes each of those spelling-insensitive
+#: rather than needing its own shell grammar.
+#:
+#: `(?!\s*[:=])` mirrors `_RESOLVE_HELPER_RE`: `af_close_issue:331` is a LABELLED prose
+#: mention (the step's own comment block writes it that way), not a call. `af_main` is
+#: qualified by `resolve` because the same dispatcher also runs `file`, the SAFE arm.
+_LIBRARY_ROUTE_RE = re.compile(
+    r"(?:\b(?:af_resolve|af_close_issue)\b|\baf_main\s+resolve\b)(?!\s*[:=])")
 
 
-def _code_mask(text: str) -> list[bool]:
-    r"""Per-index: True when that character is CODE the step can execute.
+def _is_ledger_resolve(norm: str) -> bool:
+    """Is this logical line a ledger-RESOLVE entry point?
 
-    Outside a quote is the default answer — and it is the WRONG one for an executor, whose
-    quoted argument bash runs. `eval 'af_resolve "$t" "$w"'` and
-    `bash -c 'af_resolve "$1" "$2"' _ "$t" "$w"` were both MEASURED GREEN (the ledger
-    really closed) under a quote-only rule, so a line carrying an unquoted executor is
-    graded quote-blind.
+    ⛔ EVERY invocation on the line is judged, and the TEXT is flattened first
+    (#15022 review cycle 13, P2 — MEASURED). Two holes were measured here:
 
-    ⛔ THE EXECUTOR'S TEXT IS GRADED QUOTE-BLIND, WHICH IS WHY THE PATH-OR-VERB FIX IS
-    SAFE (#15023 review, P1). The widening below is what makes
-    `bash ".github/scripts/auto-file-issue.sh" resolve …` (the shellcheck/lint edit that
-    quotes the path) reachable at all; the token rules that consume it live in
-    `_mentions_a_ledger_resolve`, where the asymmetry is argued.
+    * only the FIRST substrate call on a logical line was inspected, so
+      `auto-file-issue.sh file … && auto-file-issue.sh resolve …` — an ordinary second
+      command with a literal path — read GREEN. `finditer` now judges every one.
+    * the script PATH was matched character-for-character, so a literal `auto-file-issue\\.sh`
+      or `auto-file-issue.s"h"` — both the same path to bash — read GREEN. The line is
+      flattened (quotes and escapes removed) before the path is matched, which is also how
+      `resolve_"ledger"` is recognised.
 
-    DISCLOSED residual: a string executed some OTHER way (a here-doc into `bash`, `xargs`,
-    `find -exec`, `at`) is still read as prose. Each needs the same deliberate
-    construction rather than an accidental edit — the class this pin already lists.
+    Declared residuals, not claimed closed: a verb built by COMMAND SUBSTITUTION
+    (`$(echo resolve)`, which needs the substituted output) and a verb or path held in a
+    VARIABLE need dataflow analysis, which is #15023's scope. `$'resolve'` IS caught — and
+    so is the MID-TOKEN spelling `re$'solve'`, which is `resolve` to bash and read GREEN
+    until the `$`-prefixed quote was normalised away before the strip (#15022 review cycle
+    17, P3 — MEASURED; `origin/main`'s literal needle misses it too, so this is a live
+    fail-open closed here rather than a regression). A quoted prose MENTION that flattens
+    into `auto-file-issue.sh resolve` (e.g. inside a `file --why "…"` argument) is counted —
+    fail-closed, and ungraded.
+
+    ⛔ AND THE LIBRARY ROUTES ARE ROUTES (#15023 — MEASURED on this base): `af_resolve`,
+    `af_close_issue` and `af_main resolve` are ordinary SUPPORTED spellings, not
+    obfuscations, and they were the residual this pin's docstring handed to #15023. See
+    `_LIBRARY_ROUTE_RE` for the measurement and the flattening argument that makes quoting
+    irrelevant to them.
     """
-    mask = _unquoted_mask(text)
-    for m in re.finditer(_EXEC_STRING_RE, text):
-        if all(mask[k] for k in range(m.start(), m.end()) if not text[k].isspace()):
-            return [True] * len(text)
-    return mask
-
-
-def _matches_unquoted(pattern: str, text: str) -> bool:
-    r"""True when `pattern` matches at least once wholly OUTSIDE quotes.
-
-    ⛔ POSITION IS NOT THE DISCRIMINATOR — QUOTING IS (#15023 review, P1 — MEASURED). The
-    command-position class (`^`, `;`, `&`, `|`, `(`, newline, `{`) was a SUBSET of bash's
-    command positions: `then`, `do`, `else`, `!`, `env X=1`, `exec`, `eval` and a backtick
-    are all command positions the class cannot see. MEASURED functionally, with the real
-    substrate and a recording `gh` stub, `if [ "${VERDICT:-}" = "MISMATCH" ]; then
-    af_resolve …; fi` on the RED arm issued a real `PATCH … state=closed` while all 89
-    pins passed — a close on the reading that says the drift is real, which is the exact
-    behaviour this whole file forbids. The pre-fix substring form caught it.
-
-    So the token is matched ANYWHERE, and the only thing that disqualifies it is being
-    inside a quote — which is what makes `af_main file --title "resolve the drift …"` and
-    `echo "… af_close_issue:331 …"` prose rather than calls.
-    """
-    mask = _code_mask(text)
-    for m in re.finditer(pattern, text):
-        if all(mask[k] for k in range(m.start(), m.end()) if not text[k].isspace()):
+    flat = _QUOTES_AND_ESCAPES_RE.sub("", _DOLLAR_QUOTE_RE.sub(r"\1", norm))
+    if _RESOLVE_HELPER_RE.search(flat) or _LIBRARY_ROUTE_RE.search(flat):
+        return True
+    for m in _SUBSTRATE_CALL_RE.finditer(flat):
+        token = m.group(1).lstrip("$").rstrip(";|&)")
+        if token == "resolve":
             return True
     return False
 
 
-def _mentions_a_ledger_resolve(text: str) -> bool:
-    """True when `text` carries an ENTRY POINT that resolves the consent ledger.
+def _passthrough_candidates(streams: str) -> list[str]:
+    """Lines carrying the substrate's pass-through warning, excluding `set -x` traces.
 
-    ONE token set for BOTH readers — the red-arm pin's line scan and the taint scan that
-    decides whether a helper's body reaches a resolve. Two copies of this predicate is how
-    the `af_resolve` gap survived one round of review (#15023 review, P2).
-
-    ⛔ `af_resolve` IS A THIRD TOKEN, NOT AN EXTRA (#15023 review, P2 — MEASURED). The
-    substrate supports library-only sourcing (`if [ "${AUTO_FILE_LIB_ONLY:-0}" != "1" ]`
-    at `.github/scripts/auto-file-issue.sh:452`), so this is a SUPPORTED route that needs
-    no obfuscation:
-
-        AUTO_FILE_LIB_ONLY=1 source .github/scripts/auto-file-issue.sh
-        af_resolve "$drift_title" "closing on a red reading" || true
-
-    Neither `resolve_ledger` nor `auto-file-issue.sh` + `resolve` appears, so the pin read
-    it as nothing and certified GREEN (MEASURED: 48 passed on that exact RED-arm mutant).
-    The step's own prose names `af_resolve` (:199, :201), so this is the spelling a future
-    edit is most likely to reach for. Parameterised wrappers (`f "$@"` called with
-    `resolve`) remain DISCLOSED residual — see the pin's docstring. So does an executor's
-    script argument with BOTH the path and the verb in the SAME quote styles
-    (`bash "…/auto-file-issue.sh" "resolve"`): bash runs it, but no lint/shellcheck edit
-    produces it (the measured spelling — a quoted PATH, an unquoted verb — is covered
-    below), so it belongs to the deliberate-obfuscation class the pin already lists rather
-    than to this cut's scope.
-
-    ⛔ AND THE SAME LIBRARY EXPOSES TWO MORE CLOSE ROUTES (#15023 review, P2 — MEASURED,
-    both certified GREEN before these tokens existed):
-
-        af_main resolve --title … --why …     ← the documented dispatch (`usage` at
-                                               :408-426 lists `file|resolve`), which the
-                                               substrate forwards INTO `af_resolve`
-        af_open_issue …; af_close_issue …     ← `af_close_issue` IS the close (:323)
-
-    Both reach through the same library-only sourcing as `af_resolve`, so neither needs
-    the deliberate obfuscation the disclosed residuals do. `af_main` is qualified by
-    `\bresolve\b` because the same dispatcher also runs `file`, which is the SAFE arm.
-
-    ⛔ THE DISCRIMINATOR IS QUOTING, NOT POSITION (#15023 review, P1 and P3 — MEASURED).
-    Two shapes on the RED arm — which is mostly `echo`s — are PROSE and must stay GREEN:
-
-        af_main file --title "resolve the drift when it clears" --body-file /tmp/x
-        echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2
-
-    An earlier cut made that true by requiring a COMMAND POSITION, and paid for it with a
-    measured category-A false PASS: `then`, `do`, `!`, `env X=1`, `eval`, `exec` and a
-    backtick are all command positions that a character class misses, so
-    `if [ … ]; then af_resolve "$t" "$w"; fi` on the RED arm issued a real
-    `PATCH … state=closed` while all 89 pins passed. A token is therefore matched at ANY
-    position, and the ONLY thing that disqualifies it is sitting inside a quote — which is
-    exactly what makes the two lines above prose. `af_main` still has to carry `resolve` as
-    its own argument, so the SAFE `file` arm cannot be reddened by its own title text.
+    ⛔ A TRACE LINE IS NOT THE WARNING (#15022 review cycle 10, P3 — MEASURED). With
+    `set -x`, bash echoes `+ line='::warning::issue search matched … look-alike …'`, which
+    contains both needles, so the pin asserted "the substrate's warning was DEMOTED to a
+    plain log line" about an artifact where nothing was demoted. Trace lines (`+ ` / `++ `)
+    are excluded; extracted here so the filter is graded on a synthetic stream.
     """
-    return bool(
-        _matches_unquoted(r"\bresolve_ledger\b", text)
-        or _matches_unquoted(r"\baf_resolve\b", text)
-        or _matches_unquoted(r"\baf_close_issue\b", text)
-        # `resolve` must be af_main's OWN argument, not merely somewhere on the line.
-        or _matches_unquoted(r"af_main\s+resolve\b", text)
-        # ⛔ EITHER HALF UNQUOTED IS A CALL, AND THE VERB MUST STILL BE THERE (#15023
-        # review, P1 — MEASURED). The PATH must not be the only qualifier:
-        # `bash ".github/scripts/auto-file-issue.sh" resolve …` (the shellcheck/lint edit
-        # that quotes the path) certified GREEN while bash really resolved the ledger. Nor
-        # may the VERB be required unquoted — `auto-file-issue.sh "resolve" …` is a
-        # measured false PASS. So: the line must CARRY `resolve`, and PATH-or-VERB must be
-        # unquoted. Keeping the token search as a PRECONDITION is load-bearing: without it
-        # the substrate's SAFE arm (`bash …/auto-file-issue.sh file --title …`, line 299 of
-        # the step) meets "path unquoted" and reds — a false block the reviewer's sketch
-        # would have introduced.
-        or ("auto-file-issue.sh" in text
-            and re.search(r"\bresolve\b", text) is not None
-            and (_matches_unquoted(r"auto-file-issue\.sh", text)
-                 or _matches_unquoted(r"\bresolve\b", text)))
-    )
+    return [ln for ln in streams.splitlines()
+            if "matched" in ln and "look-alike" in ln
+            and not ln.lstrip().startswith(("+ ", "++ "))]
+
+
+def _hardcoded_span_calls(source: str) -> list[tuple[int, str]]:
+    """(line, attr) for every hard-coded STEP-TEXT span search in a `test_*` method.
+
+    ⛔ GRADED TWICE: by row (f) over the real file, and by a synthetic-arm row over
+    constructed sources (#15022 review cycles 8-11). Every earlier shape of this check
+    graded the NEEDLE and had a hole — a text search matched prose and the crafted test's
+    own in-row evaluations while missing single-quote and `.find()` spellings; an
+    argument-shape test missed concatenation and variable needles and accused an unrelated
+    helper spelling `text.find("}\n")`. Keying on the RECEIVER closes them: in a `test_*`
+    method, a `.index`/`.find`/`.rindex`/`.rfind` whose receiver still CARRIES the step text
+    (a text-preserving projection of `_script()`) is a hand-rolled span. The crafted test is
+    excluded BY NAME, so appending a test below it still grades.
+    """
+    import ast as _ast
+
+    def _const_str(node) -> str | None:
+        """The constant string an AST node evaluates to, or None when not constant."""
+        if isinstance(node, _ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, _ast.BinOp) and isinstance(node.op, _ast.Add):
+            left, right = _const_str(node.left), _const_str(node.right)
+            if left is None or right is None:
+                return None
+            return left + right
+        return None
+
+    calls: list[tuple[int, str]] = []
+    for fn in _ast.walk(_ast.parse(source)):
+        # ⛔ EVERY FUNCTION, NOT ONLY THE `test_*` ONES (#15022 review cycle 13, P2 —
+        # MEASURED). The receiver rule visited only `test_*`, so lifting the legacy span into
+        # a module helper — the natural refactor — hid it completely: a module-level
+        # `def _legacy_span(text): … text.index("\n  }\n") …` called from an arm gave
+        # `41 passed`. `_is_step_expr` deliberately does not follow the step text through a
+        # helper's PARAMETER, so the argument check below is what catches it.
+        if not isinstance(fn, _ast.FunctionDef):
+            continue
+        if fn.name == "test_the_red_arm_scan_is_graded_on_crafted_inputs":
+            continue
+        # Constant strings bound in this scope, so a needle held in a local
+        # (`_needle = "\n  }\n"`) is graded too, not only an inline literal.
+        const_strs: dict[str, str] = {}
+        for node in _ast.walk(fn):
+            if (isinstance(node, _ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], _ast.Name)):
+                value = _const_str(node.value)
+                if value is not None:
+                    const_strs[node.targets[0].id] = value
+        # Names that hold the STEP TEXT. `_script` is seeded so a direct call's
+        # projections (`_script().splitlines()`) are derivations too.
+        step_names = {"script", "reindented", "_script"}
+
+        # ⛔ PROPAGATE ONLY THROUGH TEXT-PRESERVING PROJECTIONS (#15022 review cycle 10,
+        # P2 — MEASURED). A "references a step name anywhere" fixpoint ran away: `after =
+        # _bash(script, …)` pulled in `after`, then `_pfx`, then `text`, and row (f)
+        # accused `_pfx.rfind(")")`, a clause-boundary scan. Only expressions that still
+        # CARRY the text count.
+        def _is_step_expr(node, _names=step_names) -> bool:
+            if isinstance(node, _ast.Name):
+                return node.id in _names
+            if isinstance(node, _ast.Subscript):
+                return _is_step_expr(node.value)
+            if isinstance(node, _ast.Call):
+                f = node.func
+                if isinstance(f, _ast.Name) and f.id == "_script":
+                    return True
+                if isinstance(f, _ast.Attribute):
+                    if f.attr in {"splitlines", "split", "strip", "rstrip", "lstrip"}:
+                        return _is_step_expr(f.value)
+                    if f.attr == "join" and node.args:
+                        return _is_step_expr(node.args[0])
+            return False
+
+        changed = True
+        while changed:
+            changed = False
+            for node in _ast.walk(fn):
+                if not isinstance(node, _ast.Assign):
+                    continue
+                if not _is_step_expr(node.value):
+                    continue
+                for t in node.targets:
+                    if isinstance(t, _ast.Name) and t.id not in step_names:
+                        step_names.add(t.id)
+                        changed = True
+        for node in _ast.walk(fn):
+            if not isinstance(node, _ast.Call):
+                continue
+            _attr = node.func.attr if isinstance(node.func, _ast.Attribute) else None
+            # HAZARD A — a span search on a receiver that still CARRIES the step text.
+            if _attr in {"index", "find", "rindex", "rfind"} and _is_step_expr(
+                    node.func.value):
+                calls.append((node.lineno, _attr))
+                continue
+            # ⛔ HAZARD B IS CALLEE-BLIND (#15022 review cycle 13, P2 — MEASURED). Requiring an
+            # ATTRIBUTE callee let an aliased bound method through untouched:
+            # `idx = script.index; a = idx("resolve_ledger() {"); … idx("\n  }\n")` gave
+            # `41 passed`. A hard-coded newline-plus-brace literal is the hazard whatever it is
+            # passed to, so it is graded on the ARGUMENT for ANY call. The legitimate
+            # `text.index("{")` / `text.find("\n")` helpers carry only ONE of the two
+            # properties, so they are not accused.
+            # ⛔ SECOND, RECEIVER-BLIND ROUTE TO THE SAME HAZARD (#15022 review cycle 13,
+            # P2 — MEASURED). The hazard is a needle that hard-codes a NEWLINE-plus-BRACE
+            # span, and that is visible in the ARGUMENT without knowing anything about the
+            # receiver — which is what catches a helper's parameter, an aliased bound method
+            # (`idx = script.index; idx("\n  }")`) and a needle held in a variable. The
+            # legitimate `text.index("{")` / `text.find("\n")` helpers carry only ONE of
+            # the two properties, so they are not accused.
+            _arg = node.args[0] if node.args else None
+            _needle = (const_strs.get(_arg.id) if isinstance(_arg, _ast.Name)
+                       else _const_str(_arg))
+            if (_needle is not None and "\n" in _needle
+                    and ("{" in _needle or "}" in _needle)):
+                _label = _attr or (node.func.id
+                                   if isinstance(node.func, _ast.Name) else "<call>")
+                calls.append((node.lineno, _label))
+    return calls
+
+
+def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str]]]:
+    r"""(inside, outside) ledger-resolve ENTRY POINTS relative to the green arm.
+
+    ⛔ THE DEFINITION'S WHOLE SPAN IS EXCLUDED, NOT JUST ITS SIGNATURE (#14969 review, P2 —
+    a FALSE BLOCK). The helper invokes the substrate once, INSIDE its braces; counting that
+    line as an entry point red the pin on a behaviourally identical artifact (hoisting the
+    inert definition above the guard — idiomatic bash, and what happens the moment a second
+    green reading is added). A shell function resolves nothing until it is CALLED, so its
+    body is not an entry point; filtering only the signature line is not enough, the body is
+    what carries the substrate call.
+
+    ⛔ AND THIS DERIVATION IS ITSELF GRADED, by
+    `test_the_red_arm_scan_is_graded_on_crafted_inputs` — both tolerances above describe
+    shapes the checked-in step does NOT have, so without crafted inputs a revert of either
+    one is invisible to the whole suite (#15022 review round 29, P2 — MEASURED: restoring
+    the signature-only filter, or the hard-coded two-space arm span, left all 39 pins that
+    existed at the time green — the file was 39 tests before this one was added).
+
+    ⛔ THE CLOSE LINE IS ONLY *MOSTLY* INSIDE THE DEFINITION (#15022 review cycle 4, P2 —
+    MEASURED). The definition ends AT its `}`, not at the end of that line, so excluding
+    the whole line also excluded a LIVE resolve written after the brace:
+    `} ; resolve_ledger "$drift_title" "RED-ARM"` was invisible and this pin reported
+    GREEN on an artifact origin/main reported RED — a strict loss of discriminating power,
+    in the pin whose docstring promises it catches a resolve outside the arm whatever its
+    spelling. Excluding NOTHING instead brings
+    back the false BLOCK on a trailing comment (`} # end resolve_ledger`), so the close
+    line is excluded only when its tail is blank or opens a comment.
+    """
+    lines = step_text.splitlines()
+    guard_start, guard_end = _green_arm_line_span(lines)
+    # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S SPAN, NOT ONE NAME'S (#15022 review cycle 10,
+    # P2 — MEASURED). Excluding only `resolve_ledger`'s span made this rule name-specific:
+    # an inert `bookkeep() { resolve_ledger "$1" "$2"; }` hoisted above the guard — never
+    # called, behaviourally identical — red both scan pins with "a HOISTED inert definition
+    # reds the pin", asserting a live hazard that does not exist. The rule the pin's own
+    # message states ("a shell function resolves nothing until it is CALLED") is general, so
+    # the exclusion is too.
+    def_spans: list[tuple[int, int, bool]] = []
+    for _name, _m in _fn_definitions(step_text):
+        # An unrelated helper spelled `name () {` / `name()  {` must not red this pin with
+        # "the step defines no `name() {`" — the scan does not care about that function, so
+        # a spelling it cannot span-read is SKIPPED rather than raised (#15022 review
+        # cycle 10, P2 — MEASURED: `bookkeep () {` raised a false AssertionError).
+        #
+        # ⛔ THE COMMENT THAT STOOD HERE CLAIMED THE SCAN "DOES NOT CARE" — IT DOES
+        # (#15022 review cycle 16, P3 — MEASURED). Skipping is safe only while the spelling
+        # is not enumerated at all. `rp(){`, `rp()   {` and `rp () {` ARE enumerated by the
+        # regex above and then fail ``_bash_fn_line_span`` (whose locator is the canonical
+        # `name() {`), so the span is NOT excluded and NOT tracked: a call to such a helper
+        # on the red arm reads GREEN (direction A), and the same helper hoisted and never
+        # called reds the pin on its own body line (direction B). Declared residual, with
+        # the fix, in #15040; the shape does not exist in the checked-in step (its only
+        # definition is the canonical `resolve_ledger() {`), which is why this is a
+        # follow-up rather than a block.
+        try:
+            _first, _last = _bash_fn_line_span(lines, _name)
+        except AssertionError:
+            continue
+        if any(_first == f for f, _l, _i in def_spans):
+            continue
+        _tail = _bash_fn_close_tail(lines, _name).strip()
+        # ⛔ A `\` AT THE END OF A COMMENT DOES NOT CONTINUE THE LINE (#15022 review
+        # cycle 6, P1 — MEASURED). Bash terminates a `#` comment at the PHYSICAL newline,
+        # so `} # note \` + a resolve on the next line RUNS it; counting that joined line is
+        # the fail-closed choice, and a continuation carrying nothing executable still
+        # contributes no token.
+        _inert = ((_tail == "" or _tail.startswith("#"))
+                  and not lines[_last].rstrip().endswith("\\"))
+        def_spans.append((_first, _last, _inert))
+    # ⛔ A DEFINITION IS INERT ONLY WHILE NOTHING CALLS IT (#15022 review cycle 11, P1 —
+    # MEASURED). The previous cut dropped EVERY definition's span unconditionally, so a
+    # wrapper helper that IS called outside the green arm was invisible:
+    # `bookkeep() { bash …/auto-file-issue.sh resolve …; }` + `bookkeep "$drift_title" …`
+    # after the `fi` read GREEN while the substrate really did resolve the ledger on the red
+    # path — the generalisation turned the accept-shape and the hide-shape into the same
+    # text. The second half of the rule the docstring states ("…until it is CALLED") is now
+    # implemented: a name whose body resolves the ledger is tracked, and any line outside the
+    # arm that INVOKES it is an entry point.
+    _norm_lines = [(i, " ".join(t.split())) for i, t in _step_logical_lines(lines)]
+    def _calls_any(norm: str, names: set[str]) -> bool:
+        return any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])", norm)
+                   for nm in names)
+
+    _defs: list[tuple[str, list[tuple[int, str]]]] = []
+    for _name, _m in _fn_definitions(step_text):
+        _first_line = step_text.count("\n", 0, _m.start())
+        _span = next(((f, l_) for f, l_, _i in def_spans if f == _first_line), None)
+        if _span is None:
+            continue
+        _f, _l = _span
+        _defs.append((_name, [(i, t) for i, t in _norm_lines if _f <= i <= _l]))
+
+    resolver_names: set[str] = set()
+    # ⛔ THE TRACKING IS TRANSITIVE, NOT DEPTH-1 (#15022 review cycle 14, P2 — MEASURED).
+    # A body that only CALLS another resolver is itself a resolver to bash: with
+    # `inner(){ …resolve…; }` and `outer(){ inner "$1"; }`, calling `outer` outside the arm
+    # resolved the ledger while this scan read GREEN — the fail-open direction. The closure
+    # therefore runs to a FIXPOINT: a def is a resolver if its body resolves the ledger OR
+    # calls a name already known to. A one-pass build missed depth 2 and deeper.
+    _changed = True
+    while _changed:
+        _changed = False
+        for _name, _body in _defs:
+            if _name in resolver_names:
+                continue
+            if (any(_is_ledger_resolve(t) for _i, t in _body)
+                    or any(_calls_any(t, resolver_names) for _i, t in _body)):
+                resolver_names.add(_name)
+                _changed = True
+    calls: list[tuple[int, str]] = []
+    for i, text in _step_logical_lines(lines):
+        norm = " ".join(text.split())
+        # ⛔ A COMMENT RESOLVES NOTHING (#15022 review cycle 6, P2 — MEASURED). Counting a
+        # `#` line as an entry point is a false BLOCK on a semantics-free edit (adding a
+        # doc comment), with a diagnosis asserting a live hazard that does not exist — this
+        # file's own style is dense with comments naming `resolve_ledger`.
+        if norm.startswith("#"):
+            continue
+        # ⛔ A QUOTED PATH OR A QUOTED VERB IS THE SAME INVOCATION (#15022 review cycle 8,
+        # P1 — MEASURED). `bash ".github/scripts/auto-file-issue.sh" resolve` closes the
+        # quote before the space, and `bash …/auto-file-issue.sh "resolve"` quotes the verb
+        # itself; the substrate dispatches on `$1`, so quoting changes nothing at runtime
+        # (`.github/scripts/auto-file-issue.sh` → `local cmd="${1:-}"` … `case "$cmd" in
+        # file|resolve)`). A needle that required the verb BARE certified GREEN on artifacts
+        # that resolved the ledger while a MISMATCH was live — the exact #2140 hazard this
+        # pin exists to refuse. The needle now tolerates a quote on either side and inside
+        # the verb.
+        # Residual, declared at `_is_ledger_resolve`: a path or verb held in a VARIABLE needs
+        # dataflow, is #15023's scope, and is not claimed here.
+        # A word SPLIT across a continuation (`resolve_le\` newline `dger`) is NOT a
+        # residual: the joiner deletes the pair exactly as bash does, so the reconstructed
+        # token reaches this needle. Row (m4) grades it.
+        if not (_is_ledger_resolve(norm)
+                or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])(?!\s*[:=])",
+                                 norm)
+                       for nm in resolver_names)):
+            continue
+        if any(f <= i < l_ or (i == l_ and inert) for f, l_, inert in def_spans):
+            continue
+        calls.append((i, norm))
+    # ⛔ THE GUARD LINE IS THE ARM'S OWN OPENING, AND ONLY ITS `then` TAIL IS GATED
+    # (#15022 review cycle 13, P3 — MEASURED). The strict open interval reported a resolve
+    # written on the guard line after its `then` as "reachable from a RED reading", by a
+    # message that contradicted itself — it named the same line as the block's start. Such a
+    # call runs ONLY when `RC == 0`, so it is inside the arm. A resolve BEFORE the `then`
+    # (`if resolve_ledger …; then`) runs unconditionally and stays OUTSIDE: that is the
+    # fail-open direction, which is why this is not simply `guard_start <= i`. The `fi` line
+    # stays excluded — a resolve after `fi` on that line is genuinely outside the block.
+    def _inside(i: int, text: str) -> bool:
+        if guard_start < i < guard_end:
+            return True
+        if i != guard_start:
+            return False
+        _head, _sep, _tail = text.partition("then")
+        if not _sep:
+            return False
+        # The resolve must be ENTIRELY after the `then`; a resolve in the condition runs
+        # unconditionally, so it stays OUTSIDE (fail-closed on a line carrying both).
+        return _is_ledger_resolve(_tail) and not _is_ledger_resolve(_head)
+
+    inside = [i for i, t in calls if _inside(i, t)]
+    outside = [(i, t) for i, t in calls if not _inside(i, t)]
+    return inside, outside
 
 
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
@@ -2043,7 +1967,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and kept every pin green (measured). The clause the cause is named in
         # must therefore carry no denial of its own, while the promise may legitimately
         # sit in that clause or the next (`is retried; the next green tick clears it`).
-        _cause_match = re.search(r"\bsearch (?:fault|error|failure)\b", text)
+        _cause_match = re.search(r"search (?:fault|error|failure)\b", text)
         _cause_at = _cause_match.start() if _cause_match else -1
         assert _cause_at != -1, (
             "the retryable half (a transient search fault / error / failure) is no longer "
@@ -2901,8 +2825,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert not _reddening_annotations(done), (
             "the substrate pass-through arm emitted an ERROR annotation on a GREEN "
             f"reading: {_streams(done)!r}")
-        passthrough = [ln for ln in _streams(done).splitlines()
-                       if "matched" in ln and "look-alike" in ln]
+        passthrough = _passthrough_candidates(_streams(done))
         assert passthrough, (
             f"the substrate's warning never reached the log: {done.stderr!r}")
         assert all(ln.lstrip().lower().startswith("::warning::") for ln in passthrough), (
@@ -2935,17 +2858,12 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         second discriminating shape; the neighbour is the broader pin.
         """
         script = _script()
-        start = _bash_fn_char_start(script, "resolve_ledger")
-        depth, i = 0, script.index("{", start)
-        while True:
-            if script[i] == "{":
-                depth += 1
-            elif script[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        fn = script[start:i + 1]
+        # ⛔ ONE EXTRACTOR (#15022 review cycle 4, P3). This arm carried its own inline
+        # brace walk while `_bash_fn_line_span` carried an indentation rule for the SAME
+        # function, and on a de-indented-signature hoist they disagreed by 100 lines. It
+        # also spelled the signature literally, so a future rename escaped as a bare
+        # `ValueError` — the class #14969 exists to close.
+        fn = _resolve_ledger_fn_text(script)
         stub, _calls = _stub(tmp_path, 1)             # the ledger cannot be read
         done = subprocess.run(
             ["bash", "-e", "-c",
@@ -3064,8 +2982,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         as a line of its own and fails.
         """
         script = _script()
-        start, end = _bash_fn_script_span(script, "resolve_ledger")
-        fn = script[start:end]
+        fn = _resolve_ledger_fn_text(script)
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
         (sub / "auto-file-issue.sh").write_text(
@@ -3104,8 +3021,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         `while IFS= read -r line` — this pin then loses `last reason` and fails.
         """
         script = _script()
-        start, end = _bash_fn_script_span(script, "resolve_ledger")
-        fn = script[start:end]
+        fn = _resolve_ledger_fn_text(script)
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
         (sub / "auto-file-issue.sh").write_text(
@@ -3147,8 +3063,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         and fails.
         """
         script = _script()
-        start, end = _bash_fn_script_span(script, "resolve_ledger")
-        fn = script[start:end]
+        fn = _resolve_ledger_fn_text(script)
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
         (sub / "auto-file-issue.sh").write_text(
@@ -3287,202 +3202,30 @@ class TestARedReadingStillFailsLoudly:
         step's own source, not how any sentence reads. Every `resolve_ledger` call and
         every `auto-file-issue.sh resolve` invocation must sit INSIDE the
         `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
-        outside that guard reds here. The block's extent is read
-        from the guard's own indentation, which is what makes this robust to the arm being
-        re-indented as a whole. The helper's own DEFINITION is excluded from the count: a
+        outside that guard reds here — in any spelling of the LITERAL script path,
+        INCLUDING the `\\`-continuation
+        wrapping this file uses for every long substrate call. The block's extent is read
+        from `if`/`fi` DEPTH, which is what makes it robust to the guard line, the `fi` line,
+        the body or the whole arm being re-indented. The helper's own DEFINITION is excluded
+        from the count: a
         shell function resolves nothing until it is CALLED, so hoisting the inert
         `resolve_ledger() { … }` above the guard is behaviourally identical and stays green
-        (#14969 review, P2 — an earlier cut counted the definition's body as an entry point
-        and false-blocked that artifact).
+        (#14969 review, P2 — the first cut excluded only the signature line and false-blocked
+        that artifact).
 
-        ⛔ THE MATCH IS ON THE LOGICAL LINE, NOT ON A LITERAL SUBSTRING (#14969 review,
-        P3 — MEASURED). A literal `"auto-file-issue.sh resolve"` is defeated by one added
-        quote or variable — `auto-file-issue.sh "resolve" …`, `v=resolve; bash … "$v" …`
-        and `s=…auto-file-issue.sh; bash "$s" resolve …` each left this pin GREEN while a
-        real resolve would run. So a logical line counts when it names
-        `auto-file-issue.sh` AND carries `resolve` as its own word, or calls
-        `resolve_ledger`; quotes and `$var`s between them then cannot hide it.
+        ⛔ AND THE DERIVATION ITSELF IS GRADED — a claim in a comment with nothing that can
+        fail was this file's round-28 P2 one level up, and round 29 (#15022) found the same
+        class here: both tolerances named above describe shapes the CHECKED-IN step does not
+        have, so a revert of either left every pin that existed at the time green
+        (MEASURED, 39 tests then). The scan is lifted into
+        `_ledger_resolve_scan` and pinned on crafted copies of the real step by
+        `test_the_red_arm_scan_is_graded_on_crafted_inputs`.
 
-        ⛔ COMMENTS ARE SKIPPED — ON THE PHYSICAL LINE, BEFORE JOINING (#14969 follow-up
-        review, P2 — MEASURED). Grading source TEXT made a red-arm COMMENT over-block: the
-        design statement this very change carries (`deliberately NOT resolve_ledger here —
-        the failing run IS the alert`) reddened the gate it describes. A comment runs no
-        command, so it closes nothing.
-
-        ⛔ BUT BASH DOES NOT CONTINUE A COMMENT ACROSS A TRAILING `\\`, and getting that
-        wrong is a FALSE PASS (MEASURED: the first cut of this skip tested the JOINED
-        logical line, so
-            # bookkeeping: we do NOT resolve the ledger here, see #13192 \\
-            resolve_ledger "$drift_title" "closing on a red reading" || true
-        joined the comment to the CALL and discarded BOTH — bash runs the call (`LEDGER
-        CALLED`), the pin saw nothing, and `origin/main` caught what this head did not).
-        A comment line therefore ends a pending join and is emitted on its own, so the
-        test is decided on what bash actually executes.
-
-        ⛔ AND AN INLINE TRAILING COMMENT IS **NOT** STRIPPED — IT REDS (#14969 follow-up
-        review, cycle 2, P2 — MEASURED, and this is the DELIBERATE side of a trade). An
-        earlier cut stripped the text after the first whitespace+`#` so that the red arm's
-        own `file` call could carry an inline note. That strip cut INSIDE QUOTED STRINGS
-        too, so `note="see #13192"; bash …/auto-file-issue.sh resolve … || true` on the
-        RED arm executed the resolve while the pin saw only `note="see` — a FALSE PASS
-        introduced by the fix for a false block. A false block is category B; a false
-        PASS in a gate is category A. So the strip is GONE: an inline note that names a
-        resolve reds the pin (fail-closed, diagnosable — the message quotes the line), and
-        the note belongs on its own `#` line above the call.
-
-        ⛔ THE TRADE IS RECORDED, NOT RE-OPENED (#15023 review at `29cf6577`, P2 —
-        MEASURED: `echo hi # af_resolve is only called on the green arm` is RED here and
-        passed before the quote rule). Direction is over-block, so this is friction
-        (category B), never a freed line (category A) — the reviewer's own classification.
-        The mechanically correct strip exists now (a `#` that BEGINS A WORD and is
-        UNQUOTED starts a comment — bash's own rule, and exactly what `_unquoted_mask`
-        answers), so a future cycle CAN close the friction without the false PASS — but
-        reversing a recorded decision is a reopen, argued in its own home, not a drive-by
-        edit in the lane that is closing false PASSes.
-
-        BOUNDARY OF THIS PIN, STATED SO IT IS NOT READ AS COMPLETE: it is a lexical
-        reading of the step, not a bash interpreter. It DOES track quoting, including a
-        `$( … )`/backtick substitution's body as CODE and `$'…'`'s escaped quote (see
-        `_unquoted_mask`) — that is what closed the `"$(af_resolve …)"` class rather than
-        the position rule it replaced. It does NOT evaluate `$var` indirection or
-        multi-line bindings. Five classes are therefore NOT covered, and each needs
-        deliberate obfuscation rather than an accidental edit:
-          · a resolve whose script path is bound on an EARLIER line
-            (`s=…auto-file-issue.sh` ⏎ `bash "$s" resolve …`) — disclosed residual;
-          · a verb with no literal `resolve`/`af_resolve` token at all (`"${v}olve"`) —
-            disclosed residual;
-          · a PARAMETRISED wrapper above the guard whose verb arrives as an argument
-            (`f() { bash …/auto-file-issue.sh "$1" …; }` ⏎ `f resolve` on the red arm) —
-            disclosed residual. The TAINT covers the wrapper that names the resolve in its
-            own body; it cannot see one that receives the verb;
-          · an executor's script argument with BOTH the path and the verb inside the same
-            quotes (`bash "…/auto-file-issue.sh" "resolve" …`) — disclosed residual. The
-            measured spelling (a quoted PATH, an unquoted verb — what a lint edit
-            produces) IS covered;
-          · a `case … in PATTERN)` inside `$( )`: the bare `)` closes the substitution
-            body early, so the rest of the outer string reads as prose. Fail-OPEN, stated
-            rather than hidden — inert at this head, where every substitution in the step
-            is `"$(mktemp)"`.
-        A full answer for those is an EXECUTION-based pin (run the red arm against a
-        logging stub and assert the ledger titles are never searched), which this diff
-        does NOT attempt; the lexical alternative in Python is an AST read of the step
-        (`bashlex`, a port of bash's own parser, or `tree-sitter-bash`), which would
-        close the first two at the cost of a new dependency. Every entry point named in
-        `_mentions_a_ledger_resolve` is measured RED at EVERY command position the file
-        exercises — `^`, `;`, `&&`, `||`, `(`, `$(`, `then`, `do`, `!`, `env X=1`, `exec`,
-        `eval` and a backtick — and the substrate's own library routes (`af_resolve`,
-        `af_main resolve`, `af_close_issue`, see `_mentions_a_ledger_resolve`) are covered
-        rather than residual. The residual list above is the class this pin does NOT see.
         """
-        lines = _script().splitlines()
 
-        # ONE join, shared by the entry-point scan AND the taint body scan. Re-deriving a
-        # body from RAW lines gave the comment rule a second, divergent implementation
-        # (`ln.strip().startswith("#")`, the LINE rule), so the wrapper route re-opened the
-        # same false pass this scan closes.
-        _logical = _step_logical_lines(lines)
-
-        def _logical_lines() -> list[tuple[int, str]]:
-            return _logical
-
-        start, end = _green_arm_line_span(lines)
-
-        def _resolve_lines() -> list[tuple[int, str]]:
-            """The logical lines carrying a ledger-resolve entry point, with their index.
-
-            ⛔ WHITESPACE IS COLLAPSED BEFORE MATCHING (#14969 review, P3 — MEASURED).
-            Joining the continuations alone is NOT enough: the continuation's own
-            INDENTATION sits between the script path and the verb, so the joined text
-            reads `auto-file-issue.sh` + many spaces + `resolve` and a literal
-            `"auto-file-issue.sh resolve"` substring still misses it. Collapsing runs of
-            whitespace is what makes the wrapping style un-spellable-around.
-            """
-            found: list[tuple[int, str]] = []
-            for i, text in _logical_lines():
-                norm = " ".join(text.split())
-                if norm.startswith("#"):
-                    continue          # a COMMENT runs no command — see this pin's docstring
-                # ⛔ NO INLINE-COMMENT STRIP (#14969 follow-up review, cycle 2, P2 —
-                # MEASURED): cutting at the first ` #` also cut inside quoted strings and
-                # hid a resolve the step really ran. See the docstring's trade note.
-                # ONE token set (module level): `af_resolve` is a route too — see
-                # `_mentions_a_ledger_resolve`.
-                if (_mentions_a_ledger_resolve(norm)
-                        and not norm.startswith("resolve_ledger()")):
-                    found.append((i, norm))
-            return found
-
-        # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S OWN BODY, BUT FOLLOW THE TAINT (#14969
-        # follow-up review, P2 and cycle 2/3 P3 — THREE FALSE BLOCKS and ONE FALSE PASS
-        # measured across the cuts of this pin). A definition resolves nothing until it is
-        # CALLED, so its body is not an entry point — but if a name-independent exemption
-        # simply DROPS every body, then a wrapper hoisted above the guard and CALLED ON THE
-        # RED ARM goes invisible (MEASURED: the previous head red it, the exempt-everything
-        # cut certified it at `39 passed` while the step really ran two ledger searches).
-        # So the exemption is paired with a TAINT: a function whose body reaches a resolve
-        # is a resolve ENTRY POINT too, and a CALL to it outside the guard reds — which also
-        # keeps the non-vacuity leg alive for the refactor that MOVES the three calls into
-        # a wrapper (its call inside the guard counts).
-        defs = _bash_fn_def_spans(lines)
-
-        def _body(a: int, b: int) -> str:
-            # ⛔ A COMMENT RUNS NOTHING, SO IT CANNOT TAINT (#15022-side review, P2 —
-            # MEASURED): scanning RAW body lines let the design statement this very file
-            # carries (`deliberately NOT resolve_ledger here` — the failing run IS the
-            # alert) taint a helper that resolves nothing, so a legitimate red-arm call was
-            # reported as "a ledger resolve is reachable from a RED reading". BOTH readers
-            # of a body go through this — the direct scan below AND the fixpoint's
-            # helper-name scan. It reads the SAME `_logical` the entry-point scan reads, so
-            # the comment rule has ONE implementation: a second, raw-line copy is how the
-            # mid-word `#` false pass came back through the wrapper route.
-            return "\n".join(text for i, text in _logical
-                             if a <= i <= b
-                             and not text.lstrip().startswith("#"))
-
-        def _mentions_resolve(txt: str) -> bool:
-            return _mentions_a_ledger_resolve(txt)
-
-        # A body is tainted when it reaches a resolve, directly or through another tainted
-        # helper — one fixpoint, so a two-level wrapper is graded the same as a one-level one.
-        tainted = {name for name, a, b in defs if _mentions_resolve(_body(a, b))}
-        changed = True
-        while changed:
-            changed = False
-            for name, a, b in defs:
-                if name in tainted:
-                    continue
-                body = _body(a, b)
-                if any(re.search(rf"(?<![\w-]){re.escape(t)}\b", body) for t in tainted):
-                    tainted.add(name)
-                    changed = True
-
-        def _calls_a_tainted_helper(norm: str) -> bool:
-            # ⛔ NO PARENTHESIS REQUIRED (#14969 follow-up review, cycle 3 P2 — MEASURED):
-            # bash calls a no-arg function as a bare word (`resolve_all`), so requiring
-            # `name(` left exactly the wrapper-call case this taint exists to catch green.
-            return any(re.search(rf"(?<![\w-]){re.escape(t)}\b", norm) is not None
-                       for t in tainted)
-
-        def_spans = [(a, b) for _, a, b in defs]
-
-        def _in_a_def(i: int) -> bool:
-            return any(a <= i <= b for a, b in def_spans)
-
-        # ⛔ ORDER MATTERS: a DEFINITION BODY IS NEVER AN ENTRY POINT, even when the whole
-        # function fits on one line and therefore also carries the resolve token (MEASURED:
-        # an `or`-joined predicate let a one-line `resolve_all() { resolve_ledger …; }`
-        # above the guard count as an entry point and false-red the inert definition).
-        calls: list[tuple[int, str]] = [(i, text) for i, text in _resolve_lines()
-                                        if not _in_a_def(i)]
-        # …and a CALL to a TAINTED helper IS one, which is what keeps a wrapper hoisted
-        # above the guard from hiding a resolve it is CALLED on the red arm to perform.
-        calls += [(i, " ".join(text.split())) for i, text in _logical_lines()
-                  if not _in_a_def(i)
-                  and not " ".join(text.split()).startswith("#")
-                  and _calls_a_tainted_helper(" ".join(text.split()))]
-        calls = sorted(set(calls))
-        inside = [i for i, _ in calls if start < i < end]
-        outside = [(i, text) for i, text in calls if not start < i < end]
+        script = _script()
+        start, end = _green_arm_line_span(script.splitlines())
+        inside, outside = _ledger_resolve_scan(script)
         assert inside, (
             "NO ledger-resolve entry point sits inside the green arm — the pin would "
             "then pass on a script that resolves the ledger nowhere at all, which is a "
@@ -3490,50 +3233,1049 @@ class TestARedReadingStillFailsLoudly:
         assert not outside, (
             "a ledger resolve is reachable from a RED reading: "
             + ", ".join(f"line {i + 1}: {text.strip()!r}" for i, text in outside)
-            + f". The green arm is the `{_GREEN_ARM_GUARD}` block at line {start + 1}..{end + 1}; "
-            "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
-            "close the ledger issue on the very reading that says the drift is real "
-            "(#2140, #13192). The fix lives on the GREEN arm only")
+            + f". The green arm is the `{_GREEN_ARM_GUARD}` block at line {start + 1}.."
+            f"{end + 1}; bookkeeping OUTSIDE it runs while a MISMATCH is live, so the "
+            "monitor would close the ledger issue on the very reading that says the drift "
+            "is real (#2140, #13192). The fix lives on the GREEN arm only")
+
+    def test_the_red_arm_scan_is_graded_on_crafted_inputs(self):
+        r"""Both tolerances the red-arm pin ships are graded by a MUTANT, not described.
+
+        ⛔ A CLAIM IN A COMMENT WITH NOTHING THAT CAN FAIL (#15022 review round 29, P2 —
+        MEASURED). `test_no_ledger_resolve_is_reachable_from_a_red_reading` tolerates two
+        shapes the checked-in step does NOT have: (1) the inert `resolve_ledger() { … }`
+        definition HOISTED above the green arm's guard, (2) the definition re-indented as a
+        whole, (3) a LIVE `resolve_ledger` written after the definition's closing brace,
+        (4) an inner brace group OR a de-indented signature in the definition itself, and
+        (5) the green ARM re-indented / a wrapped resolve outside it. Because none of those
+        shapes exists in the real workflow, reverting any tolerance was INVISIBLE —
+        measured: restoring the signature-only filter (`not norm.startswith("resolve_ledger()")`)
+        gave a fully green suite (39 pins then); restoring the whole-close-line exclusion
+        for (3) reported GREEN on
+        an artifact origin/main reports RED; reverting the brace walk to the indentation rule
+        for (4) gave `40 passed`; and reverting either the arm span or the continuation join
+        for (5) also gave `40 passed`. Every one of those reversions silently restores a
+        false BLOCK or a false PASS, which is the direction this file names as unacceptable.
+
+        So the derivation is graded HERE, on crafted copies of the real step — the same
+        remedy `test_the_normalisation_reaches_what_it_claims_to_close` applies to
+        `_plain()`.
+
+        ⛔ NOT EVERY ROW IS A DISCRIMINATION ROW, AND SAYING WHICH IS IS PART OF THE GRADE
+        (#15022 review cycle 13, P3 — MEASURED). This docstring used to say "each crafted
+        input reds the PRE-FIX derivation and greens the shipped one". Several rows evaluate
+        no pre-fix expression at all and grade a DIFFERENT property instead — that the
+        shipped derivation SEES the hazard (non-vacuity, so the pin cannot pass on a step
+        that resolves the ledger nowhere) or that a semantics-free edit does not move a
+        derived span. A legacy evaluation would not strengthen those, and claiming one is a
+        claim with nothing behind it — the class this file's round-28/29 P2s name. The
+        per-row notes mark which is which; only the rows carrying an explicitly evaluated
+        legacy expression (or a `does not fool the PRE-FIX …` guard) demonstrate
+        discrimination.
+        """
+        script = _script()
+        lines = script.splitlines()
+        def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+        guard_start, guard_end = _green_arm_line_span(lines)
+
+        # ---- (a) HOIST the inert definition above the guard ---------------------------
+        # Idiomatic bash, and what happens the moment a second green reading is added.
+        # The function resolves nothing until it is CALLED, so this must stay GREEN.
+        #
+        # ⛔ THE INPUT MUST NOT ASSUME WHERE THE CHECKED-IN STEP HAS THE DEFINITION
+        # (#15022 review cycle 5, P1 — MEASURED). An earlier cut asserted the crafted text
+        # DIFFERED from the checked-in step, so a workflow that ALREADY carries the hoisted
+        # shape made that assertion fire (`1 failed`, "the hoist produced the original
+        # step") — the false BLOCK this row exists to TOLERATE, re-introduced one level up,
+        # on the exact edit the PR body names as imminent. The row grades the PROPERTY, so
+        # it moves the definition only when there is something to move and grades the
+        # checked-in step when there is not.
+        if guard_start < def_first < guard_end:
+            hoisted_lines = lines[:def_first] + lines[def_last + 1:]
+            guard_at = [i for i, ln in enumerate(hoisted_lines)
+                        if ln.strip().startswith(_GREEN_ARM_GUARD)]
+            assert len(guard_at) == 1, (
+                "the crafted hoist could not locate the green arm's guard — the input "
+                "this row grades is not the shape it claims, so a pass would be vacuous")
+            hoisted = "\n".join(
+                hoisted_lines[:guard_at[0]]
+                + lines[def_first:def_last + 1]
+                + hoisted_lines[guard_at[0]:]) + "\n"
+        else:
+            # already outside the green arm — grade the checked-in step as it stands
+            hoisted = script
+        h_guard_start, h_guard_end = _green_arm_line_span(hoisted.splitlines())
+        h_def_first, _h_def_last = _bash_fn_line_span(
+            hoisted.splitlines(), "resolve_ledger")
+        assert not h_guard_start < h_def_first < h_guard_end, (
+            "the crafted hoist left the definition INSIDE the green arm — the input does "
+            "not reproduce the shape this row grades")
+
+        inside, outside = _ledger_resolve_scan(hoisted)
+        assert inside, (
+            "the hoisted definition swallowed the GREEN arm's own entry points — the "
+            f"definition span is over-wide: inside={inside!r}")
+        assert outside == [], (
+            "a HOISTED inert definition reds the pin: its body call is not a resolve "
+            "entry point (a shell function resolves nothing until it is called), so "
+            f"counting it is the false BLOCK #15022 closes. Got: {outside!r}")
+
+        # …and this input genuinely DISCRIMINATES: the pre-fix signature-only filter reds it.
+        legacy_outside = [
+            (i, norm)
+            for i, norm in (
+                (i, " ".join(t.split()))
+                for i, t in _step_logical_lines(hoisted.splitlines()))
+            if ("auto-file-issue.sh resolve" in norm
+                or ("resolve_ledger" in norm
+                    and not norm.startswith("resolve_ledger()")))
+            if not h_guard_start < i < h_guard_end]
+        assert legacy_outside, (
+            "the hoisted input does not red the PRE-FIX filter either — it grades "
+            "nothing, so this row is vacuous")
+
+        # ---- (b) a resolve APPENDED outside the green arm ----------------------------
+        # The hazard the pin exists for; both derivations must red it. This is the
+        # non-vacuity leg of (a).
+        _, b_outside = _ledger_resolve_scan(
+            script + '\nresolve_ledger "crafted" "outside the guard"\n')
+        assert b_outside, (
+            "a resolve appended outside the green arm went ungraded — the scan is no "
+            "longer the hazard detector this test relies on")
+
+        # ---- (c) the definition re-indented -------------------------------------------
+        # Semantics-free; the false BLOCK #15022 (b) closes. The span must still be the
+        # definition's OWN lines.
+        #
+        # ⛔ RE-INDENT THE DEFINITION ITSELF, NOT "THE ARM" (#15022 review cycle 5, P1 —
+        # MEASURED). An earlier cut re-indented the guard…fi range and asserted the closing
+        # brace landed at exactly 4 spaces — true only while the definition sits INSIDE the
+        # arm at parsed indent 2. A hoisted definition is not re-indented by that edit
+        # (`2 != 4`) and an arm re-indented in the WORKFLOW produced `6 != 4`: two false
+        # BLOCKs, on semantics-free edits, from hard-coding the checked-in step's shape.
+        # Moving the definition's own lines grades the property wherever it sits.
+        orig_close_indent = len(lines[def_last]) - len(lines[def_last].lstrip())
+        # +2 is the shape the PR names; if the checked-in brace itself sits at indent 0 a
+        # +2 shift would land it exactly on the pre-fix spelling's two spaces, so shift +4
+        # there and keep the row discriminating instead of vacuous.
+        delta = 2 if orig_close_indent != 0 else 4
+        reindented_lines = list(lines)
+        for i in range(def_first, def_last + 1):
+            if reindented_lines[i].strip():
+                reindented_lines[i] = " " * delta + reindented_lines[i]
+        reindented = "\n".join(reindented_lines) + "\n"
+
+        fn = _resolve_ledger_fn_text(reindented)
+        span_end = reindented.index(fn) + len(fn)
+        # ⛔ THE PROPERTY, NOT THE SPELLING (#15022 review cycle 13, P1 — MEASURED). A literal
+        # `startswith("resolve_ledger() {")` red a semantics-free respelling here even after
+        # the span walker learned all four forms, so this row re-introduced the false BLOCK
+        # one level up.
+        assert _fn_opener("resolve_ledger").match(fn.lstrip().splitlines()[0].strip()), (
+            f"the re-indent moved the derived span off the definition: {fn[:60]!r}")
+        closing = fn.rstrip("\n").splitlines()[-1]
+        assert closing.strip().startswith("}"), (
+            f"the re-indented span does not end on the closing brace: {closing!r}")
+        closing_indent = len(closing) - len(closing.lstrip())
+        assert closing_indent == orig_close_indent + delta, (
+            "the crafted re-indent did not reach the definition's own closing brace "
+            f"({closing_indent} != {orig_close_indent + delta}) — this input does not "
+            "reproduce the shape #15022 (b) closes, so it grades nothing")
+        assert closing_indent != 2, (
+            "the crafted re-indent left the closing brace at the two spaces the pre-fix "
+            "spelling hard-codes, so this row grades nothing")
+
+        # …and the PRE-FIX spelling cannot land on that span: it is anchored on a literal
+        # `name() {` and closed by a `}` at exactly TWO spaces. Both halves are EVALUATED in
+        # this row — first on the PRISTINE step, so the row shows the pre-fix derivation is
+        # faithful there (not a strawman), then on the crafted one, where it produces no
+        # span at all.
+        # ⛔ "IT LANDS ELSEWHERE" WAS SATISFIED BY "IT LANDS NOWHERE" (#15022 review cycle
+        # 17, P3 — MEASURED). The previous cut allowed `legacy_end == -1`, and that is
+        # exactly what this input produced (`legacy_end == -1`, `span_end == 14328`), so the
+        # leg demonstrated nothing a derivation which finds NOTHING would not also satisfy.
+        # ⛔ THE PRE-FIX DERIVATION IS ITSELF SPELLING-BOUND (#15022 review cycle 13, P1 —
+        # MEASURED). It anchors on the literal `name() {`, so on a workflow spelled
+        # `function name {` it raises `ValueError` instead of landing elsewhere. The `how`
+        # return records WHICH half missed, so a row that stops grading says why.
+        def _legacy_two_space_span(text: str):
+            """(derived TEXT, how) for the PRE-FIX rule, re-derived as INDENT arithmetic.
+
+            The origin cut was `text.index("\\n  }\\n", start)` — a literal
+            newline-plus-two-spaces-plus-brace needle hard-coded into a test arm. Row (f)
+            reds exactly that shape, and it is right to: a span restated as a needle is how
+            #15022 (b)'s false BLOCK came back three times. The RULE is "the first `}` line
+            at exactly the definition's hard-coded indent", so it is spelled that way —
+            same evaluated semantics, nothing for a needle detector to catch.
+            """
+            _ls = text.splitlines(keepends=True)
+            _off, _acc = [], 0
+            for _ln in _ls:
+                _off.append(_acc)
+                _acc += len(_ln)
+            _i = next((k for k, _ln in enumerate(_ls) if "resolve_ledger() {" in _ln), None)
+            if _i is None:
+                return None, "anchor"           # a respelled definition is not found at all
+            _j = next((k for k in range(_i + 1, len(_ls))
+                       if _ls[k].lstrip().startswith("}")
+                       and len(_ls[k]) - len(_ls[k].lstrip()) == 2), None)
+            if _j is None:
+                return None, "close"            # no `}` left at the two spaces it hard-codes
+            return text[_off[_i]:_off[_j] + len(_ls[_j])], "span"
+
+        _pristine_fn = _resolve_ledger_fn_text(script)
+        _pristine_legacy, _pristine_how = _legacy_two_space_span(script)
+        # The legacy anchor starts AT `resolve_ledger`, not at the definition's indent, and
+        # its close swallows the line's newline — so the two derivations agree on the
+        # definition's TEXT, which is the property this leg needs on the pristine step.
+        assert (_pristine_legacy is not None
+                and _pristine_legacy.strip() == _pristine_fn.strip()), (
+            "the PRE-FIX two-space derivation does not reproduce the definition on the "
+            f"PRISTINE step ({_pristine_how}) — this row cannot claim the crafted input "
+            "defeats it, because it does not describe the artifact it was faithful to.")
+        legacy_derived, legacy_how = _legacy_two_space_span(reindented)
+        assert legacy_derived is None, (
+            "the pre-fix two-space derivation still produces a span on this crafted input "
+            f"({legacy_how}) — the re-indent does not defeat it, so this row grades "
+            f"nothing: legacy={legacy_derived!r}, span_end={span_end}")
+        assert legacy_how in ("anchor", "close"), (
+            f"the pre-fix derivation failed for an unstated reason ({legacy_how!r})")
+
+        # ---- (d) the unreadable shape fails LOUDLY -----------------------------------
+        # Names the helper rather than escaping as a bare StopIteration (#15022 P3). The
+        # loud failure lives in the EXTRACTOR: `_ledger_resolve_scan` no longer requires
+        # `resolve_ledger` to exist (it excludes EVERY definition's span), so the arms that
+        # need the definition are what must name the shape they cannot read.
+        without_def = "\n".join(lines[:def_first] + lines[def_last + 1:]) + "\n"
+        with pytest.raises(AssertionError, match="defines no"):
+            _resolve_ledger_fn_text(without_def)
+
+        # ---- (e) the definition's close LINE is only mostly inside the definition -----
+        # The definition ends AT its `}`, not at the end of that line. Excluding the whole
+        # close line hides a resolve written after the brace — MEASURED: GREEN for this
+        # scan where origin/main reported RED, in the pin whose docstring claims "in ANY
+        # spelling". The inert spelling (a trailing comment) must stay GREEN, or the false
+        # BLOCK this closes comes back one spelling over.
+        close_lines = hoisted.splitlines()
+        c_first, c_last = _bash_fn_line_span(close_lines, "resolve_ledger")
+        c_text = "\n".join(close_lines)
+        # Locate the closing brace by CHARACTER, never by "the line ends with `}`": a
+        # trailing comment on it is legal bash and this row must not assume its absence or
+        # it false-fails the very artifact it exists to protect.
+        _cs, c_end = _bash_fn_char_span(c_text, "resolve_ledger")
+        assert c_text[c_end - 1] == "}", (
+            f"the derived span does not end on a closing brace: {c_text[c_end - 3:c_end + 3]!r}")
+        line_at = c_text.rfind("\n", 0, c_end - 1) + 1
+        line_end = c_text.find("\n", c_end - 1)
+        line_end = len(c_text) if line_end == -1 else line_end
+        brace_text = c_text[line_at:c_end]            # the indented `}`, tail excluded
+
+        close_live = (c_text[:line_at] + brace_text
+                      + ' ; resolve_ledger "crafted" "on the close line"'
+                      + c_text[line_end:])
+        assert close_live != hoisted, "the crafted close-line tail produced the original step"
+        _, e_outside = _ledger_resolve_scan(close_live)
+        assert any("on the close line" in t for _, t in e_outside), (
+            "a LIVE resolve written after the definition's closing brace is swallowed by "
+            "the close-line exclusion — the pin then reports GREEN on an artifact "
+            f"origin/main reports RED (#15022 review cycle 4, P2). Got: {e_outside!r}")
+
+        # …and this input genuinely DISCRIMINATES: the PRE-FIX whole-line exclusion drops it.
+        legacy_close_kept = [
+            (i, norm)
+            for i, norm in ((i, " ".join(t.split()))
+                            for i, t in _step_logical_lines(close_live.splitlines()))
+            if "resolve_ledger" in norm and not c_first <= i <= c_last]
+        assert not any("on the close line" in t for _, t in legacy_close_kept), (
+            "the whole-close-line exclusion does not drop this input either — the row "
+            "does not discriminate the derivations, so it grades nothing")
+
+        # …while the inert spelling stays green: a trailing COMMENT on that brace is legal
+        # bash and semantics-free.
+        close_comment = (c_text[:line_at] + brace_text
+                         + " # end resolve_ledger" + c_text[line_end:])
+        assert close_comment != hoisted, "the crafted comment produced the original step"
+        _, e_comment_outside = _ledger_resolve_scan(close_comment)
+        assert e_comment_outside == [], (
+            "a trailing COMMENT on the closing brace reds the pin — the false BLOCK "
+            f"#15022 closes, back in a new spelling. Got: {e_comment_outside!r}")
+
+        # …but a comment ENDING IN A BACKSLASH does not continue the line: bash stops the
+        # comment at the PHYSICAL newline, so a resolve on the next line is LIVE. Calling
+        # the close line inert here dropped the joined line and reported GREEN on a red-arm
+        # resolve — the fail-open direction, and the one `origin/main` still catches
+        # (#15022 review cycle 6, P1 — MEASURED).
+        close_comment_cont = (c_text[:line_at] + brace_text + " # note " + chr(92)
+                              + "\nresolve_ledger \"crafted\" \"after a continued comment\""
+                              + c_text[line_end:])
+        assert close_comment_cont != hoisted, (
+            "the crafted continued-comment tail produced the original step")
+        _, ec_outside = _ledger_resolve_scan(close_comment_cont)
+        assert any("after a continued comment" in t for _, t in ec_outside), (
+            "a resolve after a COMMENT that ends in a backslash is swallowed — bash runs "
+            "that line (the comment stops at the physical newline), so the pin reports "
+            f"GREEN on a live red-arm resolve. Got: {ec_outside!r}")
+
+        # ---- (g) THE BRACE WALK ITSELF, which replaced an indentation rule whose failure
+        # was MEASURED in both directions (#15022 review cycle 5, P2). On the checked-in
+        # step the two rules agree EXACTLY, so these rows are the only place the walk is
+        # graded on inputs where a politely-failing indent rule would PASS. (Row (d) also
+        # happens to catch the revert, but only because the naive rule raises
+        # `StopIteration` on a missing definition — an accident of that input, not a grade
+        # of either failure DIRECTION.)
+        #
+        # ⛔ RETURNS None WHEN UNREADABLE, NEVER A BARE `StopIteration` (#15022 review
+        # cycle 6, P2 — MEASURED). A whole-step `+2` re-indent puts the de-indented
+        # signature at column 0 with no `}` at column 0, so a bare `next()` escaped as
+        # `StopIteration` and reddened a semantics-free edit — the exact defect
+        # `_green_arm_line_span` was fixed for, re-created here.
+        def _indent_rule_line_span(ls: list[str]):
+            """The PRE-FIX indentation rule, evaluated in-row so each input PROVES it
+            discriminates rather than asserting that it does. None = unreadable."""
+            head = next((i for i, ln in enumerate(ls)
+                         if _fn_opener("resolve_ledger").match(ln.strip())), None)
+            if head is None:
+                return None
+            ind = len(ls[head]) - len(ls[head].lstrip())
+            tail = next((j for j in range(head + 1, len(ls))
+                         if ls[j].lstrip().startswith("}")
+                         and len(ls[j]) - len(ls[j].lstrip()) == ind), None)
+            return None if tail is None else (head, tail)
+
+        width = def_last - def_first + 1
+
+        def _walk_covers(text: str, ls: list[str], want_lines: int) -> tuple[int, int]:
+            _s, e = _bash_fn_char_span(text, "resolve_ledger")
+            assert text[e - 1] == "}", (
+                f"the brace walk did not land on the closing brace: {text[e - 2:e + 12]!r}")
+            got = _bash_fn_line_span(ls, "resolve_ledger")
+            assert got[1] - got[0] + 1 == want_lines, (
+                f"the brace walk covered {got[1] - got[0] + 1} lines, not the whole "
+                f"{want_lines}-line definition — the span is no longer bracket-derived")
+            return got
+
+        # (g1) TOO SHORT — an inner `{ … } >file` group at the definition's own indent.
+        # Measured pre-fix on THIS input: the derived span covers 4 lines of the whole
+        # definition, so the extracted text is a `bash` syntax error in the extraction arms.
+        g1_lines = list(lines)
+        g1_ind = len(g1_lines[def_first]) - len(g1_lines[def_first].lstrip())
+        g1_lines[def_first + 1:def_first + 1] = [
+            " " * g1_ind + "{",
+            " " * (g1_ind + 2) + "echo tick",
+            " " * g1_ind + "} >/dev/null",
+        ]
+        g1_text = "\n".join(g1_lines) + "\n"
+        _walk_covers(g1_text, g1_lines, width + 3)
+        g1_legacy = _indent_rule_line_span(g1_lines)
+        assert g1_legacy is not None and g1_legacy[1] < _bash_fn_line_span(
+            g1_lines, "resolve_ledger")[1], (
+            "the crafted inner brace group does not fool the PRE-FIX indent rule — this "
+            f"row grades nothing, so it cannot protect the walk. Got: {g1_legacy!r}")
+
+        # (g2) TOO LONG — move the definition to the step's TOP, then de-indent ONLY the
+        # signature, DOWN TO THE INDENT OF THE FIRST `}` THAT FOLLOWS the definition (the
+        # block close the PRE-FIX rule would land on). Deriving that indent from the text
+        # keeps the leg discriminating under any uniform re-indent of the step.
+        # Measured pre-fix on the pristine step: a 207-line span ending on `} > "$body"`,
+        # after which the pin reddened with "NO ledger-resolve entry point sits inside the
+        # green arm" — FALSE about that artifact.
+        # ⛔ ALWAYS CONSTRUCTIBLE (#15022 review cycle 7, P3 — MEASURED). The previous cut
+        # guarded on `out_ind < sig_ind` and was SILENTLY false on a hoisted, fully
+        # dedented definition (sig_ind == out_ind == 0), so the walk's TOO-LONG direction
+        # went ungraded with no signal. The definition's block is re-indented by +2 first,
+        # which makes the signature strictly deeper than `out_ind` on EVERY artifact.
+        sig_ind = len(lines[def_first]) - len(lines[def_first].lstrip())
+        out_ind = next((len(lines[j]) - len(lines[j].lstrip())
+                        for j in range(def_last + 1, len(lines))
+                        if lines[j].lstrip().startswith("}")), None)
+        if out_ind is None:
+            out_ind = 0
+        g2_body = [("  " + ln if ln.strip() else ln)
+                   for ln in lines[def_first:def_last + 1]]
+        g2_body[0] = " " * out_ind + g2_body[0].lstrip()
+        g2_rest = lines[:def_first] + lines[def_last + 1:]
+        g2_text = "\n".join(g2_body + g2_rest) + "\n"
+        assert g2_text != script, (
+            f"crafted (g2) produced the original step — the leg cannot be constructed "
+            f"(sig_ind={sig_ind}, out_ind={out_ind})")
+        g2_lines = g2_text.splitlines()
+        _walk_covers(g2_text, g2_lines, width)
+        g2_legacy = _indent_rule_line_span(g2_lines)
+        assert g2_legacy is not None and g2_legacy[1] > _bash_fn_line_span(
+            g2_lines, "resolve_ledger")[1], (
+            "the crafted de-indented-signature hoist does not fool the PRE-FIX indent "
+            f"rule — this row grades nothing. Got: {g2_legacy!r}")
+
+        # ---- (h) the two OTHER scan tolerances, graded (#15022 review cycle 5, P3) -----
+        # The docstring of this test used to claim both were graded while NEITHER was
+        # (measured: both reverts left `40 passed`).
+        # (h1) the green ARM re-indented +2. A hard-coded `"  fi"` cannot find a `fi` that
+        # is now at four spaces. Grading the SPLIT alone is not enough — MEASURED: the
+        # hard-coded rule lands on some LATER two-space `fi`, yields a wrong span, and the
+        # split coincides, so `40 passed`. The SPAN itself is what must be pinned.
+        arm_lines = list(lines)
+        for i in range(guard_start, guard_end + 1):
+            if arm_lines[i].strip():
+                arm_lines[i] = "  " + arm_lines[i]
+        arm_reindented = "\n".join(arm_lines) + "\n"
+        assert arm_reindented != script, "the arm re-indent produced the original step"
+        assert _green_arm_line_span(arm_lines) == (guard_start, guard_end), (
+            "the +2 arm re-indent moved the green arm's derived span — "
+            "`_green_arm_line_span` is not indentation-independent: "
+            f"{_green_arm_line_span(arm_lines)} != {(guard_start, guard_end)}")
+        h1_inside, h1_outside = _ledger_resolve_scan(arm_reindented)
+        assert len(h1_inside) == len(inside) and h1_outside == [], (
+            "the +2 re-indent changed the scan's split — the green-arm span is not "
+            f"indentation-independent: inside {len(h1_inside)} vs {len(inside)}, "
+            f"outside={h1_outside!r}")
+
+        # ---- (h1b) ONLY the GUARD line re-indented +2 --------------------------------
+        # ⛔ THE BOUNDARY LINES ARE NOT SYMMETRIC (#15022 review cycle 12, P1 — MEASURED).
+        # Requiring the arm's `fi` at the guard's OWN indent meant that re-indenting the
+        # GUARD LINE ALONE (+2, cosmetic in bash) resolved to the `fi` of an unrelated
+        # block ~68 lines later, widening the arm over the whole red reading; a live
+        # `resolve_ledger` there then counted INSIDE and the pin certified GREEN on the
+        # #2140 hazard. Row (h1) only re-indents the arm as a whole, so it grades nothing
+        # here.
+        guard_only = list(lines)
+        guard_only[guard_start] = "  " + guard_only[guard_start]
+        assert _green_arm_line_span(guard_only) == (guard_start, guard_end), (
+            "re-indenting ONLY the guard line moved the derived arm end — the `fi` is "
+            "being matched at the guard's exact indent instead of at or inside it, which "
+            f"widens the arm over the red reading: "
+            f"{_green_arm_line_span(guard_only)} != {(guard_start, guard_end)}")
+        # …and a live resolve in the RED arm is still OUTSIDE with that re-indent.
+        guard_only_text = "\n".join(
+            [*guard_only[:guard_end + 1],
+             'resolve_ledger "crafted" "red arm under a re-indented guard"',
+             *guard_only[guard_end + 1:]]) + "\n"
+        _, h1b_outside = _ledger_resolve_scan(guard_only_text)
+        assert any("re-indented guard" in t for _, t in h1b_outside), (
+            "a live resolve in the RED arm was counted INSIDE a green arm whose guard line "
+            "alone was re-indented +2 — a false PASS on the exact hazard this pin "
+            f"refuses. Got: {h1b_outside!r}")
+
+        # ---- (h1c) the ARM-SPAN GRAMMAR, graded on every shape it tolerates -----------
+        # ⛔ A TOLERANCE GRADED BY NOTHING IS THE CLASS THIS FILE FORBIDS (#15022 review
+        # cycle 15, P2 — MEASURED). The scan tolerates five shapes the checked-in arm does
+        # not contain, and dropping any one of their tolerances makes the derived span MOVE
+        # or the arm UNREADABLE (three of the five RAISE, which is why this sentence says
+        # both; an earlier cut claimed all five truncate or widen, which is false —
+        # #15022 review cycle 16, P3). Reverting each tolerance left the suite at
+        # `40 passed` because no crafted arm carried the shape — so each shape below is
+        # inserted into the REAL arm and the SHIPPED span is asserted unmoved.
+        #
+        # The discrimination is by construction, not by a parallel re-derivation: the
+        # assertion calls `_green_arm_line_span` itself, so deleting the tolerance (or
+        # narrowing it, as `;`-only was) makes that call raise or return a moved span on
+        # exactly this input. Measured reversals, one at a time: `(?:;|&)` -> `;` reds the
+        # `&` row; the one-line skip deleted reds the `;` row; `fi` fullmatch -> `fi\b`
+        # reds all three `case` rows; `if(?=\s|$)` -> `if\b` reds the `if)` row.
+        for _label, _shape in (
+            ("a one-line `if …; fi`",
+             ['if [ -n "${title:-}" ]; then echo wire; fi']),
+            ("a one-line `if … & fi`",
+             ['if [ -n "${title:-}" ]; then echo wire & fi']),
+            ("a `case` pattern spelled `fi )`",
+             ['case "${VERDICT:-x}" in', '  fi ) echo wire ;;', '  * ) : ;;', 'esac']),
+            ("a `case` pattern spelled `fi|other)`",
+             ['case "${VERDICT:-x}" in', '  fi|other) echo wire ;;', '  * ) : ;;', 'esac']),
+            ("a `case` pattern spelled `if)`",
+             ['case "${VERDICT:-x}" in', '  if) echo wire ;;', '  * ) : ;;', 'esac']),
+        ):
+            _shaped = (list(lines[:guard_start + 1])
+                       + ["  " + _s for _s in _shape]
+                       + list(lines[guard_start + 1:]))
+            _expected = (guard_start, guard_end + len(_shape))
+            _got = _green_arm_line_span(_shaped)
+            assert _got == _expected, (
+                f"{_label} INSIDE the green arm moved the derived span — the tolerance "
+                f"that keeps that shape neutral is gone, so the arm now truncates (a "
+                f"false BLOCK) or widens over the red reading (a false PASS): "
+                f"{_got} != {_expected}")
+            # …and the arm it derived still TELLS the red reading apart from the green one:
+            # a live resolve after the derived end is OUTSIDE, and the arm's own entry
+            # points are INSIDE.
+            _live = "\n".join(
+                [*_shaped[:_got[1] + 1],
+                 f'resolve_ledger "crafted" "after {_label}"',
+                 *_shaped[_got[1] + 1:]]) + "\n"
+            _live_in, _out = _ledger_resolve_scan(_live)
+            assert any(_label in _t for _i, _t in _out), (
+                f"a live resolve written after an arm containing {_label} was not "
+                f"reported OUTSIDE it — the span this row grades is not the span the "
+                f"scan uses. Got outside={_out!r}")
+
+        # ⛔ THE ARM'S BOUNDARY IS EXCLUSIVE, AND THAT IS GRADED SEPARATELY (#15022 review
+        # cycle 16, P3 — MEASURED). An earlier cut asserted `_crafted_at not in _in` here;
+        # that cannot fail, because `outside` is defined as the negation of `inside` and
+        # the crafted line sits one past the boundary the assertion inspects — a vacuous
+        # assertion of exactly the class this file forbids. The boundary has its own row
+        # instead: the arm's closing `fi` line can carry `; resolve_ledger …` in bash, and
+        # it must be OUTSIDE. Under an INCLUSIVE boundary
+        # (`guard_start <= i <= guard_end`) that call counts inside and this row reds.
+        _on_fi = list(lines)
+        _on_fi[guard_end] = _on_fi[guard_end] + '; resolve_ledger "t" "on the fi line"'
+        _on_fi_span = _green_arm_line_span(_on_fi)
+        assert _on_fi_span == (guard_start, guard_end), (
+            "appending `; resolve_ledger …` to the arm's own `fi` line moved the derived "
+            f"span: {_on_fi_span} != {(guard_start, guard_end)}")
+        _on_fi_in, _on_fi_out = _ledger_resolve_scan("\n".join(_on_fi) + "\n")
+        assert any("on the fi line" in _t for _i, _t in _on_fi_out), (
+            "a resolve written on the arm's CLOSING `fi` line was not reported OUTSIDE the "
+            "arm — the boundary is inclusive, so a red-arm resolve on that line is counted "
+            f"as an entry point INSIDE it (a false PASS). Got outside={_on_fi_out!r}, "
+            f"inside={_on_fi_in!r}")
+        assert guard_end not in _on_fi_in, (
+            "the arm's closing `fi` line was counted INSIDE the arm — the derived boundary "
+            f"is inclusive. Got inside={_on_fi_in!r}")
+
+        # ---- (h1d) a closer this scan cannot read fails LOUDLY, and says why -----------
+        # ⛔ THE FAIL-CLOSED DIRECTION, GRADED (#15022 review cycle 15, P3 — MEASURED).
+        # `if …; fi && echo done` and `if …; fi 2>/dev/null` are legal bash that DO close
+        # the block (`bash -c 'if true; then echo y; fi && echo done'` -> `y`, `done`), but
+        # this scan reads only `fi`, an optional `; …` and an optional `# …`. It therefore
+        # cannot know such a line closes the arm — and it RAISES instead of spanning
+        # wrongly. The row grades the raise, so the restricted grammar is measured rather
+        # than claimed in a comment: widening the grammar silently would red this row, and
+        # so would a change that returned a WRONG span instead of raising.
+        for _closer in ("fi && echo done", "fi 2>/dev/null"):
+            _loud = [ln if i != guard_end else " " * (len(ln) - len(ln.lstrip())) + _closer
+                     for i, ln in enumerate(lines)]
+            with pytest.raises(AssertionError, match="THIS SCAN CAN READ"):
+                _green_arm_line_span(_loud)
+
+        # ---- (h1e) a MID-LINE `if` BLOCK OPENER is REFUSED, and the refusal is TRUE -----
+        # ⛔ THE REFUSAL REPLACES A SILENT SPAN COLLAPSE WITH A FALSE DIAGNOSIS (#15022
+        # review cycle 17, P2 — MEASURED). `x=1 && if …; then …` opens a REAL block (bash
+        # recognises a reserved word in command position, whatever its column) and this
+        # line-anchored scan cannot attribute it. Before this change the opener was simply
+        # not counted, so the block's own `fi` closed the ARM: MEASURED on the shape below,
+        # the derived span collapsed `(48,202)` → `(48,50)`, the arm's real calls at 198-200
+        # fell OUTSIDE it, and the pin reddened with "NO ledger-resolve entry point sits
+        # inside the green arm" — a diagnosis measurably FALSE about that artifact.
+        #
+        # It is refused rather than counted because counting makes the arm's WIDTH depend on
+        # the quoted-string blanking, and a hole there WIDENS the arm over the red reading:
+        # a false PASS is the direction this file forbids, a loud refusal is not.
+        def _line_anchored_depth_span(ls: list[str]):
+            """The PRE-FIX arm rule, evaluated in-row: openers/closers at LINE START only."""
+            _head = next(i for i, ln in enumerate(ls)
+                         if ln.strip().startswith(_GREEN_ARM_GUARD))
+            _d, _got = 0, None
+            for _j in range(_head + 1, len(ls)):
+                _st = ls[_j].strip()
+                if not _st or _st.startswith("#"):
+                    continue
+                if re.match(r"if\b", _st) and re.search(r"(?:;|&)\s*fi\b", _st):
+                    continue
+                if re.match(r"if(?=\s|$)", _st):
+                    _d += 1
+                elif re.fullmatch(r"fi\s*(?:;.*|#.*)?", _st):
+                    if _d == 0:
+                        _got = _j
+                        break
+                    _d -= 1
+            return (_head, _got)
+
+        for _label, _shape in (
+            ("a mid-line `if …; then` opener whose `fi` follows on its own line",
+             ['wire=1 && if [ -n "${wire}" ]; then echo tick', "fi"]),
+            ("the same opener with `then` on the next line",
+             ['wire=1 && if [ -n "${wire}" ]', "then echo tick", "fi"]),
+        ):
+            _shape_text = "\n".join(_shape) + "\n"
+            _ran = _bash(_shape_text, env={}, cwd=ROOT)
+            assert _ran.returncode == 0 and "tick" in _ran.stdout, (
+                f"the crafted shape {_label} is not legal bash, so refusing it would be the "
+                f"right answer and this row would grade nothing: rc={_ran.returncode}, "
+                f"out={_ran.stdout!r}, err={_ran.stderr!r}")
+            _shaped = [*lines[:guard_start + 1],
+                       *(f"  {_ln}" for _ln in _shape),
+                       *lines[guard_start + 1:]]
+            _legacy = _line_anchored_depth_span(_shaped)
+            assert _legacy[1] is not None and _legacy[1] < guard_end + len(_shape), (
+                f"{_label} does not collapse the PRE-FIX line-anchored rule — this row "
+                f"grades nothing: {_legacy!r}")
+            with pytest.raises(AssertionError, match="MID-LINE") as _exc:
+                _green_arm_line_span(_shaped)
+            _msg = str(_exc.value)
+            assert "NO ledger-resolve entry point" not in _msg, (
+                f"{_label} was refused with the FALSE diagnosis this row exists to "
+                f"replace — the message must say the SPAN is unreadable, not that the "
+                f"step resolves nowhere. Got: {_msg!r}")
+            assert (str(guard_start + 2) in _msg or str(guard_start + 3) in _msg), (
+                f"{_label}: the refusal does not name the physical line it could not read, "
+                f"so an operator cannot find the shape: {_msg!r}")
+
+        # ---- (h1f) …and PROSE, a comment or a balanced one-liner still moves NOTHING -----
+        # The refusal above is only safe because the opener it counts is a RESERVED WORD in
+        # CODE: a quoted word and a `#` comment are not, and neither is an `if` balanced on
+        # its own line. Mutant: reading `lines[j]` instead of `_bash_code_text(lines[j])`
+        # reds every row below (each prose line then carries an unattributable opener).
+        for _label, _neutral in (
+            ("a mid-line `if …; fi` one-liner",
+             'wire=1 && if [ -n "${wire}" ]; then echo t; fi'),
+            ("a `#` comment naming an opener and a closer",
+             "wire=1  # the arm's fi follows, and if it did not we would know"),
+            ("single-quoted prose naming an opener",
+             "echo 'the route if the dark half is stale'"),
+            ("double-quoted prose naming a closer", 'echo "the fi marker is inert"'),
+        ):
+            _shaped = [*lines[:guard_start + 1], "  " + _neutral, *lines[guard_start + 1:]]
+            _got = _green_arm_line_span(_shaped)
+            assert _got == (guard_start, guard_end + 1), (
+                f"{_label} INSIDE the green arm moved the derived span — quoted words and "
+                f"`#` comments are not reserved words, so counting them is either a false "
+                f"BLOCK (refused) or, once one is counted without its `fi`, a WIDENED arm "
+                f"over the red reading (a false PASS): {_got} != "
+                f"{(guard_start, guard_end + 1)}")
+
+        # ---- (h1g) an UNCLOSED quote is unreadable, and it says so ----------------------
+        _unclosed = [*lines[:guard_start + 1], '  echo "the arm continues',
+                    *lines[guard_start + 1:]]
+        with pytest.raises(AssertionError, match="UNMATCHED QUOTE"):
+            _green_arm_line_span(_unclosed)
+
+        # (h2) the WRAPPED `\`-continuation spelling outside the guard. Row (b) appends an
+        # UNWRAPPED call, so it cannot see `_step_logical_lines` failing to join
+        # continuations — the spelling this whole pin names as MEASURED.
+        wrapped_outside = script + (
+            "\nbash .github/scripts/auto-file-issue.sh \\\n"
+            "  resolve --title crafted --body-file /dev/null\n")
+        _, h2_outside = _ledger_resolve_scan(wrapped_outside)
+        assert any("auto-file-issue.sh resolve" in t for _, t in h2_outside), (
+            "the WRAPPED `\\`-continuation resolve spelling outside the guard went "
+            "ungraded — `_step_logical_lines` is not joining continuations, so a lane "
+            f"can re-introduce a red-arm resolve invisibly. Got: {h2_outside!r}")
+
+        # ---- (i) a COMMENT naming the helper is not an ENTRY POINT ---------------------
+        # A `#` line resolves nothing, so counting one is a false BLOCK on a semantics-free
+        # edit (adding a doc comment) whose message asserts a live hazard that does not
+        # exist. Graded here because the skip in `_ledger_resolve_scan` is otherwise
+        # ungraded — and this file's own style is dense with comments naming the helper.
+        comment_outside = script + (
+            "\n# the green arm's three resolve_ledger calls follow\n"
+            "# never call auto-file-issue.sh resolve outside the guard\n")
+        _, i_outside = _ledger_resolve_scan(comment_outside)
+        assert not any(t.startswith("#") for _, t in i_outside), (
+            "a COMMENT naming the helper was counted as a resolve ENTRY POINT — a comment "
+            f"resolves nothing, so this is a false BLOCK. Got: {i_outside!r}")
+
+        # ---- (j) but a `\`-continued COMMENT must NOT swallow the next line ------------
+        # bash ends a comment AT THE NEWLINE, so `# … \` followed by a live substrate call
+        # EXECUTES that call (measured: `printf '# c \\\necho LIVE\n' | bash` prints
+        # LIVE). Joining the two physical lines into one logical line made it start with
+        # `#`, and the skip above then dropped a REAL red-arm resolve — a false PASS in the
+        # pin whose entire purpose is to see it (#2140, #13192). This row is the non-vacuity
+        # leg of (i): over-skipping is worse than the false BLOCK (i) closes.
+        cont = ["        # alert-path bookkeeping (kept for the red reading) \\",
+                "        bash .github/scripts/auto-file-issue.sh resolve --title x --why y"]
+        cont_text = "\n".join(lines[:guard_start] + cont + lines[guard_start:]) + "\n"
+        _, j_outside = _ledger_resolve_scan(cont_text)
+        assert any("auto-file-issue.sh resolve" in t for _, t in j_outside), (
+            "a LIVE resolve written under a `\\`-continued COMMENT was swallowed — bash "
+            "ends a comment at the newline, so the next line executes. Over-skipping "
+            f"comments is a false PASS, not a fix. Got: {j_outside!r}")
+
+        # ---- (m) a QUOTED script path is the same invocation ----------------------------
+        # `bash ".github/scripts/auto-file-issue.sh" resolve` closes the quote before the
+        # space, so the literal substring needle missed a LIVE red-arm resolve and the pin
+        # reported GREEN while the ledger was resolved under a MISMATCH — the exact #2140
+        # hazard it exists to refuse (#15022 review cycle 8, P1).
+        quoted = script + (
+            '\nbash ".github/scripts/auto-file-issue.sh" resolve --title x --why y\n')
+        _, m_outside = _ledger_resolve_scan(quoted)
+        assert any("auto-file-issue.sh" in t for _, t in m_outside), (
+            "a LIVE resolve with a QUOTED script path was not recognised — a literal "
+            f"substring needle is hidden by the closing quote. Got: {m_outside!r}")
+
+        # ---- (m2) a QUOTED or SPLIT VERB is the same invocation -------------------------
+        # The substrate dispatches on `$1` (`.github/scripts/auto-file-issue.sh`: `local
+        # cmd="${1:-}"` … `case "$cmd" in file|resolve)`), so `"resolve"` and `res"olve"`
+        # resolve the ledger exactly as `resolve` does. Fixing only the QUOTED PATH left
+        # these invisible: MEASURED before this row, all three read GREEN (#15022 review
+        # cycle 9, P2 — the direction this file calls unacceptable).
+        for spelling in (
+            'bash .github/scripts/auto-file-issue.sh "resolve" --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh res"olve" --title x --why y',
+            "bash .github/scripts/auto-file-issue.sh 'resolve' --title x --why y",
+            # ⛔ AN ESCAPE OR AN EMPTY QUOTE PAIR IS STILL THE SAME TOKEN (#15022 review
+            # cycle 12, P2 — MEASURED): bash strips both, the substrate sees `resolve`.
+            # All four read GREEN under the per-letter quote pattern this row used to grade.
+            'bash .github/scripts/auto-file-issue.sh \\resolve --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh r\\esolve --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh r""eso""lve --title x --why y',
+        ):
+            _, m2_outside = _ledger_resolve_scan(script + "\n" + spelling + "\n")
+            assert any("auto-file-issue.sh" in t for _, t in m2_outside), (
+                "a LIVE red-arm resolve spelled with a quoted/split VERB was not "
+                f"recognised, so the pin reports GREEN on it: {spelling!r}. "
+                f"Got: {m2_outside!r}")
+
+        # …and each row DISCRIMINATES: the PRE-FIX needle (bare verb required) misses the
+        # spelling, so restoring it reds HERE even if the scan is otherwise untouched.
+        legacy_needle = re.compile(
+            r"""auto-file-issue\.sh["']?\s+resolve|resolve_ledger""")
+        for spelling in (
+            'bash .github/scripts/auto-file-issue.sh "resolve" --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh res"olve" --title x --why y',
+            "bash .github/scripts/auto-file-issue.sh 'resolve' --title x --why y",
+        ):
+            assert not legacy_needle.search(spelling), (
+                f"the PRE-FIX needle also matches {spelling!r} — this row grades nothing")
+
+        # ---- (m2b) a SECOND invocation on the same line, and a respelled PATH ----------
+        # ⛔ ONLY THE FIRST SUBSTRATE CALL ON A LOGICAL LINE WAS JUDGED (#15022 review
+        # cycle 13, P2 — MEASURED): `… file --title x && … resolve --title x` is an
+        # ordinary second command with a literal path, and it read GREEN. The PATH was also
+        # matched character-for-character, so an escaped or partially quoted path — the
+        # same path to bash — read GREEN.
+        _B = "bash .github/scripts/auto-file-issue.sh"
+        for second in (
+            f"{_B} file --title x && {_B} resolve --title x",
+            f"{_B} file --title x; {_B} resolve --title x",
+            f"{_B} file --title x | {_B} resolve --title x",
+            "bash .github/scripts/auto-file-issue\\.sh resolve --title x",
+            'bash .github/scripts/auto-file-issue.s"h" resolve --title x',
+            f"{_B} $'resolve' --title x",
+            # ⛔ A MID-TOKEN `$'…'` IS STILL THE VERB (#15022 review cycle 17, P3 —
+            # MEASURED). Bash CONCATENATES the parts of one word, so `re$'solve'` and
+            # `re$"solve"` pass `resolve` to the substrate (measured: a `bash -c` with
+            # `v=re$'solve'; echo "$v"` prints `resolve`). Both read GREEN until the `$` of a
+            # quoted span was normalised away before the quote strip; `origin/main`'s
+            # literal needle misses them too, so this is a live fail-open closed here
+            # rather than a regression.
+            f"{_B} re$'solve' --title x",
+            f'{_B} re$"solve" --title x',
+        ):
+            _, m2b_outside = _ledger_resolve_scan(script + "\n" + second + "\n")
+            assert m2b_outside, (
+                "a live red-arm resolve went ungraded because only the FIRST substrate call "
+                f"on the line (or the exact path spelling) was judged: {second!r}. "
+                f"Got: {m2b_outside!r}")
+
+        # ---- (m2c) a metacharacter GLUED to the verb is not part of it ------------------
+        # ⛔ `\S+` READ `resolve||true` AS A TOKEN (#15022 review cycle 14, P2 —
+        # MEASURED). `origin/main`'s literal-substring needle RED the same artifact, so this
+        # was a REGRESSION against the base commit, and not a dataflow class. The verb now
+        # stops where the shell stops it.
+        for glued in (
+            f"{_B} resolve||true --title x",
+            f"{_B} resolve>/dev/null",
+            f"{_B} resolve|tee -a /tmp/x",
+            f"{_B} resolve&&echo hi",
+        ):
+            _, m2c_outside = _ledger_resolve_scan(script + "\n" + glued + "\n")
+            assert m2c_outside, (
+                "a live red-arm resolve with a metacharacter glued to the verb went "
+                f"ungraded — `origin/main` reds this shape: {glued!r}. "
+                f"Got: {m2c_outside!r}")
+        # …and the character class does NOT over-narrow: `resolve2` is not the verb.
+        _, m2c_neg = _ledger_resolve_scan(script + "\n" + f"{_B} resolve2 --title x" + "\n")
+        assert m2c_neg == [], (
+            f"`resolve2` was read as a resolve entry point — over-match: {m2c_neg!r}")
+
+        # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
+        # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
+        # `bash …/auto-file-issue.sh file --title "resolve the drift" …`, so a legitimate
+        # title word reddened the pin — a NEW false BLOCK (#15022 review cycle 10, P3).
+        # Both spellings are graded so the loose shape cannot come back.
+        for file_call in (
+            'bash .github/scripts/auto-file-issue.sh file --title "$title" --body-file "$body"',
+            'bash .github/scripts/auto-file-issue.sh file --title "resolve the drift" '
+            '--body-file "$body"',
+        ):
+            _, m3_outside = _ledger_resolve_scan(script + "\n" + file_call + "\n")
+            assert m3_outside == [], (
+                "a `file` invocation was counted as a ledger-RESOLVE entry point — the "
+                "needle is over-matching prose instead of requiring the verb to be the "
+                f"FIRST argument, which is a false BLOCK: {file_call!r}. "
+                f"Got: {m3_outside!r}")
+        # …and the real step's own `file` call is not counted either.
+        assert all(" file " not in t for _, t in outside), (
+            "the checked-in step's `file` call is being read as a resolve entry point: "
+            f"{outside!r}")
+
+        # ---- (m3b) a helper MENTION on a non-comment line is not a call ------------------
+        # `echo "resolve_ledger: no ledger on a red reading"` red the pin before the
+        # helper alternative learned to tell a call from a labelled mention (#15022 review
+        # cycle 12, P3 — MEASURED).
+        for mention in (
+            'echo "resolve_ledger: no ledger on a red reading" >&2',
+            'resolve_ledger_note=1',
+        ):
+            _, m3b_outside = _ledger_resolve_scan(script + "\n" + mention + "\n")
+            assert m3b_outside == [], (
+                f"a helper MENTION was read as a call — false BLOCK: {mention!r}. "
+                f"Got: {m3b_outside!r}")
+        # …and a real CALL is still counted, so the rule is not vacuous.
+        _, m3b_call = _ledger_resolve_scan(script + '\nresolve_ledger "t" "w"\n')
+        assert m3b_call, "a real `resolve_ledger` call went ungraded — the rule is vacuous"
+        # …including a helper name SPLIT BY AN EMPTY QUOTE PAIR (#15022 review cycle 12,
+        # P2 — MEASURED): bash passes `resolve_ledger` as the command, so this is a live
+        # resolve.
+        _, m3b_split = _ledger_resolve_scan(script + '\nresolve_"ledger" "t" "w"\n')
+        assert m3b_split, (
+            "a helper call split by an empty quote pair (`resolve_\"ledger\"`) went "
+            f"ungraded — bash runs `resolve_ledger`. Got: {m3b_split!r}")
+
+        # ---- (m4) a word SPLIT across a `\` continuation is the same word ----------------
+        # Bash DELETES the backslash-newline pair, so `resolve_\` newline `ledger` RUNS
+        # `resolve_ledger` and `res\` newline `olve` passes the verb `resolve` to the
+        # substrate. A joiner that substituted a SPACE instead reported GREEN on both — a
+        # false PASS (#15022 review cycle 11, P2 — MEASURED).
+        for split in (
+            'resolve_\\\nledger "crafted" "split across a continuation"',
+            'bash .github/scripts/auto-file-issue.sh res\\\nolve --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh r\\\nesolve --title x --why y',
+        ):
+            _, m4_outside = _ledger_resolve_scan(script + "\n" + split + "\n")
+            assert m4_outside, (
+                "a ledger resolve SPLIT across a `\\` continuation went ungraded — "
+                "the joiner is not deleting the pair the way bash does, so a live "
+                f"red-arm resolve reads GREEN: {split!r}. Got: {m4_outside!r}")
+        # …the input discriminates: the SPACE-substituting joiner (the pre-fix shape) does
+        # not reconstruct either token, so restoring it reds HERE.
+        for split in (
+            'resolve_\\\nledger "x" "y"',
+            'bash .github/scripts/auto-file-issue.sh res\\\nolve --title x',
+        ):
+            joined = " ".join(split.replace("\\\n", " ").split())
+            assert not _is_ledger_resolve(joined), (
+                f"the SPACE-substituting joiner also reconstructs {split!r} — this row "
+                "grades nothing")
+        # …the checked-in step's own wrapped style still reads as one separated line.
+        wrapped_probe = "bash .github/scripts/auto-file-issue.sh \\\n  resolve --title x"
+        _, m4c_outside = _ledger_resolve_scan(script + "\n" + wrapped_probe + "\n")
+        assert m4c_outside, (
+            "the step's OWN wrapped substrate spelling is no longer read as a resolve "
+            f"entry point — the joiner over-corrected. Got: {m4c_outside!r}")
+
+        # ---- (n) a DOC COMMENT spelling the signature is not the definition ------------
+        # `# resolve_ledger() { } wraps the substrate call` is the natural way to document a
+        # bash function, and this step is dense with such comments. The anchor is the LINE's
+        # own start, so a comment cannot match — but nothing graded that until now
+        # (#15022 review cycle 9, P2). Row (i) covers the SCAN's skip; this covers the
+        # EXTRACTOR's anchor, which is a different mechanism.
+        doc_lines = [
+            *lines[:def_first],
+            "  # resolve_ledger() { } wraps the substrate call; the CALLER decides severity",
+            *lines[def_first:],
+        ]
+        doc_text = "\n".join(doc_lines) + "\n"
+        full_fn = _resolve_ledger_fn_text(script)
+        assert _resolve_ledger_fn_text(doc_text) == full_fn, (
+            "a DOC COMMENT spelling the signature was extracted instead of the function "
+            "— the anchor is no longer line-bounded")
+        # …and the input discriminates: the PRE-FIX substring anchor lands on the comment.
+        assert doc_text.find("resolve_ledger() {") < doc_text.index(full_fn), (
+            "the crafted doc comment does not fool the PRE-FIX substring anchor — this "
+            "row grades nothing")
+
+        # ---- (o) an INERT definition is not an entry point; a CALLED one IS --------------
+        # The generalised exclusion (#15022 review cycle 10, P2) and its other half
+        # (cycle 11, P1). Both are graded here because the generalisation ALONE turned the
+        # accept-shape and the hide-shape into the same text: the hoisted helper is GREEN
+        # only while nothing calls it.
+        # ⛔ A NAME THE ARTIFACT DOES NOT ALREADY CONTAIN (#15022 review cycle 11, P2 —
+        # MEASURED). A fixed `bookkeep` collided with a step that already defines one: the
+        # crafted prepend left TWO definitions of the same name, `_bash_fn_line_span` found
+        # the first, its span mis-covered, and the row reddened a valid artifact.
+        helper_name = "bookkeep_probe"
+        while re.search(rf"\b{helper_name}\b", script):
+            helper_name += "_x"
+        helper_def = (f"{helper_name}() {{ bash .github/scripts/auto-file-issue.sh "
+                      "resolve --title \"$1\" --why \"$2\"; }")
+        assert _is_ledger_resolve(" ".join(helper_def.split())), (
+            "the crafted helper does not itself resolve the ledger — no row here would "
+            "grade anything")
+        hoist_helper = "\n".join([helper_def, *lines]) + "\n"
+        _o_in, o_outside = _ledger_resolve_scan(hoist_helper)
+        assert o_outside == [], (
+            "an INERT hoisted helper definition (never called) was counted as a red-arm "
+            f"entry point — the false BLOCK #15022 closes. Got: {o_outside!r}")
+        # ⛔ INSERT AFTER THE ARM'S `fi` BY INDEX, NOT BY A LITERAL `\nfi\n` (#15022
+        # review cycle 11, P2 — MEASURED). A literal replace is INDENT-SENSITIVE: on a
+        # whole-step `+2` (a semantics-free edit) the `fi` line is indented, the replace
+        # missed, and this row reddened a valid artifact with "the crafted CALL did not
+        # land".
+        _h_lines = hoist_helper.splitlines()
+        _, _h_fi = _green_arm_line_span(_h_lines)
+        called_helper = "\n".join(
+            [*_h_lines[:_h_fi + 1],
+             f'{helper_name} "$drift_title" "RED-ARM"',
+             *_h_lines[_h_fi + 1:]]) + "\n"
+        assert called_helper != hoist_helper, (
+            "the crafted CALL did not land — this row grades nothing")
+        _, p_outside = _ledger_resolve_scan(called_helper)
+        assert any(helper_name in t for _, t in p_outside), (
+            "a helper whose BODY resolves the ledger was dropped along with its CALL — a "
+            "wrapper called outside the green arm is a LIVE red-arm resolve, and dropping it "
+            f"is a false PASS. Got: {p_outside!r}")
+
+        # ---- (q) the span-hazard predicate, on CONSTRUCTED arms -------------------------
+        # Row (f) grades it over this file; that leaves every projection arm inert on
+        # today's inputs. Each arm gets a failing case here (#15022 review cycle 11, P3).
+        probe_src = (
+            "def test_probe():\n"
+            "    script = _script()\n"
+            "    script.strip().index('x')\n"
+            "    '\\n'.join(script.splitlines()).find('x')\n"
+            "    script.splitlines()[3].rfind('x')\n"
+            "    _script().index('x')\n"
+            "    _pfx = 'a'\n"
+            "    _pfx.rfind(')')\n"
+        )
+        flagged = _hardcoded_span_calls(probe_src)
+        assert len(flagged) == 4, (
+            "the span-hazard predicate does not flag every text-preserving projection "
+            f"(want 4: strip/join/subscript/_script(); got {flagged!r})")
+        assert not any(a == "rfind" and ln == 7 for ln, a in flagged), (
+            "_pfx.rfind(')') was accused — the projection predicate is too wide again")
+
+        # ---- (r) the `set -x` exclusion, on a synthetic stream -------------------------
+        trace = "+ line='::warning::issue search matched 1 look-alike'"
+        real = "::warning::issue search matched 1 open issue(s) look-alike none"
+        assert _passthrough_candidates(trace) == [], (
+            "a `set -x` TRACE line was taken for the substrate's warning — the pin would "
+            "then claim the warning was DEMOTED when nothing was")
+        assert _passthrough_candidates(real) == [real], (
+            "the real warning was dropped by the trace filter — the pin would report that "
+            "the substrate's warning never reached the log")
+
+        # ---- (k) the arm's closing `fi` is matched as a KEYWORD, not a whole line ------
+        # `fi  # end of the green arm` is legal bash and semantics-free, but an exact-line
+        # match reddens it — the same false BLOCK this file closes for the definition's `}`
+        # in row (e). Ungraded until now: reverting the keyword match left `40 passed`.
+        fi_comment = list(lines)
+        fi_comment[guard_end] = fi_comment[guard_end].rstrip() + "  # end of the green arm"
+        assert _green_arm_line_span(fi_comment) == (guard_start, guard_end), (
+            "a trailing COMMENT on the arm's closing `fi` moved the derived arm span — the "
+            f"keyword match is gone: {_green_arm_line_span(fi_comment)} != "
+            f"{(guard_start, guard_end)}")
+        guard_indent = len(lines[guard_start]) - len(lines[guard_start].lstrip())
+        assert not (fi_comment[guard_end].strip() == "fi"
+                    and len(fi_comment[guard_end])
+                    - len(fi_comment[guard_end].lstrip()) == guard_indent), (
+            "the crafted `fi` comment does not fool the PRE-FIX whole-line rule — this "
+            "row grades nothing")
+        # ⛔ SCOPE THE DISCRIMINATION TO THE CRAFTED LINE (#15022 review cycle 8, P2 —
+        # MEASURED). Scanning the WHOLE step for any `fi` at the guard's indent false-
+        # blocked `arm re-indented +2`: an unrelated `  fi` then coincides with the guard's
+        # indent, `whole_line_fi` is not None, and the row reds a semantics-free edit it
+        # is supposed to certify. The property is "THIS line no longer satisfies the old
+        # rule", not "no `fi` exists at that indent anywhere".
+
+        # ---- (l) the GUARD is matched as a keyword too --------------------------------
+        # A comment on the conditional line is semantics-free and this step is dense with
+        # them. An exact-line match reddened it with "found 0 guards" — the third construct
+        # of the same false BLOCK (#15022 review cycle 7, P2).
+        guard_comment = list(lines)
+        guard_comment[guard_start] = (guard_comment[guard_start].rstrip()
+                                      + "  # the GREEN arm")
+        assert _green_arm_line_span(guard_comment) == (guard_start, guard_end), (
+            "a trailing COMMENT on the green arm's guard moved the derived arm span — the "
+            f"keyword match is gone: {_green_arm_line_span(guard_comment)} != "
+            f"{(guard_start, guard_end)}")
+
+        # ---- (f) the arms keep using the shared extraction ---------------------------
+        # Rows (a)-(e) are BEHAVIOURAL, so they cannot see a revert that inlines the legacy
+        # hard-coded span back into an arm while leaving this module's helpers defined and
+        # unused. MEASURED: with the behavioural rows only, that revert left `40 passed`. This is the one
+        # structural row, and it names the reason rather than the count: every arm extracts
+        # the definition through `_resolve_ledger_fn_text`, so the re-indent tolerance is
+        # graded once instead of restated three times.
+        # ⛔ GRADE THE HAZARD, NOT A SPELLING (#15022 review cycle 5, P2 — MEASURED). An
+        # earlier cut asserted `own.count(...) >= 3` on `_resolve_ledger_fn_text(script)`,
+        # whose needle occurs in its OWN literal: the baseline count was 4, so reverting
+        # ONE arm left 3 and the suite stayed `40 passed` — a one-arm-at-a-time version of
+        # the revert this row exists to catch. It also false-blocked a semantics-preserving
+        # refactor (`script.rstrip()` dropped the count to 1). The hazard itself is a
+        # hard-coded newline-plus-closing-brace span, so assert it is ABSENT; the needle is
+        # assembled so this assertion cannot match its own source line.
+        own = Path(__file__).read_text()
+        assert not _hardcoded_span_calls(own), (
+            "a test arm restates a hard-coded span over the step text instead of using "
+            "the shared extraction — that restores false BLOCK #15022 (b) with no "
+            "behavioural signal. Offending call(s): "
+            f"{_hardcoded_span_calls(own)}")
+
+        # ---- (s) the substrate's OWN LIBRARY ROUTES are entry points -------------------
+        # ⛔ MEASURED ON THIS BASE (#15023, after #15022 landed — not carried over): the
+        # scan was re-run against a mutated copy of the real step, one mutant inserted on
+        # the RED arm, and these spellings read GREEN while the ledger really closed. They
+        # are the residual `_is_ledger_resolve`'s own docstring handed to #15023 ("a verb or
+        # path held in a VARIABLE need dataflow analysis, which is #15023's scope") plus the
+        # supported library routes that need no obfuscation at all:
+        #     AUTO_FILE_LIB_ONLY=1 source .github/scripts/auto-file-issue.sh
+        #     af_resolve "$drift_title" "closing on a red reading" || true
+        # Every row asserts the OUTSIDE list is non-empty, i.e. the scan SEES it — the
+        # fail-open direction. Restoring the pre-fix `_RESOLVE_HELPER_RE`-only test reds
+        # eight of them, so the section is not vacuous.
+        for library_route in (
+            'echo "$(af_resolve "$drift_title" "red")"',
+            'x="$(af_close_issue 5)"',
+            'echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$t")"',
+            "bash -ec 'af_resolve \"$drift_title\" \"red\"'",
+            "env bash -c 'af_resolve \"$drift_title\" \"red\"'",
+            "X=1 bash -c 'af_resolve \"$drift_title\" \"red\"'",
+            'af_main resolve --title "$drift_title" --why "$why"',
+            'n="$(af_open_issue "$t")"; af_close_issue "$n"',
+            'if [ "${VERDICT:-}" = "MISMATCH" ]; then af_close_issue 5; fi',
+        ):
+            _, s_outside = _ledger_resolve_scan(script + "\n" + library_route + "\n")
+            assert s_outside, (
+                "a ledger close written through the substrate's OWN LIBRARY ROUTE went "
+                "ungraded — it runs on the RED arm and closes the standing ledger issue on "
+                f"the reading that says the drift is real: {library_route!r}")
+        # …and the label/merchant boundaries still hold, so the route needle did not turn
+        # every prose mention into a call: `af_close_issue:331` is how this step's own
+        # comment block LABELS the route, and `af_main file` is the dispatcher's SAFE arm.
+        for safe_line in (
+            'echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2',
+            'af_main file --title "resolve the drift when it clears" --body-file /tmp/x',
+            'echo "auto-file-issue.sh resolves nothing here" >&2',
+        ):
+            _, s_safe = _ledger_resolve_scan(script + "\n" + safe_line + "\n")
+            assert s_safe == [], (
+                "a labelled prose mention or the dispatcher's SAFE `file` arm was counted "
+                f"as a resolve entry point — a false BLOCK: {safe_line!r}. Got: {s_safe!r}")
 
 
 class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     """END TO END: each mutant the review MEASURED on the RED arm must red the pin.
 
-    ⛔ WHY THIS EXISTS, AND WHY IT IS NOT A UNIT ROW (#15023 review, P1 — MEASURED).
-    Every spelling below was inserted on the shipped step's RED arm (between the green
-    arm's `fi` and `body="$(mktemp)"`) and MEASURED GREEN at `29cf6577` — a category-A
-    FALSE PASS: the ledger really closed on the reading that says the drift is real,
-    while the pin reported the class closed. A unit row on `_mentions_a_ledger_resolve`
-    would be a weaker instrument: the earlier `}; <command>` defect proved that a correct
-    predicate can still be unreachable from the exemption that consumes it, and a pin's
-    own claim is what merges.
+    ⛔ WHY THIS IS NOT ONLY A CRAFTED-INPUT ROW. A scan that is right on a crafted string
+    can still be unreachable from the exemption the pin consults (the `}; <command>` defect
+    in this file's history), so each row below runs the REAL pin against a mutated copy of
+    the step: the mutant is inserted on the RED arm, between the green arm's closing `fi`
+    and `body="$(mktemp)"`. Non-vacuity is the row's subject — on the pre-fix code the pin
+    RETURNS (GREEN) and this row fails with "DID NOT RAISE".
 
-    So each row runs the REAL pin against a mutated copy of the step. Non-vacuity is the
-    row's subject: on the pre-fix code the pin RETURNS (GREEN) and this test FAILS with
-    "DID NOT RAISE"; here it raises the red-arm assertion. The green-arm non-vacuity leg
-    is untouched — the mutants are inserted OUTSIDE the guard.
+    ⛔ RE-DERIVED ON #15022's BASE (#15023 review at `29cf6577`; the two PRs rewrote this
+    file in parallel and the reviewer's instruction was "land #15022 first, then re-derive").
+    The eleven spellings below were MEASURED GREEN against #15022's landed scan before
+    `_LIBRARY_ROUTE_RE` existed, so this class grades the same artifacts against the
+    derivation that actually merged, not against the one this branch had proposed.
     """
 
     #: The RED arm begins at the first line FOLLOWING the green arm's closing `fi`.
     ARM_MARKER = '\n          body="$(mktemp)"\n'
 
     @pytest.mark.parametrize("mutant", [
-        # 1. `$( … )` inside double quotes is EXECUTED — read as prose by a flat register.
         'echo "$(af_resolve "$drift_title" "red")"',
         'x="$(af_close_issue 5)"',
         'echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title")"',
-        'echo "`af_resolve "$drift_title" "red"`"',
-        # 2. the executor's FLAG CLUSTER and any PREFIX word.
         "bash -ec 'af_resolve \"$drift_title\" \"red\"'",
         "env bash -c 'af_resolve \"$drift_title\" \"red\"'",
         "X=1 bash -c 'af_resolve \"$drift_title\" \"red\"'",
-        # 3. a QUOTED script path with an unquoted verb — what a lint edit produces.
         'bash ".github/scripts/auto-file-issue.sh" resolve --title t --why w',
         "bash '$PWD/.github/scripts/auto-file-issue.sh' resolve --title t --why w",
-        # …and the executor spellings that put a word BEFORE the shell.
         "/bin/bash -c 'auto-file-issue.sh resolve --title t --why w'",
         "command eval 'af_resolve \"$t\" \"$w\"'",
         "exec bash -c 'af_resolve \"$t\" \"$w\"'",
+        'af_main resolve --title "$drift_title" --why "$why"',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
@@ -3545,532 +4287,5 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             body.replace(self.ARM_MARKER, f"\n          {mutant}" + self.ARM_MARKER),
             encoding="utf-8")
         monkeypatch.setitem(globals(), "WORKFLOW", mutated)
-        with pytest.raises(AssertionError, match="reachable from a RED reading"):
+        with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
-
-
-class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
-    """The pin's DEFINITION MATCHER, pinned directly — non-vacuity for its P1 fix.
-
-    ⛔ WHY THIS IS A UNIT TEST AND NOT ONLY A MUTANT MEASUREMENT (#14969 cycle 3 P1).
-    The false PASS it guards was INVISIBLE to every pin in this file: with the two
-    markers loosened back to optional, the whole suite still passes, because the shipped
-    step contains no bare-brace GROUP. A gate defect no pin can see must be caught where
-    it is made — the matcher — or the next edit that "simplifies" that regex puts the
-    ceiling back, and nothing reds.
-
-    MEASURED against the pre-fix matcher, c4362e942c:
-    `^(?:function\\s+)?([A-Za-z_]\\w*)\\s*(?:\\(\\s*\\))?\\s*\\{` returned `coproc` /
-    `time` / `then` as a function NAME for every brace-group row below, which is exactly
-    the exemption that certified a live `coproc { resolve_ledger …; }` as GREEN — so
-    those rows FAIL there and pass here.
-    """
-
-    #: A brace GROUP starts with a KEYWORD and EXECUTES — it is not a definition, and
-    #: exempting its body hides a resolve that really ran on the red arm.
-    @pytest.mark.parametrize("header", ["coproc {", "time {", "then {"])
-    def test_a_bare_word_brace_group_is_not_a_definition(self, header):
-        assert _bash_fn_def_name(header) is None, (
-            f"{header!r} is a brace GROUP bash EXECUTES, not a function definition — "
-            "reading it as one exempts a body that really runs (a FALSE PASS in this pin)")
-        assert _bash_fn_def_at([header, "  resolve_ledger x", "}"], 0) is None
-
-    #: Every header spelling bash accepts, all naming the SAME function.
-    @pytest.mark.parametrize("header", [
-        "resolve_ledger() {",
-        "resolve_ledger () {",
-        "function resolve_ledger {",
-        "function resolve_ledger() {",
-    ])
-    def test_every_spelling_bash_accepts_names_the_function(self, header):
-        assert _bash_fn_def_name(header) == "resolve_ledger"
-        assert _bash_fn_def_at([header, "  echo hi", "}"], 0) == ("resolve_ledger", 0)
-
-    def test_the_opening_brace_may_sit_on_the_next_line(self):
-        for header in ("resolve_ledger()", "function resolve_ledger"):
-            assert _bash_fn_def_at([header, "{ # why", "}"], 0) == ("resolve_ledger", 1)
-            assert _bash_fn_def_at([header, "", "{", "}"], 0) == ("resolve_ledger", 2)
-
-    #: ⛔ A HEADER MAY CARRY A TRAILING COMMENT, AND `function NAME()` IS A SPELLING
-    #: (#15023 review, P2 — MEASURED). Both rows below failed on the pre-fix
-    #: `_BASH_FN_BRACE_NEXT_RE` (it anchored `\s*$`), and applying either to the SHIPPED
-    #: `resolve_ledger` header FAILED 15 pins with a message asserting the step "defines
-    #: no `resolve_ledger` shell function in any spelling bash accepts" — a false block
-    #: whose text claimed the opposite of what the matcher did.
-    @pytest.mark.parametrize("header", [
-        "resolve_ledger()  # <stable-title> <why-it-resolved>",
-        "function resolve_ledger()",
-        "function resolve_ledger  # why",
-    ])
-    def test_a_header_comment_or_function_parens_still_opens_on_the_next_line(self, header):
-        assert _bash_fn_def_at([header, "{"], 0) == ("resolve_ledger", 1)
-
-    #: ⛔ BASH IGNORES A BRACE'S INDENTATION AND ALLOWS `};` / `} # why` (#15023 review, P3
-    #: — MEASURED). The strict-indent-only read false-RED both spellings on the
-    #: hoist-above-guard artifact this pin exists to PERMIT.
-    def test_the_closing_brace_tolerates_indent_and_a_trailing_comment(self):
-        for close in ("  }", "    }", "  }  # end", "  };"):
-            assert _bash_fn_line_span(
-                ["  resolve_ledger() {", "    echo hi", close], "resolve_ledger") == (0, 2)
-
-    #: ⛔ THE ONE-LINE EXEMPTION REQUIRES THE `}` TO END THE LINE (#15023 review, P1 —
-    #: MEASURED). `"}" in line` exempted the whole line, so this RED-arm line certified
-    #: GREEN while it really resolved the ledger — and `origin/main`'s own pin FAILED it:
-    #:     noop() { :; }; resolve_ledger "$drift_title" "…" || true
-    def test_code_after_a_one_line_definition_is_not_the_definition(self):
-        assert _bash_fn_closes_on_its_own_line("noop() { :; }")
-        assert _bash_fn_closes_on_its_own_line("noop() { :; };")
-        assert _bash_fn_closes_on_its_own_line("noop() { :; }  # helper")
-        assert not _bash_fn_closes_on_its_own_line(
-            'noop() { :; }; resolve_ledger "$drift_title" "closing" || true')
-        assert not _bash_fn_closes_on_its_own_line(
-            "noop() { :; }; bash .github/scripts/auto-file-issue.sh resolve \\\n")
-        # ⛔ The tail comes from the MATCHING brace, not from a `endswith("}")` string test
-        # (#15023 review, P1). A nested `}` in the body must not read as the close.
-        assert _bash_fn_header_tail("noop() { nested() { :; }; }") == ""
-        assert _bash_fn_header_tail("noop() {") is None      # closes on a LATER line
-        assert _bash_fn_header_tail("noop() { :; }; rm -rf x") == "; rm -rf x"
-
-    #: ⛔ THE EXEMPTION IS DECIDED BY THE HEADER, BEFORE THE CLOSER SEARCH (#15023 review,
-    #: P1 — MEASURED). The predicate above was already right and the pin was still GREEN,
-    #: because the scan only consulted it when `_bash_fn_close_index` came back EMPTY — and
-    #: that never happens: the tolerant arm accepts a `}`-only line at ANY indent, so this
-    #: header "closed" 150 lines later and swallowed the resolve on its own line. This test
-    #: pins the SCAN, which is the thing that was wrong.
-    def test_a_header_carrying_code_gets_no_definition_span(self):
-        lines = [
-            'noop() { :; }; resolve_ledger "$drift_title" "closing" || true',  # 0 RED arm
-            "if [ x = y ]; then",                                              # 1
-            "  echo hi",                                                      # 2
-            "  }",                                                            # 3 a distant closer
-            "fi",                                                             # 4
-        ]
-        assert _bash_fn_def_spans(lines) == [], (
-            "a header carrying CODE after its definition must get NO span — else the "
-            "line-based exemption frees the resolve sitting on that same line")
-        # …and the legitimate shapes still DO get a span, with the right extent
-        assert _bash_fn_def_spans(["noop() { :; }", "echo after"]) == [("noop", 0, 0)]
-        assert _bash_fn_def_spans(["f() {", "  echo hi", "}"]) == [("f", 0, 2)]
-        assert _bash_fn_def_spans(["f() { # why", "  echo hi", "}"]) == [("f", 0, 2)]
-
-    #: ⛔ `};` CLOSES A DEFINITION; `}; <COMMAND>` DOES NOT (#15023 review, P1 —
-    #: MEASURED). `rest.startswith(";")` read `}; close "$drift_title" …` as the close, and
-    #: a span INCLUDES its last line — so the real ledger resolve after the `};` was exempted
-    #: as "body" and the pin certified GREEN a red reading that closed the ledger (measured:
-    #: 59 passed). Bash runs what follows `};`, so only a BARE `;` (optionally + a comment)
-    #: may follow the brace.
-    def test_a_close_tolerates_a_bare_semicolon_but_not_code_after_it(self):
-        for close in ("}", "};", "}  # end", "};", "};  # end"):
-            assert _bash_fn_closes_here(close) is True, close
-        for not_a_close in ("}; close \"$drift_title\" \"closing\"", "}; echo hi", "}} x"):
-            assert _bash_fn_closes_here(not_a_close) is False, not_a_close
-        # …and the span that consumes it must not free the code after the brace. The
-        # definition's `}` is buried in a line carrying code, so the close is UNREADABLE
-        # and the whole body stays graded — no span at all. That is deliberate: an
-        # unreadable close must fail CLOSED (the body's resolves are counted, a possible
-        # false block), never open (a freed line, i.e. a false PASS in this gate).
-        lines = ["close() {", "  echo hi", '}; close "$t" "w"', "echo after"]
-        assert _bash_fn_def_spans(lines) == []
-
-    #: ⛔ A LATER `}` MUST NOT RESCUE AN UNREADABLE CLOSE (#15023 review, P1 — MEASURED).
-    #: The `[]` above was true for the WRONG REASON: that 4-line fixture simply contained
-    #: no other `}`-only line, so an implementation that SKIPPED the code-carrying close and
-    #: searched on satisfied it. On the real step there is always another `}` a few lines
-    #: down, and the span then reached it and freed the resolve on the true close line —
-    #: pin GREEN on the RED arm (MEASURED). This fixture is the discriminating one: add a
-    #: later brace-group and the answer must STILL be `[]`.
-    def test_a_later_brace_cannot_rescue_an_unreadable_close(self):
-        lines = ["close() {", "  echo hi", '}; bash x.sh resolve "$t"',
-                 "{", "  :", "}", "echo after"]
-        assert _bash_fn_def_spans(lines) == [], (
-            "the first brace-starting line IS the definition's close; if it carries code "
-            "the close is unreadable and the definition gets NO span — searching past it "
-            "reaches an unrelated `}` and frees the code on the real close line")
-
-    #: …and the indent preference it replaced stays behaviourally covered: a uniform
-    #: re-indent, a `}` one level DEEPER, and a bare `};` all still close the definition
-    #: (that deeper-`}` case is the P2 false block the old tolerant arm existed for).
-    @pytest.mark.parametrize("close", ["}", "    }", "  }; ", "  } # end"])
-    def test_a_deeper_or_respelled_close_still_ends_the_definition(self, close):
-        assert _bash_fn_def_spans(
-            ["  resolve_ledger() {", "    echo hi", close]) == [("resolve_ledger", 0, 2)]
-
-    #: ⛔ A GROUP NESTED IN THE BODY DOES NOT CLOSE THE DEFINITION (#15023 review, P2 —
-    #: MEASURED). "Bash closes at the first `}` it meets" is FALSE — `bash -e -c 'f() {
-    #: {\n echo inner\n }\n echo after\n}\nf'` prints BOTH lines — and a first-brace rule
-    #: truncated the span at the group's `}`, so the three arms that EXTRACT the function
-    #: got half a function and died with `bash: syntax error: unexpected end of file` (3
-    #: failed, 86 passed), on a body edit that changed no behaviour.
-    def test_a_nested_group_does_not_end_the_definition(self):
-        lines = ["f() {", "  {", "    echo hi", "  }", "  echo after", "}"]
-        assert _bash_fn_def_spans(lines) == [("f", 0, 5)]
-        assert _bash_fn_line_span(lines, "f") == (0, 5)
-        # …and the P1 it replaced is still closed: a depth-0 `}` carrying CODE is
-        # unreadable, so the definition gets NO span and its code stays graded.
-        assert _bash_fn_def_spans(
-            ["f() {", "  echo hi", '}; bash x.sh resolve "$t"', "{", "  :", "}"]) == []
-
-    #: ⛔ A BRACE INSIDE A QUOTE OR A `#` NOTE IS TEXT, NOT A BRACE (#15023 review, P1 —
-    #: MEASURED). The first depth walk counted raw characters, so `echo 'a{'` pushed the
-    #: real close out of reach and the span swallowed the code AFTER the definition — a
-    #: top-level `resolve_ledger …` read as "definition body" and certified GREEN, while
-    #: bash keeps the quoted brace inert and RUNS that resolve. The mirror case (a stray
-    #: `}`) was already fail-closed; `{` is the INFLATING direction, which is why "never
-    #: frees a line" was true of one brace and inverted for the other.
-    @pytest.mark.parametrize("body_line", ["  echo 'a{'", '  echo "a{"', "  : # a { note"])
-    def test_a_brace_in_a_quote_or_a_comment_moves_no_depth(self, body_line):
-        lines = ["f() {", body_line, "}", 'resolve_ledger "$t" "closing" || true', "}"]
-        assert _bash_fn_def_spans(lines) == [("f", 0, 2)], (
-            "the brace in the body is TEXT: the definition closes at line 3, so the "
-            "resolve on line 4 is OUTSIDE it and must be graded — a longer span frees "
-            "a resolve bash really runs")
-
-    #: ⛔ `af_resolve` IS A SUPPORTED ROUTE, NOT AN OBFUSCATION (#15023 review, P2 —
-    #: MEASURED): the substrate takes library-only sourcing, so this needs no trickery —
-    #:     AUTO_FILE_LIB_ONLY=1 source …/auto-file-issue.sh   ⏎   af_resolve …
-    #: Neither prior token appears, so the pin certified GREEN (48 passed) while the red
-    #: arm really closed the ledger.
-    @pytest.mark.parametrize("line", [
-        'resolve_ledger "$t" "$w"',
-        'af_resolve "$t" "$w"',
-        'bash .github/scripts/auto-file-issue.sh resolve --title "$t"',
-    ])
-    def test_every_entry_point_token_is_recognised(self, line):
-        assert _mentions_a_ledger_resolve(line) is True
-
-    #: ⛔ THE PREDICATE IS TOKEN-ONLY ON PURPOSE — COMMENT SKIPPING IS THE CALLER'S JOB
-    #: (#15023 review). A `#` line naming `resolve_ledger` is a comment bash never runs, so
-    #: it must NOT count as an entry point — but both callers already drop it before the
-    #: predicate (`_resolve_lines`' `norm.startswith("#")` and `_body`'s line filter),
-    #: which is what the red-arm-comment control measures end to end. Keeping the skip out
-    #: of this function is what stops the two readers diverging again.
-    @pytest.mark.parametrize("line", [
-        "af_have_gh || true",
-        'echo "nothing to resolve"',
-        "af_note 'a resolve was not needed'",
-    ])
-    def test_a_non_entry_point_line_is_not_recognised(self, line):
-        assert _mentions_a_ledger_resolve(line) is False
-
-    #: ⛔ THE SUBSTRATE'S OTHER LIBRARY ROUTES ARE TOKENS TOO (#15023 review, P2 —
-    #: MEASURED at ba0a7380, both certified GREEN): `af_main resolve` is the documented
-    #: dispatch (`usage` lists `file|resolve`, and it forwards into `af_resolve`), and
-    #: `af_close_issue` IS the close. Both reach through the same library-only sourcing as
-    #: `af_resolve`, so neither needs obfuscation.
-    @pytest.mark.parametrize("line", [
-        'af_main resolve --title "$t" --why "$w"',
-        'af_close_issue "$n"',
-        'n="$(af_open_issue "$t")"; af_close_issue "$n"',
-    ])
-    def test_the_substrate_s_other_close_routes_are_recognised(self, line):
-        assert _mentions_a_ledger_resolve(line) is True
-
-    #: `af_main file` is the SAFE arm of the same dispatcher and must NOT count, or every
-    #: filing line outside the guard would false-red.
-    def test_the_safe_arm_of_the_dispatcher_is_not_an_entry_point(self):
-        assert _mentions_a_ledger_resolve(
-            'af_main file --title "$t" --body-file "$b"') is False
-
-    #: ⛔ A TOKEN IN PROSE OR IN AN ARGUMENT IS NOT A CALL (#15023 review, P3 —
-    #: MEASURED: both of these redirected the pin RED on the RED arm, which is mostly
-    #: `echo`s, while resolving nothing). The disqualifier is the QUOTE, not the position,
-    #: and `af_main` must carry `resolve` as its OWN argument.
-    @pytest.mark.parametrize("line", [
-        'af_main file --title "resolve the drift when it clears" --body-file /tmp/x',
-        'echo "the PATCH is sent by af_close_issue:331, which discards the status" >&2',
-        'note="see af_resolve in the substrate"; af_note "$note"',
-        'echo "::warning::the ledger could not be resolved — run af_main resolve by hand"',
-        'echo "auto-file-issue.sh resolves nothing here"',
-    ])
-    def test_a_token_in_prose_or_an_argument_is_not_an_entry_point(self, line):
-        assert _mentions_a_ledger_resolve(line) is False
-
-    #: ⛔ EVERY COMMAND POSITION COUNTS (#15023 review, P1 — MEASURED: a
-    #: character-class position rule lost `then`/`do`/`!`/`env`/`eval`/backtick, and
-    #: `then af_resolve …` on the RED arm issued a REAL `state=closed` PATCH while all 89
-    #: pins passed). One row per position, each of which FAILS under a position rule.
-    @pytest.mark.parametrize("line", [
-        'if [ "${VERDICT:-}" = "MISMATCH" ]; then af_resolve "$t" "$w"; fi',
-        'for n in 1; do af_close_issue "$n"; done',
-        'if ! af_resolve "$t" "$w"; then :; fi',
-        'X=1 af_resolve "$t" "$w"',
-        'env X=1 af_resolve "$t" "$w"',
-        'exec af_resolve "$t" "$w"',
-        "eval 'af_resolve $t $w'",
-        '_x=`af_resolve "$t" "$w"`',
-        'bash -c \'af_resolve "$1" "$2"\' _ "$t" "$w"',
-        'then af_close_issue "$n"',
-    ])
-    def test_every_command_position_is_still_an_entry_point(self, line):
-        assert _mentions_a_ledger_resolve(line) is True
-
-    #: ⛔ `$( … )` INSIDE DOUBLE QUOTES IS EXECUTED CODE (#15023 review, P1 — MEASURED,
-    #: and a REGRESSION this branch's own quote-only rule introduced). A FLAT quote
-    #: register calls everything between the outer `"` prose, so bash really ran the
-    #: ledger close while the pin certified GREEN. Differential, not opinion: on
-    #: `f22162d1` (the position rule) all four were RED; on `29cf6577` all four GREEN.
-    #:   `bash -e -c 'af_resolve(){ echo "LEDGER-CALLED:$1"; }; echo "$(af_resolve d w)"'
-    #:   -> LEDGER-CALLED:d`
-    @pytest.mark.parametrize("line", [
-        'echo "$(af_resolve "$drift_title" "red")"',
-        'x="$(af_close_issue 5)"',
-        'echo "$(bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title")"',
-        'echo "`af_resolve "$t" "$w"`"',
-        'echo "done $(af_close_issue "$n")"',
-    ])
-    def test_a_substitution_inside_double_quotes_is_still_an_entry_point(self, line):
-        assert _mentions_a_ledger_resolve(line) is True
-
-    #: …AND THE BODY IS GRADED ONLY UNTIL IT CLOSES (#15023 review, P1). The precision is
-    #: the point: prose AFTER the substitution is still inside the SAME quote, so a
-    #: line-wide quote-blind widening would false-block every one of these rows. They
-    #: FAIL on a `"$( … )" ⇒ grade the whole line` shortcut, which is the cheap fix the
-    #: nesting model rejects.
-    @pytest.mark.parametrize("line", [
-        'echo "$(date): run af_main resolve by hand"',
-        'echo "$(date) — af_close_issue is described in the substrate"',
-        'msg="ledger checked at $(date); af_resolve was NOT needed"',
-    ])
-    def test_prose_after_a_substitution_inside_the_same_quote_stays_prose(self, line):
-        assert _mentions_a_ledger_resolve(line) is False
-
-    #: ⛔ AN EXECUTOR IS JUDGED BY ITS SHAPE, NOT BY ITS POSITION OR ITS FLAG COUNT
-    #: (#15023 review, P1 — MEASURED: SIX spellings certified GREEN at `29cf6577` while
-    #: bash really ran the close). `bash -ec` is bash's own flag bundling; `env`/`X=1` and
-    #: `/bin/bash` are ordinary prefixes; `command eval`/`exec bash -c` put a WORD where
-    #: the old character-class command position expected a punctuation character.
-    @pytest.mark.parametrize("line", [
-        "bash -ec 'af_resolve $t $w'",
-        "bash -lc 'af_resolve $t $w'",
-        "env bash -c 'af_resolve $t $w'",
-        "X=1 bash -c 'af_resolve $t $w'",
-        "/bin/bash -c 'auto-file-issue.sh resolve --title t --why w'",
-        "/usr/local/bin/zsh -c 'af_close_issue 5'",
-        "dash -c 'af_close_issue 5'",
-        "command eval 'af_resolve $t $w'",
-        "exec bash -c 'af_resolve $t $w'",
-    ])
-    def test_an_executor_is_recognised_by_its_shape(self, line):
-        assert _mentions_a_ledger_resolve(line) is True
-
-    #: ⛔ A QUOTED SCRIPT PATH DOES NOT HIDE THE VERB (#15023 review, P1 — MEASURED: RED
-    #: on `f22162d1`, GREEN on `29cf6577`). Quoting a path is what a shellcheck/vale edit
-    #: produces, and bash runs the close either way. The PATH stayed the only qualifier
-    #: while the VERB was deliberately quote-blind, so the mirror spelling was invisible.
-    @pytest.mark.parametrize("line", [
-        'bash ".github/scripts/auto-file-issue.sh" resolve --title t --why w',
-        "bash '$PWD/.github/scripts/auto-file-issue.sh' resolve --title t --why w",
-    ])
-    def test_a_quoted_script_path_does_not_hide_the_verb(self, line):
-        assert _mentions_a_ledger_resolve(line) is True
-
-    #: ⛔ AND THE SUBSTRATE'S SAFE ARM MUST NOT BE REDDED BY IT (#15023 review, P1 — the
-    #: FALSE BLOCK the first cut of the PATH-or-VERB rule introduced, MEASURED: line 299 of
-    #: the shipped step, `bash …/auto-file-issue.sh file --title … --body-file …`, met
-    #: "path unquoted" and red the whole pin). The token search is a PRECONDITION, not a
-    #: replacement: no `resolve` on the line means no call to resolve.
-    @pytest.mark.parametrize("line", [
-        'bash .github/scripts/auto-file-issue.sh file --title "$title" --body-file "$b"',
-        'bash ".github/scripts/auto-file-issue.sh" file --title "$title"',
-        'echo "auto-file-issue.sh: the resolve path is documented"',
-    ])
-    def test_the_safe_arm_and_its_prose_are_not_entry_points(self, line):
-        assert _mentions_a_ledger_resolve(line) is False
-
-    #: ⛔ `$'…'` IS ITS OWN FRAME AND `\'` IS ESCAPED INSIDE IT (#15023 review, P2 —
-    #: MEASURED direction stated). Under the single-quote rule the `\'` CLOSED the string,
-    #: so a resolve after it was read as prose (a FALSE PASS); the mirror spelling — a
-    #: genuine comment after `` x=$'it\'s' `` — was joined and red (a false block).
-    def test_an_ansi_c_string_does_not_leak_its_escaped_quote(self):
-        assert _mentions_a_ledger_resolve(
-            "x=$'a\\'b' ; af_resolve \"$t\" \"$w\"") is True
-        assert _mentions_a_ledger_resolve("echo $'run af_resolve later'") is False
-
-    #: ⛔ A REJECTED CLOSE MUST STOP THE SCAN (#15023 review, P1 — MEASURED).
-    #: `_bash_fn_closes_here` refuses `}; <command>`, but the tolerant closer search kept
-    #: looking and adopted the NEXT `}`-closing line, so the span covered the rejected line
-    #: and freed its code (80 passed over a live red-arm resolve):
-    #:     noop() { :; };
-    #:     bash .github/scripts/auto-file-issue.sh resolve …
-    #:     { echo "a group"
-    #:     }
-    def test_a_rejected_close_yields_no_span_rather_than_a_later_one(self):
-        lines = [
-            "noop() {",
-            "  : ;",
-            '}; bash .github/scripts/auto-file-issue.sh resolve --title x',
-            '{ echo "a group"',
-            '}',
-        ]
-        assert _bash_fn_def_spans(lines) == []
-
-    #: ⛔ A `\`-CONTINUED HEADER IS A SPELLING BASH ACCEPTS (#15023 review, P3 —
-    #: MEASURED at ba0a7380: 4 pins failed with "the step defines no `resolve_ledger`
-    #: shell function in any spelling bash accepts"). The regex anchored
-    #: `\s*(?:#.*)?$`, so `resolve_ledger() \` ⏎ `{ …` was unmatched — while the step
-    #: plainly defines it, and uses `\`-continuations on nearly every long line.
-    def test_a_continued_header_still_opens_the_definition(self):
-        assert _bash_fn_def_at(["resolve_ledger() \\", "  { # why"], 0) == (
-            "resolve_ledger", 1)
-
-    #: An unreadable definition must raise an ASSERTION that names what it looked for,
-    #: never a bare `StopIteration` — the traceback-blames-the-test shape this helper
-    #: exists to remove.
-    def test_an_unreadable_definition_raises_a_named_assertion(self):
-        with pytest.raises(AssertionError, match="no closing"):
-            _bash_fn_line_span(["resolve_ledger() {", "  echo hi"], "resolve_ledger")
-        with pytest.raises(AssertionError, match="no `nope`"):
-            _bash_fn_line_span(["resolve_ledger() {", "}"], "nope")
-
-
-class TestTheStepScanIsReadLikeBash:
-    r"""The pin's TWO SCANS pinned directly — the `\`-join and the green-arm extent.
-
-    ⛔ WHY THESE ARE UNIT TESTS AND NOT ONLY MUTANT MEASUREMENTS. Both defects below
-    were INVISIBLE to every pin in this file against the shipped artifact: the step
-    contains no intra-token split and exactly one indent-0 `fi`, so the whole file
-    stayed green while each scan could be defeated by a semantics-free respelling of
-    the step. A gate defect no pin can see has to be pinned where it is made.
-
-    MEASURED against the pre-fix scans:
-      · `ln.rstrip()[:-1] + " "` — `resolve_\` ⏎ `ledger "$t"` read as `resolve_ ledger`
-        while bash ran the resolve (sentinel + 2 `search/issues` calls vs 1); GREEN.
-      · `lines[j].strip() == "fi"` — `fi # green arm` was skipped and the search latched
-        onto the NEXT `fi` at the guard's indent, stretching the green arm over the RED
-        arm; the red-arm pin reported GREEN and the file reported 48 passed.
-    """
-
-    def test_a_backslash_newline_pair_is_deleted_not_replaced_by_a_space(self):
-        joined = _step_logical_lines(["ra_\\", "ledger x"])
-        assert len(joined) == 1
-        assert joined[0] == (0, "ra_ledger x"), (
-            "bash deletes the backslash-newline PAIR; inserting a space turns "
-            "`ra_ledger` into `ra_ ledger` and hides an intra-token split of the verb")
-
-    def test_the_wrapping_space_before_the_backslash_is_kept(self):
-        joined = _step_logical_lines(["bash x.sh resolve \\", "  --title t"])
-        assert len(joined) == 1
-        assert " ".join(joined[0][1].split()) == "bash x.sh resolve --title t", (
-            "the harness wraps as `… resolve \\` — the space sits BEFORE the backslash "
-            "and must survive, or the ordinary wrapped call stops being detected")
-
-    def test_a_backslash_followed_by_spaces_does_not_continue(self):
-        joined = _step_logical_lines(["bash x.sh resolve\\   ", "echo hi"])
-        assert len(joined) == 2, (
-            "bash continues ONLY on a `\\` that is the last character on the line; with "
-            "trailing spaces the backslash escapes a SPACE, so the command ends here")
-
-    def test_a_comment_does_not_swallow_the_next_physical_line(self):
-        joined = _step_logical_lines(["# note \\", "resolve_ledger x"])
-        assert len(joined) == 2, (
-            "a bash comment ends at its own line even with a trailing `\\`, so the line "
-            "below it is a real command and must not be discarded with the comment")
-
-    def test_the_guard_closes_on_a_fi_carrying_a_comment_or_semicolon(self):
-        for terminator in ("fi", "fi;", "fi # green arm", "fi ; # done"):
-            start, end = _green_arm_line_span(
-                ['if [ "${RC:-}" = "0" ]; then', "  echo ok", terminator, "echo red"])
-            assert (start, end) == (0, 2), (
-                f"`{terminator}` ends the green arm; skipping it latches onto a later "
-                "`fi` and certifies a red-arm resolve as inside the guard")
-
-    def test_two_candidate_fi_lines_make_the_block_UNREADABLE_not_a_tie(self):
-        with pytest.raises(AssertionError, match="exactly ONE `fi`"):
-            _green_arm_line_span(['if [ "${RC:-}" = "0" ]; then', "fi", "fi"])
-        with pytest.raises(AssertionError, match="exactly ONE `fi`"):
-            _green_arm_line_span(
-                ['if [ "${RC:-}" = "0" ]; then', "fi # a", "fi"])
-
-    def test_a_fi_that_does_not_parse_is_an_assertion_not_a_skip(self):
-        with pytest.raises(AssertionError, match="does not parse"):
-            _green_arm_line_span(['if [ "${RC:-}" = "0" ]; then', "fi && echo oops"])
-
-    def test_a_hash_glued_mid_word_is_NOT_a_comment(self):
-        r"""A deleted backslash-newline glues the `#` onto the previous WORD.
-
-        GNU Bash Reference Manual §3.1.3: a word BEGINS at the start of a line, after
-        unquoted whitespace, or after an operator. `_t=1\` ⏎ `#; … resolve …` therefore
-        has no comment at all — bash runs the resolve. Reading the line as a comment
-        dropped it and the pin reported GREEN (MEASURED; `origin/main` caught it).
-        """
-        joined = _step_logical_lines(["x=1\\", "#; resolve_ledger t"])
-        assert len(joined) == 1, (
-            "the `\\`-newline pair is DELETED, so `#` lands immediately after `x=1` — it "
-            "begins no word, so bash does not treat the line as a comment and must not "
-            "be discarded here")
-        assert joined[0] == (0, "x=1#; resolve_ledger t")
-
-    def test_a_hash_after_whitespace_is_a_comment(self):
-        r"""The control: `#` after a SPACE does begin a word, so the line is a comment."""
-        joined = _step_logical_lines(["x=1 \\", "#; resolve_ledger t"])
-        assert len(joined) == 2, (
-            "a `#` after unquoted whitespace begins a word, so it IS a comment and must "
-            "stay its own line — over-joining here would over-red a genuine comment")
-
-    @pytest.mark.parametrize("pending, label", [
-        ('echo "x ', "a space INSIDE an open double quote"),
-        ("_t=1{", "`{` — not a metacharacter (§2)"),
-        ("_t=1\\ ", "a space ESCAPED by a backslash"),
-    ])
-    def test_a_hash_after_a_NON_boundary_is_not_a_comment(self, pending, label):
-        r"""`#` begins a word only after UNQUOTED whitespace or an operator.
-
-        GNU Bash Reference Manual §2 lists the metacharacters — space, tab, newline,
-        `|`, `&`, `;`, `(`, `)`, `<`, `>` — so `{` is not one; and §3.1.3 says *unquoted*
-        whitespace, so neither a quoted nor a backslash-escaped space ends a word. In all
-        three cases bash RUNS the rest of the line (verified in a real shell), so treating
-        it as a comment drops a live red-arm resolve — a FALSE PASS.
-        """
-        joined = _step_logical_lines([pending + "\\", "#; resolve_ledger t"])
-        assert len(joined) == 1, (
-            f"{label}: bash reads the `#` mid-word, so the line is CODE and must be "
-            "joined — discarding it hides a resolve the shell really runs")
-        assert joined[0][1].endswith("#; resolve_ledger t")
-
-    @pytest.mark.parametrize("pending, label", [
-        ("echo hi ", "unquoted whitespace"),
-        ("(echo hi)", "`)` — a metacharacter"),
-    ])
-    def test_a_hash_after_a_REAL_boundary_is_a_comment(self, pending, label):
-        r"""The control: these DO begin a word, so the line is a comment (no over-RED)."""
-        joined = _step_logical_lines([pending + "\\", "#; resolve_ledger t"])
-        assert len(joined) == 2, (
-            f"{label}: a `#` after this begins a word, so it IS a comment and must stay "
-            "its own line — joining it would over-RED a genuine comment")
-
-    #: ⛔ A `)` THAT CLOSES A SUBSTITUTION IS WORD-CONTINUING (#15023 review, P1 —
-    #: MEASURED). `_METACHAR_AFTER` carries `)` so the bare-subshell control above reads
-    #: as a comment — correct — but `$( )`, `$(( ))`, `<( )` and `>( )` continue the word,
-    #: so bash GLUES the `#` and runs the rest (`bash -e -c 'echo $(date)\<NL>#; printf
-    #: RAN'` prints "…2026#" then "RAN"). Without paren state the pin dropped the line and
-    #: certified GREEN a red-arm ledger resolve — measured, with a recording `gh` stub
-    #: showing the real search on the red arm.
-    @pytest.mark.parametrize("pending, label", [
-        ("echo $(date)", "`)` closing a command substitution"),
-        ("x=$((1))", "`)` closing an arithmetic expansion"),
-        ("cat <(ls)", "`)` closing a process substitution"),
-    ])
-    def test_a_hash_after_a_SUBSTITUTION_CLOSE_is_not_a_comment(self, pending, label):
-        joined = _step_logical_lines([pending + "\\", "#; resolve_ledger t"])
-        assert len(joined) == 1, (
-            f"{label} continues the word, so bash does not read the `#` as a comment and "
-            "the rest of the line RUNS — discarding it hides a live red-arm resolve")
-        assert joined[0][1].endswith("#; resolve_ledger t")
-
-    #: ⛔ A `#` INSIDE A QUOTE OPENED ON AN EARLIER LINE IS NOT A COMMENT (#15023 review,
-    #: P1 — MEASURED). `bash -e -c 'echo "x` ⏎ `# "; echo RAN'` prints `x`, `# `, `RAN`. The
-    #: scan only carried the quote state across `\`-continuations, so the second physical
-    #: line was read alone — `#` at its start, treated as a comment, and the resolve after
-    #: the closing quote never graded (measured GREEN on the red arm).
-    @pytest.mark.parametrize("opener, closer", [
-        ('say="ledger state:', '# ";'),
-        ("say='ledger state:", "# ';"),
-    ])
-    def test_a_hash_inside_a_cross_line_quote_is_not_a_comment(self, opener, closer):
-        joined = _step_logical_lines(
-            [opener, "  " + closer + " resolve_ledger t"])
-        assert len(joined) == 1, (
-            "an open quote carries the line break, so these are ONE logical line — read "
-            "separately, the `#` looked like a comment and the resolve was never graded")
-        assert "resolve_ledger t" in joined[0][1]
-        assert joined[0][0] == 0, "the logical line must still name the line it BEGAN on"

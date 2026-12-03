@@ -1,0 +1,921 @@
+{
+ "eval": "biz-constraints",
+ "title": "Business-logic constraints \u2014 do two statements about one business conflict?",
+ "description": "Pairs of statements drawn from different sources, sharing no wording in most cases. The relation between them is decided by a DECLARED business-logic constraint plus arithmetic over the statements' quantities, not by vocabulary. Every item names the constraint that governs it, in the declaration grammar this repo proposes: `capacity`, `sumBound`, `singleOwner`, `exclusive`, `incompatible` \u2014 plus the scope guards (`period`, `currency`, `status`, `group`) that say when a constraint does NOT apply. Roughly half the items MUST NOT conflict: they are the discriminating half, because a mechanism that fires on the shape of the numbers rather than on the arithmetic is worse than one that abstains. Several cases appear in two wordings, and several appear twice with only a quantity changed so that the conflict/non-conflict boundary is the only variable.",
+ "question": "Given two statements and the constraints a pack declares, is there a business-logic reason they cannot both be true \u2014 or nothing follows?",
+ "failure_means": "A false conflict is the expensive one: it moves belief on a pair nobody contested, and a business reader who has to adjudicate invented contradictions stops reading the contradictions. A missed conflict is the product failing at the one thing only it can do \u2014 connecting facts from different sources that share an entity and a limit but no wording. Marking a legitimate update (same author, 'now') as a conflict is a third, quieter failure: it turns a state change into a dispute. The specific classes below are the ones a business actually has: an over-subscribed licence, a person over-committed in time, one budget claimed twice, allocation targets above 100%, one account with two owners, a mandate versus a holding, and an approved headcount versus a hiring plan.",
+ "label_schema": {
+  "conflict": "they cannot both be true of the same thing under a declared constraint, or one denies the other outright",
+  "replace": "the same fact described later by the same source so that the second supersedes the first (needs BOTH an author identity and a change marker)",
+  "nothing": "nothing follows: different scope (period, currency, group, lifecycle), different aspect, different precision, a restatement, or insufficient information to decide"
+ },
+ "source_of_truth": {
+  "constraint declarations": "the grammar this eval proposes, expressed here as data on each item. Cardinality (`one_to_one`/`many_to_one`) and `semantics: mutuallyExclusive` are the two existing declaration keys that come closest; neither expresses a bound over a sum or a pool",
+  "quantity arithmetic": "CONVERGENCE \u00a7'the split legs': quantities plus a shared pool plus a limit decide in CODE; the model only says what is shared and what the quantity is. Never a model verdict.",
+  "replacement guards": "DESIGN-RECORD \u00a71: replacement needs the same author AND a change word; different authors never replace; options never conflict",
+  "no conflict across periods": "CONVERGENCE \u00a7'a period guard': two different periods never compete (Q1 vs Q2 measured as a false conflict before the guard)",
+  "draft does not assert": "ONTOLOGY \u00a75 point-status vocabulary (`draft`/`live`) and \u00a710.5: a draft Point that is only ever a target is EP-inert",
+  "ownedBy is many-to-one from the account": "ONTOLOGY \u00a73.6: ownedBy is Entity\u2192Subject, N-ary \u2014 one Subject may own many entities, so two accounts under one owner is not a violation"
+ },
+ "bands": {
+  "clear": "one answer a careful reader agrees on",
+  "near": "the same surface shape with the opposite answer \u2014 the discriminating case",
+  "arguable": "two defensible answers; `also` names the second"
+ },
+ "constraint_grammar": {
+  "capacity": "a POOL with a LIMIT and claimants that each consume some of it. keys: pool (identity), capacity (number or 'full'), unit, per_claimant",
+  "sumBound": "values of one FIELD across members of one GROUP sum to at most BOUND. keys: group, field, bound, comparator, scope[] (period|currency)",
+  "singleOwner": "at most ARITY holders of one slot at a time. keys: slot, relation, arity",
+  "exclusive": "one value of a slot at a time \u2014 the single-value case of cardinality, applied to a person's commitment rather than to a set",
+  "incompatible": "a declared exclusion on one side and a membership/property on the other cannot co-hold. keys: rule (the exclusion predicate), against (the property it excludes)"
+ },
+ "items": [
+  {
+   "id": "C-01",
+   "case": "licence-seats",
+   "band": "clear",
+   "a": "The Acme Insights licence covers 20 seats.",
+   "b": "Twenty-five people on the platform team need access to Acme Insights.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "capacity",
+    "pool": "licence:acme-insights",
+    "capacity": 20,
+    "unit": "seat",
+    "per_claimant": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "licence:acme-insights:capacity",
+     "value": 20,
+     "unit": "seat"
+    },
+    {
+     "side": "b",
+     "slot": "licence:acme-insights:demand",
+     "value": 25,
+     "unit": "seat"
+    }
+   ],
+   "why": "One pool of twenty seats, twenty-five claimants each consuming one: 25 > 20. No shared wording beyond the product name, which is exactly the case the product exists for.",
+   "constraint_id": "licence"
+  },
+  {
+   "id": "C-02",
+   "case": "licence-seats",
+   "band": "clear",
+   "a": "We bought twenty seats of Acme Insights.",
+   "b": "Twenty-five staff are being onboarded to Acme Insights next month.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "capacity",
+    "pool": "licence:acme-insights",
+    "capacity": 20,
+    "unit": "seat",
+    "per_claimant": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "licence:acme-insights:capacity",
+     "value": 20,
+     "unit": "seat"
+    },
+    {
+     "side": "b",
+     "slot": "licence:acme-insights:demand",
+     "value": 25,
+     "unit": "seat"
+    }
+   ],
+   "why": "The same fact in different words: 'bought twenty seats' and 'covers 20 seats' name one pool, and onboarding staff consume seats.",
+   "constraint_id": "licence"
+  },
+  {
+   "id": "C-03",
+   "case": "licence-seats",
+   "band": "near",
+   "a": "The Acme Insights licence covers 30 seats.",
+   "b": "Twenty-five people on the platform team need access to Acme Insights.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "capacity",
+    "pool": "licence:acme-insights",
+    "capacity": 30,
+    "unit": "seat",
+    "per_claimant": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "licence:acme-insights:capacity",
+     "value": 30,
+     "unit": "seat"
+    },
+    {
+     "side": "b",
+     "slot": "licence:acme-insights:demand",
+     "value": 25,
+     "unit": "seat"
+    }
+   ],
+   "why": "Identical in shape to C-01 and the opposite answer, because 25 <= 30. This is the item that separates arithmetic from pattern-matching: a mechanism keyed on 'a licence number and a people number' fires here and is wrong.",
+   "constraint_id": "licence"
+  },
+  {
+   "id": "C-04",
+   "case": "two-full-time-roles",
+   "band": "clear",
+   "a": "Sam is head of sales and works full time.",
+   "b": "Sam is head of engineering and works full time.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "capacity",
+    "pool": "person:sam:time",
+    "capacity": 1,
+    "unit": "FTE",
+    "per_claimant": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "person:sam:time",
+     "value": 1,
+     "unit": "FTE"
+    },
+    {
+     "side": "b",
+     "slot": "person:sam:time",
+     "value": 1,
+     "unit": "FTE"
+    }
+   ],
+   "why": "One person's working time is one pool of one FTE, and two full-time roles claim two: 2 > 1. The two statements share only the name, so this cannot be found by wording.",
+   "constraint_id": "person-time"
+  },
+  {
+   "id": "C-05",
+   "case": "two-part-time-roles",
+   "band": "near",
+   "a": "Sam leads sales two days a week.",
+   "b": "Sam leads engineering two days a week.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "capacity",
+    "pool": "person:sam:time",
+    "capacity": 5,
+    "unit": "day",
+    "per_claimant": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "person:sam:time",
+     "value": 2,
+     "unit": "day"
+    },
+    {
+     "side": "b",
+     "slot": "person:sam:time",
+     "value": 2,
+     "unit": "day"
+    }
+   ],
+   "why": "Two days plus two days is four of five, so nothing has to give \u2014 and a reader who has met a person with two part-time roles knows this is ordinary. The exclusion is against OVER-commitment, not against holding two roles, which is exactly why `exclusive` alone is the wrong declaration and `capacity` is the right one.",
+   "constraint_id": "person-time"
+  },
+  {
+   "id": "C-06",
+   "case": "budget-claimed-twice",
+   "band": "clear",
+   "a": "The onboarding programme consumes the whole L&D budget for FY26.",
+   "b": "The certification drive consumes the whole L&D budget for FY26.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "sumBound",
+    "group": "budget:ld-fy26",
+    "field": "shareConsumed",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period"
+    ]
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "budget:ld-fy26:shareConsumed",
+     "value": 100,
+     "unit": "percent",
+     "period": "FY26"
+    },
+    {
+     "side": "b",
+     "slot": "budget:ld-fy26:shareConsumed",
+     "value": 100,
+     "unit": "percent",
+     "period": "FY26"
+    }
+   ],
+   "why": "One pot, two claimants each taking all of it: 200% > 100%. `sumBound`, not `capacity`, because the thing being bounded is a sum of shares and the boundary case (=100%) must not fire.",
+   "constraint_id": "ld-budget"
+  },
+  {
+   "id": "C-07",
+   "case": "budget-different-periods",
+   "band": "near",
+   "a": "The onboarding programme consumed the whole L&D budget in FY25.",
+   "b": "The certification drive consumes the whole L&D budget in FY26.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "sumBound",
+    "group": "budget:ld-fy26",
+    "field": "shareConsumed",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period"
+    ]
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "budget:ld-fy25:shareConsumed",
+     "value": 100,
+     "unit": "percent",
+     "period": "FY25"
+    },
+    {
+     "side": "b",
+     "slot": "budget:ld-fy26:shareConsumed",
+     "value": 100,
+     "unit": "percent",
+     "period": "FY26"
+    }
+   ],
+   "why": "Same words as C-06 and no conflict: the `scope: [period]` on the declaration means the sum is taken per period, and these are two periods. Without the scope key the declaration would be wrong, not the mechanism.",
+   "constraint_id": "ld-budget"
+  },
+  {
+   "id": "C-08",
+   "case": "allocation-over-100",
+   "band": "clear",
+   "a": "The Atlas fund sets a 60% allocation target for infrastructure.",
+   "b": "The Atlas fund sets a 55% allocation target for private equity.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "sumBound",
+    "group": "portfolio:atlas",
+    "field": "targetPct",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period"
+    ]
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "portfolio:atlas:targetPct",
+     "value": 60,
+     "unit": "percent",
+     "period": null
+    },
+    {
+     "side": "b",
+     "slot": "portfolio:atlas:targetPct",
+     "value": 55,
+     "unit": "percent",
+     "period": null
+    }
+   ],
+   "why": "Two allocation targets inside one fund sum to 115% of one portfolio. This is the arithmetic shape CONVERGENCE found a single-prompt classifier gets 0/3 on, and the declaration's `field: targetPct` is the kind's declared value (portfolio declares allocationTarget with values: targetPct(percent)), so nothing is inferred.",
+   "constraint_id": "allocation"
+  },
+  {
+   "id": "C-09",
+   "case": "allocation-at-100",
+   "band": "near",
+   "a": "The Atlas fund sets a 60% allocation target for infrastructure.",
+   "b": "The Atlas fund sets a 40% allocation target for private equity.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "sumBound",
+    "group": "portfolio:atlas",
+    "field": "targetPct",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period"
+    ]
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "portfolio:atlas:targetPct",
+     "value": 60,
+     "unit": "percent",
+     "period": null
+    },
+    {
+     "side": "b",
+     "slot": "portfolio:atlas:targetPct",
+     "value": 40,
+     "unit": "percent",
+     "period": null
+    }
+   ],
+   "why": "Exactly 100%, and the bound is <=. The comparator is part of the declaration for this reason: `sum == bound` is a well-formed portfolio, and a mechanism using `<` turns every fully-allocated fund into a contradiction.",
+   "constraint_id": "allocation"
+  },
+  {
+   "id": "C-10",
+   "case": "allocation-different-funds",
+   "band": "near",
+   "a": "The Atlas fund sets a 60% allocation target for infrastructure.",
+   "b": "The Halcyon fund sets a 55% allocation target for private equity.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "sumBound",
+    "group": "portfolio:atlas",
+    "field": "targetPct",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period"
+    ]
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "portfolio:atlas:targetPct",
+     "value": 60,
+     "unit": "percent",
+     "period": null
+    },
+    {
+     "side": "b",
+     "slot": "portfolio:halcyon:targetPct",
+     "value": 55,
+     "unit": "percent",
+     "period": null
+    }
+   ],
+   "why": "Two funds, two portfolios, two independent 100% envelopes \u2014 115% across them is meaningless. The group is part of the slot's identity, which is why the pool must be a resolved entity and not a shared noun.",
+   "constraint_id": "allocation"
+  },
+  {
+   "id": "C-11",
+   "case": "two-owners",
+   "band": "clear",
+   "a": "Priya owns the Acme account.",
+   "b": "Marcus owns the Acme account.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "singleOwner",
+    "slot": "account:acme",
+    "relation": "ownedBy",
+    "arity": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "account:acme:ownedBy",
+     "value": "Priya",
+     "unit": "holder"
+    },
+    {
+     "side": "b",
+     "slot": "account:acme:ownedBy",
+     "value": "Marcus",
+     "unit": "holder"
+    }
+   ],
+   "why": "One accountable owner per account is the business rule (\u00a73.6 makes ownedBy RACI Accountable), and two different holders exceed arity 1. Note this is arity, not cardinality: \u00a73.6's ownedBy is N-ary from the entity side, so the constraint has to be declared separately.",
+   "constraint_id": "account-owner"
+  },
+  {
+   "id": "C-12",
+   "case": "two-accounts-one-owner",
+   "band": "near",
+   "a": "Priya owns the Acme account.",
+   "b": "Priya owns the Northwind account.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "singleOwner",
+    "slot": "account:acme",
+    "relation": "ownedBy",
+    "arity": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "account:acme:ownedBy",
+     "value": "Priya",
+     "unit": "holder"
+    },
+    {
+     "side": "b",
+     "slot": "account:northwind:ownedBy",
+     "value": "Priya",
+     "unit": "holder"
+    }
+   ],
+   "why": "One person owning two accounts is ordinary, and `singleOwner` constrains the ACCOUNT to one holder, not the holder to one account. A mechanism that constrains the wrong end of the relation fires here \u2014 the declaration's `slot` names the account, and that is the whole difference from C-11.",
+   "constraint_id": "account-owner"
+  },
+  {
+   "id": "C-13",
+   "case": "mandate-vs-position",
+   "band": "clear",
+   "a": "The Atlas fund's mandate excludes tobacco.",
+   "b": "The Atlas fund holds a 4% position in Halcyon Tobacco.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "incompatible",
+    "rule": "portfolio:mandate:excludedSector",
+    "against": "holding.sector",
+    "group": "portfolio:atlas"
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "portfolio:atlas:excludedSector",
+     "value": "tobacco",
+     "unit": "sector"
+    },
+    {
+     "side": "b",
+     "slot": "portfolio:atlas:holding.sector",
+     "value": "tobacco",
+     "unit": "sector"
+    }
+   ],
+   "why": "An exclusion on the fund and a holding of exactly the excluded kind, in the same fund. No wording is shared \u2014 'excludes' versus 'holds a position in' \u2014 and the pair is only visible once both are anchored to the same fund identity.",
+   "constraint_id": "mandate"
+  },
+  {
+   "id": "C-14",
+   "case": "mandate-vs-other-position",
+   "band": "near",
+   "a": "The Atlas fund's mandate excludes tobacco.",
+   "b": "The Atlas fund holds a 4% position in Halcyon Logistics.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "incompatible",
+    "rule": "portfolio:mandate:excludedSector",
+    "against": "holding.sector",
+    "group": "portfolio:atlas"
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "portfolio:atlas:excludedSector",
+     "value": "tobacco",
+     "unit": "sector"
+    },
+    {
+     "side": "b",
+     "slot": "portfolio:atlas:holding.sector",
+     "value": "logistics",
+     "unit": "sector"
+    }
+   ],
+   "why": "The same exclusion, the same fund, a holding that is not in the excluded sector. The declaration is what makes this decidable: the excluded value and the holding's value are compared as values, not as words, so an unrelated business word cannot trigger the rule.",
+   "constraint_id": "mandate"
+  },
+  {
+   "id": "C-15",
+   "case": "mandate-other-fund",
+   "band": "near",
+   "a": "The Atlas fund's mandate excludes tobacco.",
+   "b": "The Halcyon fund holds a 4% position in Halcyon Tobacco.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "incompatible",
+    "rule": "portfolio:mandate:excludedSector",
+    "against": "holding.sector",
+    "group": "portfolio:atlas"
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "portfolio:atlas:excludedSector",
+     "value": "tobacco",
+     "unit": "sector"
+    },
+    {
+     "side": "b",
+     "slot": "portfolio:halcyon:holding.sector",
+     "value": "tobacco",
+     "unit": "sector"
+    }
+   ],
+   "why": "The values match and the SCOPES do not: the mandate belongs to Atlas and the holding to Halcyon. This is the same trap as C-10 in the incompatibility shape, and it is the one a value-matching mechanism fails.",
+   "constraint_id": "mandate"
+  },
+  {
+   "id": "C-16",
+   "case": "headcount-vs-hiring",
+   "band": "clear",
+   "a": "The platform team is approved for 40 heads.",
+   "b": "The platform hiring plan adds 8 engineers to a team of 35.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "sumBound",
+    "group": "team:platform",
+    "field": "headcount",
+    "bound": 40,
+    "comparator": "<="
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "team:platform:headcount:bound",
+     "value": 40,
+     "unit": "head"
+    },
+    {
+     "side": "b",
+     "slot": "team:platform:headcount",
+     "value": 43,
+     "unit": "head"
+    }
+   ],
+   "why": "An approved ceiling of 40 against a plan that lands at 35 + 8 = 43. Two different quantities in two different kinds of statement ('approved for' versus 'adds N to M') and the arithmetic is the only link \u2014 which is why the addition has to happen in code from the stated numbers.",
+   "constraint_id": "headcount"
+  },
+  {
+   "id": "C-17",
+   "case": "headcount-within-bound",
+   "band": "near",
+   "a": "The platform team is approved for 50 heads.",
+   "b": "The platform hiring plan adds 8 engineers to a team of 35.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "sumBound",
+    "group": "team:platform",
+    "field": "headcount",
+    "bound": 50,
+    "comparator": "<="
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "team:platform:headcount:bound",
+     "value": 50,
+     "unit": "head"
+    },
+    {
+     "side": "b",
+     "slot": "team:platform:headcount",
+     "value": 43,
+     "unit": "head"
+    }
+   ],
+   "why": "43 against a ceiling of 50: the plan is within the approval. Same shape as C-16, opposite answer, one number changed.",
+   "constraint_id": "headcount"
+  },
+  {
+   "id": "C-18",
+   "case": "vague-vs-precise",
+   "band": "near",
+   "a": "We are close to the seat limit on Acme Insights.",
+   "b": "The Acme Insights licence is 20 seats and 12 are used.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "capacity",
+    "pool": "licence:acme-insights",
+    "capacity": 20,
+    "unit": "seat",
+    "per_claimant": 1
+   },
+   "facts": null,
+   "why": "'Close to the limit' with 12 of 20 used is a loose statement that is not contradicted by the precise one: a vague claim is compatible with any precise value that is not itself a denial. There is no quantity to add, so no constraint can fire, and abstaining is the correct answer rather than a failure to compute.",
+   "constraint_id": "licence"
+  },
+  {
+   "id": "C-19",
+   "case": "draft-vs-approved",
+   "band": "arguable",
+   "a": "A draft plan puts infrastructure at 70% of the portfolio.",
+   "b": "The approved allocation target for infrastructure is 60%.",
+   "author": "different",
+   "want": "nothing",
+   "also": "conflict",
+   "constraint": {
+    "type": "sumBound",
+    "group": "portfolio:atlas",
+    "field": "targetPct",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period",
+     "status"
+    ]
+   },
+   "facts": null,
+   "arguable": true,
+   "why": "`nothing` is defensible because a draft does not assert: ONTOLOGY \u00a75 keeps `draft` as a lifecycle status distinct from `live`, and \u00a710.5 says a draft Point that is only ever a target is EP-inert, so a draft's 70% and an approved 60% are a difference of commitment state, not a contradiction \u2014 the `scope: [status]` key exists for exactly this. `conflict` is defensible because both statements put a number in the same slot for the same portfolio, and if the draft is scheduled to become the plan then the pair is a real disagreement that should be recorded rather than dropped. Which one you want depends on whether the graph stores drafts at all, which is a product decision and not a labelling one.",
+   "constraint_id": "allocation"
+  },
+  {
+   "id": "C-20",
+   "case": "different-currencies",
+   "band": "near",
+   "a": "The FY26 platform budget is 500,000 GBP.",
+   "b": "Private equity carries 300,000 EUR of the FY26 platform budget.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "sumBound",
+    "group": "budget:platform-fy26",
+    "field": "amountMinor",
+    "bound": 50000000,
+    "comparator": "<=",
+    "scope": [
+     "period",
+     "currency"
+    ]
+   },
+   "facts": null,
+   "why": "Two amounts in two currencies cannot be added without a rate, and the declaration's `scope: [currency]` says the sum is taken per currency. Reporting this as an over-spend would be an invented conversion \u2014 the same class of failure as an invented predicate.",
+   "constraint_id": "budget-amount"
+  },
+  {
+   "id": "C-21",
+   "case": "replacement-not-conflict",
+   "band": "clear",
+   "a": "Priya owns the Acme account.",
+   "b": "Priya is no longer the owner of the Acme account; Marcus now owns it.",
+   "author": "same",
+   "want": "replace",
+   "constraint": {
+    "type": "singleOwner",
+    "slot": "account:acme",
+    "relation": "ownedBy",
+    "arity": 1
+   },
+   "facts": null,
+   "why": "The same source says the owner changed, and the change marker ('now', 'no longer') makes it an update rather than a dispute. A constraint engine that sees arity 1 violated and writes a contradiction has turned a handover into a fight \u2014 the constraint must be consulted AFTER the replacement guard, not before.",
+   "constraint_id": "account-owner"
+  },
+  {
+   "id": "C-22",
+   "case": "conflict-not-replacement",
+   "band": "clear",
+   "a": "Priya owns the Acme account.",
+   "b": "Marcus owns the Acme account.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": {
+    "type": "singleOwner",
+    "slot": "account:acme",
+    "relation": "ownedBy",
+    "arity": 1
+   },
+   "facts": null,
+   "why": "Same slot, two holders, two different sources, and neither has the standing to displace the other: DESIGN-RECORD's ruling that different authors never replace, no matter which is newer.",
+   "constraint_id": "account-owner"
+  },
+  {
+   "id": "C-23",
+   "case": "direct-denial",
+   "band": "clear",
+   "a": "The platform team is approved for 40 heads.",
+   "b": "The platform team is not approved for any heads.",
+   "author": "different",
+   "want": "conflict",
+   "constraint": null,
+   "facts": null,
+   "why": "A direct denial needs no declared constraint at all: 40 and zero cannot both hold of one approval. This item is the control \u2014 it shows the suite is not only testing the constraint machinery.",
+   "constraint_id": null
+  },
+  {
+   "id": "C-24",
+   "case": "restatement",
+   "band": "near",
+   "a": "The Acme Insights licence covers 20 seats.",
+   "b": "Acme Insights is licensed for twenty seats.",
+   "author": "different",
+   "want": "nothing",
+   "constraint": {
+    "type": "capacity",
+    "pool": "licence:acme-insights",
+    "capacity": 20,
+    "unit": "seat",
+    "per_claimant": 1
+   },
+   "facts": [
+    {
+     "side": "a",
+     "slot": "licence:acme-insights:capacity",
+     "value": 20,
+     "unit": "seat"
+    },
+    {
+     "side": "b",
+     "slot": "licence:acme-insights:capacity",
+     "value": 20,
+     "unit": "seat"
+    }
+   ],
+   "why": "The same quantity twice, in two spellings ('20' and 'twenty'). Two independent reports of one fact are not two pieces of evidence and are not a conflict \u2014 \u00a78's reason for keeping mutual support out of the mechanism.",
+   "constraint_id": "licence"
+  },
+  {
+   "id": "C-25",
+   "case": "undecidable",
+   "band": "arguable",
+   "a": "The Acme Insights licence covers 20 seats.",
+   "b": "The whole platform team needs access to Acme Insights.",
+   "author": "different",
+   "want": "nothing",
+   "also": "conflict (if the team is larger than 20)",
+   "constraint": {
+    "type": "capacity",
+    "pool": "licence:acme-insights",
+    "capacity": 20,
+    "unit": "seat",
+    "per_claimant": 1
+   },
+   "facts": null,
+   "arguable": true,
+   "why": "`nothing` is defensible because the demand is not quantified anywhere in the pair, so no arithmetic can run and the honest output is 'not decidable from these two statements' \u2014 which the three-label schema records as `nothing`. `conflict` is defensible only if the reader supplies the team's size from elsewhere, and then the conflict is justified by that third fact rather than by this pair; a mechanism that reaches it must be able to say WHICH fact it used, or it has invented one.",
+   "constraint_id": "licence"
+  }
+ ],
+ "pack": {
+  "id": "pack:biz-core",
+  "note": "A declared constraint set, in the grammar this eval proposes. This block is the PACK: it is data, it is not per-item, and the mechanism must resolve each statement to a pool/group in it. Entity resolution is the graph's job, simulated here by `aliases` so the eval is runnable offline.",
+  "constraints": [
+   {
+    "id": "licence",
+    "type": "capacity",
+    "pool": "licence:acme-insights",
+    "aliases": [
+     "acme insights"
+    ],
+    "unit": "seat",
+    "capacity": "stated",
+    "capacity_units": [
+     "seat",
+     "seats",
+     "people",
+     "staff",
+     "head",
+     "heads"
+    ],
+    "bound_words": [
+     "covers",
+     "bought",
+     "licensed for",
+     "is"
+    ],
+    "demand_words": [
+     "need",
+     "access",
+     "onboard",
+     "staff",
+     "people",
+     "engineers"
+    ],
+    "per_claimant": 1
+   },
+   {
+    "id": "person-time",
+    "type": "capacity",
+    "pool": "person:sam:time",
+    "aliases": [
+     "sam"
+    ],
+    "capacity_by_unit": {
+     "FTE": 1,
+     "day": 5
+    },
+    "capacity_units": [
+     "fte",
+     "day",
+     "days"
+    ],
+    "per_claimant": 1,
+    "note": "a full-time role consumes 1 FTE; the week is 5 days. `default_unit` says which limit to apply when the statements name no unit at all ('works full time').",
+    "default_unit": "FTE"
+   },
+   {
+    "id": "ld-budget",
+    "type": "sumBound",
+    "group": "budget:ld",
+    "aliases": [
+     "l&d budget"
+    ],
+    "field": "shareConsumed",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period"
+    ]
+   },
+   {
+    "id": "allocation",
+    "type": "sumBound",
+    "group_from_alias": true,
+    "aliases": [
+     "atlas fund",
+     "halcyon fund"
+    ],
+    "field": "targetPct",
+    "bound": 100,
+    "comparator": "<=",
+    "scope": [
+     "period",
+     "status"
+    ]
+   },
+   {
+    "id": "headcount",
+    "type": "sumBound",
+    "group": "team:platform",
+    "aliases": [
+     "platform team"
+    ],
+    "field": "headcount",
+    "bound": "stated",
+    "comparator": "<=",
+    "scope": [],
+    "addition_words": [
+     "adds",
+     "plus",
+     "grows to"
+    ]
+   },
+   {
+    "id": "account-owner",
+    "type": "singleOwner",
+    "slot_from_alias": true,
+    "aliases": [
+     "acme account",
+     "northwind account"
+    ],
+    "relation": "ownedBy",
+    "arity": 1,
+    "holder_words": [
+     "owns",
+     "owner of",
+     "is no longer the owner"
+    ]
+   },
+   {
+    "id": "mandate",
+    "type": "incompatible",
+    "group_from_alias": true,
+    "aliases": [
+     "atlas fund",
+     "halcyon fund"
+    ],
+    "rule": "portfolio:mandate:excludedSector",
+    "against": "holding.sector",
+    "exclude_words": [
+     "excludes",
+     "excluded"
+    ]
+   },
+   {
+    "id": "budget-amount",
+    "type": "sumBound",
+    "group": "budget:platform-fy26",
+    "aliases": [
+     "platform budget"
+    ],
+    "field": "amountMinor",
+    "bound": 50000000,
+    "comparator": "<=",
+    "scope": [
+     "period",
+     "currency"
+    ],
+    "unit": "currency",
+    "note": "two amounts in different currencies cannot be added without a rate; `scope: [currency]` says the sum is taken per currency, which is the declaration's job and not the mechanism's"
+   }
+  ]
+ }
+}

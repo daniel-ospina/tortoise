@@ -83,8 +83,15 @@ class _ThreadRecordingClient:
         return _Resp()
 
 
+# The sink every pooled-client test points at. ONE definition: `_prod_env`
+# sets the env from it, and the reuse assertions scope their read to it — a
+# second literal would let a drift empty the set they assert on, and then the
+# failure message would blame POST counting instead of the drift (#13374).
+_SINK_4015 = "https://analytics4015.supabase.co"
+
+
 def _prod_env(monkeypatch):
-    monkeypatch.setenv("SUPABASE_URL", "https://analytics4015.supabase.co")
+    monkeypatch.setenv("SUPABASE_URL", _SINK_4015)
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "svc-4015")
     monkeypatch.delenv("SUPABASE_SERVICE_KEY", raising=False)
     monkeypatch.delenv("TORTOISE_TELEMETRY_STRICT", raising=False)
@@ -655,12 +662,44 @@ def test_track_analytics_event_is_only_called_from_the_off_loop_entry_point():
 class _PooledRecordingClient:
     """Records construction, POST and close separately, so a test can tell
     "one client built and KEPT" from "one client built and closed" (what a
-    ``with`` around a shared client would do) and can see the thread each POST
-    ran on."""
+    ``with`` around a shared client would do), and keeps ONE record per POST —
+    its url, payload, thread and the client that served it — in a single
+    append, so a concurrent poster cannot leave one entry's fields describing
+    three different POSTs (#13374).
+
+    ⛔ ``instances`` is a PROCESS-GLOBAL list, and the pooled client is a
+    process-wide cache (``ha._ANALYTICS_HTTP_CACHE``): any OTHER emitter alive
+    in the same shard process that builds a client inside a test's window
+    appends to it. Gating on ``len(instances)`` therefore reds a HEALTHY pool
+    and blames reuse for a construction the test never made — three distinct
+    shard reds on main, each passing serially and locally (#13374). The reuse
+    gates read ``calls`` instead; ``instances`` is kept because the cache-key
+    tests assert on it and because the construction count is still useful
+    DIAGNOSTIC evidence in a failure message.
+
+    ⚠️ WHY THESE GATES PIN THE CACHE KEY. The pool's cache is SINGLE-SLOT
+    (``_ANALYTICS_HTTP_CACHE`` is ``{"key", "client"}`` and a different key
+    REPLACES the entry), so a foreign emitter with a DIFFERENT sink key landing
+    BETWEEN the two emits supersedes this test's client and makes the second
+    emit legitimately build a new one. From inside the test that is
+    indistinguishable from a per-emit rebuild — both give two clients for two
+    POSTs — so no read of the POSTs can attribute it. The two reuse tests
+    therefore pin ``_analytics_http_key`` for their window, which removes the
+    supersede path entirely: the key cannot change, so a second client can only
+    mean the pool rebuilt. Key derivation is not what those two tests measure
+    (the sibling ``test_pooled_client_rebuilds_on_cache_key_change…`` pins it),
+    and the output-shaped reuse pin
+    (``test_pooled_client_reuses_one_tcp_connection_across_emits``, which counts
+    accepted TCP connections to its own loopback server) does not pin the key
+    either — so a key regression still reds there.
+    """
 
     instances: ClassVar[list] = []
-    posts: ClassVar[list] = []
-    threads: ClassVar[list[str]] = []
+    # One record per POST, appended as a SINGLE tuple — (url, payload, thread,
+    # client). The client is the OBJECT, never ``id()``: ids are only distinct
+    # while both objects are alive, so an id-based gate would silently pass a
+    # per-emit rebuild if nothing else retained the earlier clients.
+    calls: ClassVar[list] = []
     closes: ClassVar[int] = 0
     exits: ClassVar[int] = 0
 
@@ -675,8 +714,9 @@ class _PooledRecordingClient:
         return False
 
     def post(self, url, **kwargs):
-        type(self).posts.append((url, kwargs.get("json")))
-        type(self).threads.append(threading.current_thread().name)
+        # ONE append: a concurrent poster cannot split the record.
+        type(self).calls.append(
+            (url, kwargs.get("json"), threading.current_thread().name, self))
 
         class _Resp:
             status_code = 201
@@ -689,33 +729,84 @@ class _PooledRecordingClient:
 
 def _record_pooled_client(monkeypatch):
     _PooledRecordingClient.instances = []
-    _PooledRecordingClient.posts = []
-    _PooledRecordingClient.threads = []
+    _PooledRecordingClient.calls = []
     _PooledRecordingClient.closes = 0
     _PooledRecordingClient.exits = 0
     monkeypatch.setattr("httpx.Client", _PooledRecordingClient)
     return _PooledRecordingClient
 
 
+def _pin_cache_key(monkeypatch):
+    """Pin the pool's cache key for this test's window (#13374).
+
+    The pool's cache is single-slot, so a foreign emitter with a different sink
+    key landing between two emits SUPERSEDES this test's client and makes the
+    next emit build a new one — a healthy pool that reads, from the POSTs
+    alone, exactly like a per-emit rebuild. Pinning the key removes that
+    supersede path, so "a second client" can only mean "the pool rebuilt".
+
+    This deliberately does not weaken what the reuse tests pin: the key
+    derivation has its own test
+    (``test_pooled_client_rebuilds_on_cache_key_change_*``), and the
+    output-shaped reuse pin counts TCP connections without pinning the key.
+    """
+    monkeypatch.setattr(ha, "_analytics_http_key",
+                        lambda _url, _key: ("pinned-by-13374",))
+
+
+def _own_emits(rec, event_name, org_id="org-4462"):
+    """This test's own POSTs — this org, this event, this sink — as
+    ``[(thread, client)]``.
+
+    The scoping is what makes the read attributable: a construction that never
+    POSTs is not an emit at all, and another emitter's POST differs in its sink
+    (a straggler carrying its own url), in its event name, or in its org (the
+    ``__sink_canary__`` tick) — so it is not counted as one of the two
+    (#13374). An emit that IS this org/event/sink yet was served by another
+    client still shows up here: that is the regression these tests catch.
+
+    ⚠️ The one shape this cannot separate: a foreign emit of the SAME org, the
+    SAME event name and the SAME sink inside the window is, by every field a
+    POST carries, one of ours. Nothing in the payload distinguishes it, so it
+    would be counted — narrow, and unobserved to date.
+    """
+    return [(thread, client) for (url, payload, thread, client) in rec.calls
+            if url.startswith(_SINK_4015)
+            and (payload or {}).get("org_id") == org_id
+            and (payload or {}).get("event_name") == event_name]
+
+
 def test_pooled_client_is_reused_and_not_closed_between_emits(monkeypatch):
     """#4462 falsifier: ONE client, kept across emits.
 
-    Mutation 1 (construct per call, the pre-#4462 shape) → ``instances`` is 2.
+    Mutation 1 (construct per call, the pre-#4462 shape) → the two POSTs are
+    served by TWO DIFFERENT clients.
     Mutation 2 (wrap the shared client in ``with``) → ``exits`` is 1 after the
     first emit and the second pays a fresh handshake.
+
+    The gate is per-POST client identity, not ``len(instances)``: the latter
+    also counts a client built by any other emitter alive in the same shard
+    process, which reds a healthy pool (#13374). The cache key is pinned for
+    this window (``_pin_cache_key``), so the single-slot cache cannot be
+    superseded under the test either.
     """
     _prod_env(monkeypatch)
+    _pin_cache_key(monkeypatch)
     rec = _record_pooled_client(monkeypatch)
 
     first = ha._track_analytics_event("org-4462", "capture_cost", {"calls": 1})
     second = ha._track_analytics_event("org-4462", "capture_cost", {"calls": 2})
 
     assert first == second == "supabase", (first, second)
-    assert len(rec.instances) == 1, (
-        f"{len(rec.instances)} httpx.Client constructions for two emits — the "
-        "client is being rebuilt per event, which is the defect #4462 fixes"
+    mine = _own_emits(rec, "capture_cost")
+    assert len(mine) == 2, (
+        f"each emit must still issue exactly one POST: {rec.calls}")
+    clients = {client for _thread, client in mine}
+    assert len(clients) == 1, (
+        f"the two emits were served by {len(clients)} different clients — the "
+        "client is being rebuilt per event, which is the defect #4462 fixes "
+        f"(constructions seen in this process: {len(rec.instances)})"
     )
-    assert len(rec.posts) == 2, "each emit must still issue exactly one POST"
     assert rec.exits == 0, (
         "the shared client was used as a context manager, so the first emit "
         "CLOSED it — every later emit would pay a fresh handshake (#4462)"
@@ -728,8 +819,12 @@ def test_pooled_emit_reuses_one_client_off_the_event_loop(monkeypatch):
     both POSTs run on the dedicated telemetry pool, never ``MainThread``.
 
     Pins that reuse did not come at the cost of the #4015 off-loop contract.
+    The reuse half is per-POST client identity (not ``len(instances)``, which
+    any other emitter in this process inflates), with the cache key pinned for
+    the window so the single-slot cache cannot be superseded under it.
     """
     _prod_env(monkeypatch)
+    _pin_cache_key(monkeypatch)
     rec = _record_pooled_client(monkeypatch)
 
     async def _twice():
@@ -740,19 +835,28 @@ def test_pooled_emit_reuses_one_client_off_the_event_loop(monkeypatch):
 
     asyncio.run(_twice())
 
-    assert len(rec.instances) == 1, (
-        f"two off-loop emits built {len(rec.instances)} clients — the pool is "
-        "not being reused across the telemetry workers (#4462)"
+    mine = _own_emits(rec, "artifact_copied")
+    assert len(mine) == 2, (
+        f"each off-loop emit must issue exactly one POST: {rec.calls}")
+    # Per-POST client identity, not ``len(instances)``: the pool is a
+    # process-wide cache, so a construction by any OTHER emitter alive in this
+    # shard process inflates a global count while both of these POSTs were
+    # still served by one client (#13374 — the red this replaced).
+    clients = {client for _thread, client in mine}
+    assert len(clients) == 1, (
+        f"the two off-loop emits were served by {len(clients)} different "
+        "clients — the pool is not being reused across the telemetry workers "
+        f"(#4462); constructions seen in this process: {len(rec.instances)}"
     )
-    assert len(rec.threads) == 2, rec.threads
-    assert all(t != "MainThread" for t in rec.threads), (
-        f"the pooled analytics emit ran on the event loop: {rec.threads}"
+    threads = [thread for thread, _client in mine]
+    assert all(t != "MainThread" for t in threads), (
+        f"the pooled analytics emit ran on the event loop: {threads}"
     )
     assert all(
         t.startswith(monitoring.CONTROL_PLANE_TELEMETRY_WORKER_NAME)
-        for t in rec.threads
+        for t in threads
     ), (
-        f"the pooled emit ran on {rec.threads} — it must stay on the "
+        f"the pooled emit ran on {threads} — it must stay on the "
         f"telemetry pool ({monitoring.CONTROL_PLANE_TELEMETRY_WORKER_NAME})"
     )
 

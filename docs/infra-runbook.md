@@ -1059,8 +1059,12 @@ A `429` here is a DEFERRAL, not a lost capture **so long as the drain runs**: th
 on the client's durable substrate and the drain retries it (the cursor does not advance on a
 refusal) — but a refusal with no drain behind it is deferred forever, which is the P0
 condition #12992 measured: the cursor substrate EXISTED and a sweep had still shipped nothing,
-its only trigger dying `cli_missing` where the CLI is absent. Check the TRIGGER (`which tortoise`,
-plus `sweep-status.json`'s `reason`/`shipped`), never the directory: §3 of the research doc.
+its only trigger dying `cli_missing` where the CLI is absent. Check the TRIGGER (`sweep-status.json`'s
+`reason`/`shipped`, plus `<spool-parent>/capture-status.log`'s `store-sync CLI resolved via …` line
+(`~/.tortoise/capture-status.log` only under the default spool — the log sits beside the spool, so a
+`TORTOISE_CAPTURE_SPOOL_DIR` override moves it) — `cli_missing`
+now means NOTHING resolved, since a checkout recorded in `~/.tortoise/hook-src-dir` or
+`$TORTOISE_SRC_DIR` is tried before giving up), never the directory: §3 of the research doc.
 
 ### 4.1.1c The OTHER half of the same breach — `wait_bound_starved`
 
