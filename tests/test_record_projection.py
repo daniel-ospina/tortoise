@@ -2458,40 +2458,38 @@ def test_the_position_axis_is_read_from_the_props_carrier():
         rp._TERMINAL_POINT_SLOT, TERMINAL_STAGE_SLOT)
     predicate = rp._terminal_point_sql("p")
     position_props = (rp._POSITION_PROP_IS_CLOSED, rp._POSITION_PROP_PIPELINE_SLOT)
-    # BOTH ARMS BY FULL LITERAL, defaults included, against the LITERAL SPELLINGS
-    # (`'isClosed'` / `'pipelineSlot'`), never against a positional listing:
-    # building the expectation from the same order the arms read makes a SWAP
-    # invisible — measured: an ordered tuple of the two names, swapped, left the
-    # whole suite GREEN while the JSONB `<> 'false'` arm began reading
-    # `pipelineSlot`, so every point carrying ANY pipeline slot read TERMINAL and
-    # the MOVE re-parented relation rows at LIVE points (#15122 review cycle 4).
-    assert (
-        "OR coalesce(nullif(p.props -> 'isClosed', "
-        "'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
-        in predicate), predicate
-    assert ("props ->> 'isClosed'" not in predicate), predicate
-    assert (
-        f"OR coalesce(p.props ->> 'pipelineSlot', '') "
-        f"= '{TERMINAL_STAGE_SLOT}'"
-        in predicate), predicate
-    # …and the named constants are those spellings, so the arms above cannot read
-    # a name the pins do not cover (cycle 6 removed the ordered tuple that used to
-    # sit beside them: production surface with no production consumer, whose only
-    # possible red was a harmless reorder).
+    # …the named constants are the literal spellings, so an arm cannot read a name
+    # the golden below does not pin.
     assert rp._POSITION_PROP_IS_CLOSED == "isClosed", rp._POSITION_PROP_IS_CLOSED
     assert rp._POSITION_PROP_PIPELINE_SLOT == "pipelineSlot", (
         rp._POSITION_PROP_PIPELINE_SLOT)
+    # THE WHOLE PREDICATE, as one whitespace-normalized golden string — the only
+    # pin that catches an arm ADDED, dropped, reordered or respelled (a substring
+    # pin cannot, and it reds on a harmless re-wrap, so there are none left: this
+    # equality entails every one of them). Two additions that each INVERT the rule
+    # passed the whole suite before it: an `OR {alias}.status IS NULL` makes every
+    # status-less point terminal (the inverse of `live.py:155-157`, and `PointAdded`
+    # rows carry no `status` column at all), and a presence test
+    # (`props ? 'isClosed'`) makes `isClosed: false` read TERMINAL — the row-loss
+    # the JSONB form exists to avoid. A lowercase `is null` or a `jsonb_exists`
+    # rewrite evades any spelling ban, which is why the whole string is compared.
+    expected = (
+        "(p.status IN (" + ", ".join(f"'{s}'" for s in rp._TERMINAL_POINT_STATUSES)
+        + ") OR coalesce(p.outdated, false) = true "
+        "OR coalesce(nullif(p.props -> 'isClosed', 'null'::jsonb), "
+        "'false'::jsonb) <> 'false'::jsonb "
+        f"OR coalesce(p.props ->> 'pipelineSlot', '') = '{TERMINAL_STAGE_SLOT}')")
+    assert " ".join(predicate.split()) == expected, (predicate, expected)
+    # The predicate is COMPOSED, not written once: a dropped or doubled paren is a
+    # syntax error the DB-free suite cannot otherwise see (it emits a string), and
+    # the arms above are spliced at the tail of that composition.
+    assert predicate.count("(") == predicate.count(")"), predicate
+    assert predicate.startswith("(") and predicate.endswith(")"), predicate
     # The defaults ARE the "a prop-less row keeps its verdict" claim: a flipped
     # default makes every prop-less row terminal, so the `moved` conjunct fires at
     # every point that HAS a successor and a resolvable destination (the MOVE
     # re-parents `public.relation` rows between points — `public.point` is only
-    # READ). That consequence is already pinned by the full-literal assertions
-    # above; no weaker substring restatement is needed here.
-    # The predicate is COMPOSED, not written once: a dropped paren is a syntax
-    # error the DB-free suite cannot otherwise see (it emits a string), and the
-    # arms above are spliced at the tail of that composition.
-    assert predicate.count("(") == predicate.count(")"), predicate
-    assert predicate.startswith("(") and predicate.endswith(")"), predicate
+    # READ). Pinned by the golden above.
 
     # The carrier, from the writer that produces it.
     stage = pipeline.PipelineStage(stage_id="cancelled", label="Cancelled",
@@ -2518,8 +2516,9 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     # So drive REAL records through BOTH mutation shapes that carry a marker to a
     # `public.point` row — `PointRevised` (`from_payload=None`: extras ride the
     # flat payload verbatim; this IS the producer `update_point` uses,
-    # `sdk.py:24321-24324` `_emit_event("PointRevised", …, **emit_props)`) and `EntityMutated op=revise` (the record's op-dispatch
-    # shape, whose `drop` union is built AT ITS CALL SITE,
+    # `sdk.py:24321-24324` `_emit_event("PointRevised", …, **emit_props)`) and
+    # `EntityMutated op=revise` (the record's op-dispatch shape, whose `drop`
+    # union is built AT ITS CALL SITE,
     # `never_store.get(table) | {"cache_tier"}` — where a prior lane added
     # `cache_tier`, and where the union is a declaration-level test cannot see);
     # and require both props in each emitted `props` parameter. Together these
