@@ -17669,28 +17669,40 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 cursor = index - 1
                 while cursor >= 0 and structural[cursor] == "\\":
                     cursor -= 1
+                # ⛔ WHITESPACE HERE IS THE DESCENDANT COMBINATOR (#15049 review
+                # 40, P1, MEASURED). Skipping it silently erased that signal: in
+                # `[data-x] \!x`, `* \!x` and `:is(.a) \!x` the escape begins a
+                # NEW COMPOUND, and Chrome KEEPS all three (`cssRules` n=1) while
+                # a `previous`-only test called them dangling and dropped the rule
+                # — the tightest false PASS of this chain, because the surviving
+                # `cover` competitor was then invisible to the reader.
+                had_space = False
                 while cursor >= 0 and structural[cursor] in " \t\n\r\f":
                     cursor -= 1
+                    had_space = True
                 previous = structural[cursor:cursor + 1]
                 continues_ident = bool(previous) and (
                     previous.isalnum() or previous in "-_")
-                # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 review 39,
-                # P2, headless Chrome `cssRules`). An escape begins a legal
+                # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 reviews 39
+                # and 40, headless Chrome `cssRules`). An escape begins a legal
                 # ident-token at: the PRELUDE'S START, after `,` or `(`, after
-                # `#`/`.`/`|`, and after a COMBINATOR THAT FOLLOWS A COMPOUND.
+                # `#`/`.`/`|`, after a DESCENDANT COMBINATOR (whitespace), and
+                # after a `>`/`+`/`~` that FOLLOWS A COMPOUND.
                 # NOT after `:` (that starts a pseudo-class NAME, so `:\!x` is
                 # the unknown pseudo `!x` and the rule is dropped) and NOT after
                 # `&` (a nesting selector cannot be followed by a type selector)
                 # — Chrome drops both, so those stay fatal. A LEADING combinator
                 # is invalid on its own (`#video:fullscreen, + \!x` builds no
-                # rule), so a combinator only introduces an ident when a compound
+                # rule), so a `>`/`+`/`~` only introduces an ident when a compound
                 # precedes it.
-                # ⛔ `previous and …`, NOT `… in ">+~"` (#15049 review 39): the
-                # EMPTY string is a substring of every string, so `"" in ">+~"`
-                # is True and the combinator branch then sliced NEGATIVE indices
-                # — reading real characters from the end of the prelude.
+                # ⛔ `previous and …`, NOT `… in ">+~"`: the EMPTY string is a
+                # substring of every string, so `"" in ">+~"` is True and the
+                # branch then sliced NEGATIVE indices — reading real characters
+                # from the end of the prelude.
                 starts_ident = (not previous) or (
                     previous and previous in ",(#.|")
+                if had_space and previous and previous not in ",>+~(":
+                    starts_ident = True
                 if previous and previous in ">+~":
                     cursor_before = cursor - 1
                     while (cursor_before >= 0
@@ -19574,7 +19586,16 @@ class TestHeroVideoFullscreenLetterboxes:
                 ("#video:is(:fullscreen!important, :fullscreen), ",
                  ".\\!x", True),
                 ("#video:is(:fullscreen!important, :fullscreen), ",
-                 "|\\!x", True)):
+                 "|\\!x", True),
+                # ⛔ AND THE DESCENDANT COMBINATOR (#15049 review 40, P1,
+                # MEASURED): whitespace before the escape begins a NEW compound,
+                # so `[data-x] \\!x`, `* \\!x` and `:is(.a) \\!x` all build and
+                # their `cover` competitor must stay VISIBLE to the reader — the
+                # shape that was missing and produced the tightest false PASS of
+                # this chain.
+                ("#video:fullscreen, ", "[data-x] \\!x", True),
+                ("#video:fullscreen, ", "* \\!x", True),
+                ("#video:fullscreen, ", ":is(.a) \\!x", True)):
             _sheet = f"<style>{_prefix}{_member} {{ object-fit: contain }}</style>"
             _got = _fullscreen_object_fit_declarations(_sheet)
             if _expect_credit:
