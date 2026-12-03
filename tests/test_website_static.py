@@ -29922,10 +29922,15 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
         ⛔ EVERY JOB, not just `TIMED_JOBS` (#15106 review, P2): the first revision looped the two
         bounded jobs, so a `timeout-minutes` on a step of `verify-legal`/`verify-blog` was INVISIBLE —
-        and a bound that kills a healthy GATE job concludes `cancelled`, i.e. non-red, so the withheld
-        verdict would be silent. That is this PR's defect 1 one scope out, and this class's job-level
-        sibling (`test_the_jobs_declared_unbounded…`) already closes the same hole for the JOB.
-        Measured: `timeout-minutes: 1` on `verify-legal`'s checkout step left all pins GREEN.
+        and an ungraded bound is not a safe one: `timeout-minutes: 1` on `verify-legal`'s checkout
+        step left all pins GREEN, while in the workflow that same value kills a healthy CHECKOUT on
+        a GATE job. That is this PR's defect 1 one scope out — a false PASS in the pin, whose
+        runtime consequence is a false RED. ⛔ A killed STEP fails its job (RED); the non-red
+        `cancelled` belongs to a capped JOB and not to a step, which is this class's own polarity at
+        `:29640` and the workflow's at `deploy-pages.yml:77` — an earlier revision of this paragraph
+        said the opposite, and that inversion is corrected here (#15106 review round 4). This
+        class's job-level sibling (`test_the_jobs_declared_unbounded…`) already closes the same hole
+        for the JOB.
 
         Split out of the test so the closure and both directions can be exercised with synthetic
         workflows (`test_the_step_bound_grades_are_closed…`): a structural pin that can only read the
@@ -29960,8 +29965,13 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                     f"{label} is bounded at {bound} minutes, below this class's FLOOR of 5 minutes — "
                     "derived from the measured 3m12s / 192s checkout on the stalled run this class is "
                     "built on (192s x the 1.5x house margin = 288s -> 5). A bound tighter than the "
-                    "work it wraps kills that step on a healthy run, and every step after it, with the "
-                    "job concluding `cancelled` — non-red, so nothing downstream sees it")
+                    "work it wraps kills that step on a healthy run, and a killed STEP fails its job "
+                    "(RED — the non-red `cancelled` is the JOB cap's polarity, not a step's: `:29640`, "
+                    "`deploy-pages.yml:77`), so the cost is a false RED on a healthy deploy. The steps "
+                    "after it are NOT lost either: the `Post-deploy` gates carry `if: always()` "
+                    "(`deploy-pages.yml:636`, `:759`, `:893`) and still run. (#15106 review round 4: "
+                    "an earlier revision said this step concluded `cancelled` and silenced every step "
+                    "after it — both halves were the inverse of what the workflow records)")
                 if not uses:
                     # A `run:` step has NO post phase, so a bound on it is a tightening and there is
                     # no action to classify. Graded for shape above; nothing further to say. (Before
