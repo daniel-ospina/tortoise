@@ -423,13 +423,25 @@ _CMD_POSITION_WORDS = ("then", "do", "else")
 #:     heredoc body `fi` only                  -> span 155, real 205   TRUNCATED
 #:     `case "$x" in` / `  if ) : ;;` / `esac` -> AssertionError        refused (fail-closed)
 #:
-#: So the heredoc hazard is a TRUNCATION (category B, a false BLOCK), NOT the widening round 30
-#: described: a body `fi` reads as a closer and ends the arm early, which moves red-arm resolves
-#: OUTSIDE. `_bash_code_text` blanks `#` comments and quoted spans only, never a heredoc BODY,
-#: so body text is read as code in both directions. ⛔ THE FIX IS NOT A WIDER REGEX HERE — it
-#: needs here-document and `case`-region awareness in the span reader, i.e. the reader has to
-#: know where a heredoc BODY ends before it can decide what is code. That work is #15070, which
-#: carries these measurements rather than round 30's.
+#: A body `fi` in the GREEN arm is a TRUNCATION (a false BLOCK: the end lands early, so red-arm
+#: resolves are OUTSIDE). ⛔ BUT A BODY `fi` IN THE **RED** ARM IS THE FAIL-OPEN DIRECTION, AND
+#: THE ROUND-32 TEXT HERE SAID THE OPPOSITE (#15067 review round 33, P1/A — MEASURED, both
+#: halves). `_bash_code_text` blanks `#` comments and quoted spans only, never a heredoc BODY,
+#: so a red-arm body `fi` is a closer the SCAN reads and bash never closes: with any net +1
+#: offset the depth still reaches 0 at the guard's own `fi`, the walk runs on into the red arm,
+#: and the arm's end lands on that body line. Two routes measured, `bash -n` rc 0 in both, the
+#: RC=1 run's stub receiving `resolve --title t --why w`, `outside == []` (GREEN):
+#:
+#:     one `fi && true` at 0-idx 102 + `resolve` + `cat <<'EOF'` / `fi` / `EOF` -> span 206
+#:     `cat <<'EOF'` / `if ) : ;;` / `EOF` at 0-idx 154 + the same red-arm tail     -> span 209
+#:
+#: ⛔ SO THE END-OF-LINES ASSERTION IS **NOT** A FAIL-CLOSED GUARD AGAINST A MISSED CLOSER: it
+#: fires when nothing else supplies a landing site, and a red-arm heredoc body supplies one. The
+#: suite reds this only through `test_the_red_arm_scan_is_graded_on_crafted_inputs`, and for an
+#: unrelated reason (a hoist diagnosis); `test_no_ledger_resolve_is_reachable_from_a_red_reading`
+#: passes on both artifacts. DECLARED, OPEN, category A, tracked as #15070. ⛔ THE FIX IS NOT A
+#: WIDER REGEX HERE — it needs here-document and `case`-region awareness in the span reader, i.e.
+#: the reader has to know where a heredoc BODY ends before it can decide what is code.
 _CONTEXT_UNPAIRED_RE = re.compile(r"\[\[|\]\]|\(\(|\)\)|\bcase\b|\besac\b")
 
 
@@ -811,8 +823,11 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         "TEXT HERE CLAIMED THE OPPOSITE — that such a closer silently spanned to the next "
         "readable `fi` — WHICH IS FALSE (#15067 review round 32, P2/B — MEASURED): replacing "
         "EACH inner `fi` of the shipped arm with `fi && true`, one at a time, raises this "
-        "assertion every time (0-idx 102, 153, 195, 202). One missed closer cannot reach the "
-        "red arm, because the guard's own `fi` arrives at depth 0 and does not close")
+        "assertion every time (0-idx 102, 153, 195, 202) — WHEN THE REST OF THE ARTIFACT IS "
+        "CODE. ⛔ IT IS NOT A GUARANTEE: a red-arm HERE-DOCUMENT BODY `fi` is a closer the scan "
+        "reads and bash never closes, so the same missed closer then lets the walk run into "
+        "the red arm and the end lands on that body line (measured: span 206 and 209, GREEN, "
+        "the stub receiving `resolve`). Declared open, category A, tracked as #15070")
     return start, end
 
 
@@ -8736,10 +8751,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             RED: `    bash …resolve --title t --why w || true`
             RED: `  fi`
 
-        `bash -n` rc 0; the stub received `resolve --title t --why w`; `outside == []` — GREEN
-        — and the whole suite was `155 passed`. ⛔ AND REVERTING THE FIX LEFT `155 passed`
-        TOO, because no row read the arm's extent on an artifact where a closer sits on an
-        ordinary line — which is what this row does.
+        ⛔ AND THE SPELLING THIS ROW BUILDS IS `bash -n` **rc 2** (measured: inserting `  : ; fi`
+        at the guard's closer position makes the original `fi` stray — `syntax error near
+        unexpected token`). The paragraph above describes the artifact CLASS, not this exact
+        mutant: the row grades the READER by asserting the derived end is the ordinary-line
+        `fi`, which reds under the old gating. An rc-0 mutant of the same class is graded by
+        `test_the_red_arm_scan_is_graded_on_crafted_inputs`.
+        ⛔ AND REVERTING THE FIX LEFT `155 passed` TOO, because no row read the arm's extent on
+        an artifact where a closer sits on an ordinary line — which is what this row does.
         """
         script = _script()
         lines = script.splitlines()
@@ -8781,18 +8800,20 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         _base_start, _base_end = _green_arm_line_span(lines)
         nested = [j for j in range(_base_start + 1, _base_end) if lines[j].strip() == "fi"]
         assert nested, "the shipped arm has no nested `fi` — this row would grade nothing"
-        _else = next(
-            (j for j in range(_base_end, len(lines))
-             if re.match(r"\s*else\b", lines[j])),
-            None)
-        assert _else is not None, (
-            "the guard has no `else` branch after the arm — the negative branch this row "
-            "grades does not exist in the shipped step")
+        # ⛔ THE GUARD HAS NO `else` IN THE SHIPPED STEP, so this row must BUILD one — the
+        # round-32 cut searched FORWARD for `else` and found the RED ARM's own
+        # (`if [ -s /tmp/consent-key.json ]; then … else … fi`), where in/out is IDENTICAL
+        # with and without the fix, so the behavioural assertion graded nothing (#15067
+        # review round 33, P2/B — MEASURED). The guard's closer is turned into
+        # `else <resolve> fi` instead; measured: shipped -> `outside=[203]` (RED), old
+        # gating -> `outside=[]` (GREEN).
         mutant = list(lines)
         mutant[nested[0]] = "    echo x ; fi"
+        mutant[_base_end] = "else"
         mutant.insert(
-            _else + 1,
+            _base_end + 1,
             "  bash .github/scripts/auto-file-issue.sh resolve --title t --why w || true")
+        mutant.insert(_base_end + 2, "fi")
         _, outside = _ledger_resolve_scan("\n".join(mutant))
         assert outside, (
             "a substrate resolve in the guard's NEGATIVE branch — the branch that runs on a "
