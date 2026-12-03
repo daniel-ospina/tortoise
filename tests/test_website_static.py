@@ -16275,6 +16275,30 @@ class TestHeroVideoFullscreenLetterboxes:
                     "condition never holds the rule is dead and the crop is "
                     "live. This is #15049 F1c.")
 
+        # F1c on the INLINE row too — the same predicate decides it. The row
+        # that grades the owner's 2026-11-26 ruling read `_css_all_rules`'s
+        # lowercase `@media` scan and so credited BOTH shapes below as base
+        # scope: the inline frame lost `cover` in every browser while the row
+        # reported the ruling intact. It now reads `_hero_video_rules`'
+        # `blocked_by`, so the predicate is pinned here rather than only being
+        # exercised against the one unmutated page.
+        inline_rule = ".video .frame video { object-fit: cover }"
+        assert [b for prelude, _b, b in _hero_video_rules(inline_rule)
+                if ".video .frame video" in prelude] == [None], (
+            "the inline `cover` rule must read as BASE SCOPE on its own — "
+            "otherwise the owner's-ruling row reds a correct page.")
+        for wrapper in ("@supports (object-fit: nonsense)",
+                        "@MEDIA (min-width: 10px)"):
+            wrapped_inline = f"{wrapper} {{{inline_rule}}}"
+            blocked = [b for prelude, _b, b in _hero_video_rules(wrapped_inline)
+                       if ".video .frame video" in prelude]
+            assert blocked == [wrapper.split()[0].lower()], (
+                f"an inline `cover` rule wrapped in `{wrapper}` was read as "
+                f"base scope (got {blocked!r}). The wrapper decides whether "
+                "the owner's ruled inline appearance applies at all, so a "
+                "reader that cannot see it certifies the ruling while a false "
+                "`@supports` makes the rule inert (#15049 F1c).")
+
         # ── GREEN: the correct shapes must NOT be rejected ──────────────
         assert set(_fullscreen_object_fit_declarations(split)) == set(
             FULLSCREEN_PSEUDO_CLASSES), (
@@ -16374,6 +16398,19 @@ class TestHeroVideoFullscreenLetterboxes:
         the owner ruled on. Scoping is the invariant, so scoping is what is
         graded — this row reds if the fullscreen value is hoisted onto the
         inline rule.
+
+        ⛔ THE ANCESTOR CHECK IS `blocked_by`, NOT A LOWERCASE `@media` SCAN
+        (#15049 F1c, same class as the fullscreen row, still open here while
+        that row was fixed). Reading `_css_all_rules`'s `inside_media` left
+        `.video .frame video { object-fit: cover }` wrapped in
+        `@supports (object-fit: nonsense)` — or in an upper-case `@MEDIA (…)` —
+        credited as BASE SCOPE, so this row stayed green while the inline frame
+        lost `cover` in every browser: the owner's ruling silently reversed by
+        a wrapper the scan could not see, with the fullscreen row green beside
+        it. `_hero_video_rules` is the helper that answers it (it pairs each
+        rule with `_conditional_at_rule_spans`, which is the ONE owner of the
+        conditional-at-rule predicate), so this row asks it instead of
+        re-deriving a second, weaker answer.
         """
         for page in HERO_VIDEO_PAGES:
             name = _relative(page)
@@ -16384,8 +16421,8 @@ class TestHeroVideoFullscreenLetterboxes:
             # later `.video .frame video { … }` rule is added for another
             # property. Read the last body that DECLARES the property.
             declaring = [
-                (body, inside_media)
-                for prelude, body, inside_media in _css_all_rules(
+                (body, blocked_by)
+                for prelude, body, blocked_by in _hero_video_rules(
                     page.read_text(encoding="utf-8"))
                 if ".video .frame video" in {
                     part.strip() for part in prelude.split(",")}
@@ -16395,7 +16432,7 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"{name} has no `.video .frame video` rule declaring "
                 "`object-fit` — the hero video's own declaration block moved "
                 "or was renamed, so this gate's subject is gone.")
-            inline, inside_media = declaring[-1]
+            inline, blocked_by = declaring[-1]
             value = _effective_decl(inline, "object-fit")
             assert value == "cover", (
                 f"{name}: `.video .frame video` ends its `object-fit` at "
@@ -16404,10 +16441,15 @@ class TestHeroVideoFullscreenLetterboxes:
                 "that the inline appearance must not change. Letterboxing it "
                 "would add pillar bars inside a frame that has none today "
                 "(measured 224x398.22 inline at 1440x900).")
-            assert not inside_media, (
-                f"{name}: the `.video .frame video` rule is inside a media "
-                "query, so some viewports no longer get the inline `cover` the "
-                "owner ruled on.")
+            assert blocked_by is None, (
+                f"{name}: the `.video .frame video` rule sits inside "
+                f"`{blocked_by}`, so the inline `cover` the owner ruled on is "
+                "conditional. A group rule whose condition the reader cannot "
+                "evaluate may apply NOTHING (a false `@supports` makes its "
+                "block inert; `@MEDIA` is the same at-rule as `@media`, CSS "
+                "keywords are ASCII case-insensitive), and the inline frame "
+                "would then letterbox or lose its fit in every browser while "
+                "this row reported the ruling intact (#15049 F1c).")
 
 
 class TestProductTeamsCopy:
