@@ -996,6 +996,27 @@ _CEILING_PREDICATE = re.compile(
     re.IGNORECASE)
 
 
+#: The clause terminators that END the marker's own noun phrase (`_ceiling_marker_governs`).
+#: A `,` is here with `;` and `:` because all three close the phrase; the ONE word a following
+#: `, …` may introduce is a postmodifier (`… as the ceiling, as amended`), and that arm is
+#: reached only when no terminator closes the phrase first.
+_CEILING_CLAUSE_TERMINATOR = re.compile(r"[,;:!?]")
+#: A clause that REFERS BACK to the marker (`_ceiling_marker_governs`). It is the value-noun /
+#: pronoun vocabulary `_CEILING_VALUE_ANAPHOR` carries, PLUS the relative pronouns it does not:
+#: `which`/`who`/`whom`/`whose` take the marker as their antecedent by construction, so
+#: `as the ceiling, which was set at 20` states the marker's own value (20) and must keep
+#: refusing the smaller figure. ⛔ DELIBERATELY NOT `_CEILING_PREDICATE`: that set also carries
+#: every copula and lexical verb, so reusing it here would read ANY following predicate as a
+#: back-reference — `; the fee is 5000 dollars` would refuse the stated ceiling again, which is
+#: the recall loss this arm exists to close. A reference is a reflexive NOUN or PRONOUN, never
+#: a bare verb.
+_CEILING_MARKER_REFERENCE = re.compile(
+    _CEILING_VALUE_ANAPHOR.pattern + r"|\b(?:which|who|whom|whose)\b", re.IGNORECASE)
+#: What must sit immediately after the marker for the phrase to be READ as closed: the
+#: terminator itself, allowing only the whitespace and bracket the text carries around it.
+_CEILING_MARKER_PHRASE_CLOSED = re.compile(r"^[,;:!?]")
+
+
 def _ceiling_marker_governs(after: str) -> bool:
     """Whether an `as the <ceiling noun>` in ``after`` is ATTACHED to the figure before it.
 
@@ -1102,8 +1123,43 @@ def _ceiling_marker_governs(after: str) -> bool:
     # the failure direction of a short read is a FABRICATED ceiling. A value in a later sentence
     # IS therefore visible when the first sentence ends on a capitalised token — that is the
     # deliberate fail-closed price, and it is why the structural tests below use `tail`.
-    if _CEILING_CARRIES_A_VALUE.search(wide):
+    # ⛔ A DIGIT IS NOT A VALUE FOR THE MARKER (#15045 review, P1 — the OPEN finding the previous
+    # handoff left). This test searched the WHOLE statement for any numeral, so an amount in a
+    # following clause about a DIFFERENT subject refused the marker and the figure was promoted
+    # away from the stated ceiling. Measured base `de39a8bba55` FIRES / head SILENT on every row:
+    #
+    #     "… has 8 seats reserved as the ceiling; the schedule confirms this."   (no value at all)
+    #     "… has 8 seats reserved as the ceiling: see schedule 2."               (a CROSS-REFERENCE)
+    #     "… has 8 seats reserved as the ceiling, signed 1 March."               (a DATE)
+    #     "… has 8 seats reserved as the ceiling; the fee is 5000 dollars."      (another subject)
+    #
+    # The question is "does this statement state a value FOR THIS MARKER", and attachment answers
+    # it: a value belongs to the marker when it sits in the marker's OWN PHRASE (nothing but a
+    # clause terminator between the marker and the number) or when the clause carrying it refers
+    # back to the marker (`_CEILING_VALUE_ANAPHOR` — `which was set at 20`, `sets it at 20`, `the
+    # actual cap is 20`). Every pinned fabrication row is of the second shape, so this keeps them
+    # all refused; what it stops refusing is a numeral that names something else entirely.
+    # ⛔ SCOPED, NOT ABOLISHED — the fabrication direction stays closed. `own` keeps the whole
+    # prefix when there is no terminator, so `as the ceiling agreed in the contract at 20` still
+    # refuses (the marker's own phrase states 20).
+    _terminator = _CEILING_CLAUSE_TERMINATOR.search(wide)
+    own = wide if _terminator is None else wide[:_terminator.start()]
+    later = "" if _terminator is None else wide[_terminator.start():]
+    if _CEILING_CARRIES_A_VALUE.search(own):
         return False
+    if later and _CEILING_MARKER_REFERENCE.search(later) and _CEILING_CARRIES_A_VALUE.search(later):
+        return False
+    # ⛔ A CLAUSE TERMINATOR AFTER THE MARKER ENDS THE MARKER'S NOUN PHRASE (#15045 review, P1).
+    # The tests below ask "is the ONE word after the marker a postmodifier", which is the right
+    # question only while the phrase CONTINUES. When the phrase is closed by `,` `;` `:` `!` `?`
+    # or `)`, the next word belongs to a NEW clause segment and cannot make the marker a subject
+    # — that is exactly what the `;`/`:` note in the empty-tail test below already reasons for
+    # the case where NOTHING follows. The reach here is the same rule with content after the
+    # terminator, and it runs AFTER the value/anaphor tests above, so a following clause that
+    # states the marker's own value (`; the contract sets it at 20`) has already refused: 8 does
+    # not become the ceiling of a licence whose stated ceiling is 20.
+    if _terminator is not None and _CEILING_MARKER_PHRASE_CLOSED.match(rest.lstrip()):
+        return True
     if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():
         # The marker ends the statement, or is closed by punctuation that carries no words:
         # `… as the ceiling.` / `… as the cap)` / `… as the cap,` / `… as the ceiling;`.

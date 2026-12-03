@@ -6185,6 +6185,60 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         # …and the complement of the grant is still admitted, so the bound is not a blanket no.
         assert _ceiling_marker_governs("reserved, as the ceiling on headcount.") is True
 
+    #: ⛔ A DIGIT IS NOT A VALUE FOR THE MARKER (#15045 review, P1 — the OPEN finding two
+    #: handoffs left). The value test searched the WHOLE statement for any numeral, so an amount
+    #: in a following clause about a DIFFERENT subject refused the exemption and the figure lost
+    #: its role entirely (`_quantity_is_capacity` False, `_quantity_is_allocation` False) — the
+    #: pair abstained and even the declared bound was dropped. Every row below is
+    #: **FIRES on base `de39a8bba55` / SILENT at head** without this arm, and each keeps its
+    #: 20-seat declared bound, so the demand is compared against the STATED figure.
+    #: ⛔ THE FABRICATION SIDE IS THE MUTANT: delete `_CEILING_MARKER_REFERENCE` from the scoped
+    #: value test and every row in `SUBORDINATED` that states a value (`which was set at 20`,
+    #: `sets it at 20`, `the actual cap is 20`) mints `12 > 8` again — so the arm is measured in
+    #: BOTH directions by this class, not just the recall one.
+    MARKET = (
+        # no numeral at all in the following clause — the marker closes its phrase.
+        "The Acme licence has 8 seats reserved as the ceiling; the schedule confirms this.",
+        # a numeral that is a CROSS-REFERENCE, not a ceiling value.
+        "The Acme licence has 8 seats reserved as the ceiling: see schedule 2.",
+        # a numeral that is a DATE.
+        "The Acme licence has 8 seats reserved as the ceiling, signed 1 March.",
+        # a numeral that belongs to another SUBJECT (`the fee`).
+        "The Acme licence has 8 seats reserved as the ceiling; the fee is 5000 dollars.",
+    )
+
+    def test_a_value_for_another_subject_does_not_refuse_a_stated_ceiling(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.MARKET:
+            verdict = check_pair(ceiling, demand, constraints=[self.CAP20])
+            assert verdict is not None, (
+                "a numeral naming something else (a schedule, a date, a fee) refused the stated "
+                f"ceiling, so a real 12 > 8 is recorded NOWHERE: {ceiling!r}")
+            assert verdict.bound == 8, (
+                f"the STATED ceiling of 8 must decide, not the declared 20: {ceiling!r}")
+
+    def test_a_following_clause_that_states_the_markers_own_value_still_refuses(self) -> None:
+        """The fabrication side of the same arm — the mutant named above.
+
+        A following clause that REFERS BACK to the marker (`which` / `it` / `the actual cap`)
+        and states a value IS the marker's value, so the smaller figure must not be promoted.
+        These are the `SUBORDINATED` spellings that carry a number, asserted on the exemption
+        itself so a regression reddens here and not only through `check_pair`.
+        """
+        from tortoise.constraint_incompatibility import _ceiling_marker_governs
+
+        for after in (
+            "reserved as the ceiling, which was set at 20.",
+            "reserved as the ceiling, which the vendor set at 20.",
+            "reserved as the ceiling, and the actual cap is 20.",
+            "reserved as the ceiling; the contract sets it at 20.",
+            "reserved as the ceiling: the contract sets it at 20.",
+            "reserved as the ceiling per Sched. Alpha, which sets 20 seats.",
+        ):
+            assert _ceiling_marker_governs(after) is False, (
+                f"a following clause stated the marker's OWN value, so the smaller figure must "
+                f"not become the ceiling: {after!r}")
+
     #: A noun that merely ENDS in an adjective suffix — the round-43 bare-noun fabrication
     #: with a different spelling, and one that states no value for `_CEILING_CARRIES_A_VALUE`
     #: to catch. Measured at `884cf8fb921`: silent at base `de39a8bba55`, minting `12 > 8`
