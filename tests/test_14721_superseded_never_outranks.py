@@ -810,15 +810,22 @@ def test_the_relabel_re_spaces_in_LIST_order_not_array_order():
 
 
 def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
-    """`limit` arrives from JSON: `2.0` is a FLOAT, not an int.
+    """`page_limit` may be a REAL, and the route is in-process, NOT the MCP door.
 
     The shipped guard compared a POSITION against `page_limit` (`there >=
     page_limit`), so any real was accepted. `edge` is an INDEX, so a real must
     be normalised with `ceil`, never truncated: for `2.5` the last SERVED
     position is 2. Without that, the tagged loop raised `TypeError: list
     indices must be integers or slices, not float` where the shipped code
-    answered — reachable from the MCP door, whose only limit gate is a range
-    check that admits `2.0` (#15076 review P2).
+    answered.
+
+    ⛔ THE ROUTE IS THE IN-PROCESS ONE, not JSON-RPC: `tortoise_recall`
+    annotates `limit: int | None` and `FunctionTool.from_function` validates with
+    pydantic, which coerces `2.0` to `2` and REFUSES `2.5` (`int_from_float`).
+    It is `_recall_state(limit=…)` — annotation only, and its sole gate is the
+    `1 … 10000` range check, which admits `2.5` — or a direct
+    `StateRanker.rerank(page_limit=…)` caller. Defensive on today's call sites,
+    and cheap; the alternative is a crash the shipped code did not have.
     """
     rows = _page(6, shape="chain")
     for page_limit in (0.5, 2.0, 2.5, 3.0, 5.5):

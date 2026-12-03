@@ -969,13 +969,18 @@ def _superseded_below_successor(ann: list[dict], *,
         edge = None          # no page is being cut: the guard never fires
     else:
         # ⛔ ``ceil``, and the comparison is on the CEILING: ``page_limit`` may
-        # be a FLOAT (the MCP door passes ``limit`` straight through and the
-        # caller's only gate is a range check, so ``"limit": 2.0`` arrives as
-        # ``2.0``). The shipped guard compared a POSITION against it, so for
-        # ``2.5`` the last SERVED position is 2 — not 1 (truncation) and not the
-        # row at 2.5 (an index). And when the ceiling reaches ``n`` the whole
-        # page is served, which is ``None``: leaving ``edge`` at ``n - 1`` there
-        # lets the pop-step advance it to ``-1`` and silently alias ``tag[-1]``.
+        # be a FLOAT. Not from the MCP door — ``tortoise_recall`` annotates
+        # ``limit: int | None`` and ``FunctionTool.from_function`` validates with
+        # pydantic, which coerces ``2.0`` to ``2`` and REFUSES ``2.5``
+        # (``int_from_float``). It is an IN-PROCESS caller: ``_recall_state``
+        # annotates ``limit: int`` but its only gate is the ``1 … 10000`` range
+        # check (``sdk.py``), which admits ``2.5``, and ``StateRanker.rerank``
+        # takes ``page_limit`` from it. The shipped guard compared a POSITION
+        # against the limit, so for ``2.5`` the last SERVED position is 2 — not 1
+        # (truncation) and not the row at 2.5 (an index). And when the ceiling
+        # reaches ``n`` the whole page is served, which is ``None``: leaving
+        # ``edge`` at ``n - 1`` there lets the pop-step advance it to ``-1`` and
+        # silently alias ``tag[-1]``.
         last_served = math.ceil(page_limit) - 1
         if last_served < 0:
             edge = -2        # nothing served: the guard always fires

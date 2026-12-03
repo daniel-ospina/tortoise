@@ -116,9 +116,12 @@ first design got wrong.
    tail branch WAS entered — measured: the tail mutant now reds it.
 3. **P2 — a real-valued `page_limit` raised** `TypeError: list indices must be integers or slices, not
    float` where the shipped loop answered: `edge = page_limit - 1` was used as an index, while the
-   shipped guard compared a POSITION against it (`there >= page_limit`) and accepted any real. This is
-   reachable — the MCP door passes `limit` straight through and the only gate is a range check, so
-   `"limit": 2.0` arrives as a float. Fixed with `last_served = math.ceil(page_limit) - 1`, and the
+   shipped guard compared a POSITION against it (`there >= page_limit`) and accepted any real. The route
+   is the IN-PROCESS one, not JSON-RPC — `tortoise_recall` annotates `limit: int | None` and
+   `FunctionTool.from_function` validates with pydantic, which coerces `2.0` to `2` and refuses `2.5`
+   (`int_from_float`); it is `_recall_state(limit=…)`, whose only gate is the `1 … 10000` range check
+   (that admits `2.5`), or a direct `StateRanker.rerank(page_limit=…)` caller. Fixed with
+   `last_served = math.ceil(page_limit) - 1`, and the
    "whole page served" arm now compares the CEILING against `n` (leaving `edge` at `n - 1` lets the
    pop-step walk it to `-1` and alias `tag[-1]`). Pinned against the shipped body for
    `0.5 / 2.0 / 2.5 / 3.0 / 5.5`; the truncation mutant reds it.
