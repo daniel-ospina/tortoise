@@ -20143,8 +20143,7 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 # to delete a correct line.
                 finish(background=(token == "&"))
                 operand = _reach_operand_constant(previous)
-                list_value = _reach_and_or_value(
-                    list_value, pending_op, _reach_operand_constant(previous))
+                list_value = _reach_and_or_value(list_value, pending_op, operand)
                 # A condition joined by `&&`/`||` is a LIST, and its operands never
                 # reach `cond` whole (the operators are statement separators), so
                 # `if true && true` looked like an unresolved condition and its arm
