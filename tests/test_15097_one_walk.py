@@ -41,7 +41,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-from tortoise.navigation import WALK_BUCKETS
 from tortoise.sdk import TortoiseSDK
 
 try:
