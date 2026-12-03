@@ -19105,7 +19105,12 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # (measured: dropping `-w` from either body stayed green).
     document='<html><body data-page="product">stub</body></html>'
     if [ "$body" = "plain" ]; then
-      document='<html><body><p>no marker here</p></body></html>'
+      # ⛔ THE MARKER IS THE ONLY DIFFERENCE (round 13, measured). The markerless
+      # document used to be `<p>no marker here</p>`, which differs from this one
+      # in more than the attribute — so a `grep` keyed on any of the marked
+      # document's TEXT (`grep -qF stub`) stood in for the marker check and the
+      # arm stayed green. Same bytes, minus the attribute.
+      document='<html><body>stub</body></html>'
     fi
     # ⛔ WHAT THIS STUB ACTUALLY DELIVERED, in a record an arm can read. $PROBE_LOG
     # is one URL per probe because arms assert its EXACT list; the ANSWER a body
@@ -19138,14 +19143,21 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         exit 23
       fi
     fi
+    # ⛔ REAL curl WITH NO `-o` PRINTS THE DOCUMENT, `-w` OR NOT, and `-o
+    # /dev/null` prints NOTHING — the document went to the target. The stub
+    # printed the document only when `-w` was absent (so a correct body reading
+    # stdout with `-w` saw none, and this arm false-REDed it) and printed it even
+    # for `-o /dev/null` (so a body that DISCARDED its document could read one
+    # back off stdout) — both measured against real curl, round 13.
+    if [ "$loc" = "-" ] && [ -z "$out" ]; then
+      printf '%s' "$document"
+      record
+    fi
     if [ -z "$fmt" ]; then
-      if [ "$loc" = "-" ] && { [ -z "$out" ] || [ "$out" = "/dev/null" ]; }; then
-        printf '%s' "$document"
-        # `/dev/null` delivered nothing to the caller; a bare stdout did.
-        if [ -z "$out" ]; then record; fi
-      fi
       exit 0
     fi
+    # (the write-out below appends to whatever was already printed — a body with
+    # `-w` AND no `-o` gets the document and then the code, as real curl does)
     case "$fmt" in
       *redirect_url*)
         if [ "$loc" = "-" ]; then printf '%s ' "$code"; else printf '%s %s' "$code" "$loc"; fi ;;
