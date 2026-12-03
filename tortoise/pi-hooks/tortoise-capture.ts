@@ -817,7 +817,13 @@ function _verbatimCmdLine(tokens: string[]): string {
  *  point of the fix is the STRING `cmd.exe` will parse, which no `argv`-shape
  *  assertion can see. */
 export function sweepSpawnArgs(cli: TortoiseCli, tail: string[]): string[] {
-  if (!cli.batch) return tail;
+  // ⛔ `argv.slice(1)` IS the module rung's `-m tortoise` prefix. Dropping it
+  // spawns `python store-sync --no-spool …`, which cannot start on exactly the box
+  // #15002 was filed about (a checkout with no console script): the sweep records
+  // `exit_1` forever and the backstop is inert — the original defect, back under a
+  // green tree. The end-to-end row cannot see it, because a console script's prefix
+  // is `[]`.
+  if (!cli.batch) return [...cli.argv.slice(1), ...tail];
   const shim = cli.argv[cli.argv.length - 1];
   return [...cli.argv.slice(1, -1), _verbatimCmdLine([shim, ...tail])];
 }

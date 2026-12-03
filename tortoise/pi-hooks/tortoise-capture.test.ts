@@ -9589,6 +9589,85 @@ test("#15002 (defect 2): the sweep RUNS the resolved CLI end-to-end (a fixture, 
   await _drainRealSweep();   // the shim's close handler warns on a later tick
 });
 
+test("#15002 (defect 2): the MODULE rung's `-m tortoise` prefix reaches the sweep", async () => {
+  // `cli.argv.slice(1)` is the only thing that turns `python -m tortoise` into
+  // `python -m tortoise store-sync …`. Drop it and the sweep spawns
+  // `python store-sync --no-spool …`, which cannot start on exactly the box #15002
+  // was filed about (a checkout with no console script), so the backstop records
+  // `exit_1` forever and stays inert — the original defect, silently reintroduced
+  // under a green tree. The end-to-end row cannot catch it: its CLI is `kind:"path"`
+  // (a console script) whose prefix is `[]`.
+  // MUTATION THAT REDS THIS: `const args = [...cli.argv.slice(1), …]` → without the slice.
+  _resetStatusRouting();
+  const { dir, bin } = cliFixture();
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "tortoise"), { recursive: true });
+  writeFileSync(join(checkout, "tortoise", "__init__.py"), "");
+  // A fake interpreter that records its argv: no `.venv`, so rung 3b is chosen.
+  const marker = join(dir, "module-argv.txt");
+  const py = join(bin, "python3");
+  writeFileSync(py, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    env: { ...TEST_ENV, PATH: bin, TORTOISE_SRC_DIR: checkout },
+  });
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, mockCtx({ entries: [], sessionId: "sid-module" }) as never);
+    await settle();
+  });
+  for (let i = 0; i < 50 && !(existsSync(marker) && readFileSync(marker, "utf8").trim().length > 0); i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const argv = readFileSync(marker, "utf8").trim().split("\n");
+  // The drain runs even if an assertion above throws: a live child whose `close`
+  // handler fires into the NEXT row turns one real failure into two, the second
+  // blaming a row that is innocent.
+  try {
+    assert.deepEqual(argv.slice(0, 4), ["-m", "tortoise", "store-sync", "--no-spool"],
+      `the interpreter's own prefix is preserved: ${argv.join(" ")}`);
+    assert.ok(argv.includes(storeDir), `and the store is named: ${argv.join(" ")}`);
+  } finally {
+    await _drainRealSweep();
+  }
+});
+
+test("#15002 (defect 2): a recorded path that is NOT a checkout is not a module dir", () => {
+  // `isModuleDir` is the only thing stopping rung 3 from resolving a stale or
+  // typo'd `$TORTOISE_SRC_DIR` to `python -m tortoise` with a bogus cwd — which then
+  // records `exit_1` forever instead of the `cli_missing` that names the remedy.
+  // Rung 1's own comment states the rule ("a stale override must never be worse
+  // than not setting it"); this pins it on rung 3.
+  // MUTATION THAT REDS THIS: `if (!dir || !isModuleDir(dir)) continue;` → `if (!dir) continue;`.
+  const { dir, bin } = cliFixture();
+  const notACheckout = join(dir, "not-a-checkout");
+  mkdirSync(notACheckout, { recursive: true });
+  const py = join(bin, "python3");
+  writeFileSync(py, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  assert.equal(
+    resolveTortoiseCli(
+      { PATH: bin, TORTOISE_SRC_DIR: notACheckout },
+      { home: join(dir, "home") },
+    ),
+    null,
+    "an empty directory is not a checkout, so rung 3 must not claim it",
+  );
+  // ...and the same path IS accepted once it really holds the package.
+  mkdirSync(join(notACheckout, "tortoise"), { recursive: true });
+  writeFileSync(join(notACheckout, "tortoise", "__init__.py"), "");
+  const cli = resolveTortoiseCli(
+    { PATH: bin, TORTOISE_SRC_DIR: notACheckout },
+    { home: join(dir, "home") },
+  );
+  assert.equal(cli?.kind, "module");
+  assert.equal(cli?.cwd, notACheckout);
+});
+
 test("#15002 (defect 2): an UNRESOLVABLE box records `cli_missing` and spawns nothing", async () => {
   // The other half of the chain: when nothing resolves, the reason the health
   // line renders must be `cli_missing` and NOTHING may be spawned. Without this

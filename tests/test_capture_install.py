@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "4e5748039753ca6f5d960075713f3b6a1fad59128a1df17ad89616fbca0d2af3")
+    35, "a33e53a08a397cecc1bffdddb8bc700d7e85b87cbdb549af9ab3779f821fb8e1")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7711,7 +7711,12 @@ _GENERATION_DIGESTS = {
     # see only the `env` it was handed, which is what made one suite row green on
     # POSIX and red on every Windows host. Generation 35 has never shipped on `main`
     # (main's marker is 34), so this re-cuts 35 in place under the entry's own rule.
-    35: "4e5748039753ca6f5d960075713f3b6a1fad59128a1df17ad89616fbca0d2af3",
+    # Re-cut again here (#15026): `sweepSpawnArgs` returned `tail` for a NON-batch
+    # CLI, which silently dropped the module rung's `-m tortoise` prefix — spawning
+    # `python store-sync …`, inert forever on the checkout-only box #15002 was filed
+    # about. Fixed and pinned by a MODULE-rung row (the end-to-end row cannot see it:
+    # a console script's prefix is empty).
+    35: "a33e53a08a397cecc1bffdddb8bc700d7e85b87cbdb549af9ab3779f821fb8e1",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
