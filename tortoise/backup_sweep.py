@@ -298,8 +298,7 @@ def _int_field_usable(value: Any) -> bool:
     gone and a later collapse is measured against the wrong bar. `None`/absent is
     a legitimate "no baseline yet"; anything else that will not `int()` is a
     finding, reported the way corruption is reported. A NEGATIVE count is
-    unusable for the same reason: every reader clamps with `max(0, …)`, so `-5`
-    reads as "no baseline" and the mark would be re-seeded silently.
+    unusable too — every reader clamps with `max(0, …)`.
     """
     if value is None or value == "":
         return True
