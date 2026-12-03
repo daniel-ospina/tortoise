@@ -648,7 +648,12 @@ def test_the_new_placement_is_order_identical_on_random_pages():
                                                    page_limit=page_limit)]
         assert got == want, (page_limit, want, got)
         pages += 1
-    assert pages >= RANDOM_PAGES
+    # An ABSOLUTE floor, deliberately NOT `pages >= RANDOM_PAGES`: the loop runs exactly
+    # `RANDOM_PAGES` times, so comparing the counter against the constant it iterates
+    # could never fail and would not notice that constant being LOWERED — an inert
+    # assertion standing where this docstring promises a gate. A literal cannot be
+    # satisfied by shrinking the generator (#15107 review, P2).
+    assert pages >= 20_000, pages
     assert with_page_limit > 1000, with_page_limit
     # The two `page_limit` cases the first design got WRONG must be generated,
     # not assumed: a sentinel at the edge mismatched only when a page was cut.
