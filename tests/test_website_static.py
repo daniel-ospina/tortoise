@@ -27402,6 +27402,16 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 "stall needs to be bounded for, and both verify jobs stay uncreated while it does")
 
     def test_the_bound_is_high_enough_not_to_kill_a_slow_deploy(self) -> None:
+        """The floor, and what it is NOT: this grades the ZERO-retry path only.
+
+        `>= 15` is `real work + margin` on the stalled run's 11m35s with no retry budget spent. It is
+        deliberately not additive with `test_the_bound_still_covers_the_waits_the_steps_declare`:
+        measured (#15069 review, P3), `deploy: 15` passes THIS pin (`15 >= 15`) and the headroom pin
+        (`900 - 555 = 345 >= 300`) while the run it is derived from needs 555s of declared waiting
+        PLUS 695s of work = 1250s > 900s, i.e. a retrying run would be cut with its post-deploy gates
+        deleted. Neither pin is wrong; they bound different quantities, and the joint one is
+        `test_the_bound_covers_the_measured_work_on_top_of_the_waiting`.
+        """
         for job_name, timeout in self._timeouts().items():
             assert timeout >= 15, (
                 f"`jobs.{job_name}.timeout-minutes` is {timeout}, below the 15 minute floor — a "
@@ -27412,15 +27422,25 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 "10-minute bound would have expired one second after `Deploy to Cloudflare Pages` "
                 "ended. Bound the SILENCE, do not race the deploy")
 
-    #: How much of a job's bound must be left for the WORK, once the steps' own documented waiting is
-    #: subtracted. A cap that the healthy path's retry budgets nearly consume is not a bound on a
-    #: stall — it is a deadline for the deploy, and on the job whose gates are steps inside it (and
-    #: which nothing `needs:`) firing it DELETES those gates while concluding `cancelled`, which
-    #: reads non-red. 5 minutes is >= 2x the slowest p90 of the two jobs' measured samples (92s) and
-    #: covers the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload. It
-    #: is a JUDGEMENT, not a measurement of a saturated run — no such run of `deploy-dashboard` is
+    #: How much of a job's bound must be left for the WORK, once the steps' own documented SLEEP
+    #: waiting is subtracted. A cap that the healthy path's retry budgets nearly consume is not a
+    #: bound on a stall — it is a deadline for the deploy, and on the job whose gates are steps inside
+    #: it (and which nothing `needs:`) firing it DELETES those gates while concluding `cancelled`,
+    #: which reads non-red. 5 minutes is >= 2x the slowest p90 of the two jobs' measured samples (92s)
+    #: and covers the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload.
+    #: It is a JUDGEMENT, not a measurement of a saturated run — no such run of `deploy-dashboard` is
     #: available on this box, recorded as residual 2 on #15069 rather than papered over here.
+    #: ⛔ It is the SLEEP budget, not the worst case: every poll attempt also spends up to 20s per
+    #: request (`curl -m 20`), which this census does not count — recorded as residual 3 on #15069.
     MINUTES_LEFT_FOR_THE_WORK = 5
+
+    #: The measured REAL work each job does on top of the waiting its steps declare, in seconds, used
+    #: by the joint pin. `deploy` 695s = 11m35s of JOB clock on run 47126056579 (the run this bound is
+    #: derived from, `deploy-pages.yml` `deploy:` comment). `deploy-dashboard` 92s = p90 nearest-rank
+    #: over n=58 successful runs (its own comment; median 69s). Neither is the slowest sample — the
+    #: dashboard's slowest SUCCESS was 932s, and a pin on that would demand a 38-minute cap, i.e. it
+    #: would grade the outlier instead of the work.
+    MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
     @staticmethod
     def _step_wait_seconds(code: str) -> int:
@@ -27434,8 +27454,24 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         Splitting per loop rather than taking the step's maximum matters: one `deploy` step runs two
         polls (`10 × 10s` then `5 × 10s`), which a per-step max reports as 90s instead of 130s — and
         under-reporting is the one direction this pin must not err in, because the number it feeds is
-        subtracted from a bound. A `while` loop is not recognised and its sleeps fall to the enclosing
-        chunk, which can only ADD waiting, never remove it.
+        subtracted from a bound.
+
+        ⛔ THE REAL LIMITS, measured rather than asserted (#15069 review, P3). This is a **`sleep`
+        budget**, and only the `for … in $(seq 1 N)` shape is modelled:
+
+        * a `while`-only poll's sleeps are NOT multiplied — a 19 × `sleep 30` loop returns **30s**
+          (measured), so the earlier claim that an unrecognised loop "can only ADD waiting" was
+          wrong and is deleted;
+        * two one-shot sleeps are collapsed to the larger — `sleep 5` then `sleep 45` before a loop
+          returns **65s**, not 50s, so a smaller one is DROPPED;
+        * `curl --retry N --retry-delay S` returns **0s**, and 20 × `curl -m 20` with no `sleep`
+          returns **0s** — network time is invisible here by construction (see the workflow's own
+          residual note, `deploy-pages.yml` bundle-poll comment: the 20 × `-m 20` term is ≈400s on
+          the two `sleep 30` polls and 1000s on the asset-routing gate, which is why "the cap sits
+          outside their combined budget" is scoped to SLEEP there and recorded as a residual on
+          #15069).
+
+        So the guarantee is "a new `sleep`-shaped waiting step reds", not "any new waiting step".
         """
         headers = list(re.finditer(
             r"(?m)^[ \t]*for\s+\w+\s+in\s+\$\(seq\s+1\s+(?:\$MAX_ATTEMPTS|(\d+))\s*\)", code))
@@ -27519,6 +27555,45 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 "`cancelled`, successor `skipped`). Raise the bound, or trim the retry budgets so "
                 "the healthy path fits (#15069 review)")
 
+    def test_the_bound_covers_the_measured_work_on_top_of_the_waiting(self) -> None:
+        """The joint constraint the band and the headroom both miss: waiting PLUS measured work.
+
+        The floor (`>= 15`) and the headroom (`cap - waiting >= 300`) bound different quantities, and
+        measured at #15069 review they are NOT additive: `deploy: 15` is GREEN on both
+        (`900 - 555 = 345 >= 300`) while the run the floor is derived from needs 555s of declared
+        sleep waiting **plus** its 695s of real work = 1250s, so a retrying run is cut 350s short —
+        with its four `Post-deploy — …` gates deleted and the job concluding `cancelled`, which reads
+        non-red. That is the same gate-deleting shape the headroom pin exists for, reached from the
+        other side: a value the class would bless and the change's own measurement refutes.
+
+        Only THIS pin reds `deploy: 15` (floor: `15 >= 15` passes; ceiling: `15 <= 30` passes;
+        headroom: `345 >= 300` passes). It also caps how far the retry budgets may be trimmed: any
+        growth of the declared waiting that pushes `waiting + real work` past the cap reds here even
+        while the headroom pin's flat 300s still clears.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        timed = self._timeouts()
+        assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
+            f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
+            f"timed jobs are {sorted(timed)} — a job with no measured real-work figure would skip "
+            "this pin silently, which is the closure this class exists to prevent")
+        for job_name, timeout in timed.items():
+            job = jobs[job_name]
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            waiting = sum(self._declared_wait_seconds(job).values())
+            real_work = self.MEASURED_REAL_WORK_SECONDS[job_name]
+            needed = waiting + real_work
+            assert timeout * 60 >= needed, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), but this job's "
+                f"own steps declare {waiting}s of sleep waiting ON TOP of {real_work}s of measured "
+                f"real work — {needed}s in total — so the cap fires inside the healthy path and a "
+                "job-level cancel runs no further step: the post-deploy gates are deleted and the "
+                "job concludes `cancelled`, which reads non-red here (#11063). Raise the bound, or "
+                "trim the retry budgets (#15069 review)")
+
     def test_the_declared_wait_census_matches_the_workflow(self) -> None:
         """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.
 
@@ -27529,8 +27604,11 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         reporting waiting is the direction that makes the headroom check too permissive, so that
         simplification is graded here rather than left to review.
 
-        A new waiting step in either job reds this pin too, deliberately: the numbers are what the
-        headroom is computed from, so they are a decision to restate, not a figure to ratchet.
+        A new `sleep`-shaped waiting step in either job reds this pin too, deliberately: the numbers
+        are what the headroom is computed from, so they are a decision to restate, not a figure to
+        ratchet. ⛔ A sleep-LESS poll does not red it — measured: 20 × `curl -m 20` with no `sleep`
+        returns 0s, and `curl --retry 5 --retry-delay 30` returns 0s — because this census is a
+        sleep budget, not a network budget (`_step_wait_seconds` states the full limit list).
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")

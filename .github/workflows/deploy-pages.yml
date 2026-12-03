@@ -1098,15 +1098,25 @@ jobs:
     # CONSEQUENCE of the cap firing does NOT transfer, and that is the half that decides whether this
     # is a bound or a gate-deleter:
     #
-    # ⛔ `deploy` SURVIVES a cap-kill; this job does not. `verify-legal`/`verify-blog` are
-    # `needs: deploy` + `if: always()`, so a `deploy` killed at its cap still gets both production
-    # verifications. NOTHING `needs: deploy-dashboard` — its four post-deploy gates are STEPS INSIDE
-    # this job (bundle poll, served-onboarding byte-identity, asset-routing 404, IndexNow proxy; the
-    # last even carries `if: always()`), and a JOB-level cancel runs no further step. So a cap that
-    # fires DELETES all four and concludes `cancelled`, which this repo's polarity rules read as
-    # non-red. That is measured on #11063 (job `143684239820`, `timeout-minutes: 20`: started
-    # 18:46:01Z, cancelled 19:07:22Z, its gating step `cancelled` and its successor `skipped`): a gate
-    # that did not run reads exactly like a gate that passed.
+    # ⛔ NOT "deploy survives a cap-kill and this job does not" — that reads as if `deploy`'s gates
+    # were safe, and they are not (#15069 review, P2). `deploy` carries FOUR post-deploy steps of its
+    # own too (sign-in reachable at `:408`, purge the internal paths at `:575`, the internal-paths
+    # leak probe at `:698`, the IndexNow key file / notify route at `:832`), and a JOB-level cancel
+    # runs no further step in THAT job either — so a `deploy` killed at its cap deletes those four
+    # exactly as this one deletes its four. What differs is only the half that comes AFTER: `deploy`
+    # has `verify-legal`/`verify-blog` downstream (`needs: deploy` + `if: always()`, so they run once
+    # it CONCLUDES, failed or cancelled) while NOTHING `needs: deploy-dashboard`, so here there is no
+    # downstream replacement at all. Neither verify job covers `deploy`'s four: they run the legal /
+    # blog e2e suites against production and never probe `/.wranglerignore` or the purge, so the
+    # purge's own warning — those paths "stay served from the edge for up to s-maxage (7 days)" if it
+    # does not run — is a residual, not something a downstream gate reports.
+    #
+    # `deploy-dashboard`'s four in-job gates are the bundle poll (`:1314`), served-onboarding
+    # byte-identity, asset-routing 404 (`:1450`) and the IndexNow proxy (`:1572`; the last even
+    # carries `if: always()`). A cap that fires DELETES all four and concludes `cancelled`, which
+    # this repo's polarity rules read as non-red. Measured on #11063 (job `143684239820`,
+    # `timeout-minutes: 20`: started 18:46:01Z, cancelled 19:07:22Z, its gating step `cancelled` and
+    # its successor `skipped`): a gate that did not run reads exactly like a gate that passed.
     #
     # ⛔ AND THE BOUND MUST COVER THIS JOB'S OWN RETRY BUDGETS, which 25 did not. The waits these
     # steps declare for themselves — each legitimately inside its own documented budget — already sum
@@ -1117,9 +1127,23 @@ jobs:
     # that sit the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload, so
     # a 25-minute cap can fire on a saturated runner with every step inside its own budget — the
     # condition in the `cypher-diff` instance above, where Install alone took 6 minutes. 30 leaves
-    # 7m40s for that work and still stops a park holding the group for hours. The sum is COMPUTED by
-    # `test_the_bound_still_covers_the_waits_the_steps_declare`, so a NEW polling step added here
-    # reds instead of silently re-opening this gap.
+    # 7m40s of SLEEP budget unspent (1800 - 1340 = 460s) for that work and still stops a park holding
+    # the group for hours. The sum is COMPUTED by
+    # `test_the_bound_still_covers_the_waits_the_steps_declare`, so a NEW `sleep`-shaped polling step
+    # added here reds instead of silently re-opening this gap.
+    #
+    # ⛔ AND THAT SUM IS THE SLEEP BUDGET ONLY — it is NOT this job's worst-case waiting (#15069
+    # review, P2, measured). Every poll attempt also spends network time, bounded per request by
+    # `curl -m 20`, and the census above counts none of it: the asset-routing gate issues five fetches
+    # per attempt (10 × 5 × 20s = 1000s on top of its 135s of sleeps) and each 20 × `sleep 30` poll
+    # adds up to 400s more (20 × 20s), so the worst case is ≈54m — INSIDE every step's own declared
+    # budget, and outside this cap. Reproduced by a reviewer mutating nothing but the model: a
+    # `while`-only poll reports 30s and 20 × `curl -m 20` with no `sleep` reports 0s.
+    # So a degraded-transport run CAN still be cut here, with its four gates deleted (non-red). That
+    # is recorded as a residual on #15069 rather than hidden, because the alternative is not "no
+    # cap": it is GitHub's 360-minute default, which holds the `deploy-pages` group for six hours and
+    # also ends `cancelled`. A deadline that can fire on a pathological run is strictly better than
+    # an unbounded park that always does.
     #
     # Measured: median 69s, p90 92s nearest-rank over n=58 successful runs (min 52s, max 932s —
     # that max is a real SUCCESS, run 45856593110 at 15m32s), 15 steps, `cache: npm` at its
