@@ -1628,6 +1628,24 @@ def test_a_LOG_half_reason_is_not_carried_forward(tmp_path):
     assert status["reason"] == "entry_failed", status
 
 
+def test_an_ACTIONABLE_needle_LATER_in_the_SAME_text_is_not_demoted():
+    """One error string can carry a benign refusal AND a real failure class.
+
+    The benign-needle skip scans the tokens in order, and `no session header id`
+    comes before `EACCES`. Stopping at the benign needle (`break`) demoted the real
+    class in the same string and returned `None`, so the chain fell through to the
+    benign token — the masking this function exists to stop, one level finer than the
+    per-ERROR case above. `continue` keeps scanning that text's remaining needles.
+
+    MUTATION THAT REDS THIS: turn the benign-needle `continue` into a `break` in
+    `_reason_token` → the token is lost (returns `None`).
+    """
+    from tortoise.store_sync import _reason_token
+
+    errors = ["/s/f.jsonl: no session header id — refused; earlier: EACCES on /s/g.jsonl"]
+    assert _reason_token(errors) == "permission_denied", _reason_token(errors)
+
+
 def test_a_benign_per_file_refusal_cannot_MASK_the_crash(tmp_path):
     """`errors[0]` used to win over `spool.error` for a routine, unactionable refusal.
 
