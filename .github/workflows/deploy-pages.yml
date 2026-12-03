@@ -36,14 +36,19 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    # #11063: BOUND the job, because an ACTION'S POST STEP has no step-level timeout and the only
-    # other automatic limit is GitHub's 360-minute default. Measured on this workflow 2026-12-03 (run
-    # 47126056579, sha b1a861a30ad4): every real step succeeded by 14:36:33Z, then `Post Run
-    # actions/setup-node@v4` — the npm-cache save — started 14:36:52Z and was still `in_progress`
-    # **14m34s** later, against **2 seconds** for the same step in run 47125547296 six minutes
-    # earlier under the identical `cache: npm` config. A manual `gh run cancel` did eventually bite
-    # (submitted ~14:50:04Z, job `cancelled` 14:51:26Z) — so a cancel works, but it is a manual
-    # recovery with a latency nobody controls, not a bound.
+    # #11063: BOUND the job, because an ACTION'S POST STEP cannot carry a step bound at all — it is
+    # not declarable in the workflow, it belongs to the `uses:` step — so the only bound is the JOB's,
+    # and without one the only automatic limit is GitHub's 360-minute default. This repo already
+    # records the semantic with its own measurement (`python-ci.yml:1151`, #10182): "`actions/cache`
+    # saves in a POST step charged against this job's `timeout-minutes` … with no timeout of its own."
+    #
+    # Measured on this workflow 2026-12-03 (run 47126056579, sha b1a861a30ad4): the job started
+    # 14:24:58Z and had every real step green by 14:36:33Z (11m35s of JOB clock, 3m12s of it the
+    # checkout), then `Post Run actions/setup-node@v4` — the npm-cache save — ran 14:36:52Z →
+    # 14:50:34Z, **13m42s inside one post step**, in a job that takes 39-65s on an ordinary run. The
+    # job only concluded at 14:51:26Z (14m34s after that post step began) because a manual
+    # `gh run cancel` was the only thing that ended it. The SAME step in run 47125547296 — created
+    # 2m40s earlier, identical `cache: npm` config — took **2 seconds**.
     #
     # WHY IT MATTERS BEYOND "slower": this workflow's `concurrency` group is `deploy-pages` with
     # `cancel-in-progress: false`, so a parked run holds the group and the next website push's
@@ -53,14 +58,18 @@ jobs:
     # came back as `deploy, deploy-dashboard` and neither verify job existed). The moment the job
     # concluded, both were created 2 seconds later and both passed, which is the mechanism this
     # bound leans on: a deadline CONVERTS "both gates withheld, silently" into "both gates run
-    # against live production".
+    # against live production". It does NOT turn the park itself into a red — a job killed at its cap
+    # concludes `cancelled` — so the visible half stays the annotation and the missing steps.
     #
-    # 25 minutes: the two-sided band the pin enforces. >= 10 so a legitimately slow deploy is never
-    # killed (this job runs in 40-85s normally and took 10 min of REAL work in the stalled run, on
-    # a degraded runner with a 3m12s checkout), <= 30 so a park cannot hold the group for hours.
+    # 25 minutes: the two-sided band the pin enforces. >= 15, because the floor is a JOB clock (this
+    # workflow's own 11m35s of real work, `Set up job` and the mandatory post steps included) and a
+    # 10-minute bound would have expired one second after `Deploy to Cloudflare Pages` ended, before
+    # the four `Post-deploy — …` gates ran and with the run left `cancelled` (non-red). <= 30 so a
+    # park cannot hold the group for hours.
     # Removing `cache: npm` instead would not be a fix: the deploy step's `npx --yes wrangler@…`
     # populates `~/.npm/_npx` — the same tree this cache saves — so the save is doing real work
-    # when it is not stalling.
+    # when it is not stalling. (Where the save is NOT load-bearing, this repo removes it instead —
+    # `python-ci.yml`'s affected job is restore-only; see `docs/ops/ci-wall-clock.md`.)
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -1074,11 +1083,11 @@ jobs:
   # premise-labs job above (no new secrets).
   deploy-dashboard:
     runs-on: ubuntu-latest
-    # Same bound as `deploy` above and for the same reason: the post steps of an action have no
-    # step-level timeout, and this job shares the workflow's `deploy-pages` concurrency group, so a
-    # park here queues the next website push's deploy just as effectively even though no `needs:`
-    # points at it. Measured at this head: 50-131s normally, 15 steps, `cache: npm` at its
-    # setup-node — the same shape that stalled in `deploy` on run 47126056579 (#11063).
+    # Same bound as `deploy` above and for the same reason: an action's post step cannot carry a
+    # step bound, and this job shares the workflow's `deploy-pages` concurrency group, so a park here
+    # queues the next website push's deploy just as effectively even though no `needs:` points at it.
+    # Measured at this head: 58-91s normally, 15 steps, `cache: npm` at its setup-node — the same
+    # shape that stalled in `deploy` on run 47126056579 (#11063).
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

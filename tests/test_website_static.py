@@ -5714,12 +5714,15 @@ class TestProductRootMarkerContract:
           * `--max-time` removed from a probe: the poll's own comment says it
             "bounds the WAIT, so a blackholed connect or a stalled transfer
             cannot hold the retry loop", and this step runs in a
-            `cancel-in-progress: false` concurrency group with no
-            `timeout-minutes` anywhere in the workflow — one stalled transfer
-            then holds the post-merge `verify-legal` job until GitHub's
-            360-minute default. (`verify-legal` is NOT a required check on
-            `main`; it runs post-merge on push, so the cost is a burned runner
-            and a stalled run, not a blocked PR.)
+            `cancel-in-progress: false` concurrency group while the job that
+            owns it, `verify-legal`, carries no `timeout-minutes` of its own
+            — one stalled transfer then holds that post-merge job until
+            GitHub's 360-minute default. (`verify-legal` is NOT a required
+            check on `main`; it runs post-merge on push, so the cost is a
+            burned runner and a stalled run, not a blocked PR. The deploy jobs
+            in this workflow ARE bounded — see
+            `TestTheDeployJobsAreBoundedAgainstAHungPostStep` — so do not read
+            that bound as cover for this one: it belongs to a different job.)
           * `MAX_ATTEMPTS=20` → `1` / `2`, `sleep 30` → `sleep 1`,
             `for attempt in 1 2 3` → `for attempt in 1`, `sleep 5` → `sleep 0`:
             the retry budget the step comments promise is gone, and a deploy
@@ -5785,9 +5788,9 @@ class TestProductRootMarkerContract:
                 f"{probe!r} (found {len(bounds)}: {bounds}). The step's own "
                 "comment says `--max-time` bounds the WAIT so a blackholed "
                 "connect cannot hold the loop, and the poll step runs in a "
-                "`cancel-in-progress: false` concurrency group with no "
-                "`timeout-minutes` anywhere in the workflow — one stalled "
-                "transfer then holds the post-merge `verify-legal` job until "
+                "`cancel-in-progress: false` concurrency group while its own "
+                "job, `verify-legal`, declares no `timeout-minutes` — one "
+                "stalled transfer then holds that post-merge job until "
                 "GitHub's 360-minute default. The BOUND is graded, not the "
                 "token: `--max-time 0` DISABLES it and `--max-time 9999` "
                 "outlives the job (both measured GREEN on a `\"--max-time\" in "
@@ -27224,18 +27227,27 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     """The JOB bound that decides whether a stalled POST step can park the deploy pipeline.
 
     ⛔ WHY THIS CLASS EXISTS (measured, 2026-12-03, run 47126056579 / sha b1a861a30ad4).
-    `deploy` finished every real step by 14:36:33Z, then `Post Run actions/setup-node@v4` — the
-    npm-cache save — started at 14:36:52Z and was still `in_progress` **14m34s** later, against
-    **2 seconds** for that same step in run 47125547296 six minutes earlier under the identical
-    `cache: npm` config. A manual `gh run cancel` did eventually bite (submitted ~14:50:04Z, job
-    `cancelled` 14:51:26Z), so the recovery exists — it is just manual and has a latency nobody
-    controls.
+    The `deploy` job started 14:24:58Z and had every real step green by **14:36:33Z** — 11m35s of
+    JOB clock, 3m12s of which was the checkout. Then `Post Run actions/setup-node@v4` — the
+    npm-cache save — began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a
+    job that completes in 39-65s on an ordinary run. The job itself only concluded at 14:51:26Z
+    (14m34s after that post step began) because a manual `gh run cancel` was the only thing that
+    ended it. The SAME step in run 47125547296 — created 2m40s earlier with the identical
+    `cache: npm` config — took **2 seconds**.
 
     Nothing in this file could have said a word about it, and the reason is structural rather than
     a gap in any one pin:
 
-      * an ACTION'S POST STEP HAS NO STEP-LEVEL `timeout-minutes` — `timeout-minutes` on a step
-        only applies to a `run:` step, so the cache save is bounded by the JOB key or by nothing;
+      * AN ACTION'S POST STEP CANNOT CARRY A STEP BOUND AT ALL. It is not declarable in the
+        workflow — it belongs to the `uses:` step — so `timeout-minutes` can never be attached to
+        it and the only bound is the JOB's. This repo already records that semantic with its own
+        measurement (`python-ci.yml:1151`, #10182): "`actions/cache` saves in a POST step charged
+        against this job's `timeout-minutes` … with no timeout of its own." The sibling pin for
+        that half of the class is
+        `test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step`; it could
+        not help here because it grades a job whose save was REMOVED (it only ever read the shared
+        archive), while `deploy`'s save is load-bearing — its `npx --yes wrangler@…` populates
+        `~/.npm/_npx`, inside the tree `setup-node` caches.
       * the workflow's `concurrency` group is `deploy-pages` with `cancel-in-progress: false`, so a
         parked run HOLDS THE GROUP and the next website push's deploy queues behind it;
       * `verify-legal` / `verify-blog` are `needs: deploy` + `if: always()`, and `always()` releases
@@ -27247,27 +27259,36 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
 
     With the bound the job concludes at a known deadline and `always()` runs the two gates against
     live production — a verdict instead of silence. That is the whole claim this class grades; it is
-    a bound on SILENCE, not a claim that the stall itself is fixed (it is GitHub-side, root #11063).
+    a bound on SILENCE, not a claim that the stall itself is fixed (it is GitHub-side, root #11063),
+    and it does not make the park visible as a FAILURE: a job killed at its cap concludes
+    `cancelled`, which this repo's polarity rules treat as non-red.*
 
-    The band is TWO-SIDED on purpose and both directions are real:
+    *Which is why the visible half is the annotation plus the missing steps — recorded as a residual
+    on #15069 rather than presented as an alarm.
+
+    The band is TWO-SIDED on purpose and both directions are real — and both are stated as LITERALS
+    inside the assertions, not as class constants, because a constant here is a one-line revert for
+    whoever wants to tighten the bound (measured in review: `FLOOR_MINUTES = 5` alongside
+    `timeout-minutes: 5` left both tests green):
       * no bound / a bound near 360 min leaves the park effectively unbounded (the defect above);
-      * a bound below the job's real work is a FALSE RED on a deploy that is progressing — this job
-        runs in 40-85s normally but took 10 min of real work in the stalled run (a 3m12s checkout
-        on a degraded runner), so a 1-5 minute "fix" would kill ordinary deploys.
+      * a bound at or below **15** is a FALSE RED on a deploy that is progressing. The floor is
+        derived from the JOB clock, not the step clock: this job's real work took 11m35s of job
+        clock (11m54s to the post step) in the stalled run, so a 10-minute "fix" — which the first
+        cut of this pin would have accepted — expires at 14:34:58, ONE SECOND after
+        `Deploy to Cloudflare Pages` ended and BEFORE the four `Post-deploy — …` gates run.
     """
-
-    #: A legitimately slow deploy must never be killed: 10 min of REAL work was measured (3m12s
-    #: checkout included), and this is the floor that keeps a future "tighten it" edit honest.
-    FLOOR_MINUTES = 10
-
-    #: Well under GitHub's 360-minute default, so a park cannot hold the `deploy-pages` group (and
-    #: withhold both verify jobs) for hours.
-    CEILING_MINUTES = 30
 
     #: Both jobs run in the workflow's single `deploy-pages` concurrency group, so either one
     #: parking queues the next website push's deploy. `deploy-dashboard` carries no `needs:` pointing
     #: at it, which is why it needs its own bound rather than inheriting `deploy`'s.
     TIMED_JOBS = ("deploy", "deploy-dashboard")
+
+    #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
+    #: than an oversight: `verify-legal`/`verify-blog` are the gates themselves, they are the LAST
+    #: thing a run does, and nothing `needs:` them — a park there burns a runner but withholds no
+    #: gate. `test_no_third_job_joins_the_group_unbounded` makes that a closed set, so a NEW job in
+    #: this workflow has to be classified rather than silently inheriting 360 minutes.
+    UNBOUNDED_BY_DECISION = ("verify-legal", "verify-blog")
 
     def _timeouts(self) -> dict[str, object]:
         workflow = _deploy_workflow()
@@ -27284,33 +27305,50 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
             found[job_name] = job.get("timeout-minutes")
         return found
 
+    def test_no_third_job_joins_the_group_unbounded(self) -> None:
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        unbounded = sorted(set(jobs) - set(self.TIMED_JOBS))
+        assert unbounded == sorted(self.UNBOUNDED_BY_DECISION), (
+            f"the jobs left unbounded in .github/workflows/deploy-pages.yml are {unbounded}, but "
+            f"this pin knows only {sorted(self.UNBOUNDED_BY_DECISION)} as deliberate. A NEW job "
+            "in this workflow shares the `deploy-pages` concurrency group, so an unbounded park in "
+            "it queues the next website push's deploy for up to GitHub's 360-minute default "
+            "(#11063): either give it a `timeout-minutes` and add it to TIMED_JOBS, or declare it "
+            "here WITH the reason nothing depends on it")
+
     def test_each_deploy_job_declares_a_bound_well_under_the_360_minute_default(self) -> None:
         for job_name, timeout in self._timeouts().items():
             assert isinstance(timeout, int) and not isinstance(timeout, bool), (
                 f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT. An "
-                "action's post step (the npm cache save) has no step-level timeout, so without a "
-                "job bound a stalled save parks the job — and, because this workflow's "
-                "`deploy-pages` concurrency group is `cancel-in-progress: false`, it holds the "
-                "group and withholds `verify-legal` and `verify-blog` (`needs: deploy` + "
-                "`if: always()` releases a FAILED dependency, never an incomplete one) until "
-                "GitHub's 360-minute default. Measured 2026-12-03, run 47126056579: parked 13+ min "
-                "where the same step took 2s six minutes earlier (#11063)")
-            assert timeout <= self.CEILING_MINUTES, (
-                f"`jobs.{job_name}.timeout-minutes` is {timeout} — above the "
-                f"{self.CEILING_MINUTES} minute ceiling a stalled post step can still hold the "
-                "`deploy-pages` group far longer than the stall needs to be bounded for, and both "
-                "verify jobs stay uncreated while it does")
+                "action's post step cannot carry a step bound (it is not declarable in the "
+                "workflow), so without a job bound a stalled cache save parks the job — and, "
+                "because this workflow's `deploy-pages` concurrency group is "
+                "`cancel-in-progress: false`, it holds the group and withholds `verify-legal` and "
+                "`verify-blog` (`needs: deploy` + `if: always()` releases a CONCLUDED dependency, "
+                "never an incomplete one) until GitHub's 360-minute default. Measured 2026-12-03, "
+                "run 47126056579: 13m42s inside that one post step, where the same step in run "
+                "47125547296 took 2s (#11063)")
+            assert timeout <= 30, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout} — above the 30 minute ceiling a "
+                "stalled post step can still hold the `deploy-pages` group far longer than the "
+                "stall needs to be bounded for, and both verify jobs stay uncreated while it does")
 
     def test_the_bound_is_high_enough_not_to_kill_a_slow_deploy(self) -> None:
         for job_name, timeout in self._timeouts().items():
             assert isinstance(timeout, int) and not isinstance(timeout, bool), (
                 f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be an INT")
-            assert timeout >= self.FLOOR_MINUTES, (
-                f"`jobs.{job_name}.timeout-minutes` is {timeout}, below the "
-                f"{self.FLOOR_MINUTES} minute floor — a bound TIGHTER than the job's real work is "
-                "a false RED on a deploy that is progressing (measured: 10 min of real work in "
-                "the stalled run, a 3m12s checkout among it; 40-85s on an ordinary run). Bound the "
-                "SILENCE, do not race the deploy")
+            assert timeout >= 15, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout}, below the 15 minute floor — a "
+                "bound TIGHTER than the job's real work is a false RED on a deploy that is "
+                "progressing, and it fails SILENTLY: the four `Post-deploy — …` gates are simply "
+                "not run. On the JOB clock (which `timeout-minutes` measures, `Set up job` and the "
+                "mandatory post steps included) the stalled run's real work took 11m35s, and a "
+                "10-minute bound would have expired one second after `Deploy to Cloudflare Pages` "
+                "ended. Bound the SILENCE, do not race the deploy")
+
 
 
 class TestGatedStepsAreReachable:
