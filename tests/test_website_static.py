@@ -19666,14 +19666,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         for index, location in enumerate(locations):
             stub_file = tmp_path / f"contract-{index}.txt"
             stub_file.write_text(f"https://x.example/ {301} {location} -\n")
-            env = dict(os.environ)
-            env.update({
+            # A dict literal, never `dict()` + `.update()`: `update` is one of the
+            # swept SDK names, so an untyped `.update(` receiver raises
+            # `tools/sdk_privatise.py --check`'s residue count and reds
+            # `surface-guard` (the ratchet reds when the count rises). `_run_step`
+            # above builds its own environment the same way, for the same reason.
+            env = {
+                **os.environ,
                 "STUB_FILE": str(stub_file),
                 "PROBE_LOG": str(tmp_path / f"probes-{index}.txt"),
                 "STUB_DELIVERED": str(tmp_path / f"delivered-{index}.txt"),
                 "GITHUB_ENV": str(tmp_path / f"env-{index}.txt"),
                 "RUNNER_TEMP": str(tmp_path),
-            })
+            }
             proc = subprocess.run(
                 [str(stub), "-s", "-o", "/dev/null",
                  "-w", "%{http_code} %{redirect_url}", "https://x.example/"],
