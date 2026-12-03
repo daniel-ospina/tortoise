@@ -16131,24 +16131,6 @@ def _winning_fullscreen_decl_ranked(
     return winner
 
 
-def _fullscreen_specificity_of_members(
-        text: str, pseudo: str, include_merged: bool = False,
-) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
-    """Deprecated shim — use `_fullscreen_rule_members` directly.
-
-    ⛔ DELETED SYMBOL, DO NOT RESURRECT (#15049 review cycle 6, finding 6).
-    `_winning_fullscreen_decl` used to live here with NO call sites, and its
-    docstring still claimed that a prelude specificity the counter cannot model
-    (`:is()`) is "ranked MAXIMALLY specific" — the exact behaviour
-    `_FORGIVING_SPECIFICITY_FN_RE` records as a MEASURED FALSE PASS removed in
-    cycle 3, and the opposite of what the code now does. A documented entry
-    point whose documented behaviour is one this PR measured and removed is a
-    trap: a maintainer "restoring" `:is()` to maximal ranking, or "fixing" the
-    dead helper, makes a silent no-op edit. The executed path is
-    `_winning_fullscreen_decl_ranked`.
-    """
-    return _fullscreen_rule_members(
-        text, pseudo, include_merged=include_merged)
 
 
 #: Anything that makes a `background` shorthand paint an IMAGE over the box
