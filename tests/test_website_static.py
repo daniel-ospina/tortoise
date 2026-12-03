@@ -15651,6 +15651,13 @@ _FORGIVING_SELECTOR_FN_RE = re.compile(r":(?:is|where)\(", re.IGNORECASE)
 #: The fullscreen crop below is a property of that component, not of one page,
 #: so the guard covers all three rather than only the page the report named —
 #: otherwise fixing one page silently leaves the same defect live on two others.
+#: Matches one shipped fullscreen rule line, so a test can swap the pair for a
+#: merged prelude on REAL page text (the synthetic sheet has no state-inert
+#: competitor, which is what hid the cycle-8 hole).
+_MERGEABLE_FULLSCREEN_RULE_RE = re.compile(
+    r"[ \t]*#video:(?:-webkit-full-screen|fullscreen)\s*\{[^}]*\}\n")
+
+
 HERO_VIDEO_PAGES = (
     PRODUCT_TEAMS_HTML,
     INVESTORS_HTML,
@@ -15964,6 +15971,7 @@ def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
 
 def _fullscreen_rule_members(text: str, pseudo: str,
                              include_merged: bool = False,
+                             only_naming: bool = False,
                              ) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
     """`(rule index, specificity, body, blocked_by)` for every rule an engine
     knowing ONLY `pseudo` can apply.
@@ -16034,7 +16042,7 @@ def _fullscreen_rule_members(text: str, pseudo: str,
                  if not any(p.lower() in m.lower()
                             for p in FULLSCREEN_PSEUDO_CLASSES)
                  and _targets_hero_video(m)]
-        candidates = naming + inert
+        candidates = naming if only_naming else naming + inert
         if not candidates:
             continue
         # ⛔ THE MERGED-PRELUDE FILTER ANSWERS "COVERAGE", NOT "WHO WINS"
@@ -16099,6 +16107,7 @@ def _last_decl_index(body: str, prop: str) -> int | None:
 
 def _winning_fullscreen_decl_ranked(
         text: str, pseudo: str, prop: str, include_merged: bool = False,
+        only_naming: bool = False,
 ) -> tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None:
     """`(rank, value, blocked_by)` for the winning `prop`, `!important` stripped.
 
@@ -16112,7 +16121,8 @@ def _winning_fullscreen_decl_ranked(
         tuple[tuple[int, tuple[int, int, int], int, int], str, str | None] | None
     ) = None
     for index, specificity, body, blocked_by in _fullscreen_rule_members(
-            text, pseudo, include_merged=include_merged):
+            text, pseudo, include_merged=include_merged,
+            only_naming=only_naming):
         raw = _effective_decl(body, prop)
         if raw is None:
             continue
@@ -16560,7 +16570,21 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
         # COVERAGE — is there a rule an engine that knows ONLY this spelling
         # will apply? A prelude naming both spellings fails this, which is why
         # the merged form alone reports `{}`.
-        coverage = _winning_fullscreen_decl_ranked(text, pseudo, "object-fit")
+        #
+        # ⛔ `only_naming=True`, NOT the plain ranking (#15049 review cycle 8,
+        # finding 1, measured on ALL THREE real pages). The plain ranking also
+        # includes STATE-INERT rules — ones naming no spelling at all — and
+        # `.video .frame video { object-fit: cover }` is always present, so a
+        # candidate always existed and `coverage` was never `None`. The merged
+        # prelude therefore looked covered: measured, replacing the shipped pair
+        # with `#video:fullscreen, #video:-webkit-full-screen { contain }`
+        # reported `contain` for BOTH spellings on all three pages — while Gecko
+        # drops that rule whole and centre-crops 64.8% of the clip's height.
+        # The only thing reding that mutation was the bar-colour row, by
+        # accident. Coverage must mean "a rule POSITIVELY naming this
+        # spelling", which is the question the docstring always claimed.
+        coverage = _winning_fullscreen_decl_ranked(
+            text, pseudo, "object-fit", only_naming=True)
         if coverage is None:
             continue
         # VALUE — what a real browser actually paints. A dual-spelling engine
@@ -16692,6 +16716,36 @@ class TestHeroVideoFullscreenLetterboxes:
             FULLSCREEN_PSEUDO_CLASSES), (
             "two separate rules must cover both spellings — that is the fix "
             "shape, and reddening it would make the correct page unshippable.")
+
+        # ⛔ AND THE SAME QUESTION ON REAL PAGE TEXT (#15049 review cycle 8,
+        # finding 1, measured). The synthetic sheet above has no state-inert
+        # competitor, which is exactly why it masked this: every real page
+        # carries `.video .frame video { object-fit: cover }`, and a coverage
+        # reader that accepted "any rule applying in the fullscreen state" was
+        # satisfied by that inline rule and never reported the merged prelude as
+        # absent. Measured on all three pages before the fix: replacing the
+        # shipped pair with the merged form still reported `contain` for BOTH
+        # spellings. The sheet here is the real page with its two rules swapped
+        # for the merged one.
+        _merged_only = (
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain; background: #000 }")
+        for page in HERO_VIDEO_PAGES:
+            page_text = page.read_text(encoding="utf-8")
+            _stripped = _MERGEABLE_FULLSCREEN_RULE_RE.sub("", page_text)
+            assert _stripped != page_text, (
+                f"{_relative(page)} does not carry the two shipped fullscreen "
+                "rules, so this pin has gone stale.")
+            _mutated = _stripped.replace(
+                "</style>", f"  {_merged_only}\n</style>", 1)
+            assert _fullscreen_object_fit_declarations(_mutated) == {}, (
+                f"{_relative(page)} with its two rules swapped for the merged "
+                "prelude was read as coverage. Gecko drops that prelude WHOLE "
+                "(one unparseable member), keeps the inline `object-fit: "
+                "cover`, and centre-crops 64.8% of the 9:16 clip's height in "
+                "fullscreen — the defect this guard exists for, with every row "
+                "green. The inline `cover` rule is a COMPETITOR, never "
+                "coverage of the fullscreen state (#15049 review cycle 8).")
         assert set(_fullscreen_object_fit_declarations(forgiving)) == set(
             FULLSCREEN_PSEUDO_CLASSES), (
             "`:is()`/`:where()` are FORGIVING selector lists (Selectors 4 "
