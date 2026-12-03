@@ -76,7 +76,8 @@ version: 1
 # head", which kept moving as its own prose was rewritten, so a
 # reader checking it got a different number and distrusted the claim it supported — which is why no
 # such pair is quoted here; `git log --numstat` is the reading): the two manifests' DATA rows differ
-# by ONE line in one row's inline note, while the
+# by ONE added line — `tests/test_14691_structure_evidence.py`'s `durations` row, which is the row
+# the next sentence says the fold brought in — while the
 # comment blocks account for the rest of the file's divergence — which is exactly why "byte-identical"
 # is the wrong test and ROW MEMBERSHIP is the right one. Measured so: the fold's own two parents
 # differ by `124/118` (a stable pair — `git diff a01675b50c 344a1c086e --
@@ -115,14 +116,10 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs ten shards at 791.9 s (a, d, e, f, g, h, i, j, k, l) and two at 792.0 s (b, c), so
-# `ceil(792.0/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 792.0 = 2.0455) on every one of the twelve shards, so the two agree by construction
-# packs two shards at 792.0 s (a, i) and ten at 792.1 s (b, c, d, e, f, g, h, j, k, l), so
-# `ceil(792.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 792.1 = 2.0452) on every one of the twelve shards, so the two agree by construction
+# packs six shards at 792.2 s (a, d, i, j, k, l) and six at 792.3 s (b, c, e, f, g, h), so
+# `ceil(792.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 792.3 = 2.0447) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
@@ -141,11 +138,10 @@ version: 1
 # ONCE CREDITED `tests/test_record_verb.py`, which was FALSE: that
 # registration is in BOTH parents' pools (`set(fast_pool(...))` on `origin/main` and on the
 # pre-fold head both contain it) and joined neither, so it moved no bin at this delta. The
-# previous spellings of this sentence were `six at 791.7 / six at 791.8` (`main`'s, before this
-# PR's `tests/test_14853_search_door.py` registration re-packed the bins), `six at 791.5 / six at 791.4` (`main`'s, without this
-# PR's retirements), `six at 791.3 / six at 791.2` (this branch before `main`'s
-# previous spellings of this sentence were `six at 791.3 / six at 791.2` (this branch before `main`'s
-# `#14986` row landed), `six at 790.9 / six at 791.0` (the pre-`#14938` fold),
+# previous spellings of this sentence were `ten at 791.9 / two at 792.0` (`main`'s, before this
+# PR's two intake-suite rows re-packed the bins), `six at 791.7 / six at 791.8` (`main`'s before
+# `#15079`), `six at 791.3 / six at 791.2` (this branch before `main`'s `#14986` row landed),
+# `six at 790.9 / six at 791.0` (the pre-`#14938` fold),
 # the pre-registration `two at 790.7 / ten at 790.8`, this branch's
 # `six at 829.1 / five at 829.0`, `main`'s `six at 789.0 / six at 788.9`, this branch's pre-fold
 # `six at 789.5 / six at 789.4`, the pre-`#14858` fold's `six at 789.8 / two at 789.7`, `main`'s
@@ -446,8 +442,9 @@ version: 1
 # EMISSION STILL MOVES on this tree, and it is this lane's two added rows that move it:
 # the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
 # 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
-# ROW either: `_row_claims` does read it (the file is named in the graded clause), but
-# `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
+# ROWS either: `_row_claims` reads only the rows its own `carry` spelling names, and these two are
+# not among them (measured: `_row_claims` on this block returns sixteen files and names neither),
+# while `_carry_row_claims` is blind to a row's own weight too, so a seconds figure beside them would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces`
 # differs by those two files' registrations — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
@@ -564,10 +561,11 @@ version: 1
 # figures that measurement yields are NOT stated here, on purpose (#14587 review cycle 13, P2: this
 # sentence carried one pool count per base, in the verb `packs`, which the graded guard cannot read —
 # the same unfenced-census class cycle 12 removed two sentences above). What is stated is the durable
-# fact: each base emits a DIFFERENT partition from the two around it — the
-# `a0cea31078`…`0204a219aa90` line differs from both bases before it, and those two differ from each
-# other — so no carried copy
-# can be right about the tree being folded, which is why neither side is picked: both are DELETED
+# fact: no carried copy can be right about the tree being folded, because the bases do NOT agree —
+# `a0cea31078`, `0204a219aa90` and `ff10fb328891` share one flat partition, while the bases on either
+# side of them emit partitions that differ from it AND from one another (those readings live on the
+# commits that took them; restating one here is the carry this paragraph refuses) — so neither side
+# is picked: both are DELETED
 # and the re-derivation above is computed with `--emit-push-matrix` on the merged tree. Each
 # earlier fold's figures live on the commit that measured them (`git log`), which is where a
 # spliced copy belongs.
@@ -578,9 +576,11 @@ version: 1
 # from this history — so `git merge-base --is-ancestor <sha> HEAD` is the test before any sha is
 # restated as a fact here, and a fact that loses that test belongs on the commit/lane that measured
 # it. The derivation reads ONCE because each fold was checked on
-# its OWN commit. ⛔ THOSE FOLDS' ATTRIBUTION IS NOT CARRIED FROM THE FOLD THAT DID: the `ff10fb328891`
-# fold before them spliced this block on NEITHER side — it left the derivation reading once — and
-# spliced `durations` instead: under the same `merge=union` driver
+# its OWN commit. ⛔ THOSE FOLDS' ATTRIBUTION IS NOT CARRIED FROM THE FOLD THAT DID: a fold that is
+# NOT an ancestor of this head spliced this block on NEITHER side — it left the derivation reading
+# once — and spliced `durations` instead (measured on `ff10fb328891`, whose own commit holds the
+# reading; `git merge-base --is-ancestor ff10fb328891 HEAD` FAILS here, so the fact is cited to that
+# lane rather than claimed as this branch's fold): under the same `merge=union` driver
 # `test_14560_operator_vectors.py` and `test_13098_cypher_inventory.py` each arrived as a DUPLICATE
 # `durations` key, with no conflict marker raised. ⛔ It is the SILENT form of the same defect, and
 # the scope of "silent" is exact rather than rhetorical: plain `yaml.safe_load` keeps the LAST copy
