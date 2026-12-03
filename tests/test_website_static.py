@@ -27490,6 +27490,37 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
                 "`cancelled`, successor `skipped`). Raise the bound, or trim the retry budgets so "
                 "the healthy path fits (#15069 review)")
 
+    def test_the_declared_wait_census_matches_the_workflow(self) -> None:
+        """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.
+
+        `555s` / `1340s` are re-derivable by hand from the step bodies at this head (the PR body
+        carries the per-step table). The obvious simplification of `_step_wait_seconds` — one maximum
+        per STEP — reports 380s / 1335s instead, because one `deploy` step runs two polls (10 × 10s
+        then 5 × 10s) and one dashboard step has a one-shot `sleep 5` ahead of its loop. Under-
+        reporting waiting is the direction that makes the headroom check too permissive, so that
+        simplification is graded here rather than left to review.
+
+        A new waiting step in either job reds this pin too, deliberately: the numbers are what the
+        headroom is computed from, so they are a decision to restate, not a figure to ratchet.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        expected = {"deploy": 555, "deploy-dashboard": 1340}
+        census = {
+            job_name: sum(self._declared_wait_seconds(jobs[job_name]).values())
+            for job_name in self.TIMED_JOBS
+        }
+        assert census == expected, (
+            f"the steps' declared waiting in .github/workflows/deploy-pages.yml is {census}, but "
+            f"this pin knows {expected}. If a retry budget or a poll step really changed, restate "
+            "the number here WITH the new figure — it is what "
+            "`test_the_bound_still_covers_the_waits_the_steps_declare` subtracts from each job's "
+            "bound, so a silent increase re-opens the #15069 finding (a cap the healthy path's own "
+            "waiting nearly consumes). If it did NOT change, the parse in `_step_wait_seconds` has "
+            "regressed and is now under-reporting waiting")
+
 
 
 class TestGatedStepsAreReachable:
