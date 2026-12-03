@@ -15646,6 +15646,16 @@ FULLSCREEN_PSEUDO_CLASSES = (":fullscreen", ":-webkit-full-screen")
 #: (#15049 review 11, finding 2, measured).
 _PSEUDO_CLASS_RE = re.compile(r"::?[-\w]+", re.IGNORECASE)
 
+#: Any spelling that LOOKS like a fullscreen pseudo-class, prefix or not, whole
+#: name or typo (`:fullscreen`, `:-webkit-full-screen`, `:-moz-full-screen`,
+#: `:full-screen`, `:fullscreenx`). Used to decide whether a rule is scoped to
+#: the FULLSCREEN state — the opposite question from state-inertness:
+#: `_PSEUDO_CLASS_RE` asks "does this rule depend on ANY state", this asks "is it
+#: fullscreen-only". Deliberately loose on the tail: a typo does not apply INLINE
+#: either (the rule is dropped whole), so treating it as fullscreen-scoped fails
+#: closed for the owner's-ruling row.
+_FULLSCREEN_ISH_RE = re.compile(r":-?[\w-]*full-?screen", re.IGNORECASE)
+
 #: The two FORGIVING selector lists in Selectors 4 §16.1. An unknown member
 #: inside one is dropped on its own and the rest still match, which is the
 #: opposite of a plain comma list — the distinction the coverage reader below
@@ -15840,10 +15850,11 @@ def _targets_hero_video(selector: str) -> bool:
     ⛔ DECLARED LIMIT: an ANCESTOR chain is not modelled, because the correct
     forms include one — `.video .frame video:fullscreen` is green on purpose —
     and telling `.modal video:fullscreen` apart from it needs the DOM. So a bare
-    TYPE subject is credited whatever precedes it. Every such selector still
-    styles the hero (the only `<video>` on all three pages), so the residual is a
-    mutant that adds an ancestor the hero does not have, which is not a plausible
-    edit to this page.
+    TYPE subject is credited whatever precedes it, and a rule whose ancestor
+    does not exist on the page (`.modal video:fullscreen` where the page has no
+    `.modal`) is therefore read as coverage (#15049 review 13, finding 2,
+    measured). Removing the ancestor would be the fix; that is a DOM question,
+    not a sheet one.
     """
     subject = _selector_subject(selector)
     if "::" in subject:
@@ -16630,18 +16641,18 @@ def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
         members = [
             member for member in _selector_list_members(prelude)
             if _targets_hero_video(member)
-            # ⛔ NO PSEUDO-CLASS AT ALL, NOT "does not name a modelled
-            # spelling" (#15049 review 12, finding 1, measured). The substring
-            # test counted `#video:-moz-full-screen`, `:full-screen` and
-            # `:-webkit-fullscreen` members as INLINE declarations, so appending
-            # one to an otherwise correct page reds the owner's-ruling row with
-            # a message that is false for that page — the rule is inert and the
-            # inline frame is untouched. Measured on all three real pages. It
-            # also falsified the docstring's claim that this reader and the
-            # fullscreen reader cannot disagree about what a browser applies.
-            # The `inert` bucket in `_fullscreen_rule_members` uses the same
-            # predicate, so the two cannot drift again.
-            and not _PSEUDO_CLASS_RE.search(_negations_blanked(member))
+            # ⛔ NOT FULLSCREEN-SCOPED, rather than "no pseudo-class at all"
+            # (#15049 review 13, finding 1, measured). "No pseudo-class" was too
+            # strong and made this reader BLIND to `#video:not(:fullscreen) {
+            # object-fit: contain }` — a rule that applies precisely INLINE,
+            # with specificity (1,1,0) beating `.video .frame video` (0,2,1), so
+            # a browser letterboxes the 224px frame while the owner's-ruling row
+            # stayed GREEN. That is the P1 shape this class exists to catch, and
+            # the previous commit had caught it. The question is whether the
+            # member names a fullscreen-ish spelling POSITIVELY — `:not(…)`
+            # arguments are blanked first, so `:not(:fullscreen)` counts as
+            # inline while `:-moz-full-screen` / `:-webkit-fullscreen` do not.
+            and not _FULLSCREEN_ISH_RE.search(_negations_blanked(member))
         ]
         if not members:
             continue
