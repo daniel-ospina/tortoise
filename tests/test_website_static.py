@@ -19714,59 +19714,55 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                     "replacing the substitution alone would re-scope that text "
                     f"rather than grade it: {trailing[1]!r} + {trailing[2]!r}")
             raise AssertionError(
-                "no `$(curl …)` assignment in `Host preflight` targets the canonical "
-                "product URL — neither `$CANONICAL_PRODUCT_URL` nor the identical "
-                f"literal that step binds{f' ({literal})' if literal else ''} — so "
-                "the variant body this test substitutes would fetch a different URL "
-                f"and grade nothing: {[entry[1] for entry in spans]!r}")
+                "no `$(curl …)` assignment in `Host preflight` NAMES the canonical "
+                "URL — neither `$CANONICAL_PRODUCT_URL` nor the identical literal "
+                f"that step binds{f' ({literal})' if literal else ''} appears as a "
+                "whole argument on any of them. This test SELECTS the line it "
+                "rewrites by that reference, so it cannot proceed on a body whose "
+                "read reaches the URL some other way (an intermediate variable, a "
+                "helper) — the read would not be the one the drive grades: "
+                f"{[entry[1] for entry in spans]!r}")
         opened, old, _rest = chosen
-        unquoted = old.rstrip()
-        if opened.group("quote"):
-            unquoted = unquoted[:-1].rstrip()
-        unquoted = re.sub(r"[ \t]*\\\n[ \t]*", " ", unquoted)
-        # ⛔ THE PROPERTY, NOT ONE SPELLING OF IT. What the retry loop needs is a
-        # substitution that CANNOT FAIL under `-e`; a trailing `|| true` / `|| :`
-        # gives that, and so does the same arm carrying a redirect, a `;`, or a
-        # brace group. `|| true 2>/dev/null)`, `|| true;)` and `|| { true; })` were
-        # each refused with a message asserting the guard was GONE (measured,
-        # review round 7) — a defect claim about a correct body. The pattern
-        # is therefore anchored on the ARM, not on the adjacency it happens to have
-        # in the committed line.
-        # ⛔ THE REDIRECT TARGET IS AN ALLOW-LIST, NOT A DENY-LIST (measured,
-        # review rounds 8-10). Rounds 8, 9 and 10 each found ONE MORE character that
-        # a deny-list admitted and that makes the substitution fail under `-e` —
-        # `&& false`, then a raw newline, then `\r` / `\v` / `\f` (which EXTEND the
-        # redirect target: `true 2>/dev/null<FF>false` is
-        # `bash: /dev/nullfalse: Permission denied`, rc=1 while `|| true` is textually
-        # present). A deny-list over an open character space cannot converge, so the
-        # target is now an ALLOW-LIST of the characters a device/path token can carry
-        # (`[A-Za-z0-9_./+-]`): a separator, a whitespace control character or any
-        # other character ends the match instead of being swallowed. A quoted target
-        # (`2>"/dev/null"`) is therefore REFUSED — over-block, never a false pass.
-        #
-        # ⛔ AND THE TAIL MAY NOT CARRY AN OPERATOR (measured, review round 8 — a
-        # fail-OPEN, caught on the round-7 spelling). Excluding only `;` and `)`
-        # from the redirect body accepted `|| true 2>/dev/null && false)`,
-        # `|| true >/dev/null & false)` and `|| true 2>&1 && false)`, each of which
-        # FAILS under `bash -e` (`bash -ec 'x=$(true 2>/dev/null && false)'` → rc=1)
-        # — so the assertion would have passed a body whose guard is gone, which is
-        # the one thing it exists to catch. `&`, `|` and `#` are therefore excluded
-        # from the redirect body too: a redirection takes a TARGET, never a command
-        # separator. Two redirects (`>/dev/null 2>&1`) are still one arm, and
-        # `|| true; false)` is still refused, because only redirections, a `;` and
-        # whitespace may sit between the arm and `)`.
-        assert re.search(
-            r"\|\|\s*(?:true|:)\s*"
-            r"(?:(?:[0-9]?>>?[A-Za-z0-9_./+-]*|&>>?[A-Za-z0-9_./+-]*|[0-9]?>&[0-9])"
-            r"(?:\s+[0-9]?>&[0-9])?)?"
-            r"\s*;?\s*\)$"
-            r"|\|\|\s*\{\s*(?:true|:)\s*;\s*\}\s*\)$",
-                unquoted), (
-            "the `Host preflight` status read carries no no-op success guard "
-            "(`|| true` or `|| :`, bare or with a redirect or a `;`) at the end of "
-            "its substitution, which the retry loop depends on — without one a "
-            f"failed attempt ends the step under `bash -e`: {unquoted!r}")
+        # ⛔ THE GUARD IS A PROPERTY OF EXECUTION, NOT A SPELLING LEXICON. Two
+        # attempts to decide it with a regex failed in BOTH directions (measured,
+        # review rounds 7 and 8), and each failure was invisible: a pattern that
+        # admits "`|| true` followed by a redirect" also admits
+        # `|| true 2>/dev/null && false)`, which EXITS NON-ZERO under `bash -e` —
+        # the drive then treats a body that can fail as correct (fail-open) —
+        # while the same pattern refuses `|| (true)` and `|| { echo x >&2; exit 0; })`,
+        # which cannot (false RED). Shell has no finite list of no-op arms, so the
+        # assertion RUNS the thing it is asserting: the substitution, under
+        # `bash -e` (the shell mode `deploy-pages.yml` records), with `curl` as a
+        # command that FAILS. It must still leave the step exit 0.
+        assert self._cannot_fail_under_e(old), (
+            "the `Host preflight` status read CAN FAIL under `bash -e`: driven "
+            "with a failing `curl` the assignment exits non-zero, so one failed "
+            "attempt ends the step instead of reaching the retry loop (measured "
+            "by EXECUTING it, not by matching a spelling): "
+            f"{old!r}")
         return old, opened.group("indent"), opened.group("name")
+
+    @staticmethod
+    def _cannot_fail_under_e(span: str) -> bool:
+        """Does this assignment leave the step's status 0 when `curl` fails?
+
+        ⛔ EXECUTED, DELIBERATELY. The property the retry loop depends on is
+        "a failed attempt does not end the step under `bash -e`", and shell
+        offers no finite list of spellings that provide it (`|| true`, `|| :`,
+        a redirect, a `;`, a brace group, a subshell … and, for each, tails that
+        silently UNDO it). Two regex attempts at that list were fail-open in one
+        direction and false-RED in the other, each invisibly (measured, review
+        rounds 7-8). `curl` is bound to a function that returns non-zero, which is
+        what a failed attempt looks like; nothing else about the line changes.
+        """
+        script = "curl() { return 7; }\n" + span + "\n"
+        try:
+            proc = subprocess.run(
+                ["bash", "-e", "-c", script],
+                capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return False  # no shell to check with is not a pass
+        return proc.returncode == 0
 
     @staticmethod
     def _closing_paren(body: str, start: int) -> int | None:
@@ -19805,6 +19801,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 index += 1
             elif char in "'\"":
                 quote = char
+            elif char == "#" and (index == 0
+                                  or body[index - 1] in " \t\n;&|("):
+                # ⛔ A WORD BEGINNING WITH `#` IS A COMMENT TO END-OF-LINE, and the
+                # scan has to skip it: a `)` inside a comment otherwise CLOSES the
+                # substitution, so a correct multi-line body was mis-spanned and
+                # refused — and, worse, a comment whose text happened to end
+                # guard-shaped produced a span that was not the line and that the
+                # drive then rewrote (measured, review round 8). `${V#pat}` is not a
+                # comment: the `#` there does not begin a word.
+                newline = body.find("\n", index)
+                if newline < 0:
+                    return None
+                index = newline
             elif char == "(":
                 depth += 1
             elif char == ")":
@@ -19957,72 +19966,95 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 self._status_read_span(body_moved)
             except AssertionError as error:
                 refused = str(error)
-            assert "targets the canonical" in refused, (
+            assert "NAMES the canonical URL" in refused, (
                 f"a status read fetching {label} ({moved}) was SELECTED as the "
                 "product-page read — the reference is matched as a PREFIX, so the "
                 "URL property this precondition exists to grade is graded by "
                 f"nothing: {refused!r}")
 
-        # ⛔ THE NO-OP GUARD, IN EVERY SPELLING THAT STILL CANNOT FAIL UNDER `-e`.
-        # `|| true 2>/dev/null)`, `|| true;)`, `|| { true; })` and `|| true &>/dev/null)`
-        # are all the same property the retry loop needs, and all four were REFUSED
-        # with a message asserting the guard was gone (measured, review round 7) —
-        # a defect claim about a correct body. Pinned so the arm cannot narrow back.
-        for label, guard in (
-            ("redirect", " || true 2>/dev/null)"),
-            ("stdout redirect", " || true &>/dev/null)"),
-            ("semicolon", " || true;)"),
-            ("brace group", " || { true; })"),
-            ("colon no-op", " || :)"),
+        # ⛔ A `#` COMMENT INSIDE THE SUBSTITUTION IS PART OF A CORRECT LINE, and the
+        # scan must skip it: a `)` inside a comment otherwise CLOSES the substitution.
+        # Measured (review round 8) on a body the harness drives GREEN, the scan ran
+        # past the whole step and refused it as "TEXT AFTER its substitution", and a
+        # comment whose text ended guard-shaped produced a span that was NOT the line
+        # — which the drive then rewrote. Both are covered here.
+        for label, comment in (
+            ("a `)` in a comment on its own line", "\n  # caller's note (see above)"),
+            ("a guard-shaped comment", "\n  # disabled || true)"),
+            ("an inline comment", "  # note (see above)"),
+        ):
+            commented_subst = old[:-1] + comment + "\n)"
+            assert commented_subst != old
+            spanned_subst = body.replace(old, commented_subst)
+            got, got_indent, got_name = self._status_read_span(spanned_subst)
+            assert got == commented_subst and got_indent == indent, (
+                f"a status read carrying {label} was mis-spanned or refused, "
+                "although it is a correct body the harness grades GREEN \u2014 the "
+                "scan is not treating `#` as a comment, so a `)` inside it closed "
+                f"the substitution: got {got!r}")
+            assert got_name == name
+
+        # ⛔ THE GUARD IS GRADED BY EXECUTION, IN BOTH DIRECTIONS. Two regex
+        # attempts at "is this a no-op arm" failed the other way round each time
+        # (measured, review rounds 7-8): one admitted `|| true 2>/dev/null && false)`,
+        # which EXITS NON-ZERO under `bash -e` (fail-open — a body that can fail
+        # driven as correct), the other refused `|| (true)` and `|| { echo x >&2; exit
+        # 0; })`, which cannot. Each sample below is decided by RUNNING it, so this
+        # list only has to be representative, never exhaustive.
+        for label, guard, cannot_fail in (
+            ("colon", " || :)", True),
+            ("redirect", " || true 2>/dev/null)", True),
+            ("stdout redirect", " || true &>/dev/null)", True),
+            ("input redirect", " || true < /dev/null)", True),
+            ("two redirects", " || true >/dev/null 2>&1)", True),
+            # (a shape the regex arm refused as over-block, and which cannot fail)
+            ("quoted redirect target", ' || true 2>"/dev/null")', True),
+            ("semicolon", " || true;)", True),
+            ("brace group", " || { true; })", True),
+            ("brace group that reports and exits 0", " || { echo x >&2; exit 0; })", True),
+            ("subshell", " || (true))", True),
+            ("nothing", ")", False),
+            ("arm undone by a later command", " || true; false)", False),
+            ("arm undone by &&", " || true 2>/dev/null && false)", False),
+            ("arm undone by a pipe", " || true >/dev/null | false)", False),
+            ("arm undone by a background operator",
+             " || true >/dev/null & false)", False),
+            ("arm undone after a fd merge", " || true 2>&1 && false)", False),
+            # ⛔ THE SEPARATOR THE REGEX ROUNDS KEPT MISSING, one per round: a
+            # raw newline, then `\r`, `\v`, `\f` — each ADMITTED by the deny-list
+            # and each making the substitution fail under `-e` (`2>/dev/null<FF>false`
+            # is `bash: /dev/nullfalse: Permission denied` while `|| true` is
+            # textually present). That treadmill is why this check executes instead
+            # of matching: a character class over an open space cannot converge.
+            ("arm undone across a raw newline", " || true 2>/dev/null\nfalse)", False),
+            ("arm undone by a form feed",
+             " || true 2>/dev/null\x0cfalse)", False),
+            ("arm undone by a carriage return",
+             " || true 2>/dev/null\rfalse)", False),
+            ("arm undone by a vertical tab",
+             " || true 2>/dev/null\x0bfalse)", False),
         ):
             guarded = old.replace(" || true)", guard)
-            assert guarded != old
-            assert self._status_read_span(body.replace(old, guarded)) == (
-                guarded, indent, name), (
-                f"a no-op success guard spelled as {label} ({guard!r}) was refused "
-                "— it makes the substitution unable to fail under `-e`, which is "
-                "the whole property this precondition exists to check, and the "
-                "refusal message then claims the guard is absent")
-        # … and the arm must NOT widen into accepting a body that really can fail.
-        for label, unguarded in (
-            ("no guard at all", ")"),
-            ("a guard that can still fail", " || true; false)"),
-            # ⛔ AN OPERATOR AFTER THE REDIRECT IS STILL A SECOND COMMAND, and this
-            # is the spelling that carried the fail-open (measured, review round 8):
-            # each of these FAILS under `bash -e`, so accepting one would pass a
-            # body whose guard is gone.
-            ("an and-list after a redirect", " || true 2>/dev/null && false)"),
-            ("a pipe after a redirect", " || true 2>/dev/null | false)"),
-            ("a background operator after a redirect", " || true >/dev/null & false)"),
-            ("an and-list after a fd merge", " || true 2>&1 && false)"),
-            # ⛔ THE CONTROL CHARACTERS THAT EXTEND THE REDIRECT TARGET (measured,
-            # review round 10): with a deny-list each was ACCEPTED and each makes the
-            # substitution fail under `-e` (`2>/dev/null<FF>false` -> `Permission
-            # denied`, rc=1). The allow-list refuses them by construction; these rows
-            # keep it that way. Space and tab are deliberately NOT here: they are
-            # accepted and rc=0 (`false` becomes an ARGUMENT to `true`).
-            ("a form-feed in the redirect target", " || true 2>/dev/null\x0cfalse)"),
-            ("a carriage return in the redirect target", " || true 2>/dev/null\rfalse)"),
-            ("a vertical tab in the redirect target", " || true 2>/dev/null\x0bfalse)"),
-            # ⛔ A RAW NEWLINE IS A COMMAND SEPARATOR TOO (measured, review round 9):
-            # `[^;&|)#]` matched `\n`, so `|| true 2>/dev/null` + newline + `false`
-            # was ACCEPTED and fails under `-e` — the same fail-open as the operator
-            # rows above, one character out of reach. The span may cross lines
-            # (`_closing_paren` scans the whole body), so the class must exclude it.
-            ("a newline-separated second command",
-             " || true 2>/dev/null\nfalse)"),
-        ):
-            broken = old.replace(" || true)", unguarded)
-            assert broken != old
+            assert guarded != old, f"the {label} variant changed nothing"
+            if cannot_fail:
+                assert self._status_read_span(body.replace(old, guarded)) == (
+                    guarded, indent, name), (
+                    f"a no-op success guard spelled as {label} ({guard!r}) was "
+                    "refused, although EXECUTING it under `bash -e` with a failing "
+                    "`curl` exits 0 — it provides the property this precondition "
+                    "exists to check, and the refusal claims it does not")
+                continue
             try:
-                self._status_read_span(body.replace(old, broken))
+                self._status_read_span(body.replace(old, guarded))
             except AssertionError:
                 pass
             else:
                 raise AssertionError(
-                    f"a status read with {label} ({broken!r}) was ACCEPTED — the "
-                    "guard check has widened past the property it grades, so a "
-                    "body that fails under `bash -e` would be driven as correct")
+                    f"a status read with {label} ({guarded!r}) was ACCEPTED, "
+                    "although EXECUTING it under `bash -e` with a failing `curl` "
+                    "exits non-zero — a body that really can fail is driven as "
+                    "correct, which is the fail-open direction this check must "
+                    "never take")
 
         compound_line = (
             f"{old}; SECOND=$(curl -s -o /dev/null -w '%{{http_code}}' "
