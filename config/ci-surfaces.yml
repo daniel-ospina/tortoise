@@ -128,6 +128,18 @@ version: 1
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
+# measured by the set difference below, not this PR's — beside
+# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
+# packs six shards at 792.2 s (a, d, i, j, k, l) and six at 792.3 s (b, c, e, f, g, h), so
+# `ceil(792.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 792.3 = 2.0447) on every one of the twelve shards, so the two agree by construction
+# rather than by a hand re-read. ⛔ THE TWO GROUPS ARE NOW EVEN, and that is the emission's own
+# shape rather than a tidied one: registering `tests/test_core_state_decls_11927.py` (#11927)
+# into `core` re-packed the pool, which closed the 0.1 s gap the previous cut stated and moved
+# the worst shard 791.9/792.0 → 792.2/792.3. The minute did not move, which is exactly why a
+# +0.3 s registration is only visible to the `est_seconds` arm of this pin. ⛔ RE-DERIVED with
+# `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
