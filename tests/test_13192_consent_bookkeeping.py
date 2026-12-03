@@ -662,8 +662,19 @@ def _decode_ansi_c(text: str) -> str:
             m = re.match(rf"[0-9A-Fa-f]{{1,{width}}}", text[i + 2:])
             if m:
                 code = int(m.group(0), 16)
-                # ⛔ BOUNDED: bash emits raw UTF-8 above 0x10FFFF; `chr` would raise and
-                # ERROR the scan. Keep the escape verbatim — undecided, never a crash.
+                # ⛔ ABOVE 0x7FFFFFFF BASH EMITS **NOTHING** (#15023 review cycle 12, P1 —
+                # MEASURED). The previous cut kept every `\U` above 0x10FFFF verbatim, on the
+                # grounds that bash emits raw UTF-8 there. That is true only up to
+                # 0x7FFFFFFF: `bash -c "v=\$'resolve\Uffffffff'; printf '%s' \"\$v\"" |
+                # od -An -c` prints `r e s o l v e` — the escape contributes ZERO bytes, so the
+                # word really IS `resolve` and keeping the escape verbatim certified a live
+                # red-arm resolve GREEN. Sweep: 0x7FFFFFFF → 6 bytes, 0x80000000…0xFFFFFFFF →
+                # 0 bytes. So the high quarter is DECODED, not kept.
+                if code >= 0x80000000:
+                    i += 2 + len(m.group(0))
+                    continue
+                # Between 0x10FFFF and 0x7FFFFFFF bash emits raw UTF-8, which `chr` cannot
+                # represent — keep the escape verbatim (declared, undecided, never a crash).
                 if code > 0x10FFFF:
                     out.append(ch)
                     i += 1
@@ -679,10 +690,23 @@ def _decode_ansi_c(text: str) -> str:
                 i += 1 + len(m.group(0))
                 continue
         elif nxt == "c" and i + 2 < len(text):
-            # ⛔ `TOCTRL(x)` is `TOUPPER(x) & 0x1f` (bash's own macro), not `^ 0x40`.
-            out.append(chr(ord(text[i + 2].upper()) & 0x1F))
-            i += 3
-            continue
+            target = text[i + 2]
+            # ⛔ `TOCTRL` IS `TOUPPER(x) & 0x1f` **BYTE-WISE, AND `\c?` IS RUBOUT**
+            # (#15023 review cycle 12, two P3 — MEASURED). `bash -c "v=\$'\c?'; printf
+            # '%s' \"\$v\"" | od -An -tx1` prints `7f`, not `1f` — bash special-cases `?`.
+            # And `.upper()` is not one character for every input: `\cß` raised
+            # `TypeError: ord() expected a character, but string of length 2`, which
+            # PROPAGATED OUT of `_ledger_resolve_scan` — breaking the "undecided, never a
+            # crash" rule this decoder states above. A non-ASCII operand is kept verbatim
+            # (undecided): bash works on bytes there, which is not a word this scan matches.
+            if target == "?":
+                out.append("\x7f")
+                i += 3
+                continue
+            if target.isascii():
+                out.append(chr(ord(target.upper()) & 0x1F))
+                i += 3
+                continue
         out.append(ch)
         out.append(nxt)
         i += 2
@@ -1582,20 +1606,24 @@ decides whether a backslash is decoded, this lexical reader does not model it �
         a="$b"; b=…; … "$a"                         # a FORWARD reference (bash: empty)
         echo "::warning::af_resolve did not close …"    # a quoted PROSE mention of a route
         verb_probe=resolve; bash -c '… "$verb_probe"'   # the INNER shell has no `verb_probe`
-        $(echo "$ambient_opt" resolve) / $(printf "$ambient_fmt" resolve)
-                                                       # an UNRESOLVED reference in the
-                                                       # emitter's option/format position is
-                                                       # treated as an option / as a format
-                                                       # that carries a directive, so the
-                                                       # operand is the folded word.
-                                                       # MEASURED: with `ambient_opt=hello` bash
-                                                       # passes `hello resolve` (so `$1` is
-                                                       # `hello`) and `ambient_fmt=hello` emits
-                                                       # `hello`; the pin reds both because a
-                                                       # reference it cannot resolve might be
-                                                       # `-n` or `%s`, and folding the REFERENCE
-                                                       # instead DELETES the operand — the false
-                                                       # PASS direction `_decided_word` refuses
+        $(printf "$ambient_fmt" resolve)              # an UNRESOLVED reference in the
+                                                       # emitter's FORMAT position is treated
+                                                       # as a format that carries a directive,
+                                                       # so the operand is the folded word.
+                                                       # MEASURED, and narrower than the
+                                                       # previous wording claimed: with
+                                                       # `ambient_fmt` UNBOUND bash runs
+                                                       # `printf '' resolve`, emits NOTHING and
+                                                       # passes `--title` as `$1` — the pin
+                                                       # reds, so this IS the over-block.
+        # ⛔ THE `echo` ARM IS NOT AN OVER-BLOCK, AND SAYING IT WAS WAS A MIS-MEASUREMENT
+        # (#15023 review cycle 12, P3 — MEASURED). `$(echo "$ambient_opt" resolve)` with
+        # `ambient_opt` UNBOUND is `echo '' resolve`: bash DROPS the empty word and emits
+        # `resolve`, so the substrate's `$1` really is `resolve` (`STUB GOT: resolve --title
+        # x`) and the pin REDDING is CORRECT, not over-blocking. With the binding present
+        # the value is resolved and the row is GREEN for the same reason (bash's `$1` is
+        # then the binding's own first word). The earlier text claimed both arms red on a
+        # benign line, which is true only of the `printf` arm.
         v_probe=resolve; … $(echo '$v_probe') …         # a SINGLE-QUOTED reference is literal
                                                        # to bash, but `_decided_word` strips the
                                                        # quotes and then expands the name.
@@ -5775,6 +5803,11 @@ class TestARedReadingStillFailsLoudly:
             "bash .github/scripts/auto-file-issue.sh $'\\x72esolve' --title x",
             "bash .github/scripts/auto-file-issue.sh $'\\162esolve' --title x",
             "bash .github/scripts/auto-file-issue.sh re$'\\x73olve' --title x",
+            # ⛔ ABOVE 0x7FFFFFFF A `\U` ESCAPE EMITS **NOTHING**, SO THE WORD IS `resolve`
+            # (#15023 review cycle 12, P1 — MEASURED). Keeping the escape verbatim read
+            # GREEN while bash passed `resolve`; the sweep is 0x7FFFFFFF → 6 bytes,
+            # 0x80000000…0xFFFFFFFF → 0 bytes.
+            "bash .github/scripts/auto-file-issue.sh $'resolve\\Uffffffff' --title x",
         ):
             _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
             assert v_outside, (
