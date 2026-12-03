@@ -258,7 +258,7 @@ two ids, one of which could be a real team. **The gate's OWN failure modes only
 ever over-alert**; what can still silence a genuinely stale eligible org is the
 classification it is handed, not this gate — see the residual below.
 
-**Known residual — mechanism (i) has no surface covering it, tracked in #14984.** An eligibility
+**Was a known residual — mechanisms (i) and (ii) are both CLOSED, tracked in #14984.** An eligibility
 read that is silently WRONG marks an eligible org `not_eligible`, by either of
 two mechanisms: (i) a SHORT read — a PostgREST page truncated at the
 deployment's `max_rows` (#5388); or (ii) a DEGRADED read — `_eligible_set`
@@ -285,20 +285,80 @@ section above records, reproducing on the artifact it was fixed on one commit
 earlier. The two sites are assignment statements, so they can be named instead
 of numbered, and then nothing can move them.
 
-Mechanism (i) is the residual this issue still owns, and no gate above can see
-it: a truncated page raises nothing, so no flag is set and the surviving orgs
-are a plausible, complete-looking classification. In that window the org has
-**no alarm on any surface**: this leg no longer asserts it, and the watcher
-RESOLVES that org's `STALE` / `NEVER_BACKED_UP` / `METADATA_LOST` /
-`BACKUP_SET_MISSING` and opens nothing (`not_eligible` means "not a DR gap", so
-it closes what a previous eligible poll opened). It clears when a COMPLETE
-eligibility read lands — and note that a `max_rows` truncation is
-deterministic, so for that cause "the next poll fixes it" is not true until the
-read itself is fixed. Before #14981 the driver's whole-pool assertion was the
-accidental backstop for this; that backstop is what the false red cost, and the
-widening is recorded in #14984 (its earlier form, #4315, was closed into issue
-5062). The fix belongs in `enumerate_eligible_orgs` (completeness-check the
-page and raise when it is short, #5388's `query_with_total`), not here.
+Mechanism (i) is **CLOSED in #14984**, and it needed no producer redesign
+either: the read now has to be able to say it does not know. Both DR
+enumerators (`backup_sweep.enumerate_orgs` — the WATCHER's census, and the
+sweep's plus the collapse guard's by default (see the per-counter bullet below)
+— and `backup_sweep.enumerate_eligible_orgs`
+— this gate's own feed) read `organizations` through
+`backup_sweep._certified_org_rows`, which is `query_all` when the seam has it
+(a keyset walk with an EMPTY page as the only end-of-walk signal: it both
+CERTIFIES and PAGINATES PAST the cap, so a fleet larger than one page is read
+in full rather than refused), else `query_with_total` with `count_exact=True`
+(one page plus the server's own count, #5388), else the plain page. A walk that
+cannot certify, or a page whose length DISAGREES with a stated total (short ⇒ a
+lower bound; long ⇒ the count contradicts the page), **raises** instead of
+being published as a census. That raise needs no new handler: the watcher's
+`_eligible_set` already treats any eligibility failure as `eligible_degraded` +
+last-known-good, and with no last-known-good set the gate opens — fail open
+toward ALERTING, never a silent `not_eligible` for a live org. `run_backup_sweep`
+reports the same raise as `enum_failed` (loud, not self-healed as a healthy
+run), so a truncated census cannot back up a subset and cannot be seeded into
+the `ENUM_DELTA` high-water mark either.
+
+**Residual of mechanism (i) — a store that states NO total, and the mid-walk
+membership window.** An unstated total (no `Content-Range`, a `*` total) is
+UNKNOWN, not REFUTED, so it does not raise; likewise a source that exposes only
+a plain page (a test double, a host predating the seam) keeps the pre-#14984
+behaviour. Refusing on an absent count would turn a stripped header into a
+sweep that backs up nothing on every hour — an availability cliff bought for no
+evidence — so the direction is left where it is. Read the two legs separately,
+because their coverage is NOT the same:
+
+- **The whole-org census (`enumerate_orgs`)** always feeds `per_team` (the watcher's
+  census). `last_team_count` — and therefore `ENUM_DELTA`'s input — follows
+  whichever census the SWEEP is configured to enumerate: the whole-org one by
+  default, the ELIGIBLE one when `BACKUP_TEAM_SWEEP_ENABLED=1`. The driver's pool
+  leg asserts the whole pool, so a whole-org omission stops refreshing and
+  `POOL_STALE` sees it; a loss of half or more of the enumerated population (as
+  that run defined it) files `ENUM_DELTA`.
+- **The ELIGIBLE census gets NO `POOL_STALE`.** An org it omits is labelled
+  `not_eligible`, and since #14981 `not_eligible` teams are scoped OUT of the
+  pool leg's counted population (`NOT_ELIGIBLE_IDS` / `org_in_scope` in
+  `.github/scripts/registry-cron.sh`), so a short eligible page neither files
+  nor re-emits that kind — it can even RESOLVE an open one by shrinking the
+  counted pool. Over a PARTIAL omission the only alarm on this leg is
+  `ENUM_DELTA`, and only when `census_peak_source` says the peak came from the
+  eligible census; a ZERO-row read has its own alarms (`NO_ELIGIBLE_TEAMS`, and
+  `SWEEP_NO_COVERAGE` in `.github/scripts/registry-cron.sh`) but they only
+  distinguish "0 eligible" from a healthy fleet, never "the page was short".
+  That is why the certified read matters most here and why the residual is not
+  described as "alarm-visible".
+- **The mid-walk membership window** (the walk's own residual, documented at
+  `backup_sweep._certified_org_rows`): the keyset moves past rows already served,
+  so it cannot certify a population changing under it, and `tier` /
+  `backup_enabled` are mutable. An org whose membership flips behind the cursor
+  mid-walk is missed by that ONE walk. A sweep re-reads every run and the watcher
+  every poll, so the next reading corrects it — except that `_eligible_set`
+  re-serves its last CONFIRMED set while eligibility reads keep failing, so an
+  omission landing in a confirmed read survives that degraded streak;
+  `eligible_degraded` is what discloses that. Closing the window itself needs a
+  snapshot the store cannot give.
+
+A walk that fails to certify is retried ONCE before it raises, because a
+population that merely changed mid-walk fails the same test a non-terminating
+walk does — and turning a transient edit into a `enum_failed` hour would black
+out every org's backup, the same cliff in another shape. ⛔ There is no single
+operator check that reveals this residual, because `last_sweep.last_team_count`
+is legitimately below the org count whenever the eligible sweep is enabled (any
+free org) and whenever the store states no total. Triage it by CORRELATION
+instead: a `last_team_count` that DROPS while the org population did not move,
+with no `NO_ELIGIBLE_TEAMS`/`ENUM_DELTA` and a `census_peak_source` that did not
+change, is this residual until proven otherwise.
+
+Before #14981 the driver's whole-pool assertion was the accidental backstop for
+this class; that backstop is what the false red cost, and the widening is
+recorded in #14984 (its earlier form, #4315, was closed into issue 5062).
 
 **RTO (per-team restore, per tier):**
 
@@ -1042,7 +1102,7 @@ warning ahead of it.
 | PURGE_FAILED | the hourly trash-purge ride-along did not complete (#4612): the purge leg did not answer **200 `status:ok`/`already_running`** — a non-2xx code, the driver's own `-m 300` ceiling being hit (`driver_timeout`), a response read without a body (`empty_response`), a request that never reached a response (`transport_error`), or a 200 carrying `status:errors` (per-org/per-graph purge failures). Subject-less. The incident body carries the HTTP code, curl's own exit, the derived shape, and the **redacted** response body | Expired trash is not being erased, or erasure is UNVERIFIED for this run, so tombstones can age past the recovery window. Triage the filed detail; a `driver_timeout` shape or a **504** means the purge may still be RUNNING server-side. A **504** — the failure the reporter observed on 2026-09-22 (#4412; the app-side cause was removed the next day by #4939's `/v1/internal/` exemption, so a 504 now most likely comes from the edge proxy) — is an over-budget answer from a control plane that IS answering, not a general outage, so it is retryable rather than a deadline on erasure. **Auto-resolves** on the next run whose purge answers 200 `status:ok`. `already_running` deliberately does NOT resolve it — it means the leg queued behind a held lock and proves nothing about erasure (#3127) |
 | RECONCILE_FAILED | the hourly reconcile ride-along did not complete (#4612): the leg did not complete a 2xx exchange — a non-2xx code, the driver's own `-m 120` ceiling being hit (`driver_timeout`), a response read without a body (`empty_response`), or a request that never reached a response (`transport_error`). Subject-less; body carries the HTTP code, curl's exit, the shape, and the redacted response | Stuck-pending re-provisioning and expired-bootstrap-key revocation are not running. Triage the filed detail; a **504** is a gateway timeout — an over-budget answer, not a general outage. **Auto-resolves** only on a COMPLETED 2xx exchange (curl exit 0 with a body): a 2xx received before a `-m` timeout is still recorded with curl exit 28, and resolving on the code alone would close a live incident on a transport failure |
 | NO_ELIGIBLE_TEAMS | team sweep enabled but the control plane enumerated **0 eligible (Builder) teams** (#655) | Almost always a control-plane/dialect problem, not an empty deployment — check `last_sweep.source` and the enumeration source (#2823/#2340). **Auto-resolves** when a conclusive sweep enumerates ≥1 team |
-| ENUM_DELTA | the team enumeration **collapsed**: it went `>0 → 0` between runs (#669), or it lost **half or more of its high-water mark** (#8040 — measured against a MONOTONE high-water mark, so this fires on attrition to that level as well as on a one-run loss — the boundary is INCLUSIVE on the collapse side: exactly half fires, and this is deliberately the opposite side from the overall `>50%`/`>0 → 0` node-loss arm) — a wiped enumeration source, a truncated control-plane read, or orgs removed in bulk; i.e. the #2823 silent-degradation class. Only judged at a peak of **`_ENUM_COLLAPSE_MIN_PEAK` (10) or more** orgs: below that one org's tier change is a >50% "collapse" and the per-org `POOL_STALE`/`STALE` coverage is the signal instead. The partial form is measured against `census_peak` in `ops/state.json`, a MONOTONE high-water mark, because `last_team_count` is rewritten every run: an edge test against it would fire once and reset itself. Measured shape (the case it exists for): 112 teams at 2026-11-29T20:22Z → 25 at 21:22Z, with **no incident filed** and 87 orgs' graphs silently absent from backup coverage for days (#8040) | **Investigate before trusting any green run**: the same small number that makes the sweep look idle is the incident. Check the control-plane read (row cap / dialect / `enumerate_eligible_orgs` filter) and whether orgs were deleted on purpose. **To accept a deliberately smaller population**, set `TORTOISE_SUPPRESS_ENUM_DELTA=1` for ONE sweep run: that run files nothing and **re-baselines `census_peak` to the smaller size** — for the zero form too (a 0-org run is the #669 flip window's normal shape, and its state write otherwise PRESERVES the old watermark) — so the guard does not re-fire once the flag is unset. ⛔ Do not leave it set — while set, a real wipe is suppressed and the `>0 → 0` arm is blinded too (it is the #669 flip-window lever). **Auto-resolves** after **two consecutive** conclusive runs whose enumeration is **more than half** the high-water mark — the same `DR_RECOVERY_STREAK` window every other threshold-driven DR kind uses, because this reading hovers at its boundary (112 peak, a run at 50 fires, a run at 57 emits nothing: one reading must not clear an incident with 55 of 112 orgs still gone). The **zero form resolves by the same rule**, not by "enumerates ≥1 team": a zero-form incident at peak 112 followed by a run at 30 orgs still fires and re-emits. The collapse form re-emits on every run with a NON-EMPTY population still at or below half until then, by design; an enumeration that stays at **0** is owned by the `>0 → 0` arm, which is still EDGE-triggered on `last_team_count`, so an incident manually closed during a sustained total wipe does not re-fire (at 0 orgs the run is not conclusive, so it cannot resolve one either). ⚠️ A **population-definition change is not a collapse**: `census_peak` is stamped with the **population definition** that produced it (`census_peak_source`: the control-plane DIALECT plus the enumerator AND its predicate, e.g. `registry:enumerate_eligible_orgs[tier!=free AND backup_enabled]` — a dialect flip that enumerates a subset is the same hazard as a filter toggle, the #2823 class — selected by `BACKUP_TEAM_SWEEP_ENABLED`), and a run whose definition differs **re-seeds** the watermark instead of comparing across the two — enabling the Builder filter on an all-orgs fleet would otherwise read as a 75% collapse on the first run after the toggle. ⚠️ **Third residual (fails toward ALERTING, never silence):** on a state file with **no** stamp — every pre-#8040 deployment, i.e. the deploy day, and an unstamped rollback — the peak can come from `last_team_count`, which an EARLIER run wrote under whatever definition it used, and the current run stamps it with its own. A definition change in that same window pages one **false** collapse whose `previous` is a foreign-definition count; it does **not** re-seed itself away: that run persists `max(peak, current)` — still the FOREIGN peak — stamped with its own definition, so the next run sees a matching stamp, skips the re-seed and fires again, i.e. the false collapse is **level-triggered against the foreign peak and re-emits on every run** until the population is more than half of it or an operator accepts the smaller one with `TORTOISE_SUPPRESS_ENUM_DELTA=1`. It never HIDES a real collapse (the direction is toward alerting). ⚠️ **Residual:** the stamp is a literal beside the predicate, so editing the FILTER without editing the literal leaves the old stamp in place and the change reads as a collapse (the per-label twin digests instead; here the predicate is two clauses on one line, which a reader can compare directly). ⚠️ **Second residual:** a **pre-#8040 writer** (a rollback, or a mixed fleet during the rollout) drops `census_peak` with no warning and the guard falls back to `last_team_count` — the edge semantics this change replaces — for as long as an old binary writes the object. ⚠️ The collapse form's `previous` is the **high-water mark**, NOT the previous run's count (the zero form's `previous` IS the previous run's count — same key, one kind), so the detail also carries `last_run_count` and a `basis` line naming which baseline `previous` is; read `basis` before quoting a one-run loss |
+| ENUM_DELTA | the team enumeration **collapsed**: it went `>0 → 0` between runs (#669), or it lost **half or more of its high-water mark** (#8040 — measured against a MONOTONE high-water mark, so this fires on attrition to that level as well as on a one-run loss — the boundary is INCLUSIVE on the collapse side: exactly half fires, and this is deliberately the opposite side from the overall `>50%`/`>0 → 0` node-loss arm) — a wiped enumeration source, a truncated control-plane read (⚠️ since #14984 a page shorter than the store's own stated count is refused as `enum_failed` rather than enumerated, so what still reaches this kind is one of the three documented residuals, NOT noise: a store that states no total, a source with neither certification seam (a rollback to a pre-#5388 host — its `max_rows`-truncated page IS enumerated), or a mid-walk membership omission, which yields a SMALL CERTIFIED count — plus, of course, a store that genuinely holds fewer rows) — see the eligibility residual above for all three, or orgs removed in bulk; i.e. the #2823 silent-degradation class. Only judged at a peak of **`_ENUM_COLLAPSE_MIN_PEAK` (10) or more** orgs: below that one org's tier change is a >50% "collapse" and the per-org `POOL_STALE`/`STALE` coverage is the signal instead. The partial form is measured against `census_peak` in `ops/state.json`, a MONOTONE high-water mark, because `last_team_count` is rewritten every run: an edge test against it would fire once and reset itself. Measured shape (the case it exists for): 112 teams at 2026-11-29T20:22Z → 25 at 21:22Z, with **no incident filed** and 87 orgs' graphs silently absent from backup coverage for days (#8040) | **Investigate before trusting any green run**: the same small number that makes the sweep look idle is the incident. Check the control-plane read (row cap / dialect / `enumerate_eligible_orgs` filter) and whether orgs were deleted on purpose. **To accept a deliberately smaller population**, set `TORTOISE_SUPPRESS_ENUM_DELTA=1` for ONE sweep run: that run files nothing and **re-baselines `census_peak` to the smaller size** — for the zero form too (a 0-org run is the #669 flip window's normal shape, and its state write otherwise PRESERVES the old watermark) — so the guard does not re-fire once the flag is unset. ⛔ Do not leave it set — while set, a real wipe is suppressed and the `>0 → 0` arm is blinded too (it is the #669 flip-window lever). **Auto-resolves** after **two consecutive** conclusive runs whose enumeration is **more than half** the high-water mark — the same `DR_RECOVERY_STREAK` window every other threshold-driven DR kind uses, because this reading hovers at its boundary (112 peak, a run at 50 fires, a run at 57 emits nothing: one reading must not clear an incident with 55 of 112 orgs still gone). The **zero form resolves by the same rule**, not by "enumerates ≥1 team": a zero-form incident at peak 112 followed by a run at 30 orgs still fires and re-emits. The collapse form re-emits on every run with a NON-EMPTY population still at or below half until then, by design; an enumeration that stays at **0** is owned by the `>0 → 0` arm, which is still EDGE-triggered on `last_team_count`, so an incident manually closed during a sustained total wipe does not re-fire (at 0 orgs the run is not conclusive, so it cannot resolve one either). ⚠️ A **population-definition change is not a collapse**: `census_peak` is stamped with the **population definition** that produced it (`census_peak_source`: the control-plane DIALECT plus the enumerator AND its predicate, e.g. `registry:enumerate_eligible_orgs[tier!=free AND backup_enabled]` — a dialect flip that enumerates a subset is the same hazard as a filter toggle, the #2823 class — selected by `BACKUP_TEAM_SWEEP_ENABLED`), and a run whose definition differs **re-seeds** the watermark instead of comparing across the two — enabling the Builder filter on an all-orgs fleet would otherwise read as a 75% collapse on the first run after the toggle. ⚠️ **Third residual (fails toward ALERTING, never silence):** on a state file with **no** stamp — every pre-#8040 deployment, i.e. the deploy day, and an unstamped rollback — the peak can come from `last_team_count`, which an EARLIER run wrote under whatever definition it used, and the current run stamps it with its own. A definition change in that same window pages one **false** collapse whose `previous` is a foreign-definition count; it does **not** re-seed itself away: that run persists `max(peak, current)` — still the FOREIGN peak — stamped with its own definition, so the next run sees a matching stamp, skips the re-seed and fires again, i.e. the false collapse is **level-triggered against the foreign peak and re-emits on every run** until the population is more than half of it or an operator accepts the smaller one with `TORTOISE_SUPPRESS_ENUM_DELTA=1`. It never HIDES a real collapse (the direction is toward alerting). ⚠️ **Residual:** the stamp is a literal beside the predicate, so editing the FILTER without editing the literal leaves the old stamp in place and the change reads as a collapse (the per-label twin digests instead; here the predicate is two clauses on one line, which a reader can compare directly). ⚠️ **Second residual:** a **pre-#8040 writer** (a rollback, or a mixed fleet during the rollout) drops `census_peak` with no warning and the guard falls back to `last_team_count` — the edge semantics this change replaces — for as long as an old binary writes the object. ⚠️ The collapse form's `previous` is the **high-water mark**, NOT the previous run's count (the zero form's `previous` IS the previous run's count — same key, one kind), so the detail also carries `last_run_count` and a `basis` line naming which baseline `previous` is; read `basis` before quoting a one-run loss |
 | GRAPH_NAME_RESOLUTION_FAIL | every enumerated team failed graph-name resolution (`resolution` results) — the control plane died between enumeration and the per-team phase (#669) | Check the control-plane read (`/status` → `last_sweep.source`, `graph_failures`). **Auto-resolves** on the next conclusive run in which at least one team's graph resolved |
 | LIVENESS_NO_WORK | driver ran but did nothing (sweep skipped + reconcile empty) | **NOT EMITTED — superseded, not wired.** The enabled-but-0-teams case is SWEEP_NO_COVERAGE (#2796); this kind was never emitted by any surface. See "Kinds with no writer" below (tracked by #3033) |
 | SIZE_GUARD_ABORT | team graph > 100k nodes — dump aborted | Investigate graph growth; raise limit deliberately. Closes via **re-baseline** (or a manual close) |

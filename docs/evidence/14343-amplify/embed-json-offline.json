@@ -1,6 +1,6 @@
 {
  "lever": "TORTOISE_S4_EMBED_JSON",
- "created": "2026-11-23",
+ "created": "2026-12-03",
  "offline": true,
  "provider_calls": 0,
  "tokenizer": "cl100k_base",
@@ -189,8 +189,8 @@
   "saved_pct": 7.1,
   "solve": {
    "s4_prompt_tokens_per_call": 23176.0,
-   "s4_static_render_per_call": 8562,
-   "story_re_sent_per_call": 2109.5,
+   "s4_static_render_per_call": 8593,
+   "story_re_sent_per_call": 2078.5,
    "untrusted_envelope_per_call": 93,
    "embed_region_per_call": 12411.5
   }
