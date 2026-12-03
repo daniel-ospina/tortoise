@@ -1034,8 +1034,10 @@ _CEILING_NONVALUE_NUMERAL = re.compile(
     r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b"
     r"|\b\d{4}-\d{2}-\d{2}\b",
     re.IGNORECASE)
-#: What must sit immediately after the marker for the phrase to be READ as closed: the
-#: terminator itself, allowing only the whitespace and bracket the text carries around it.
+#: What must sit immediately after the marker for the phrase to be READ as closed: the terminator
+#: itself. Callers `lstrip()` the tail first, so leading spaces are already gone. `)` is NOT here
+#: — the empty-tail test below already handles `… as the cap)`, and a closing bracket followed by
+#: more text is not a clause segment.
 _CEILING_MARKER_PHRASE_CLOSED = re.compile(r"^[,;:!?]")
 
 
@@ -1145,25 +1147,26 @@ def _ceiling_marker_governs(after: str) -> bool:
     # the failure direction of a short read is a FABRICATED ceiling. A value in a later sentence
     # IS therefore visible when the first sentence ends on a capitalised token — that is the
     # deliberate fail-closed price, and it is why the structural tests below use `tail`.
-    # ⛔ A DIGIT IS NOT A VALUE FOR THE MARKER (#15045 review, P1 — the OPEN finding the previous
-    # handoff left). This test searched the WHOLE statement for any numeral, so an amount in a
-    # following clause about a DIFFERENT subject refused the marker and the figure was promoted
-    # away from the stated ceiling. Measured base `de39a8bba55` FIRES / head SILENT on every row:
+    # ⛔ A DIGIT IS NOT AUTOMATICALLY A VALUE FOR THE MARKER (#15045 review, P1 — the OPEN
+    # finding two previous handoffs left). This test searched the WHOLE statement for any numeral,
+    # so a numeral in a following clause refused the marker, the figure kept NO role at all, and
+    # the pair abstained. Three rows are REGRESSIONS against base `de39a8bba55` (base FIRES, old
+    # head SILENT) and are what this scoping fixes:
     #
     #     "… has 8 seats reserved as the ceiling; the schedule confirms this."   (no value at all)
     #     "… has 8 seats reserved as the ceiling: see schedule 2."               (a CROSS-REFERENCE)
     #     "… has 8 seats reserved as the ceiling, signed 1 March."               (a DATE)
-    #     "… has 8 seats reserved as the ceiling; the fee is 5000 dollars."      (another subject)
     #
-    # The question is "does this statement state a value FOR THIS MARKER", and attachment answers
-    # it: a value belongs to the marker when it sits in the marker's OWN PHRASE (nothing but a
-    # clause terminator between the marker and the number) or when the clause carrying it refers
-    # back to the marker (`_CEILING_VALUE_ANAPHOR` — `which was set at 20`, `sets it at 20`, `the
-    # actual cap is 20`). Every pinned fabrication row is of the second shape, so this keeps them
-    # all refused; what it stops refusing is a numeral that names something else entirely.
-    # ⛔ SCOPED, NOT ABOLISHED — the fabrication direction stays closed. `own` keeps the whole
-    # prefix when there is no terminator, so `as the ceiling agreed in the contract at 20` still
-    # refuses (the marker's own phrase states 20).
+    # ⛔ THE RULE IS NOT AN ANAPHOR TEST, and the first cut of this arm that tried to be one is
+    # recorded in `_CEILING_NONVALUE_NUMERAL` because it FABRICATED: a stated value does not need
+    # a pronoun. The shipped rule asks only whether the numeral is one of the two shapes that
+    # cannot be a capacity (a document cross-reference, a date); ANY other numeral still refuses,
+    # which is why every pinned fabrication row stays refused.
+    # ⛔ SCOPED, NOT ABOLISHED. `own` keeps the whole prefix when there is no terminator, so
+    # `as the ceiling agreed in the contract at 20` still refuses (the marker's own phrase states
+    # 20). ⚠️ REGISTERED RESIDUAL: a numeral belonging to another subject in a FOLLOWING clause
+    # (`; the fee is 5000 dollars`) still refuses too, so that conflict is silent — fail-closed,
+    # and pinned as `RESIDUAL_SILENT` in the test file rather than asserted away here.
     _terminator = _CEILING_CLAUSE_TERMINATOR.search(wide)
     own = wide if _terminator is None else wide[:_terminator.start()]
     later = "" if _terminator is None else wide[_terminator.start():]
@@ -1174,12 +1177,18 @@ def _ceiling_marker_governs(after: str) -> bool:
     # ⛔ A CLAUSE TERMINATOR AFTER THE MARKER ENDS THE MARKER'S NOUN PHRASE (#15045 review, P1).
     # The tests below ask "is the ONE word after the marker a postmodifier", which is the right
     # question only while the phrase CONTINUES. When the phrase is closed by `,` `;` `:` `!` `?`
-    # or `)`, the next word belongs to a NEW clause segment and cannot make the marker a subject
-    # — that is exactly what the `;`/`:` note in the empty-tail test below already reasons for
-    # the case where NOTHING follows. The reach here is the same rule with content after the
-    # terminator, and it runs AFTER the value/anaphor tests above, so a following clause that
-    # states the marker's own value (`; the contract sets it at 20`) has already refused: 8 does
-    # not become the ceiling of a licence whose stated ceiling is 20.
+    # or `)`, the next word belongs to a NEW clause segment and cannot make the marker a subject.
+    # That is exactly what the `;`/`:` note in the empty-tail test below already reasons for the
+    # case where NOTHING follows; the reach here is the same rule with content after the
+    # terminator. It runs AFTER the value test above, so a following clause that states a value
+    # (`; the contract sets it at 20`) has already refused: 8 does not become the ceiling of a
+    # licence whose stated ceiling is 20.
+    # ⚠️ What is NOT checked here: whether the following clause is ABOUT the marker. Once no
+    # numeral survives the value test, a following clause cannot state a competing ceiling, so
+    # the bypass is safe for this figure's ROLE — but it is a role decision, not a reading of the
+    # clause, and a non-numeral clause (`… as the ceiling, amounts vary`) DOES therefore leave the
+    # figure as the ceiling. That is the module's stated preference applied as written: a stated
+    # ceiling is the reading, and no number contradicts it.
     if _terminator is not None and _CEILING_MARKER_PHRASE_CLOSED.match(rest.lstrip()):
         return True
     if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():
