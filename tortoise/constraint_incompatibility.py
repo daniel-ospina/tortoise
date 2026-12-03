@@ -1014,14 +1014,20 @@ _CEILING_CLAUSE_TERMINATOR = re.compile(r"[,;:!?]")
 #:     "… as the ceiling, the vendor states 20."        "… as the ceiling, the contract says twenty."
 #:     "… as the ceiling, the board approved 20 more."  "… as the ceiling, the supplier allows 20 people."
 #:
+#: ⛔ THE LIST IS DOCUMENT STRUCTURE ONLY — `forms?`, `invoices?`, `orders?`, `tickets?` and a bare
+#: `ref` were REMOVED before this shipped. Each is an ordinary business noun that can carry a real
+#: quantity (`the order 20 seats`, `the invoice 500 dollars`), so stripping it would let a stated
+#: value through and fabricate the smaller ceiling — the fail-open direction this arm exists to
+#: close. A cross-reference names a PLACE in a document (`schedule 2`, `clause 12`), never an
+#: amount.
+#:
 #: A stated value does not need a pronoun to be a stated value, so the rule is the OTHER way
 #: round: a numeral refuses unless it is one of the two shapes that cannot be a capacity.
 _CEILING_NONVALUE_NUMERAL = re.compile(
     # a document CROSS-REFERENCE: `schedule 2`, `section 4.1`, `clause 12`, `annex A`.
     # ⛔ NOT `figure` — that word is also a CEILING noun (`the ceiling figure is 20`).
     r"\b(?:schedules?|sections?|clauses?|articles?|annex(?:es)?|appendi(?:x|ces)|exhibits?"
-    r"|pages?|items?|tables?|paras?|paragraphs?|recitals?|steps?|notes?|forms?"
-    r"|invoices?|orders?|tickets?|references?|ref)\s+"
+    r"|pages?|items?|tables?|paras?|paragraphs?|recitals?|steps?|notes?|references?)\s+"
     r"(?:[A-Z]{1,3}\b\.?|\d+(?:\.\d+)*)"
     # a DATE, either spelling: `1 March`, `12 Jan.`, `1/3/2025`, `2025-03-01`.
     r"|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b\.?"
