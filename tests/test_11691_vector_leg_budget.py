@@ -866,7 +866,7 @@ DECLARED_LEG_BUDGETS: dict[str, tuple[str, str, tuple[str, str] | None]] = {
         # `if ended_scope:` inside `tortoise_fts_query`, the arm that RETURNS
         # before the retrieval machinery runs. Pinned to the statement, so the
         # same name at any site that reaches the retrieval machinery is an
-    # offender rather than a pass.
+        # offender rather than a pass.
         # #12901 FINAL batch: `tortoise_fts_query` was PRIVATISED to
         # `_tortoise_fts_query` (body unchanged, public spelling a tombstone). The
         # ADMISSION is keyed to the enclosing `def`, so it moves with the def.

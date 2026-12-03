@@ -11,7 +11,7 @@ ownedBy: epistemic-team
 ---
 
 <!-- research-path: https://github.com/daniel-ospina/tortoise/issues/10893 (the `<!-- research: v1 -->` block; the governing decision is https://github.com/daniel-ospina/tortoise/issues/10893#issuecomment-7394461281) -->
-<!-- plan-review: cycles=3, status=pending, version=2.3.0 -->
+<!-- plan-review: cycles=3, status=clean, version=2.3.0 -->
 
 # #10893 — the read must not wait out a leg it already declined
 
@@ -107,7 +107,7 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 5. Mutation proof, in both directions plus the sealing arm.
 6. Measure before/after on a real FalkorDB at production corpus size and under constant contention.
 
-**Rounds:** 5 (verifiers: 4 code-review rounds + 2 plan rounds, class: code)
+**Rounds:** 7 (verifiers: 5 code-review rounds + 2 plan rounds, class: code)
 
 ### Review Scope Contract
 
