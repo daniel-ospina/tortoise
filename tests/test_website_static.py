@@ -16514,7 +16514,19 @@ def _winning_fullscreen_bar_colour(
     image = _winning_fullscreen_decl_ranked(
         text, pseudo, "background-image", include_merged=True)
     if image is not None and image[1].strip().lower() != "none":
-        return image[1], image[2]
+        # ⛔ A WINNING `background` SHORTHAND RESETS THE IMAGE SLOT (#15049
+        # review 12, finding 5, measured). The veto below is right when the
+        # image actually applies — but `background` is a shorthand that resets
+        # `background-image` (CSS Backgrounds 3 §2.10), so a stronger/later
+        # `background: #000` clears an earlier `background-image: url(tex.png)`.
+        # Vetoing on PRESENCE alone REDdened a correct page whose bars are
+        # black. Only the shorthand resets it — `background-color` never does —
+        # so compare RANKS and veto only when the image declaration actually
+        # wins.
+        shorthand = _winning_fullscreen_decl_ranked(
+            text, pseudo, "background", include_merged=True)
+        if shorthand is None or image[0] > shorthand[0]:
+            return image[1], image[2]
 
     if not views:
         return None
@@ -16855,7 +16867,18 @@ def _has_base_scope_black(text: str, pseudo: str) -> bool:
             if ranked is None:
                 continue
             important, value = ranked
-            rank = (1 if important else 0, specificity, index)
+            rank = (1 if important else 0, specificity, index,
+                    # ⛔ THE DECLARATION INDEX IS PART OF THE RANK, here too
+                    # (#15049 review 12, finding 1, measured). Two declarations
+                    # in ONE block tie on (importance, specificity, rule index),
+                    # so without this element the iteration order decided and
+                    # `background` (listed first) was credited even when a later
+                    # `background-color` wins the block: `background: #000;
+                    # background-color: #060b14` painted the smudge at every
+                    # viewport while this helper answered `True` and the row
+                    # stayed GREEN. Same tuple `_winning_fullscreen_decl_ranked`
+                    # uses.
+                    _last_decl_index(body, prop) or 0)
             if best is None or rank > best[0]:
                 best = (rank, value)
         if best is None:
@@ -16867,6 +16890,41 @@ def _has_base_scope_black(text: str, pseudo: str) -> bool:
         if winner is None or best[0] > winner[0]:
             winner = (best[0], colour)
     return winner is not None and _is_black_colour(winner[1])
+
+
+def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
+    """`(start, end)` of every BASE-SCOPE rule naming a fullscreen spelling on
+    the hero video — the rules the merged-prelude mutation must remove.
+
+    Enumerated from the READER's own predicates (`_targets_hero_video`,
+    `_negations_blanked`, `_conditional_at_rule_spans`) rather than a regex on a
+    literal `#video:fullscreen` prelude (#15049 review 12, finding 2, measured).
+    The literal regex had two measured defects: it refused the `:is(…)` and
+    `.video .frame video:fullscreen` rewrites this class blesses elsewhere — a
+    false RED on a CORRECT page — and on the merged-prelude shape it matched
+    only the SECOND member of the list, so it deleted half a rule and folded
+    the dangling prelude onto the next one, a mutation that did not apply what
+    it claimed.
+    """
+    blanked = _css_blanked(text)
+    conditional = _conditional_at_rule_spans(text)
+    spans: list[tuple[int, int]] = []
+    for match in re.finditer(r"([^{}]+)\{", blanked):
+        prelude = match.group(1).strip()
+        if not prelude or prelude.startswith("@"):
+            continue
+        if any(start <= match.start() < end for start, end in conditional):
+            continue
+        if not any(
+            _targets_hero_video(member)
+            and any(spelling.lower() in _negations_blanked(member).lower()
+                    for spelling in FULLSCREEN_PSEUDO_CLASSES)
+            for member in _selector_list_members(prelude)
+        ):
+            continue
+        inner = _brace_block(blanked, match.end() - 1)
+        spans.append((match.start(), match.end() + len(inner) + 1))
+    return spans
 
 
 def _relative(path) -> str:
@@ -16998,33 +17056,32 @@ class TestHeroVideoFullscreenLetterboxes:
             "{ object-fit: contain; background: #000 }")
         for page in HERO_VIDEO_PAGES:
             page_text = page.read_text(encoding="utf-8")
-            # ⛔ THE STRIP MUST REMOVE EXACTLY THE TWO BASE-SCOPE RULES, AND
-            # NOTHING ELSE (#15049 review 11, finding 4, measured). The regex
-            # is scope-BLIND and the removal was un-counted: applied to
-            # `@media (min-width: 900px) { #video:fullscreen { … } }` it deleted
-            # the rule INSIDE the block and left `@media { }` behind, so the
-            # "swap the pair for a merged prelude" mutation silently rewrote a
-            # sheet the mutation was never about — a mutant that does not apply
-            # what it claims, the trap MEMORY.md now records for #15049. A
-            # count alone is not enough either: it made a page carrying a
-            # redundant CONDITIONAL restatement (the non-defect below) fail this
-            # row, so the removal is restricted to BASE SCOPE and counted.
-            _conditional = _conditional_at_rule_spans(page_text)
-            _sites = [
-                _match for _match in
-                _MERGEABLE_FULLSCREEN_RULE_RE.finditer(page_text)
-                if not any(start <= _match.start() < end
-                           for start, end in _conditional)]
-            assert len(_sites) >= 1, (
-                f"{_relative(page)} carries NO base-scope fullscreen rule "
-                "matching the shipped pair, so this pin has gone stale.")
+            # ⛔ THE STRIP COMES FROM THE READER'S OWN ENUMERATION (#15049
+            # review 12, finding 2, measured), not from a regex on the literal
+            # `#video:fullscreen` prelude. That regex had two measured defects:
+            # it refused the `:is(…)` and `.video .frame video:fullscreen`
+            # spellings this class blesses elsewhere — a false RED on a CORRECT
+            # page, message and all — and on the merged-prelude shape it matched
+            # only the second member of the list, deleting half a rule and
+            # folding the dangling prelude onto the next one, so the mutation
+            # was not the swap it claims.
+            _sites = _base_scope_hero_fullscreen_rule_spans(page_text)
+            assert _sites, (
+                f"{_relative(page)} carries NO base-scope rule naming a "
+                "fullscreen spelling for the hero video, so this pin has gone "
+                "stale.")
             _stripped = page_text
-            for _match in reversed(_sites):
-                _stripped = (_stripped[:_match.start()]
-                             + _stripped[_match.end():])
-            assert _stripped != page_text, (
-                f"{_relative(page)}: the strip removed nothing, so the "
-                "mutation below is a no-op.")
+            for _start, _end in reversed(_sites):
+                _stripped = _stripped[:_start] + _stripped[_end:]
+            # ⛔ AND THE STRIP IS VERIFIED BY THE SAME PREDICATE (#15049 review
+            # 12, finding 3). The old `_stripped != page_text` could not fail
+            # once at least one rule was found — an assertion that reads as
+            # coverage and is not. This one can: it disagrees if a span was
+            # computed wrongly.
+            assert not _base_scope_hero_fullscreen_rule_spans(_stripped), (
+                f"{_relative(page)}: the strip left a base-scope fullscreen "
+                "rule behind, so the mutation below is not the swap it "
+                "claims.")
             _mutated = _stripped.replace(
                 "</style>", f"  {_merged_only}\n</style>", 1)
             # ⛔ THE CLAIM IS THE DELTA THE MERGED RULE CONTRIBUTES, NOT "NO
@@ -17036,6 +17093,16 @@ class TestHeroVideoFullscreenLetterboxes:
             # correctly-named rows passed. Grade the two readers' DIFFERENCE.
             _before = _fullscreen_object_fit_declarations(_stripped)
             _after = _fullscreen_object_fit_declarations(_mutated)
+            # ⛔ THE STRIP'S FIDELITY IS CHECKED BY THE SAME PREDICATE THAT
+            # BUILT IT (#15049 review 12, finding 3): the old
+            # `_stripped != page_text` could not fail once one rule was found —
+            # an assertion that reads as coverage and is not; this one can
+            # disagree if a span was computed wrongly.
+            # (A CONDITIONAL restatement is deliberately left in place: that is
+            # the non-defect row C must not red on, so the answer below is
+            # allowed to still say `contain` for a page carrying one — this row
+            # pins the READER's answer on real page text, while the PAGE-level
+            # defect is row C's claim.)
             for _pseudo, (_value, _blocked) in _after.items():
                 _already = (_before.get(_pseudo) or ("", None))[0]
                 assert not (
@@ -17761,6 +17828,85 @@ class TestHeroVideoFullscreenLetterboxes:
         assert _hero_video_inline_object_fit(
             '<video id="video" playsinline></video>') is None, (
             "a `<video>` tag with no `style` must read as no inline override.")
+
+    def test_the_base_scope_questions_answer_the_cascade_and_not_presence(
+            self):
+        """The two `_has_base_scope_*` helpers, pinned in BOTH directions.
+
+        They exist so a page carrying an UNCONDITIONAL fix stays green even when
+        a redundant `@media` restatement sits beside it (#15049 review 11,
+        finding 3). But a helper no row can vary is a fix nothing protects:
+        reverting `_has_base_scope_black` to `return False` left 4/4 GREEN
+        (#15049 review 12, finding 4, measured), while the false RED it removes
+        returns invisibly. So both answers are pinned on synthetic sheets — the
+        shipped pages carry no such shape, and only a synthetic one can tell
+        "an unconditional value exists" from "an unconditional value WINS".
+        """
+        contain_pair = (
+            "#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _has_base_scope_contain(contain_pair, ":fullscreen")
+        # LOSING the base cascade is not coverage.
+        assert not _has_base_scope_contain(
+            contain_pair
+            + "\n#video:fullscreen { object-fit: cover }", ":fullscreen"), (
+            "a base-scope `contain` that LOSES the cascade to a later "
+            "`cover` credited as coverage — the crop is live at every "
+            "viewport while the row stays green.")
+        # …and neither is a rule that only holds inside a condition.
+        assert not _has_base_scope_contain(
+            "@media (min-width: 99999px) {\n"
+            "#video:fullscreen { object-fit: contain }\n}", ":fullscreen")
+
+        base_black = "#video:fullscreen { object-fit: contain; background: #000 }"
+        assert _has_base_scope_black(base_black, ":fullscreen")
+        assert not _has_base_scope_black(
+            "#video:fullscreen { object-fit: contain; background: #060b14 }",
+            ":fullscreen")
+        # ⛔ THE IN-BLOCK TIEBREAK (#15049 review 12, finding 1, measured). Two
+        # declarations in ONE block tie on (importance, specificity, rule
+        # index); only the declaration index separates them, and without it the
+        # iteration order credited `background` even when a later
+        # `background-color` paints the bars.
+        assert not _has_base_scope_black(
+            "#video:fullscreen { object-fit: contain; background: #000; "
+            "background-color: #060b14 }", ":fullscreen"), (
+            "`background: #000` followed by `background-color: #060b14` in the "
+            "same block paints the inline near-navy smudge; crediting the "
+            "shorthand certifies black bars with the smudge on screen.")
+        assert _has_base_scope_black(
+            "#video:fullscreen { object-fit: contain; background-color: "
+            "#060b14; background: #000 }", ":fullscreen"), (
+            "the LATER declaration wins, so `background: #000` after a smudge "
+            "is black bars — this row must not be one-directional.")
+        # A conditional restatement beside an unconditional black is the
+        # non-defect (#15049 review 11, finding 3): the answer is the BASE
+        # winner, so the row stays green.
+        assert _has_base_scope_black(
+            base_black
+            + "\n@media (min-width: 900px) {\n"
+            "#video:fullscreen { background: #000 }\n}", ":fullscreen")
+
+    def test_the_hero_video_population_is_pinned(self):
+        """`HERO_VIDEO_PAGES` must be every page that carries the component.
+
+        The tuple is hand-maintained, and nothing compared it to the tree: a
+        FOURTH page copying `.video .frame video` — the exact way this defect
+        reached two extra pages in the first place — would be silently
+        unguarded (#15049 review 12, finding 6, measured). This file pins other
+        populations the same way.
+        """
+        carrying = {
+            path for path in (REPO_ROOT / "website").rglob("*.html")
+            if ".video .frame video" in path.read_text(encoding="utf-8")
+        }
+        assert carrying == set(HERO_VIDEO_PAGES), (
+            "HERO_VIDEO_PAGES is out of step with the tree: carrying but not "
+            f"pinned {sorted(_relative(p) for p in carrying - set(HERO_VIDEO_PAGES))}, "
+            "pinned but not carrying "
+            f"{sorted(_relative(p) for p in set(HERO_VIDEO_PAGES) - carrying)}. "
+            "A page that copies the component inherits the fullscreen crop "
+            "and this class's rows never look at it.")
 
 
 class TestProductTeamsCopy:
