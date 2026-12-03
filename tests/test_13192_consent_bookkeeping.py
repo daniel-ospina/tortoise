@@ -165,12 +165,25 @@ def _bash_fn_closes_here(line: str) -> bool:
 
     Bash attaches NO meaning to a brace's indentation and allows `};` and `} # why`, so
     the close is read from the TOKEN, not from an exact-column match.
+
+    ⛔ `};` IS A CLOSE; `}; <COMMAND>` IS NOT (#15023 review, P1 — MEASURED). The first
+    cut accepted any rest STARTING with `;`, so this line was read as a definition's close:
+
+        }; close "$drift_title" "closing on a red reading"
+
+    and because a def span INCLUDES its last line, the real ledger resolve after the `};`
+    was exempted as "body" — the pin certified GREEN a red reading that closed the ledger
+    (MEASURED: 59 passed). Bash runs the code after `};` (`bash -e -c 'f() { :; }; echo
+    after'` → `after`), so only a BARE `;` (optionally followed by a comment) may follow
+    the brace. Anything else is code and the line is graded, fail closed.
     """
     s = line.strip()
     if not s.startswith("}"):
         return False
     rest = s[1:].strip()
-    return rest == "" or rest.startswith(";") or rest.startswith("#")
+    if rest.startswith("#"):
+        return True
+    return rest.strip(";").strip() == "" or rest.strip(";").strip().startswith("#")
 
 
 def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | None:
@@ -3113,6 +3126,25 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
         assert _bash_fn_def_spans(["noop() { :; }", "echo after"]) == [("noop", 0, 0)]
         assert _bash_fn_def_spans(["f() {", "  echo hi", "}"]) == [("f", 0, 2)]
         assert _bash_fn_def_spans(["f() { # why", "  echo hi", "}"]) == [("f", 0, 2)]
+
+    #: ⛔ `};` CLOSES A DEFINITION; `}; <COMMAND>` DOES NOT (#15023 review, P1 —
+    #: MEASURED). `rest.startswith(";")` read `}; close "$drift_title" …` as the close, and
+    #: a span INCLUDES its last line — so the real ledger resolve after the `};` was exempted
+    #: as "body" and the pin certified GREEN a red reading that closed the ledger (measured:
+    #: 59 passed). Bash runs what follows `};`, so only a BARE `;` (optionally + a comment)
+    #: may follow the brace.
+    def test_a_close_tolerates_a_bare_semicolon_but_not_code_after_it(self):
+        for close in ("}", "};", "}  # end", "};", "};  # end"):
+            assert _bash_fn_closes_here(close) is True, close
+        for not_a_close in ("}; close \"$drift_title\" \"closing\"", "}; echo hi", "}} x"):
+            assert _bash_fn_closes_here(not_a_close) is False, not_a_close
+        # …and the span that consumes it must not free the code after the brace. The
+        # definition's `}` is buried in a line carrying code, so the close is UNREADABLE
+        # and the whole body stays graded — no span at all. That is deliberate: an
+        # unreadable close must fail CLOSED (the body's resolves are counted, a possible
+        # false block), never open (a freed line, i.e. a false PASS in this gate).
+        lines = ["close() {", "  echo hi", '}; close "$t" "w"', "echo after"]
+        assert _bash_fn_def_spans(lines) == []
 
     #: ⛔ `af_resolve` IS A SUPPORTED ROUTE, NOT AN OBFUSCATION (#15023 review, P2 —
     #: MEASURED): the substrate takes library-only sourcing, so this needs no trickery —
