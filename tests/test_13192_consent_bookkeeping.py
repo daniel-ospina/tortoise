@@ -616,6 +616,18 @@ _REDIRECTION = (r"""(?:[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)\s*"""
 #:     bash …/auto-file-issue.sh 2>$((1+2))       resolve --title t   (arithmetic expansion)
 #:     bash …/auto-file-issue.sh 2>"/tmp/a b"     resolve --title t   (a quoted target w/ a space)
 #:     logf="/tmp/a b"; bash … 2>"$logf"         resolve --title t
+#:     bash …/auto-file-issue.sh >"a;b" resolve       --title t   (quoted target, `;`/`)`/`|`/`&`)
+#:     bash …/auto-file-issue.sh > >(cat) resolve      --title t   (PROCESS substitution)
+#:     bash …/auto-file-issue.sh 2> >(cat >&2) resolve --title t
+#:     bash …/auto-file-issue.sh < <(echo x) resolve   --title t
+#:
+#: The last three are the same class one step further out (#15023 review round 16 — MEASURED
+#: GREEN on the pin while the recording stub received `ARG1=[resolve]`):
+#: `>(…)`/`<(…)` is a target the token class cannot represent AT ALL, so `_REDIRECTION`
+#: fails to match and the capture never starts (`findall(…)` -> `[]`), while a quoted target
+#: carrying a metacharacter is flattened first and the capture lands on its remainder. Both
+#: need the same quote-aware target skip as the members above, so they are declared here
+#: WITH them rather than left implied covered by the space member.
 #:
 #: The mechanism is the same in each: the target is not one token this class can match, so
 #: the verb capture either fails outright (`$((1+2))` — `\$\([^)]*\)` stops at the first `)`,
@@ -1350,6 +1362,14 @@ def _split_commands(body: str) -> list[str]:
             if i + 1 < len(body):
                 i += 1
                 cur.append(body[i])
+        elif ch == "&" and body.startswith("&>", i):
+            # ⛔ `&>` IS A REDIRECTION, NOT A COMMAND SEPARATOR (#15023 review round 16,
+            # P1 — MEASURED). Splitting on the `&` tore `echo hi &>/dev/null` into
+            # `echo hi ` + `>/dev/null`, so the first command emitted `hi` and the stdout
+            # discard was never seen — `$(echo hi &>/dev/null; echo resolve)` folded `hi`
+            # and read GREEN while bash passed `resolve`. `&>`/`&>>` redirect BOTH streams
+            # in one operator; only a BARE `&` (and `&&`) separates commands.
+            cur.append(ch)
         elif ch in ";|&\n":
             parts.append("".join(cur))
             cur = []
@@ -1362,6 +1382,62 @@ def _split_commands(body: str) -> list[str]:
     return parts
 
 
+def _stdout_redirected(cmd: str) -> bool:
+    """True when `cmd` sends fd 1 somewhere other than the substitution's pipe.
+
+    ⛔ A COMMAND WHOSE STDOUT IS REDIRECTED EMITS NOTHING, AND FOLDING ITS ARGUMENT IS A
+    FALSE PASS (#15023 review round 16, P1 — MEASURED). `_first_word_of` skipped a redirect
+    only when the redirect ITSELF was the emitted word, so the redirect could sit in the
+    ARGUMENT position and go unseen:
+
+        $(echo hi >/dev/null; echo resolve)      ->  fold "hi"     · bash passes `resolve`
+        $(echo found >&2; echo resolve)          ->  fold "found"  · bash passes `resolve`
+        $(printf hi >/dev/null; echo resolve)    ->  fold "hi"     · bash passes `resolve`
+
+    Every one read GREEN on the pin while a recording stub received `ARG1=[resolve]`. The
+    `>&2` member is the ordinary "diagnostic to stderr, then do the thing" idiom, i.e.
+    reachable by an ordinary edit rather than a deliberately constructed spelling — which is
+    why this is closed rather than declared.
+
+    Quote-aware, because `echo "a > b"` emits that text: the `>` there is not a redirect.
+    Only fd 1 counts — `2>/dev/null` and `2>&1` leave stdout IN the pipe, and treating them
+    the same way would fold nothing and manufacture a false BLOCK on
+    `$(echo resolve 2>/dev/null)`, which bash really emits.
+    """
+    quote = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        # `&>` / `&>>` redirect BOTH streams, so stdout leaves the pipe too.
+        if ch == "&" and cmd.startswith("&>", i):
+            return True
+        if ch == ">":
+            # The fd number, if written, sits immediately before the operator.
+            j = i - 1
+            while j >= 0 and cmd[j].isdigit():
+                j -= 1
+            if cmd[j + 1:i] in ("", "1"):
+                return True
+        i += 1
+    return False
+
+
 def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
     """The first word any command in `body` emits that bash would actually pass on.
 
@@ -1371,10 +1447,21 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
     nothing, the captured token stayed `$(cd`, and the pin read GREEN on a live red-arm
     resolve. Commands are therefore walked until one yields a usable word.
 
-    Redirections are skipped too: `_emitted_word` happily returns `>/dev/null`, which is
-    not a word bash passes to the next command.
+    Redirections are skipped too, in BOTH positions: a redirection that lands in the emitted
+    word (`$(echo >/dev/null)`) and one that lands in the ARGUMENT list
+    (`$(echo hi >/dev/null)`). The second is the case this docstring used to CLAIM was
+    covered while the code did not cover it — see `_stdout_redirected`, which decides it
+    from the command's own fd-1 redirect rather than from the word it happens to return.
     """
     for cmd in _split_commands(body):
+        # ⛔ A COMMAND THAT REDIRECTS ITS OWN STDOUT CONTRIBUTES NOTHING (#15023 review
+        # round 16, P1 — MEASURED). Checked BEFORE the emitter, because `_emitted_word`
+        # answers "which word would this command print", and the answer does not matter when
+        # the output never reaches the substitution: `echo hi >/dev/null` prints `hi` into a
+        # file, and folding it prepends a word bash never passes, which then occupies the
+        # VERB position and hides the real one in a later command.
+        if _stdout_redirected(cmd):
+            continue
         # ⛔ THE BINDINGS MUST BE FORWARDED (#15023 review, P1 — MEASURED at `c5f70841a7c64`).
         # `env` was accepted here and never used, so this fallback classified the emitter
         # WITHOUT the step's bindings: `$(echo "$v"; echo hi)` discarded `echo "$v"` as "a
@@ -1602,6 +1689,19 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
 
         printf 're\\solve\\n' | xargs bash .github/scripts/auto-file-issue.sh
             -> STUB GOT: resolve   ·  GREEN on the pin
+
+    ⛔ AND A SECOND, DIFFERENT `xargs` FACE — NOT AN ESCAPE (declared, #15023 review round 16,
+    P3 — MEASURED): `xargs` can also supply the VERB itself, which the escape paragraph above
+    does not describe at all. Both read GREEN while the recording stub received `ARG1=[resolve]`:
+
+        echo resolve | xargs bash .github/scripts/auto-file-issue.sh   ->  STUB argc=1 ARG1=[resolve]
+        printf '%s\\n' resolve | xargs bash …/auto-file-issue.sh       ->  STUB argc=1 ARG1=[resolve]
+
+    Neither is an escape-decoding question: the verb arrives as ANOTHER PROCESS'S STDOUT, i.e.
+    a pipe, and `_is_ledger_resolve` judges only `_SUBSTRATE_CALL_RE` matches on THIS line's
+    text. Closing it means modelling a pipeline's data flow — the same scope increase as
+    `set -- resolve` + `"$1"` below — so it is declared, and named separately because an
+    enumeration that called this `xargs` case would read as though the escape member covered it.
 
     The general rule this class stands for: whenever a command's own option or format state
 decides whether a backslash is decoded, this lexical reader does not model it — the
@@ -5595,6 +5695,71 @@ class TestARedReadingStillFailsLoudly:
             assert m2e_safe_out == [], (
                 "a line bash does NOT resolve on was read as a red-arm resolve — a false "
                 f"BLOCK: {m2e_safe!r}. Got: {m2e_safe_out!r}")
+
+        # ---- (m2f) a command that REDIRECTS ITS OWN STDOUT contributes no word ----------
+        # ⛔ MEASURED AT `69721ca8cd59` (#15023 review round 16, P1): `_first_word_of`
+        # skipped a redirection only when the redirect WAS the emitted word, so a redirect in
+        # the ARGUMENT position went unseen and its other argument was folded into the verb
+        # position — while bash, whose substitution captured NOTHING from that command, passed
+        # the LATER command's word. Every row below read GREEN on the real pin; a recording
+        # stub at `.github/scripts/auto-file-issue.sh` received `ARG1=[resolve]` under each.
+        #
+        # The `>&2` member is the ordinary "diagnose to stderr, then do the thing" idiom, i.e.
+        # reachable by an ORDINARY edit rather than a deliberately constructed spelling, which
+        # is the line this file draws between closing and declaring a false PASS.
+        for m2f_seen in (
+            f'{_B} "$(echo hi >/dev/null; echo resolve)" --title t',
+            f'{_B} "$(echo found >&2; echo resolve)" --title t',
+            f'{_B} "$(printf hi >/dev/null; echo resolve)" --title t',
+            f'{_B} "$(echo hi >>/tmp/m2f.log; echo resolve)" --title t',
+            f'{_B} "$(echo hi &>/dev/null; echo resolve)" --title t',
+            f'{_B} "$(echo -n hi >/dev/null; echo resolve)" --title t',
+            # UNQUOTED too: the fold is not a quoted-only path.
+            f'{_B} $(echo hi >/dev/null; echo resolve) --title t',
+        ):
+            _, m2f_out = _ledger_resolve_scan(script + "\n" + m2f_seen + "\n")
+            assert m2f_out, (
+                "a side-effect command that REDIRECTS ITS OWN STDOUT was folded into the verb "
+                "position, hiding the later command's live red-arm resolve — bash captures "
+                f"nothing from it and passes `resolve` to the substrate: {m2f_seen!r}. "
+                f"Got: {m2f_out!r}")
+
+        # …and the row DISCRIMINATES in the direction that matters: the emitter ALONE still
+        # answers with the argument that never reaches the substitution, so reverting the
+        # stdout-redirection check re-greens every row above instead of failing elsewhere.
+        assert _emitted_word("echo hi >/dev/null") == "hi", (
+            "this row grades nothing unless `_emitted_word` still returns the swallowed "
+            "argument — it is the word the pre-fix fold prepended")
+        assert _stdout_redirected("echo hi >/dev/null") is True
+        assert _stdout_redirected("echo found >&2") is True
+        assert _stdout_redirected("echo hi &>/dev/null") is True
+
+        # ⛔ AND IT MUST NOT OVER-REACH (#15023 review round 16 — MEASURED): only fd 1 leaves
+        # the pipe. `2>`/`3>` leave stdout IN it, so folding their command is CORRECT and
+        # skipping it would manufacture a false BLOCK on a shape bash really resolves
+        # (`$(echo resolve 2>/dev/null)` — stub: `ARG1=[resolve]`). A `>` inside quotes is
+        # text, not an operator.
+        for m2f_fd in ("echo resolve 2>/dev/null", "echo resolve 3>/dev/null",
+                       "echo resolve 2>&1", "echo 'a > b'"):
+            assert _stdout_redirected(m2f_fd) is False, (
+                f"{m2f_fd!r} redirects fd 2/3 only (or not at all): stdout still reaches the "
+                "substitution, so skipping it would be a false BLOCK")
+        for m2f_kept in (
+            f'{_B} "$(echo resolve 2>/dev/null)" --title t',
+            f'{_B} "$(echo resolve 3>/dev/null)" --title t',
+            f'{_B} "$(echo resolve 2>&1)" --title t',
+        ):
+            _, m2f_kept_out = _ledger_resolve_scan(script + "\n" + m2f_kept + "\n")
+            assert m2f_kept_out, (
+                "stdout still reaches the substitution here, so bash passes `resolve` — "
+                f"GREEN would be a false PASS: {m2f_kept!r}. Got: {m2f_kept_out!r}")
+        # …and the mirror: when EVERY stream is discarded the substitution is empty, so this
+        # is a correct GREEN (stub: `ARG1=[]`) and must not be claimed as a red-arm resolve.
+        _, m2f_empty = _ledger_resolve_scan(
+            script + "\n" + f'{_B} "$(echo resolve >&2)" --title t' + "\n")
+        assert m2f_empty == [], (
+            "`$(echo resolve >&2)` captures nothing, so bash passes NO verb — a false "
+            f"BLOCK: {m2f_empty!r}")
 
         # ---- (m2f) a RESPELled CALL to a resolving helper is still a call -----------------
         # ⛔ THE HELPER NAME WAS SEARCHED ON THE RAW LINE (#15023 review round 11, P1 —
