@@ -814,12 +814,14 @@ jobs:
         # read of the same index, and a second copy of an identical timeout is not the
         # diagnosis.
         #
-        # The two failures that are NOT repeat-loop attempts each get their own arm
-        # instead of a retry, and what each arm's `cat` can still show DIFFERS: the
-        # foreign-SIGKILL arm cats THAT attempt's own log and exits, while the
-        # corrupt-distribution arm runs the `--ignore-installed` fallback into the same
-        # truncating file FIRST — so its `cat` shows the FALLBACK's output, and the
-        # original `uninstall-no-record-file` error survives only in the warning above.
+        # The two failures that get an arm of their OWN — a corrupt distribution and a foreign
+        # SIGKILL — do not go through the retry loop at all, and what each arm's `cat` can still
+        # show DIFFERS: the foreign-SIGKILL arm cats THAT attempt's own log and exits, while the
+        # corrupt-distribution arm runs the `--ignore-installed` fallback into the same truncating
+        # file FIRST — so its `cat` shows the FALLBACK's output, and the original
+        # `uninstall-no-record-file` failure survives only as the warning's PARAPHRASE above:
+        # pip's own lines are gone. A genuine install failure is not a THIRD arm — it shares the
+        # tail `cat` + `exit 1` with an exhausted retry.
         run: |
           attempt_budget=150
           # The escalation window is part of the deadline: one attempt can take

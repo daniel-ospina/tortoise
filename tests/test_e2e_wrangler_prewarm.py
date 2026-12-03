@@ -78,23 +78,25 @@ command docs, the executed harnesses in `tests/test_pages_bindings.py` prove the
 deploy step's assertion, and the arms below EXECUTE the manual deploy script
 rather than grepping its path.
 
-Since #15106 this file also carries two arms its NAME does not advertise, said here
-because a reader looking for either will not think to look in a file called "wrangler
-prewarm" (#15106 second-lane note 1) — and they are not the same KIND of arm:
+Since #15106 this file also carries two MORE arms, which its NAME does not advertise — and the
+name under-describes more than these two (#14407's pip-healer arms and the playwright lock-wait
+arms live here as well). A reader looking for either of the two below will not think to look in a
+file called "wrangler prewarm", so they are named here. They are not the same KIND of arm:
 
-  * the `pricing-artifact` job's pip install step is `run:`-block EXECUTION against a
-    stub `pip`: its retry, and its corrupt-DISTRIBUTION fallback (`--ignore-installed`,
-    keyed on `uninstall-no-record-file` — not the pip PREFIX its own earlier step
-    heals), which must fire for that state
-    (`test_the_wedged_prefix_still_takes_the_ignore_installed_fallback`) and must NOT
-    fire on a transient index failure or a genuine install failure
+  * the `pricing-artifact` job's pip install step is `run:`-block EXECUTION against a stub `pip`:
+    its retry, and its install-time fallback (`--ignore-installed`, keyed on
+    `uninstall-no-record-file`). That fallback is the SECOND net under the same state the job's
+    own earlier step heals BEFORE the install — `pip-wedge.sh` clears pip's `~*` stash residue and
+    any RECORD-less `dist-info`/`egg-info` for this distribution — so what separates them is WHEN
+    each runs, not what each repairs. The fallback must fire for that state
+    (`test_the_wedged_prefix_still_takes_the_ignore_installed_fallback`), and must NOT fire on a
+    transient index failure or a genuine install failure
     (`test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distribution`,
     `test_a_real_install_failure_is_surfaced_once_and_not_retried`);
-  * and a TEXT scan — YAML plus regex, nothing is EXECUTED, which is why it can flag a
-    backtick it never runs — over every workflow AND every composite action, for an
-    unescaped backtick in a `::warning::`/`::error::`/`::notice::` message, where bash
-    WOULD run the span as a command and print the hole it left
-    (`test_no_workflow_echo_executes_its_own_annotation_text`).
+  * and a TEXT scan — YAML plus regex, nothing is EXECUTED, which is why it can flag a backtick it
+    never runs — over every workflow AND every composite action, for an unescaped backtick in a
+    `::warning::`/`::error::`/`::notice::` message, where bash WOULD run the span as a command and
+    print the hole it left (`test_no_workflow_echo_executes_its_own_annotation_text`).
 """
 
 from __future__ import annotations
