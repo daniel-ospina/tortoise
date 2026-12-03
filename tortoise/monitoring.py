@@ -4425,9 +4425,11 @@ CONTROL_PLANE_OAUTH_BACKLOG = 64
 #: their OWN: a burst of graph writes must never park a single auth slot (the
 #: #3498 review P1 isolation argument, applied to the data plane).
 #:
-#: Occupancy disclosure (the #3669-cycle-2 "not hidden" rule): each WRITE
-#: consumes TWO sequential submissions here (the quota count, then the SDK
-#: open); the REST ``/v1/events`` and ``/v1/dream`` handlers' SDK open also
+#: Occupancy disclosure (the #3669-cycle-2 "not hidden" rule): a WRITE consumes
+#: TWO here on most doors (the quota count, then the SDK open) and THREE where a
+#: named kind adds the ``#5475``/``#9572`` kind gate — see
+#: ``CONTROL_PLANE_GRAPH_BACKLOG``'s residual paragraph, which owns that number;
+#: the REST ``/v1/events`` and ``/v1/dream`` handlers' SDK open also
 #: submits here, and so does the org switcher's chunked graph LISTING (#3718:
 #: one submission per ``_GRAPH_LIST_OFFLOAD_CHUNK`` orgs, on the cached
 #: ``_registry_anchor()`` handle). That listing's Supabase mode is a PostgREST
@@ -4478,8 +4480,10 @@ CONTROL_PLANE_OAUTH_BACKLOG = 64
 #: named in the paragraphs above — the ``/v1/events`` and ``/v1/dream`` SDK
 #: opens, the org switcher's chunked graph LISTING, and the graph-bound
 #: ``_data_sdk`` control-plane ownership read. The consequences are stated
-#: rather than hidden: (1) a WRITE burst that fills the backlog (128) can now
-#: refuse a dashboard read, and (2) the THREE of the ORIGINAL six whose routes
+#: rather than hidden: (1) a WRITE burst that fills the backlog can now refuse a
+#: dashboard read — the depth lives in ``CONTROL_PLANE_GRAPH_BACKLOG`` and is
+#: deliberately NOT restated as a literal here, because it went stale the moment
+#: #10893 sized it, and (2) the THREE of the ORIGINAL six whose routes
 #: carry a ``#1591`` fail-soft arm — ``GET /v1/team``, ``GET /v1/sessions``,
 #: ``GET /v1/sessions/{id}`` — now fail CLOSED with the 503
 #: ``graph_unavailable`` body instead of that empty shape; ``GET /v1/points``,
