@@ -19376,20 +19376,28 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # (review round 8), which is still text: it reds on a benign rewording of
         # `deploy-pages.yml:1681` while the gate refuses correctly, and it accepts
         # ANY message that happens to carry the word. The two assertions below
-        # name the branch from the PROCESS's behaviour instead, and are strictly
-        # stronger. The retry loop (`for attempt in 1 2 3`) re-fetches ONLY when
-        # the answer is not a `200`, so exactly one probe of the product URL
-        # proves the body SAW a `200` and refused anyway — the status arm would
-        # have probed three times (this is also how an unstubbed URL is caught:
-        # the stub exits 99, `curl … || true` swallows it, the status compare reds
-        # three probes deep). The marker branch exits before the WARN-ONLY
-        # tortoise half, so any tortoise probe proves the body went past it.
-        assert probes.count("https://premiselabs.co/tortoise") == 1, (
+        # name the branch from the PROCESS's behaviour instead: strictly stronger
+        # in the fail-OPEN direction (a body that goes PAST the marker reds here
+        # where the wording pin stayed green); a body that refuses EARLY for some
+        # other reason is caught by the sibling healthy-path test beside this one.
+        # The retry loop (`for attempt in 1 2 3`) re-fetches ONLY when the answer
+        # is not a `200`, so ONE probe of the product URL proves the body SAW a
+        # `200` and refused anyway, and THREE is the status arm's signature (this
+        # is also how an unstubbed URL is caught: the stub exits 99, `curl … ||
+        # true` swallows it, the status compare reds three probes deep). The
+        # marker branch exits before the WARN-ONLY tortoise half, so any tortoise
+        # probe proves the body went past it.
+        # ⛔ THE BAND, NOT `== 1` (review round 9, measured): a body that fetches
+        # the STATUS and then re-fetches the document also refuses correctly, and
+        # `== 1` reddened it — the same false-red class (a benign rewrite of the
+        # committed body) that this PR exists to remove. `0` is the never-ran
+        # arm, `>= 3` is the status arm's retry, so 1..2 is the marker arm.
+        _product_probes = probes.count("https://premiselabs.co/tortoise")
+        assert 1 <= _product_probes < 3, (
             "the product URL was fetched "
-            f"{probes.count('https://premiselabs.co/tortoise')} time(s), not "
-            "once: a single probe is what a `200` on the first attempt looks "
-            "like, so an arm that did not issue one graded the STATUS branch, "
-            f"not the marker's: probes={probes}")
+            f"{_product_probes} time(s): a `200` on the first attempt costs one "
+            "probe and a non-`200` costs three, so this arm graded the STATUS "
+            f"branch, not the marker's: probes={probes}")
         assert rc != 0, (
             "driving the committed `Host preflight` body against a product URL "
             "that answers 200 WITHOUT the root marker exited 0 — the marker "
