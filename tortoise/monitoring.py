@@ -4523,9 +4523,23 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: ``record_health_setup_clamp``) — and the transport answers it with a 504 whose
 #: body says "the work may still complete", which for work that never ran is a
 #: false statement. So on THIS lane the backlog is the only guard that can fire
-#: before the caller's own budget does; the READ lane does not have that problem
-#: because its own bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) is already
-#: below the transport budget and fires first.
+#: before the caller's own budget does.
+#:
+#: ⛔ The READ lane is NOT the same problem, but it is not exempt from the class
+#: either, and saying so is the point of this paragraph. Its bound
+#: (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) sits below the transport budget, but
+#: it starts at SUBMISSION (``run_control_plane_call`` takes the clock there,
+#: right after ``submit``), so it lands at
+#: ``pre_handler + 8 s`` — inside the caller's budget only while the pre-handler
+#: has spent < 2 s. On the measured burst the pre-handler was 8.6-10.2 s, so even
+#: the read lane's legible refusal can land after the caller has already been
+#: given the 504. Bounding the READ lane's own backlog is therefore the same
+#: class of fix and is deliberately NOT done here (it is a different lane, a
+#: different bound, and its own measurement) — this constant does not fix it and
+#: must not be read as fixing it. What makes the graph lane the one to fix FIRST
+#: is that its bound can never fire before the transport budget on any path
+#: (30 s > 10 s, and it starts at submission too), so for it the backlog is the
+#: only guard there is.
 #:
 #: Measured (#10893, 2026-12-03, deployed build e298af6a1c, 68,183-point graph).
 #: The lane's THROUGHPUT at its ceiling is what has to be divided out, and the
@@ -4534,7 +4548,7 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: 5.27 s (implied ~5.7/s), and the 40-way arms implied ~5.2-5.4/s. Cross-window
 #: drift is real on a shared box — an at-rest ``limit=3`` read measured 0.60-0.78 s
 #: in one window and 1.28-1.57 s in another — so the backlog is sized against a
-#: 40 %-derated 3/s floor, not against the best implied rate.
+#: 3/s floor, i.e. roughly HALVED against the ~5.2-5.7/s the bursts implied.
 #:
 #: At that floor the previous 128 admitted a queue of ~43 s plus service, i.e.
 #: four times the caller's budget: the documented intent ("fail fast ... instead
@@ -4550,21 +4564,36 @@ CONTROL_PLANE_GRAPH_WORKERS = 8
 #: ``workers / 3`` = 2.67 s, not the 0.8 s a hot read costs at rest (two
 #: different regimes; charging the rest figure understates the wait).
 #: ``(16 + 8) / 3`` = 8.0 s, two seconds inside the budget for variance. The
-#: arithmetic maximum is ``3 * (10 - 2.67)`` = 22, so this is deliberately NOT
-#: the largest admissible value: a budget spent to its last millisecond is exactly
-#: the #10893 failure, and the pin asserts the headroom, not just the ceiling.
-#: It is deliberately not smaller either: one submission per worker (8) must
-#: never be refused, and the second rank absorbs an ordinary dashboard burst.
+#: arithmetic CEILING is ``3 * (10 - 2.67)`` = 22, and 22 is NOT admissible: the
+#: headroom rule the test pins makes 19 the largest depth that keeps >= 1 s spare.
+#: So this is deliberately not the largest admissible value either — a budget
+#: spent to its last millisecond is exactly the #10893 failure — and 16 is chosen
+#: for the recognisable shape 2 x workers, which also keeps 2 s of headroom.
+#: It is deliberately not smaller: one submission per worker (8) must never be
+#: refused, and the second rank absorbs an ordinary dashboard burst.
 #:
 #: ⛔ THE RESIDUAL, stated because it is NOT covered: this bounds ONE submission,
 #: which is a read request's declared occupancy (#10602 pins exactly one graph
 #: submission per read). The WRITE doors submit 2-3 times per request —
 #: ``POST /v1/objects`` does ``_data_sdk_offloaded`` then
 #: ``_check_org_limit_off_loop`` then ``_graph_offload(op="...kind_gate")`` — so a
-#: write's queue cost is ``N x backlog/drain``, i.e. up to ~24 s, and the
-#: transport 504 can still fire mid-request for those doors. That is not fixed
+#: write's queue cost is ``N x (backlog + workers) / drain`` (~24 s at N=3), and
+#: the transport 504 can still fire mid-request for those doors. That is not fixed
 #: here (it would need a per-request budget across submissions, a different
 #: design) and must not be read as fixed by this constant.
+#:
+#: ⛔ THE COST OF BOUNDING DEPTH AT ALL, disclosed because a depth is a CONCURRENCY
+#: cap: ``workers + backlog`` submissions may be in flight, and the 25th is
+#: refused regardless of how cheap it is. So a burst of >24 SIMULTANEOUS graph
+#: submissions — even ones that would each finish in a fraction of a second — now
+#: loses its tail to a 503 where it previously queued and completed. At rest a
+#: data read costs ~0.6-0.8 s end to end (#10893 measured ``/v1/points?limit=1`` at
+#: 0.63-0.79 s), so 25 simultaneous reads would have drained in ~2 s rather than
+#: instantly (3 waves of ~0.65 s over 8 workers); the refusal is the price of the
+#: bounded wait, and the honest way to judge it is against the alternative this
+#: replaces (a queue that ends in a 10 s transport
+#: 504 for the whole burst). Sizing the WAIT rather than the DEPTH is the better
+#: design and is NOT what this constant does.
 #:
 #: The cost is stated rather than hidden: past this depth the lane answers the
 #: graph 503 (``graph_unavailable``, retryable, and it now carries a

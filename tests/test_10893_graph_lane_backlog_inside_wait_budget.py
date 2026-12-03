@@ -26,11 +26,12 @@ the 10 s user budget, the lane's cold-open allowance, the worker width or the
 fusion path moves. What changes is that the queue stops growing past the point
 where a queued request could still answer in time.
 
-⛔ SCOPE OF THE PINS BELOW — read before trusting them. Test 1 is the ONLY
-regression pin: it is the one that goes red if the constant is reverted. Tests
-2-4 are guards for different failure modes (over-blocking, wiring, fail-fast
-behaviour), and they take the constant as their own input, so they stay green
-on a plain revert. Do not read four green tests as four independent proofs.
+⛔ SCOPE OF THE PINS BELOW — read before trusting them. Tests 1 and 5 are the
+REGRESSION pins, one per half of the change: test 1 reds if the backlog is
+reverted, test 5 reds if the ``Retry-After`` header is. Tests 2-4 are guards for
+different failure modes (over-blocking, wiring, fail-fast behaviour) and take the
+constant as their own input, so they stay green on a plain revert. Do not read
+five green tests as five independent proofs.
 """
 import threading
 import time
@@ -46,8 +47,8 @@ from tortoise import mcp_auth, monitoring
 #: this lane's ceiling (a 30-way ``limit=100`` arm answered 30/30 in p50 5.27 s;
 #: the 40-way arms imply ~5.2-5.4/s). Cross-window drift on a shared box is real
 #: — an at-rest ``limit=3`` read measured 0.60-0.78 s in one window and
-#: 1.28-1.57 s in another — so the budget is sized against a 40 %-derated 3/s
-#: floor rather than the best implied rate. ⛔ This 3.0 is therefore NOT a
+#: 1.28-1.57 s in another — so the budget is sized against a 3/s
+#: floor — roughly halved — rather than the best implied rate. ⛔ This 3.0 is therefore NOT a
 #: measurement of its own; it is a stated derating, and it must move with a
 #: re-measurement of the bursts, not with a fresh guess.
 _GRAPH_DRAIN_FLOOR_PER_S = 3.0
@@ -57,14 +58,18 @@ _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 #: the 0.8 s a hot read costs at rest. Charging the rest figure here understates
 #: every wait by 1.8 s, which is enough to certify a depth (24) that in fact
 #: lands at 10.67 s. Two regimes, two numbers; this one is the saturated one.
-_GRAPH_SATURATION_SERVICE_S = (
-    monitoring.CONTROL_PLANE_GRAPH_WORKERS / _GRAPH_DRAIN_FLOOR_PER_S
-)
+#: ⛔ Computed per call, not frozen at import: ``CONTROL_PLANE_GRAPH_WORKERS`` is a
+#: literal today, but the day it becomes env-driven (as ``probe_setup_timeout()``
+#: already is in this lane) an import-time copy would certify against a stale
+#: width and turn this pin into a false PASS.
 
 #: How far inside the caller's budget the worst admitted submission must land.
-#: A budget spent to its last millisecond is the #10893 failure mode (p95 10.18 s
-#: against a 10.0 s budget), so the pin requires real headroom rather than
-#: merely "not over".
+#: ⛔ A STATED CONVENTION, not a measurement, and labelled as one because its
+#: sibling above is a derating and must not be confused with it. 1.0 s is chosen
+#: to absorb the cross-window drift the drain floor already derates for (~0.7 s
+#: measured on an at-rest ``limit=3`` read between two windows) plus the fact that
+#: a depth is a point estimate, not a distribution. It is what makes ~19 the
+#: largest admissible depth instead of the arithmetic ceiling 22.
 _MIN_HEADROOM_S = 1.0
 
 
@@ -76,18 +81,22 @@ def _worst_caller_wait_s(backlog: int) -> float:
     constants rather than a second production number: there is no runtime knob
     for a drain rate, and inventing one would be a bound nobody measures.
     """
-    return backlog / _GRAPH_DRAIN_FLOOR_PER_S + _GRAPH_SATURATION_SERVICE_S
+    return (backlog / _GRAPH_DRAIN_FLOOR_PER_S
+            + monitoring.CONTROL_PLANE_GRAPH_WORKERS / _GRAPH_DRAIN_FLOOR_PER_S)
 
 
 def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
     """⛔ THE regression pin: the graph lane's backlog must not admit a queue
     that outlives the CALLER's budget, and must leave real headroom inside it.
 
-    ⛔ This lane, specifically. The READ lane's 128 is NOT the same bug: its own
-    bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) sits below the transport
-    budget and fires first, so its queue is already bounded by a legible
-    refusal. The graph lane's bound cannot do that (it must stay above the cold
-    open), which is why its backlog carries the whole job.
+    ⛔ This lane, specifically — but NOT because the read lane is clean. The read
+    lane's 128 is a different constant with a different guard in front of it: its
+    bound (``CONTROL_PLANE_READ_TIMEOUT_S`` = 8 s) is below the transport budget
+    and fires first, so a queued read there is refused legibly — but that bound
+    starts at SUBMISSION, so it lands at ``pre_handler + 8 s`` and is inside the
+    caller's budget only while the pre-handler has spent < 2 s. On the measured
+    burst (pre_handler 8.6-10.2 s) it is not. Read lane ≠ exempt; read lane = a
+    different, weaker case, not this change's subject.
 
     ⛔ ONE SUBMISSION, not one request — and that is the honest limit of this
     pin. A read request's declared occupancy is exactly one graph submission
@@ -115,9 +124,15 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
         f"derating and not a guarantee")
 
     # The falsifier: the pre-#10893 value, which this test exists to keep out.
+    # ⛔ On failure read BOTH directions before "fixing" the floor: this
+    # assertion is arithmetic about TODAY'S throughput. If it reds because the
+    # drain rate was legitimately re-measured upward, the honest response is to
+    # re-derive the DEPTH (possibly concluding 128 is fine now, which retires
+    # this file) — not to edit the floor back down to keep a green.
     assert _worst_caller_wait_s(128) > budget, (
-        "128 deep no longer breaches the caller's budget — the drain-floor "
-        "constant above is stale and must be re-measured before this pin is "
+        "128 deep no longer breaches the caller's budget at the recorded drain "
+        "rate — either the floor above is stale, or throughput improved and the "
+        "depth must be re-derived (which may retire this pin) before it is "
         "trusted")
 
 
@@ -198,9 +213,14 @@ def test_a_full_graph_backlog_refuses_immediately_instead_of_queueing():
         refused_after = time.monotonic() - t0
     finally:
         release.set()
-        # Drain before teardown: ``reset_daemon_worker`` ABANDONS threads (it is
-        # the wedge-recovery hatch, not a joiner), so without this each run of
-        # the test walks away from 8 daemon threads and a still-draining queue.
+        # Drain before teardown so no work outlives the test. ⛔ The pool's
+        # ``workers`` threads are NOT reclaimed by this, and the test is not
+        # thread-clean: ``reset_daemon_worker`` ABANDONS the pool (it is the
+        # wedge-recovery hatch, not a joiner) and a ``_SingleSlotWorker`` thread
+        # only exits on the interpreter's daemon-thread sweep. That matters
+        # nowhere in this suite — every thread-count assertion in ``tests/`` is
+        # delta-based — but it does matter to the ``wiring`` test above, which
+        # for exactly this reason must not BUILD a pool.
         monitoring.daemon_worker(name).drain(timeout=20.0)
         monitoring.reset_daemon_worker(name)
 
