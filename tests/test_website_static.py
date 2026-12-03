@@ -19804,7 +19804,7 @@ _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "se
 # `command -v true` / `command -v false` / `command -v :` each print the word and
 # return 0. A lookup of anything else depends on the environment and is UNKNOWN
 # to this walk (see `_reach_operand_constant`).
-_REACH_KNOWN_BUILTINS = {"true", "false", ":"}
+_REACH_KNOWN_BUILTINS = set()
 # A redirection operator (with its optional fd prefix) glued to its target:
 # `>/dev/null`, `2>/dev/null`, `&>/dev/null`, `</dev/null`, `>>log`. bash drops it
 # before the command word, so `>/dev/null exit 0` still runs the exit.
