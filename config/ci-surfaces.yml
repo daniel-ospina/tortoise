@@ -128,18 +128,6 @@ version: 1
 # and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
 # (1620 / 792.8 = 2.0434) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
-# measured by the set difference below, not this PR's — beside
-# `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs six shards at 792.2 s (a, d, i, j, k, l) and six at 792.3 s (b, c, e, f, g, h), so
-# `ceil(792.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
-# (1620 / 792.3 = 2.0447) on every one of the twelve shards, so the two agree by construction
-# rather than by a hand re-read. ⛔ THE TWO GROUPS ARE NOW EVEN, and that is the emission's own
-# shape rather than a tidied one: registering `tests/test_core_state_decls_11927.py` (#11927)
-# into `core` re-packed the pool, which closed the 0.1 s gap the previous cut stated and moved
-# the worst shard 791.9/792.0 → 792.2/792.3. The minute did not move, which is exactly why a
-# +0.3 s registration is only visible to the `est_seconds` arm of this pin. ⛔ RE-DERIVED with
-# `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
@@ -8889,15 +8877,6 @@ surfaces:
   # can contain that half. The arms drive the MCP handlers themselves, so they also
   # cover `mcp_server.tortoise_get`'s governance dispatch and the #3883 shim.
   - test_14852_edge_direction.py
-  # #15097: `explore_connections`' two arms as two VIEWS of one walk (#15117) —
-  # the structural leg, the profile buckets and the `hops` bound. Same subject
-  # resolution as the row above, measured with `--changed-files`: the code lives in
-  # `tortoise/navigation.py`, which matches no `SOURCE_PATTERNS` row and falls to
-  # `core`; the `sdk.py` half is a `SHARED_MODULES` path and selects the full
-  # matrix, so no row can carry it. ⛔ The file shipped in #15117 WITHOUT this
-  # registration, which is the drift `tools/ci_selection.py --integrity` reds the
-  # REQUIRED `python-ci-gate` for (#9190/#2938) — repaired here.
-  - test_15097_one_walk.py
   # #5080: the D12/O4 never-across boundary. Both write-path fold sites — the
   # against-store classifier and the in-capture band — resolve it from one
   # implementation (extractor_v2.fold_allowed), so the file is registered
@@ -9616,23 +9595,6 @@ surfaces:
   # `test_status_projection.py` above is the sibling that pins the pre-#2729
   # fold behaviour this mechanism must preserve.
   - test_status_folds_2729.py
-  # #11927: the core-owned state declaration (`status_folds.CORE_KIND_STATE_DECLS`)
-  # and the ending guard a fold may never write through. `core` is the home: the
-  # subjects are `tortoise/status_folds.py` (the declaration, the fold index, the
-  # `_same_kind` alias bound) and `tortoise/pipeline.py` (the stage-shape leg the
-  # core gate now runs); neither matches a SOURCE_PATTERN, so a change to either
-  # alone falls through to `core` — and unregistered, the manifest-integrity job
-  # reds the REQUIRED `python-ci-gate` while NO leg runs the file at all
-  # (#9190/#2938, the silent-drop class). ⛔ NOT hermetic, and an earlier cut of
-  # this comment said it was: the file builds its own `TortoiseSDK` at a
-  # tempfile `db_path` (`tests/test_core_state_decls_11927.py:80`) and its
-  # fold/binding tests drive real writes and Cypher through it, and #139 makes
-  # that explicit path win over the env — so it runs EMBEDDED inside the `core`
-  # shard, exactly as `test_status_folds_2729.py` above (its pack-side sibling,
-  # registered the same way) already does. That sibling precedent is why this is
-  # not a new `carve_out` member, and the file's own module docstring names the
-  # embedded lane it is meant to run in.
-  - test_core_state_decls_11927.py
   - test_read_status.py  # #3892 (B6): the read-path status contract — the recorded four terms on search/recall (tortoise/read_status.py + tortoise/sdk.py; dual-registered with `api` for the hosted /v1/search field)
   # #7952 (§17.2 / §17.3): the completeness marker (`not-hot`, never an empty
   # result) and the second divergence surface (Postgres truth ↔ FalkorDB cache,
