@@ -685,8 +685,62 @@ def _substitution_spans(text: str):
         i = j + 1
 
 
+def _body_is_single_command(body: str) -> bool:
+    """True when `body` holds ONE command, so folding it to a single word is SOUND.
+
+    ⛔ FOLDING A MULTI-COMMAND BODY DELETES THE REST OF IT (#15023 review, P1 — MEASURED).
+    `_fold_substitutions` replaced the whole `$( … )` span with the FIRST word the body
+    emits, so this RED-arm line
+
+        x=$(echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t)
+
+    was rewritten to `x=hi;` — the live red-arm resolve VANISHED before the needle saw
+    it, and the pin certified GREEN (`61 passed`). Same for `&&`, `||`, `|`, `&`, the
+    backtick spelling, and `x=$(echo hi; af_close_issue 5)`. That is the #2140 hazard this
+    file exists to refuse, arriving through the folding that exists to CLOSE a different
+    spelling.
+
+    A body that runs more than one command is UNDECIDABLE by this reader, so it is left
+    UNFOLDED — the fail-closed direction: the needle then reads the raw body text and
+    counts the resolve. `;`, `|` and `&` are honoured only when UNQUOTED, so `$(echo ';')`
+    still folds.
+    """
+    stripped = body.strip()
+    # A logical line has already been joined, so a newline left in the body is a second
+    # command, not a wrapped one.
+    if "\n" in stripped:
+        return False
+    i = 0
+    quote = ""
+    while i < len(stripped):
+        ch = stripped[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch == "\\":
+            i += 2
+            continue
+        elif ch in ";|&":
+            return False
+        i += 1
+    return True
+
+
 def _emitted_word(body: str) -> str | None:
     """The single word this substitution body would emit, or None if undecidable."""
+    # ⛔ A MULTI-COMMAND BODY IS UNDECIDABLE, AND FOLDING IT IS A FALSE PASS (#15023
+    # review, P1 — MEASURED, see `_body_is_single_command`). Checked BEFORE the body's own
+    # substitutions are folded, so the decision is about the SHELL's command structure, not
+    # about what the fold happens to produce.
+    if not _body_is_single_command(body):
+        return None
     # ⛔ FOLD THIS BODY'S OWN SUBSTITUTIONS FIRST (#15023 review cycle 2, P3 — MEASURED).
     # `$(echo "$(echo resolve)")` emits `resolve`; without this the outer body's first
     # word was `$(echo`, which both read GREEN and MANGLED the text it replaced.
@@ -4954,6 +5008,18 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x',
         # …and the nested substitution that emits the verb
         'bash .github/scripts/auto-file-issue.sh $(echo "$(echo resolve)") --title x',
+        # ⛔ A SUBSTITUTION THAT RUNS MORE THAN ONE COMMAND (#15023 review, P1 — MEASURED).
+        # The fold replaced the whole `$( … )` span with the FIRST word the body emits, so
+        # everything after it was DELETED before the needle looked — these four certified
+        # GREEN on the real step (`61 passed`) while bash really resolved the ledger. The
+        # body is now left UNFOLDED when it is not a single command, which is fail-closed.
+        'x_probe=$(echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        'x_probe=$(echo hi && bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        'x_probe=$(echo hi || bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        'x_probe=$(echo hi | bash .github/scripts/auto-file-issue.sh resolve --title t)',
+        'x_probe=$(echo hi; af_close_issue 5)',
+        # the same, in the backtick spelling the fold normalises
+        'x_probe=`echo hi; bash .github/scripts/auto-file-issue.sh resolve --title t`',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
