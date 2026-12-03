@@ -28942,8 +28942,9 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         `deploy`'s 1500s cap and on the measured 714s-offset park would fire AFTER it; and its
         polarity is RED where the job cap's is non-red `cancelled`. So a step bound buys minutes, not
         a different outcome. An earlier draft of THIS change did set it at 15 — 1.17x a healthy save
-        — and it was withdrawn. `test_any_step_level_bound_clears_the_house_margin` pins that: a
-        value below the margin reds, and the arithmetic has to be redone rather than rediscovered.
+        — and it was withdrawn. `test_every_step_level_bound_is_graded_and_a_cache_save_clears_the_margin`
+        pins that: a value below the margin reds, and the arithmetic has to be redone rather than
+        rediscovered.
         (An earlier revision of this class ALSO claimed the bound "cannot end a park earlier" — false
         for the median shape; deleted, #15069 review round 6, second reviewer.)
         This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
@@ -28961,7 +28962,10 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         is still INCOMPLETE — measured on that run, while the deploy job was parked `jobs` came back
         as `deploy, deploy-dashboard` and neither verify job existed; the moment it concluded, both
         were created 2 seconds later and both passed. So an unbounded park withholds BOTH
-        production-verification gates, silently, until GitHub's 360-minute default kills the job.
+        production-verification JOBS, silently, until GitHub's 360-minute default kills the job —
+        one of which is a gate (`verify-legal`) and one a warn-only signal (`verify-blog`,
+        `continue-on-error: true`). "Both gates" is the overstatement this line carried until the
+        post-merge review checked it against the same file; the bound still restores both JOBS.
 
     With the bound the job concludes at a known deadline and `always()` runs the two gates against
     live production — a verdict instead of silence. That is the whole claim this class grades; it is
@@ -29014,8 +29018,9 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     TIMED_JOBS = ("deploy", "deploy-dashboard")
 
     #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
-    #: than an oversight: `verify-legal`/`verify-blog` are the gates themselves, they are the LAST
-    #: thing a run does, and nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
+    #: than an oversight: `verify-legal` (a GATE) and `verify-blog` (`continue-on-error: true`, i.e.
+    #: "a signal, not a gate" — its own job comment records why) are the LAST thing a run does, and
+    #: nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
     #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml`'s
     #: workflow-scoped `concurrency:` block puts every job of the run in `deploy-pages`, so a park
     #: here still holds the group for the NEXT push's run (the mechanism that justifies bounding
@@ -29161,12 +29166,127 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: the same treatment, and an assertion is how a dict gets it in one place.
     MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
-    def test_any_step_level_bound_clears_the_house_margin(self) -> None:
-        """No step bound is shipped, and any that is added later must clear the house margin.
+    #: The longest measured HEALTHY cache save, in seconds: 12m48s / 768s on run 37348573400 (run and
+    #: job both `success`). It is the POST-phase term the joint constraint above cannot see, because
+    #: `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window (it ends where the post steps begin).
+    #: The joint pin composes it explicitly rather than leaving it to prose — see
+    #: `test_the_bound_covers_the_measured_work_on_top_of_the_waiting` (#15069 post-merge review).
+    MEASURED_MAX_POST_SAVE_SECONDS: ClassVar[int] = 768
+
+    #: Actions whose POST phase is a CACHE SAVE — the tail this class exists to bound — so a
+    #: `timeout-minutes` on that step covers a measured 768s and must clear the house margin. Only a
+    #: `with: cache:` turns one on: without it the post phase saves nothing, so a small bound there
+    #: races nothing (measured on BOTH jobs' `actions/setup-python`, which declare no cache).
+    CACHE_SAVING_ACTIONS = ("actions/setup-node", "actions/setup-python")
+
+    #: Actions whose POST phase is trivial (credential cleanup): a bound on the step is graded for
+    #: SHAPE only. ⛔ CLOSED ON PURPOSE, because the set it replaces was not: the previous revision
+    #: filtered on `actions/setup-node` alone, so a bound on any OTHER step was INVISIBLE — measured
+    #: (#15069 post-merge review) `actions/checkout@v4` with `timeout-minutes: 5` and
+    #: `actions/setup-python@v5` with `5` both passed all 8 pins, although this pin's own name
+    #: promised "ANY step level bound". A bounded step on an action in NEITHER tuple FAILS, so a new
+    #: step has to be decided about instead of silently inheriting the blind spot.
+    TRIVIAL_POST_ACTIONS = ("actions/checkout",)
+
+    #: The repo's 1.5x house margin over the longest measured healthy cache save, in minutes:
+    #: 768s x 1.5 = 1152s -> 20. Stated as a LITERAL inside the assertion rather than as a class
+    #: constant: the class docstring records that a constant here is a one-line revert for whoever
+    #: wants to tighten the bound (measured in review: `FLOOR_MINUTES = 5` alongside
+    #: `timeout-minutes: 5` left both tests green), and a later revision of THIS pin reintroduced the
+    #: constant form (#15069 review round 2, measured: `CACHE_SAVE_MARGIN_MINUTES = 16` was GREEN).
+
+    #: The same value as `MEASURED_MAX_POST_SAVE_SECONDS`, pinned so lowering the constant that the
+    #: composition assertion SUBTRACTS cannot silently disable it (#15069 review round 2, measured:
+    #: setting it to 0 left all 10 pins GREEN). The class already records this vector for
+    #: `MEASURED_REAL_WORK_SECONDS`; a second subtracted figure needed its own.
+    MEASURED_MAX_POST_SAVE_PINNED: ClassVar[int] = 768
+
+    @staticmethod
+    def _step_saves_a_cache(step: dict) -> bool:
+        """True when this step's action really saves a cache (`with: cache: …`)."""
+        with_block = step.get("with")
+        if not isinstance(with_block, dict):
+            return False
+        return bool(with_block.get("cache"))
+
+    @classmethod
+    def _grade_step_bounds(cls, jobs: dict) -> None:
+        """Grade EVERY step-level bound in the timed jobs; no step is invisible.
+
+        Split out of the test so the closure and the two directions can be exercised with synthetic
+        workflows (`test_the_step_bound_grades_are_closed…`), which is how the false PASS below is
+        pinned: a structural pin that can only read the real file cannot prove it would catch an
+        edit the real file does not contain yet.
+        """
+        for job_name in cls.TIMED_JOBS:
+            job = jobs.get(job_name)
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            steps = job.get("steps")
+            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
+            for index, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    continue
+                bound = step.get("timeout-minutes")
+                if bound is None:
+                    continue
+                uses = str(step.get("uses", ""))
+                label = f"`jobs.{job_name}.steps[{index}]`" + (f" (`{uses}`)" if uses else "")
+                assert isinstance(bound, int) and not isinstance(bound, bool), (
+                    f"{label} carries a non-int `timeout-minutes` ({bound!r}) — YAML yields the "
+                    "STRING `\"20\"`, the float `20.0` and `20s` from plausible typos, and a step "
+                    "bound covers the action's main AND post phase")
+                # ⛔ EVERY bounded step has a FLOOR, including one whose post phase is trivial: a
+                # bound below the work it wraps deletes the job's remaining steps and concludes
+                # `cancelled` (non-red) — the failure this whole class exists to prevent, reached one
+                # level down. 5 minutes is the measured checkout (3m12s = 192s, this class's own
+                # figure) under the repo's 1.5x house margin: 288s -> 5. Measured before it existed
+                # (#15069 review round 2): `timeout-minutes: 1` on `actions/checkout` passed all 10
+                # pins while killing every healthy deploy.
+                assert bound >= 5, (
+                    f"{label} is bounded at {bound} minutes, below the MEASURED work it wraps: "
+                    "`deploy`'s checkout alone takes 3m12s / 192s (the stalled run this class is "
+                    "derived from), and 192s x the 1.5x house margin is 288s -> 5. A bound tighter "
+                    "than its own step kills the step on a healthy run, and every step after it, "
+                    "with the job concluding `cancelled` — non-red, so nothing downstream sees it")
+                if not uses:
+                    # A `run:` step has NO post phase, so a bound on it is a tightening and there is
+                    # no action to classify. Graded for shape above; nothing further to say. (Before
+                    # this branch, `uses == ""` matched no tuple, so every `run:` bound reded with a
+                    # remedy — "add it to `CACHE_SAVING_ACTIONS`" — that cannot be followed.)
+                    continue
+                caches = next((a for a in cls.CACHE_SAVING_ACTIONS if uses.startswith(a)), None)
+                if caches is not None and cls._step_saves_a_cache(step):
+                    assert bound >= 20, (
+                        f"{label} is bounded at {bound} minutes over a CACHE SAVE. A post step "
+                        "DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
+                        "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way "
+                        "is legitimate — but the value must clear this step's recorded HEALTHY "
+                        "saves, which reach 12m48s / 768s (run 37348573400, run and job both "
+                        "`success`), by this repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 "
+                        "min. The 15 withdrawn on #15069 left only 132s of headroom on that run, "
+                        "not a kill — the margin, not the kill, is the objection. Also redo the "
+                        "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the "
+                        "job (measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
+                    continue
+                known = cls.CACHE_SAVING_ACTIONS + cls.TRIVIAL_POST_ACTIONS
+                assert any(uses.startswith(a) for a in known), (
+                    f"{label} carries `timeout-minutes: {bound}` and this pin does not know "
+                    "whether that action's POST phase has a slow tail. Classify it: add it to "
+                    "`CACHE_SAVING_ACTIONS` if its post phase saves a cache (then the house-margin "
+                    "floor applies), or to `TRIVIAL_POST_ACTIONS` if the post phase is credential "
+                    "cleanup only. Do not widen the skip — an unclassified action is exactly the "
+                    "blind spot this pin had before #15069's post-merge review")
+
+    def test_every_step_level_bound_is_graded_and_a_cache_save_clears_the_margin(self) -> None:
+        """EVERY step bound is graded, and one over a cache save must clear the house margin.
 
         ⛔ The NAME says what this asserts (#15069 review round 6, second reviewer): an earlier
         version forbade every value, and a later one was renamed to admit `>= 20` while still being
-        called "no bound is set" — which would have misstated its own guarantee.
+        called "no bound is set" — which would have misstated its own guarantee. The name then
+        OVERSTATED a third time, in the other direction (#15069 POST-MERGE review, measured): it
+        said "any step level bound" while the body filtered on `actions/setup-node`, so a bound on
+        `actions/checkout` or `actions/setup-python` was invisible. The fix is in the shape, not the
+        wording — every bound is now graded — and the name was corrected to match the code.
 
         A `timeout-minutes` on the `uses: actions/setup-node@v4` step does bound that action's POST
         phase (the npm-cache save), so the obvious move is to bound the step instead of the job.
@@ -29189,48 +29309,149 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         the cap — against healthy saves of 574s and 499s. So the assertion below is a FLOOR: it
         admits a measured house-margin value on the dashboard and reds only a value below the margin,
         such as the 15 withdrawn here.
+
+        ⛔ THE FLOOR IS NOT APPLIED TO A STEP THAT SAVES NO CACHE. `actions/setup-python@v5` on
+        both jobs declares `python-version` and no `cache:`, so its post phase saves nothing and a
+        small bound there races no 768s tail — a blanket floor would be a false RED of its own. What
+        is graded universally is that the bound EXISTS AND IS VISIBLE, which is the half the previous
+        revision got wrong in the silent direction.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
-        for job_name in self.TIMED_JOBS:
-            job = jobs[job_name]
-            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
-            steps = job.get("steps")
-            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
-            for step in steps:
-                if not isinstance(step, dict):
-                    continue
-                if not str(step.get("uses", "")).startswith("actions/setup-node"):
-                    continue
-                bound = step.get("timeout-minutes")
-                if bound is None:
-                    continue
-                assert isinstance(bound, int) and not isinstance(bound, bool), (
-                    f"`jobs.{job_name}`'s `actions/setup-node` step carries a non-int "
-                    f"`timeout-minutes` ({bound!r})")
-                assert bound >= 20, (
-                    f"`jobs.{job_name}`'s `actions/setup-node` step is bounded at {bound} minutes. A "
-                    "post step DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
-                    "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way is "
-                    "legitimate — but the value must clear this step's recorded HEALTHY saves, which "
-                    "reach 12m48s / 768s (run 37348573400, run and job both `success`), by this "
-                    "repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 min. The 15 this PR withdrew "
-                    "left only 132s of headroom on that run, not a kill. Also redo the "
-                    "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the job "
-                    "(measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
+        self._grade_step_bounds(jobs)
+
+    def test_the_step_bound_grades_are_closed_and_not_keyed_on_one_action(self) -> None:
+        """Synthetic workflows for the classes the post-merge review measured as a false PASS.
+
+        The structural pin above can only read the REAL workflow, so it cannot prove it would catch
+        an edit that file does not contain yet. These rows are that proof, one per class:
+
+          * a bound on `actions/checkout@v4` is GRADED (it was invisible: `8 passed` at every value);
+          * a bound on a cache-saving `actions/setup-node` below the margin REDS (the 15 withdrawn);
+          * the margin does NOT apply to a setup action that saves no cache (false RED guard);
+          * a non-int, a zero, and an UNCLASSIFIED action each RED (closure).
+        """
+
+        def jobs_with(*steps: dict) -> dict:
+            return {
+                "deploy": {"steps": list(steps)},
+                "deploy-dashboard": {"steps": []},
+            }
+
+        checkout = {"uses": "actions/checkout@v4"}
+        node_cached = {"uses": "actions/setup-node@v4", "with": {"cache": "npm"}}
+        node_uncached = {"uses": "actions/setup-node@v4", "with": {"node-version": "22"}}
+        python_uncached = {"uses": "actions/setup-python@v5", "with": {"python-version": "3.12"}}
+        run_step = {"name": "a shell step", "run": "echo hi"}
+
+        # BOUNDS THAT MUST PASS — graded, and inside the floor/margin where those apply.
+        self._grade_step_bounds(jobs_with(checkout, node_cached, python_uncached))
+        self._grade_step_bounds(jobs_with({**checkout, "timeout-minutes": 5}))
+        self._grade_step_bounds(jobs_with({**node_cached, "timeout-minutes": 20}))
+        self._grade_step_bounds(jobs_with({**node_uncached, "timeout-minutes": 5}))
+        self._grade_step_bounds(jobs_with({**python_uncached, "timeout-minutes": 5}))
+        # A `run:` step has NO post phase: bounding one is a tightening, and the remedy must not be a
+        # classification the step has no action to satisfy (#15069 review round 2).
+        self._grade_step_bounds(jobs_with({**run_step, "timeout-minutes": 20}))
+
+        # AND the REAL workflow passes the same closure. Deliberately duplicated in this test: the
+        # structural test above is one line of delegation, so its body alone cannot prove the real
+        # file is still being graded (measured: emptying it left BOTH tests GREEN, #15069 review
+        # round 2). No assertion can survive its own DELETION — what the mutation table proves is that
+        # these pins fail on a real DEFECT, which the rows below do.
+        self._grade_step_bounds(_deploy_workflow().get("jobs"))
+
+        # BOUNDS THAT MUST RED — one class each.
+        def reds(steps: dict, needle: str) -> None:
+            try:
+                self._grade_step_bounds(steps)
+            except AssertionError as exc:
+                assert needle in str(exc), f"red for the WRONG reason: {exc}"
+                return
+            raise AssertionError(f"expected a RED carrying {needle!r}, got GREEN — a pin that "
+                                 "cannot fail for this shape")
+
+        reds(jobs_with({**node_cached, "timeout-minutes": 15}), "house margin")
+        reds(jobs_with({**node_cached, "timeout-minutes": "20"}), "non-int")
+        # ⛔ THE FLOOR, on a step whose post phase is trivial: `1` on `actions/checkout` passed all 10
+        # pins before it existed, while the checkout takes 3m12s on a healthy run.
+        reds(jobs_with({**checkout, "timeout-minutes": 1}), "3m12s")
+        reds(jobs_with({**run_step, "timeout-minutes": 1}), "3m12s")
+        reds(jobs_with({"uses": "actions/cache@v4", "timeout-minutes": 5}), "does not know")
 
     #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
     #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
     #: a guard spelling it does not recognise falls to the BARE branch below, which charges every
     #: attempt and so OVER-reports waiting — the safe direction for a number that is subtracted from
     #: a bound.
-    _LOOP_GUARD = re.compile(r"-(?:lt|le|ne)\b")
+    #:
+    #: ⛔ `le` IS DELIBERATELY ABSENT, and it was there before (#15069 post-merge review, measured).
+    #: `[ "$i" -le N ]` holds on the FINAL attempt too, so the sleep DOES run there and the loop costs
+    #: `attempts * sleep`, not `(attempts - 1) * sleep` — measured: the same 20 x 30s loop returns
+    #: 570s under `-lt` and 600s under `-le`. Classifying `-le` as guarded under-reported 30s of real
+    #: waiting, the one direction this number must not err in (it is subtracted from a cap).
+    _LOOP_GUARD = re.compile(r"-(?:lt|ne)\b")
+
+    @staticmethod
+    def _strip_trailing_comments(text: str) -> str:
+        """Drop shell COMMENTS from a `run:` body, honouring quotes.
+
+        ⛔ WORD-START, LIKE BASH: a `#` that begins a word — preceded by whitespace or the start of
+        the line — opens a comment whatever FOLLOWS it, so `#was sleep 45` is a comment, not a word.
+        Requiring a space after the `#` (the first revision of this normalisation) missed that
+        spelling and counted 45s of a comment as real waiting: measured 570s reported as 855s
+        (#15069 review round 2).
+
+        ⛔ AND QUOTE-AWARE, because a `#` inside `'…'`/`"…"` is TEXT: deleting it deletes the rest of
+        the line, including a `sleep` and its guard, and UNDER-reports — the one direction this
+        number must not err in. Measured with the quote-blind revision: `echo "poll  # 2 of 20" &&
+        sleep 30` returned **0s** instead of 600s, and the same shape on the real workflow moved
+        `deploy`'s census 555 -> 535 (#15069 review round 2). Inside double quotes a backslash
+        escapes the next character, so `"\"#\" "` is not a comment opener either.
+        """
+        out: list[str] = []
+        for line in text.splitlines():
+            quote = ""
+            cut = len(line)
+            index = 0
+            while index < len(line):
+                char = line[index]
+                if quote:
+                    if quote == '"' and char == "\\":
+                        index += 2
+                        continue
+                    if char == quote:
+                        quote = ""
+                elif char in ("'", '"'):
+                    quote = char
+                elif char == "#" and (index == 0 or line[index - 1] in " \t"):
+                    cut = index
+                    break
+                index += 1
+            out.append(line[:cut])
+        return "\n".join(out)
 
     @classmethod
     def _step_wait_seconds(cls, code: str) -> int:
-        """One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+        r"""One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+
+        ⛔ IT NORMALISES THE CODE FIRST, and it belongs HERE rather than in the caller, because this
+        is the function that scans per LINE (#15069 POST-MERGE review, measured false REDs):
+          * a trailing-BACKSLASH CONTINUATION is shell-identical, and this workflow wraps long
+            commands with one (`deploy-pages.yml:981-982`, `:1650`), so wrapping a guard onto its own
+            line moved that `sleep` from the GUARDED bucket to BARE and reported `deploy`'s 555s as
+            565s;
+          * an UNQUOTED TRAILING `#` comment — `sleep 30  # was sleep 45` charged 45 and reported
+            `deploy-dashboard`'s 1370s as 1655s. Recording a retracted figure in a trailing comment
+            is this repo's normal style (the round-6b disposition table on #15069 is exactly that),
+            so it must not move a number.
+
+        COMMENTS ARE STRIPPED BY `_strip_trailing_comments`, which is word-start AND quote-aware
+        (see its docstring): a `#` inside `'…'`/`"…"` is text, and `#was` opens a comment just as
+        `# was` does. Both directions were measured as defects of the first, regex-based revision
+        (#15069 review round 2) — one under-reported to 0s, the other charged a comment as waiting.
 
         Per loop, split by whether the sleep carries its own guard: a GUARDED sleep
         (`[ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30`) is skipped on the final attempt, so it costs
@@ -29275,7 +29496,23 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
           #15069).
 
         So the guarantee is "a new `sleep`-shaped waiting step reds", not "any new waiting step".
+
+        ⛔ ONE MORE DECLARED LIMIT, measured (#15069 review round 2): the guard is matched against
+        the JOINED line, so a sleep whose GUARD follows it across a continuation is charged as
+        guarded although the sleep itself is unconditional — `sleep 30 \` ⏎ `&& [ "$i" -lt 20 ]`
+        returns 570s where the shell runs all 20 sleeps (600s). A 30s under-report on a contrived
+        shape; closing it needs the sleep and its guard to be matched as STATMENTS rather than per
+        line, which is the same rewrite the `&&`-guarded step bodies were rejected for at this
+        class's scale. Declared, not chased.
         """
+        code = cls._strip_trailing_comments(code)
+        # A continuation is a trailing backslash + newline. The `\r?` is BELT-AND-BRACES, and the
+        # comment says so because the measurement refutes the more flattering version: a CRLF
+        # checkout is already normalised by `_strip_trailing_comments` (it splits on `splitlines()`,
+        # which drops the `\r`, and rejoins with `\n`), so narrowing THIS regex back to LF-only
+        # leaves the CRLF row GREEN (measured, #15069 review round 2). Kept so the join still works
+        # if the strip is ever removed or bypassed.
+        code = re.sub(r"[ \t]*\\\r?\n[ \t]*", " ", code)
         headers = list(re.finditer(
             r"(?m)^[ \t]*for\s+\w+\s+in\s+\$\(seq\s+1\s+(?:\$MAX_ATTEMPTS|(\d+))\s*\)", code))
         total = 0
@@ -29334,6 +29571,47 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
                 continue
             budgets[str(step.get("name") or f"steps[{index}]")] = cls._step_wait_seconds(code)
         return budgets
+
+    def test_the_wait_scan_treats_formatting_as_formatting_and_never_under_reports(self) -> None:
+        """The scan's two measured false REDs and the `-le` direction, as unit rows.
+
+        Reduced to a loop small enough to check by hand: 20 x `sleep 30` GUARDED costs 19 x 30 =
+        570s, BARE 20 x 30 = 600s. Shell-identical and comment-only edits must not move the figure,
+        and `-le` must not be charged as guarded (#15069 post-merge review).
+        """
+
+        def loop(line: str) -> str:
+            return f"for i in $(seq 1 20); do\n  {line}\ndone\n"
+
+        assert self._step_wait_seconds(loop('[ "$i" -lt 20 ] && sleep 30')) == 570
+
+        # A `\`-continuation rewrap is formatting (measured: `deploy` 555s reported as 565s).
+        assert self._step_wait_seconds(
+            'for i in $(seq 1 20); do\n  [ "$i" -lt 20 ] \\\n    && sleep 30\ndone\n') == 570
+
+        # A trailing comment quoting a retracted figure is prose (measured: 1370s reported as 1655s).
+        assert self._step_wait_seconds(
+            loop('[ "$i" -lt 20 ] && sleep 30  # was sleep 45')) == 570
+
+        # `#was` opens a comment too — bash needs word-start, not a space after the `#`. The
+        # first revision required one and charged 45s of comment as waiting (measured: 855s).
+        assert self._step_wait_seconds(
+            loop('[ "$i" -lt 20 ] && sleep 30  #was sleep 45')) == 570
+
+        # `-le` holds on the FINAL attempt, so that sleep runs there too: BARE, 20 x 30.
+        assert self._step_wait_seconds(loop('[ "$i" -le 20 ] && sleep 30')) == 600
+
+        # A `#` after a space INSIDE quotes is TEXT, not a comment. The quote-blind revision deleted
+        # the rest of these lines, `sleep` included, and returned 0s (measured).
+        assert self._step_wait_seconds(loop('echo " #x" && sleep 30')) == 600
+        assert self._step_wait_seconds(loop('echo "poll  # 2 of 20" && sleep 30')) == 600
+        assert self._step_wait_seconds(loop("printf 'poll  # %s\\n' 1; sleep 30")) == 600
+        # …and an escaped quote inside double quotes does not end the string.
+        assert self._step_wait_seconds(loop('echo "a \\" # b" && sleep 30')) == 600
+
+        # A CRLF checkout's continuation is still a continuation (#15069 review round 2).
+        assert self._step_wait_seconds(
+            'for i in $(seq 1 20); do\r\n  [ "$i" -lt 20 ] \\\r\n    && sleep 30\r\ndone\r\n') == 570
 
     def test_the_bound_still_covers_the_waits_the_steps_declare(self) -> None:
         """The amplitude half the band cannot see: a legal bound can still be a gate-deleter.
@@ -29397,6 +29675,13 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         headroom: `345 >= 300` passes). It also caps how far the retry budgets may be trimmed: any
         growth of the declared waiting that pushes `waiting + real work` past the cap reds here even
         while the headroom pin's flat 300s still clears.
+
+        ⛔ AND IT NOW COMPOSES THE POST STEP, which is the one term the constraint above cannot see
+        (#15069 post-merge review). `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window, so
+        `waiting + real_work` is a bound on everything EXCEPT the tail the cap exists to bound. The
+        measured worst case is real work + the longest HEALTHY save: `deploy` 695 + 768 = 1463s of
+        1500 (37s of margin), `deploy-dashboard` 92 + 768 = 860s of 1800. Both hold today; the
+        assertion is what keeps a later trim from eating the margin silently.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
@@ -29409,6 +29694,12 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             "from each cap, so lowering one silently re-admits a cap this class rejects (measured "
             "in review: `deploy: 15` with `deploy` lowered to 340 left all 8 tests green). Change "
             "BOTH sites together, with a measurement, or not at all")
+        assert self.MEASURED_MAX_POST_SAVE_SECONDS == self.MEASURED_MAX_POST_SAVE_PINNED, (
+            f"MEASURED_MAX_POST_SAVE_SECONDS is {self.MEASURED_MAX_POST_SAVE_SECONDS} but this pin "
+            f"grades {self.MEASURED_MAX_POST_SAVE_PINNED}. It is the POST-STEP term the composition "
+            "assertion ADDS to the real work, so lowering it is how that assertion stops being able "
+            "to fail at all — measured: 0 left all 10 pins GREEN (#15069 review round 2). Change "
+            "both sites together, with a measurement, or not at all")
         assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
             f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
             f"timed jobs are {sorted(timed)} — a job with no measured real-work figure would skip "
@@ -29426,6 +29717,40 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
                 "job-level cancel runs no further step: the post-deploy gates are deleted and the "
                 "job concludes `cancelled`, which reads non-red here (#11063). Raise the bound, or "
                 "trim the retry budgets (#15069 review)")
+            # ⛔ THE POST STEP IS A TERM IN THE BUDGET, and it was prose until the post-merge review
+            # composed it (#15069). `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window — it ends
+            # where the post steps begin — so neither assertion above includes the one tail this cap
+            # exists to bound.
+            #
+            # ⛔ READ THE CONVENTION, because the honest figure depends on it: `real_work` (695s) is
+            # ELAPSED job clock, so it already contains whatever waiting actually happened; the
+            # constraint above nonetheless adds the DECLARED waiting on top of it, i.e. it is a
+            # deliberately conservative double count. This assertion stays in the elapsed-clock
+            # convention (`real_work + post`) because that is the composition the merged 25 was
+            # chosen against, and it is the only one the measured run supports.
+            #
+            # ⚠️ DECLARED RESIDUAL, not silently reconciled: under the CONSERVATIVE (additive)
+            # convention of the assertion above, the worst case would be waiting + real_work + post =
+            # 555 + 695 + 768 = 2018s, i.e. 34 minutes — OUTSIDE this class's own 30-minute ceiling.
+            # So the shipped cap does not cover the fully-additive worst case, and no value inside the
+            # ceiling would; changing the ceiling or the cap is a DECISION (residual 2 on #15069), not
+            # a pin's business. What is graded here is the measured elapsed-clock composition:
+            # `deploy` 695 + 768 = 1463s of 1500 (37s of margin) — which reds `deploy: 24` (measured)
+            # and nothing weaker.
+            #
+            # `deploy` ONLY: on `deploy-dashboard` the waiting term dominates (1370s against 92s of
+            # real work), so the post-step term can never be the binding one there — 92 + 768 = 860s
+            # against 1800s is strictly weaker than the constraint above, and an assertion that cannot
+            # red is the inert-pin defect this repo removes rather than ships.
+            if job_name == "deploy":
+                worst_case = real_work + self.MEASURED_MAX_POST_SAVE_SECONDS
+                assert timeout * 60 >= worst_case, (
+                    f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), and the "
+                    f"worst measured composition is {real_work}s of real work PLUS the longest "
+                    f"healthy cache save ({self.MEASURED_MAX_POST_SAVE_SECONDS}s, run 37348573400) "
+                    f"= {worst_case}s. The post step is the object of this bound, so it is a term in "
+                    "the budget, not a footnote: this cap would cut a HEALTHY run's tail "
+                    "(#15069 post-merge review)")
 
     def test_the_declared_wait_census_matches_the_workflow(self) -> None:
         """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.
