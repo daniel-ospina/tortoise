@@ -305,19 +305,25 @@ _GREEN_ARM_GUARDS = (
 #: on that spelling, MEASURED, so the limit is GONE rather than re-worded — a declared gap
 #: that no longer exists is the same defect as an undeclared one.
 #: ⛔ AND SO ARE `test` / `[[ … ]]` / `-eq` — the three semantics-free respellings bash cannot
-#: observe, which red 67 pins EACH until round 19 normalised them (#15023 review round 19,
-#: P2/B — MEASURED). They are GRADED by row (u), not merely tolerated by this note.
+#: observe, which red 67 of that head's pins EACH until round 19 normalised them (#15023 review
+#: round 19, P2/B — MEASURED at `f1bca768`). They are GRADED by row (u), not merely tolerated by
+#: this note.
 def _is_green_arm_guard(line: str) -> bool:
     """Is this line the step's `RC == 0` guard, under any semantics-free spelling?
 
-    Tolerated, each MEASURED at 106 passed while the literal `startswith` red 67 pins:
-    `… ];then` (a deleted space), `[   "${RC:-}"   ==   "0"   ]` (wide spacing, `==`), an
+    Tolerated, each MEASURED while the literal `startswith` red 67 of that head's pins: `… ];then`
+    (a deleted space), `[   "${RC:-}"   ==   "0"   ]` (wide spacing, `==`), an
     UNQUOTED `0`, a SWAPPED operand order, `then` on its own line, and — since round 19 —
     the three SEMANTICS-FREE respellings a maintainer might reach for: `test …` for `[ … ]`,
-    `[[ … ]]` for `[ … ]`, and `-eq` for `=`. ⛔ THOSE THREE RED 67 PINS EACH BEFORE THIS
-    NORMALISATION (#15023 review round 19, P2/B — MEASURED: `67 failed / 39 passed` per
-    spelling, every failure "the green arm's gate unrecognisable", while bash cannot observe
-    the edit). ⛔ SINGLE QUOTES are
+    `[[ … ]]` for `[ … ]`, and `-eq` for `=`. ⛔ THOSE THREE RED 67 OF THAT HEAD'S PINS EACH
+    BEFORE THIS NORMALISATION (#15023 review round 19, P2/B — MEASURED at `f1bca768`: `67
+    failed / 39 passed` per spelling, every failure "the green arm's gate unrecognisable",
+    while bash cannot observe the edit). ⛔ **THOSE NUMBERS ARE PER-HEAD, NOT RESTATED AS
+    CURRENT** (#15023 review round 22, P3/B — MEASURED): this docstring used to read
+    "MEASURED at 106 passed" without citing a head, and the suite is larger than that now.
+    The file's own rule is that a carried per-head count is the defect and the ROW is the
+    authority, so the head is cited and the present size is deliberately not asserted here.
+    ⛔ SINGLE QUOTES are
     NOT tolerated and must not be listed here: `'${RC:-}'` suppresses expansion, so bash
     compares the literal to `0` and the green arm never runs — a BEHAVIOUR change, where this
     predicate deliberately refuses only spellings bash cannot observe.
@@ -325,7 +331,7 @@ def _is_green_arm_guard(line: str) -> bool:
     _sq = re.sub(r"\s+", "", line.split("#", 1)[0])
     _sq = _sq.replace('"', "").replace("'", "")
     # ⛔ SEMANTICS-FREE RESPELLINGS ARE NORMALISED, NOT REFUSED (#15023 review round 19,
-    # P2/B — MEASURED). See the docstring: each of these three red 67 pins before.
+    # P2/B — MEASURED). See the docstring: each of these three red 67 of that head's pins.
     _sq = _sq.replace("[[", "[").replace("]]", "]").replace("-eq", "=")
     # `test …` is `[ … ]` to bash, but the squeezed form has no `[` and no closing `]`, so
     # both are supplied — the predicate compares against the bracketed bases below.
@@ -592,6 +598,16 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # Everything spelled with literal characters — quoted, split or
 # bare, on either side — is covered, and `test_the_red_arm_scan_is_graded_on_crafted_inputs`
 # grades that claim.
+# ⛔ ONE WORD-LEVEL REWRITER IS EXEMPT FROM THAT SENTENCE: **PATHNAME (GLOB) EXPANSION** of
+# the PATH word (#15023 review round 22, P2/A — MEASURED).
+# `bash .github/scripts/auto-file-issue.s? resolve --title t` matches NO arm here, because the
+# path word is not the literal basename — while bash glob-expands it and the substrate really
+# receives `resolve` as `$1` (recording stub `ARGV: [resolve] [--title] [t]`;
+# `.github/scripts/` holds `auto-file-issue.sh` and `auto-file-issue.test.sh`, and only the
+# former matches `.s?`). `auto-file-issue.[s]h` and `auto-file-issue.?h` are live for the same
+# reason. Globbing needs the DIRECTORY's contents — the same scope class as `{a,b}` brace
+# expansion, which is declared rather than chased — so it is DECLARED at `_SUBSTRATE_CALL_RE`
+# and at `_expand_bindings`, and graded GREEN beside `{resolve,}` in (m2h-declared).
 #
 # ⛔ THE VERB MUST BE THE NEXT WORD AFTER THE PATH — not "anywhere later on the line"
 # (#15022 review cycle 10, P3 — MEASURED). A `.*?resolve` shape over-matches the RED arm's
@@ -731,6 +747,8 @@ _REDIRECTION = (r"""(?:(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})(?:&>>|&>|<<<|<<|<>|
 #:     bash …/auto-file-issue.sh $(printf '%s' ')x' >/dev/null) resolve --title t  (`)` quoted)
 #:     bash …/auto-file-issue.sh re$(echo -n)solve            --title t  (composition in ONE word)
 #:     bash …/auto-file-issue.sh {resolve,}                   --title t  (brace expansion)
+#:     bash …/auto-file-issue.s?                             resolve --title t  (PATHNAME expansion
+#:                                                          of the PATH word — round 22)
 #:
 #: `(?:[^()]|\([^()]*\))*` reads ONE nested level, and that is its whole width — depths 3+
 #: read GREEN because the arm stops matching and the capture falls back to the fragment. The
@@ -2072,10 +2090,16 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
             # bindings that exist when it is assigned — and `+=` concatenates instead of
             # overwriting. ⚠️ ONE EDGE THIS DOES **NOT** MATCH BASH ON, declared rather than
             # claimed: a FORWARD reference (`a="$b"` before `b=…`) keeps `$b` in the stored
-            # value, so the later binding resolves it at call time and the line reds, where
-            # bash would have passed the EMPTY string (MEASURED, #15023 review cycle 3, P3).
-            # That over-blocks (category B) and is named in `_expand_bindings`' list; it is
-            # NOT what bash does, so the sentence above no longer says it is.
+            # value, so the later binding resolves it at call time and the line reds.
+            # ⛔ BASH DOES NOT PASS THE EMPTY STRING HERE — IT **ABORTS** (#15023 review round
+            # 22, P3/B — MEASURED; rounds 14/16/18 corrected this same omission for the
+            # ambient-`env:` entries). The step runs `set -u` and never turns it off, so
+            # `bash -euc 'a="$b"; b=resolve; echo "$a"'` prints `b: unbound variable` and
+            # exits 1 — the substrate is never called. Under `set +u` the old "empty string"
+            # reading reproduces, which is the only world where the pin's RED would be wrong.
+            # The item is still a CORRECT over-block (RED while bash resolves nothing on that
+            # line), and it is named in `_expand_bindings`' list; it is NOT what bash does, so
+            # the sentence above no longer says it is.
             # `+=` concatenates instead of overwriting.
             if append:
                 _flat_value = env.get(name, "") + _flat_value
@@ -2119,6 +2143,14 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     is word-level work this lexical reader does not do, so it is DECLARED here rather than
     silently carried; a verdict built on `_expand_bindings` alone would have read this as
     covered.
+    ⛔ AND **PATHNAME (GLOB) EXPANSION** OF THE PATH WORD IS THE SAME CLASS (#15023 review
+    round 22, P2/A — MEASURED): `bash …/auto-file-issue.s? resolve --title t` hands the
+    substrate `resolve` (recording stub `ARGV: [resolve] [--title] [t]`) while this reader
+    matches NO substrate call at all, because the path word is not the literal basename.
+    `auto-file-issue.[s]h` and `auto-file-issue.?h` are live for the same reason. Deciding it
+    needs the DIRECTORY's contents — a lexical reader of the step's lines does not read the
+    filesystem — so it is DECLARED here and graded GREEN beside `{resolve,}` in
+    (m2h-declared), not left implied covered by the "literal characters" sentence above.
     ⛔ AND AN **UNBOUND** NAME GLUED TO THE LITERAL VERB (#15023 review cycle 12, P2/A —
     MEASURED **with `set +u`**, and round 14 corrected that label). Under bash without
     nounset, an unset parameter expands to the EMPTY string, so the two words below are
@@ -2268,13 +2300,18 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). TWELVE channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). FOURTEEN channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
         verb_probe=resolve; … "$verb_probe"             # … after an `unset verb_probe`
         echo hi   # verb_probe=resolve; …               # a TRAILING comment binds here
-        a="$b"; b=…; … "$a"                         # a FORWARD reference (bash: empty)
+        a="$b"; b=…; … "$a"                         # a FORWARD reference — bash ABORTS here
+                                                       # (`b: unbound variable`, rc=1) because
+                                                       # the step runs `set -u`; the pin reds,
+                                                       # which is a CORRECT over-block. Round
+                                                       # 22 re-measured: this entry used to say
+                                                       # "bash: empty", the `set +u` world
         echo "::warning::af_resolve did not close …"    # a quoted PROSE mention of a route
         verb_probe=resolve; bash -c '… "$verb_probe"'   # the INNER shell has no `verb_probe`
         $(printf "$ambient_fmt" resolve)              # an UNRESOLVED reference in the
@@ -2347,22 +2384,45 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # the UNQUOTED spelling only; this is its
                                                        # quoted twin (#15023 review round 14,
                                                        # P3/B — declared, not implied covered)
+        V=resolve bash … "$V" --title t               # a COMMAND-PREFIX assignment: bash
+                                                       # expands the CALLER's `"$V"` BEFORE
+                                                       # the assignment applies to the
+                                                       # command, so under `set -u` the word
+                                                       # is UNBOUND and the step ABORTS
+                                                       # (`V: unbound variable`, rc=1) — the
+                                                       # substrate is never called. The pin
+                                                       # folds it and reds. MEASURED (#15023
+                                                       # review round 22, P3/B)
+        echo v=resolve; … "$v" --title t              # `_ASSIGNMENT_RE` binds a `NAME=value`
+                                                       # that is only an `echo` ARGUMENT, so
+                                                       # the fold reds — while bash never
+                                                       # assigns it and `set -u` ABORTS
+                                                       # (`v: unbound variable`, rc=1).
+                                                       # MEASURED (#15023 review round 22,
+                                                       # P3/B)
 
-    The count moved EIGHT → ELEVEN → TWELVE as channels were added (the double-quoted `$'…'`
-    one, the single-quoted verb one, the quoted-binding-value one, and the `echo`-arm one that
-    round 14 re-measured and had to reclassify), and it had moved NINE → EIGHT earlier, when a
+    The count moved EIGHT → ELEVEN → TWELVE → FOURTEEN as channels were added (the double-quoted
+    `$'…'` one, the single-quoted verb one, the quoted-binding-value one, and the `echo`-arm one
+    that round 14 re-measured and had to reclassify), and it had moved NINE → EIGHT earlier,
+    when a
     `printf` FORMAT became a TEMPLATE rather than a choice —
     `$(printf 'hello %s' resolve)` resolves to `hello resolve` and is no longer an over-block.
     ⛔ THE `echo`-ARM ENTRY COUNTS, AND ITS OWN HEADER SAID IT DID NOT (#15023 review round
     15, P3 — MEASURED). It satisfies the list's admission test — RED while bash resolves
     nothing on that line, because `set -u` ABORTS the substitution — so it is a channel like
-    the other eleven, and the header above now says so. A list whose disputed item is
+    the other thirteen, and the header above now says so. A list whose disputed item is
     classified two ways in two adjacent sentences is how this list's length went stale three
     times.
     Every move is recorded rather than re-counted silently: the list is the authority, and
     every item in it is measured RED while bash resolves nothing on that line.
 
-    All twelve are category B and all are accepted rather than left unstated — the
+    ⛔ THE LIST WAS ALSO NOT CLOSED (#15023 review round 22, P3/B — MEASURED): that round's
+    own probe found TWO MORE channels — a COMMAND-PREFIX assignment (`V=resolve bash … "$V"`)
+    and an `echo v=resolve` that `_ASSIGNMENT_RE` binds — each RED while `set -u` aborts the
+    line. They are added above rather than declared away, because "the list is the authority"
+    is only true while the list is complete.
+
+    All fourteen are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -2485,7 +2545,9 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
         set -- resolve; … "$1"   ·  `for v in resolve` loop variance
         `$(<cmd> <<< resolve)` — a HERE-STRING fed to a command inside a substitution
         (`$(cat <<< resolve)` hands `resolve` to `$1`)  ·  `{resolve,}` BRACE EXPANSION
-        (`{resolve,}` is the word `resolve` to bash)
+        (`{resolve,}` is the word `resolve` to bash)  ·  `auto-file-issue.s?` PATHNAME
+        (GLOB) EXPANSION of the PATH word — bash reads the DIRECTORY and the stub receives
+        `resolve` (#15023 review round 22, P2/A — MEASURED)
 
         ⛔ THE LAST TWO ARRIVED THROUGH A FRESH-CONTEXT REVIEW OF THIS HEAD (#15023 review
         round 19, P2/A — MEASURED: pin GREEN, recording stub `ARGC=3 [resolve] [--title] [t]`,
@@ -6643,6 +6705,14 @@ class TestARedReadingStillFailsLoudly:
             f'{_B} $(echo $(echo $(echo -n))) resolve --title t',
             f'{_B} re$(echo -n)solve --title t',
             f'{_B} {{resolve,}} --title t',
+            # ⛔ PATHNAME (GLOB) EXPANSION OF THE PATH WORD (#15023 review round 22, P2/A —
+            # MEASURED): bash expands each of these to `auto-file-issue.sh` and the substrate
+            # really receives `resolve` (recording stub `ARGV: [resolve] [--title] [t]`),
+            # while this lexical reader matches no call at all. Graded GREEN as DECLARED — the
+            # same class as `{resolve,}` one row up, and it needs the DIRECTORY's contents.
+            'bash .github/scripts/auto-file-issue.s? resolve --title t',
+            'bash .github/scripts/auto-file-issue.[s]h resolve --title t',
+            'bash .github/scripts/auto-file-issue.?h resolve --title t',
         ):
             _, m2h_declared_out = _ledger_resolve_scan(
                 script + "\n" + m2h_declared_green + "\n")
@@ -6710,6 +6780,35 @@ class TestARedReadingStillFailsLoudly:
         assert m3b_split, (
             "a helper call split by an empty quote pair (`resolve_\"ledger\"`) went "
             f"ungraded — bash runs `resolve_ledger`. Got: {m3b_split!r}")
+
+        # ---- (m3c) `_RESOLVE_HELPER_RE` IS GRADED — the SOURCED-LIBRARY route ----------
+        # ⛔ IT WAS UNGRADED (#15023 review round 22, P3/B — MEASURED): neutering the regex
+        # left the whole suite green, because `resolver_names` — built from the step's OWN
+        # `resolve_ledger() { … }` definition — masks it on every row above. The regex is the
+        # only arm that catches the helper when the step does NOT define it: the substrate
+        # supports library-only sourcing (`AUTO_FILE_LIB_ONLY=1 source .github/scripts/
+        # auto-file-issue.sh`), which brings `resolve_ledger` in WITHOUT a definition in the
+        # step text. So the row strips the definition, writes a call on the RED arm, and
+        # requires it to be counted. Restoring the neutered regex greens THIS row.
+        _def_start_, _def_end_ = _bash_fn_char_span(script, "resolve_ledger")
+        _sourced_ = script[:_def_start_] + script[_def_end_:]
+        assert "resolve_ledger() {" not in _sourced_, (
+            "the crafted input still carries the helper's own definition, so this row would "
+            "grade `resolver_names` instead of `_RESOLVE_HELPER_RE` — it would be vacuous")
+        _, _sourced_out = _ledger_resolve_scan(
+            _sourced_ + '\nresolve_ledger "t" "w"\n')
+        assert _sourced_out, (
+            "a `resolve_ledger` call went ungraded once the step no longer DEFINES it — that "
+            "is exactly the library-sourced route `_RESOLVE_HELPER_RE` exists for, and with "
+            f"the regex neutered it reads GREEN: {_sourced_out!r}")
+        # …and the regex is the ARM that did it, asserted directly so the row cannot pass by
+        # some other route: the normalised helper call must be a ledger resolve with NO env
+        # (so `resolver_names` cannot have contributed it), and a labelled MENTION must not.
+        assert _is_ledger_resolve('resolve_ledger "t" "w"'), (
+            "`_is_ledger_resolve` does not see a bare `resolve_ledger` call — the sourced-"
+            "library route has no arm at all, which is the fail-open direction")
+        assert not _is_ledger_resolve('echo "resolve_ledger: no ledger on a red reading"'), (
+            "a labelled MENTION of the helper is read as a call — a false BLOCK")
 
         # ---- (m4) a word SPLIT across a `\` continuation is the same word ----------------
         # Bash DELETES the backslash-newline pair, so `resolve_\` newline `ledger` RUNS
