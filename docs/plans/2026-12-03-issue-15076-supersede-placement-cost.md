@@ -144,10 +144,14 @@ it to `-1` and silently alias `tag[-1]`/`prv[-1]`.
 Both edge mutations in steps 3–4 are gated `if edge is not None and edge != -2:` (the `-2` case is
 already `continue`d by step 2). ⛔ Skipping the clamp is not a simplification: with `page_limit == n`
 `edge` starts at the LAST row and the pop-step advances it to `-1`,
-after which `tag[edge]` / `prv[edge]` silently alias the LAST array element — measured **3 248 order
-mismatches over 60 000 random pages forced to `page_limit == n`** (and on the mixed generator with the
-clamp removed: **1 541 mismatches + 1 329 `IndexError`s** at `page_limit = n+1`). With the clamp and the
-gate, the same pages plus 40 000 more give 0 mismatches and 0 `edge == -1` events.
+after which `tag[edge]` / `prv[edge]` silently alias the LAST array element — measured on the PROTOTYPE
+**3 248 order mismatches over 60 000 random pages forced to `page_limit == n`** (and on the mixed
+generator with the clamp removed: **1 541 mismatches + 1 329 `IndexError`s** at `page_limit = n+1`).
+⛔ Those two figures are PROTOTYPE measurements: they are not re-derived by the committed `measure.py`,
+whose differential runs the final body (re-running the clamp-removal mutant on the committed generator
+instead gives a different magnitude and a different mismatch/`IndexError` split). The claim they support
+— the clamp is load-bearing — is independently pinned: removing it reds 3 committed tests. With the
+clamp and the gate, the same pages plus 40 000 more give 0 mismatches and 0 `edge == -1` events.
 
 Per placement of row `k` below successor `s`:
 
