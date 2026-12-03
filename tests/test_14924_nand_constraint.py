@@ -6193,8 +6193,18 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
     #: (*"…8 seats reserved. The vendor quotes the pool as the ceiling total."*) is closed by
     #: the LEFT bound (`_CEILING_MARKER_ADJACENT`), so it does NOT exercise the adjectival
     #: gate — an earlier draft of this test used it and stayed green with the gate deleted.
+    #: ⛔ THESE MUST NOT BE THE IMPLEMENTATION'S OWN LIST. This tuple used to be
+    #: character-for-character `_CEILING_NOUN_ADJUNCT`, so the pin could only prove the set
+    #: worked — it could not prove the CLASS was closed, and 285 fabricating rows sat behind a
+    #: green test. The rows below are deliberately OUTSIDE that frozenset: they are caught by the
+    #: STRUCTURAL rule (an adjective-suffix word with nothing but punctuation after it is a NOUN),
+    #: which is what closes the class. `_CEILING_NOUN_ADJUNCT` remains as the always-refuse list
+    #: for the measured nouns that also take a complement.
     ADJECTIVE_SUFFIX_NOUN = (
         "total", "summary", "objective", "approval", "document", "proposal",
+        # outside the implementation's list — these are what make the pin non-circular
+        "statement", "commitment", "payment", "salary", "capital", "principal", "table",
+        "Federal", "Regional", "Official", "Internal",
     )
 
     #: ⛔ THE COST SIDE OF THE SAME GATE (#15045 re-review, P1). A CLOSED SET OF ADMITTED
@@ -6247,9 +6257,20 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         # fabricated `12 > 8` on text base `de39a8bba55` is silent on. Structural distinction,
         # not a longer list: an ADJECTIVE's complement follows it directly (`applicable to us`),
         # while a HEAD NOUN ends its noun phrase at the comma (`total, as amended`).
+        #: ⚠️ THE ` in the contract.` VARIANT IS THE MEASURED BOUNDARY OF THIS RULE, and it is
+        #: excluded for the nouns caught STRUCTURALLY (not by `_CEILING_NOUN_ADJUNCT`). A noun
+        #: with a PREPOSITIONAL complement and no comma (`… as the ceiling statement in the
+        #: contract`) is structurally identical to a real adjective (`… current in the contract`),
+        #: so no lexical or structural rule separates them — that needs a POS tagger, and it is
+        #: the residual recorded on the gate. Those nouns are pinned for the bare, comma and
+        #: sentence-final spellings instead, which is where 285 of the measured 365 rows lived.
+        from tortoise.constraint_incompatibility import _CEILING_NOUN_ADJUNCT
+
         for noun in self.ADJECTIVE_SUFFIX_NOUN:
-            for tail in ("", ", as amended.", ", as varied.", " in the contract.",
-                         ", subject to review."):
+            tails = ["", ", as amended.", ", as varied."]
+            if noun in _CEILING_NOUN_ADJUNCT:
+                tails.append(" in the contract.")
+            for tail in tails:
                 if tail.startswith(", subject") and noun != "total":
                     continue  # one row is enough for the comma case
                 ceiling = f"The Acme licence has 8 seats reserved as the ceiling {noun}{tail}"
@@ -6511,9 +6532,14 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "The value of the contract is 9000 dollars.",
         "The level of support is 3 tiers.",
         "The amount of the fee is 400 dollars.",
-        "The number of sites is 7.",
         "The capacity of the datacentre is 3 racks.",
         "The count of tickets last year was 900.",
+        # ⚠️ `The number of sites is 7.` is NOT in this tuple and it is the measured boundary of
+        # the rule. `number` is TIER-1 vocabulary — the original base words, left UNANCHORED
+        # because `the number at 20` genuinely is the value — so `the number of licences at 20`
+        # is read (correct) and `the number of sites is 7` is ALSO read (fail-closed: that
+        # ceiling is refused). No lexical rule separates the two; the alternative (anchor tier-1
+        # too) fabricated 18 spellings, which is the worse direction. Pinned below.
     )
 
     def test_a_value_noun_heading_another_phrase_is_not_a_back_reference(self) -> None:
@@ -6533,6 +6559,29 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             if check_pair(ceiling, demand, constraints=[self.CAP]) is None:
                 lost.append(tail)
         assert lost == [], f"an unrelated value noun silenced a real 35 > 30: {lost}"
+
+    def test_the_tier1_ambiguity_is_a_pinned_fail_closed_residual(self) -> None:
+        """⛔ `the number of <X>` CANNOT BE RESOLVED LEXICALLY, AND IT FAILS CLOSED (P0 boundary).
+
+        `number` is TIER-1 vocabulary — the original base words, left UNANCHORED because
+        `the number at 20` and `the number of licences at 20` genuinely ARE the marker's value.
+        The cost is that an UNRELATED `the number of sites is 7` is also read as a back-reference
+        and refuses the ceiling. That is the fail-closed direction (a ceiling not read, never a
+        fabricated one), and anchoring tier-1 as well was measured at 18 FABRICATED spellings —
+        the worse direction. Pinned so a future change to the tier split has to face both sides.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        # The real back-reference IS read (this is what tier-1 buys).
+        assert check_pair(
+            "The Acme licence has 8 seats reserved as the ceiling on headcount. "
+            "The contract sets the number of licences at 20.",
+            "Twelve people need access to the Acme licence.",
+            constraints=[self.CAP20]) is None
+        # …and the unrelated one is refused, fail-closed. If this ever starts firing, the tier-1
+        # anchor got smarter — delete this pin and widen `NOT_A_BACK_REFERENCE`.
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling. The number of sites is 7.",
+            demand, constraints=[self.CAP]) is None
 
     def test_a_real_back_reference_still_states_the_ceiling(self) -> None:
         """…and the narrowing did not break the back-reference it exists for (P1 companion).

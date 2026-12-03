@@ -751,12 +751,26 @@ _CEILING_NOUN_ADJUNCT = frozenset({
 #: TERMINAL PHRASE: `the total at 20`, `the bound is 20`, `the level was set to 20`.
 #: ⛔ IT DOES NOT APPLY TO THE PRONOUN ARM — a pronoun needs no complement (`Its maximum is 20`).
 _CEILING_VALUE_ANAPHOR = re.compile(
-    r"\b(?:it|its|this|that|these|those"
-    r"|the\s+(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum"
-    r"|bound|level|amount|value|total|sum|allowance|entitlement|allocation"
+    # ⛔ THE PRONOUN ARM NEEDS ITS OWN `\b` (#15045 re-review, P1). The boundary used to close
+    # the whole alternation and was moved inside the noun branch, so `\bit` matched `Items` and
+    # `\bthat` matched `Thatched`: with a digit in the continuation a real `35 > 30` was refused
+    # and recorded NOWHERE. Measured, base and parent both recorded those rows.
+    r"\b(?:it|its|this|that|these|those)\b"
+    # ⛔ THE `the <noun>` ARM HAS TWO TIERS, AND THE ANCHOR IS ON THE ADDED ONE ONLY
+    # (#15045 re-review, P0). The first cut anchored the WHOLE arm, which killed real
+    # back-references whenever the noun carried its own complement — `the same ceiling at 20`,
+    # `the number of licences at 20`, `the maximum permitted by law at 20` — and 18 such spellings
+    # FABRICATED `12 > 8` on text stating 20, silent at base and at parent.
+    # Tier 1 is the original base vocabulary: an unambiguous NAME for the value, so it needs no
+    # anchor (`the ceiling` IS the marker).
+    r"|the\s+(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum)\b"
+    # Tier 2 is the nouns ADDED for #15045, which are ordinary English words as often as they are
+    # value names (`the total cost`, `the value of the contract`), so THEY must END A PHRASE and
+    # INTRODUCE the number before the sentence counts as a statement about this marker.
+    r"|the\s+(?:bound|level|amount|value|total|sum|allowance|entitlement|allocation"
     r"|headcount|count|capacity|share)\b"
     r"(?=\s*,?\s*(?:at|to|is|was|were|are|shall|will|would|must|should|may|might|can"
-    r"|equals|amounts|comes|stands|remains|stays|becomes|be)\b))",
+    r"|equals|amounts|comes|stands|remains|stays|becomes|be)\b)",
     re.IGNORECASE)
 
 _CEILING_CARRIES_A_VALUE = re.compile(
@@ -1114,15 +1128,38 @@ def _ceiling_marker_governs(after: str) -> bool:
     #:     "…as the ceiling total, as amended."      base silent -> `12 > 8`
     #:     "…as the ceiling summary in the contract." base silent -> `12 > 8`
     #:
-    #: Structural, not lexical: an ADJECTIVE's complement follows it directly (`applicable to
-    #: us`, `current in the contract`), while a HEAD NOUN ends its noun phrase at the comma
-    #: (`total, as amended`). So a comma after the suffix-word means the word is the HEAD and
-    #: the marker is not attachment — which is the rule the comment above already stated
-    #: ("an adjectival token must GOVERN something"); the old test only approximated it.
-    if postmodifier.group(0).strip(" \t,)").lower() in _CEILING_NOUN_ADJUNCT:
-        # The statement says that NOUN is the ceiling, not the figure — refused whatever follows
-        # it, which is what the old "does anything follow the word?" test could not do.
+    #: ⛔ THE STRUCTURAL RULE IS NOW THE ONE THAT SHIPS (#15045 re-review, P0): an adjective-SUFFIX
+    #: word followed by nothing but punctuation (end of statement, `,`, `;`, `:`, `.`, `!`, `?`)
+    #: is a HEAD NOUN and the marker is not attachment. Two earlier cuts were LEXICAL guesses at
+    #: this question and each traded one direction for the other: a closed ADJECTIVE set closed
+    #: the class but silenced ten comma-separated adjective ceilings, and a six-word NOUN list
+    #: recovered those but re-opened 285 fabricating rows because every noun outside it was read
+    #: as an adjective. Neither could prove its class was closed; the structure can, and the pin
+    #: in the test file uses nouns OUTSIDE `_CEILING_NOUN_ADJUNCT` so it is not circular.
+    #: ⚠️ Residual: a noun with a PREPOSITIONAL complement and no comma is indistinguishable from
+    #: an adjective (`summary in the contract` vs `current in the contract`) — a POS tagger's job.
+    word = postmodifier.group(0).strip(" \t,)").lower()
+    if word in _CEILING_NOUN_ADJUNCT:
+        # The statement says that NOUN is the ceiling, not the figure — refused whatever follows.
         return False
+    # ⛔ ADJECTIVE OR HEAD NOUN? THE END OF THE WORD'S OWN PHRASE DECIDES (#15045 re-review, P0).
+    # A closed ADJECTIVE set closed this class but silenced ten real comma-separated adjective
+    # ceilings; a six-word NOUN list recovered those but re-opened 285 fabricating rows, because
+    # every noun adjunct outside the list was read as an adjective. Both were lexical guesses at a
+    # STRUCTURAL question, and the structure is visible: an ADJECTIVE takes its complement
+    # directly (`applicable to us`, `current in the contract`, `consistent with the agreement`),
+    # while a HEAD NOUN ends its noun phrase — at the end of the statement, or at a comma or
+    # clause terminator (`… as the ceiling total, as amended.`).
+    # So an adjective-SUFFIX word with nothing but punctuation after it is a NOUN: refuse.
+    # ⚠️ RESIDUAL, and it is the measured boundary of this rule: a noun adjunct with a
+    # PREPOSITIONAL complement and no comma (`… as the ceiling summary in the contract`) still
+    # reads as an adjective, because the structure alone cannot separate it from `current in the
+    # contract`. That needs a POS tagger; this rule closes the bare, comma and sentence-final
+    # spellings, which is where 285 of the measured 365 rows lived.
+    if _CEILING_ADJECTIVAL.match(word):
+        after_word = tail[postmodifier.end():].lstrip()
+        if not after_word or after_word[0] in ",;:.!?":
+            return False
     if len(re.findall(r"[\w'’]+", tail)) > _CEILING_TAIL_MAX_TOKENS:
         # ⛔ THE PHRASE MUST RESOLVE (#15045 review, P1). `_CEILING_PREDICATE` is a closed verb
         # list, so it filters the verbs somebody thought of and bounds nothing: `and the vendor
