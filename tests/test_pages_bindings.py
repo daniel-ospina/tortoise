@@ -2020,6 +2020,41 @@ def test_the_marker_goes_before_the_LAST_body_close_not_an_earlier_one(tmp_path)
         f"inside the script string: {staged!r}")
 
 
+def test_a_document_with_no_body_close_is_REFUSED_before_the_upload(tmp_path) -> None:
+    """⛔ ROUND 9, DRIVEN: the `</body>`-less arm must refuse BEFORE the upload.
+
+    That arm's job, in the step's own comment, is: "a document with no `</body>` at
+    all fails HERE instead of uploading something no poll can certify". Nothing
+    DRIVES it — `tests/test_website_static.py` pins only the PRESENCE of the
+    `[ -z "$BODY_AT" ]` text, and the only other `product.html` arm OMITS the file
+    (so it exercises the `test -s` guard instead). Measured round 9 (reviewer,
+    reproduced against the review of record's head): neutralising the arm's ACTION
+    while keeping its `if` text — `BODY_AT=0` — left the class at 84 passed and all
+    209 tests in this file GREEN, and the shipped step then exited 0 and uploaded a
+    `</body>`-less document with the marker at byte 0, i.e. BEFORE `<!doctype
+    html>`. The poll certifies that, because the served bytes are the uploaded
+    bytes. This drives the refusal, so the arm's job is asserted by execution and
+    not by the text that survives every edit to its body.
+    """
+    rc, out, stage, _site = _run_deploy(
+        tmp_path,
+        product_document="<!doctype html><html><body><p>no close</p></html>",
+    )
+    assert rc != 0, (
+        "the deploy step ACCEPTED a document with no `</body>` — the marker then "
+        "lands outside the document (byte 0 on the offset-granular path), which a "
+        f"poll reading served bytes certifies (rc={rc}, out={out[-500:]!r})")
+    assert "has no readable </body>" in out, (
+        "the deploy step refused the `</body>`-less document WITHOUT its authored "
+        f"diagnostic, sending an operator to the wrong cause: {out[-500:]!r}")
+    staged = stage / "product.html"
+    assert not staged.exists() or "<!-- deploy-sha:" not in staged.read_text(
+        encoding="utf-8"), (
+        "the deploy step wrote a deploy-sha marker into a `</body>`-less document "
+        f"even though it refused ({staged!r}) — a refused deploy must not leave "
+        "anything certifiable behind")
+
+
 def test_the_marker_lands_inside_a_SINGLE_LINE_document(tmp_path) -> None:
     """⛔ ROUND 6, DRIVEN: the insertion must not depend on PRETTY-PRINTING.
 
