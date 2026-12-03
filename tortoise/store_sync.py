@@ -870,26 +870,47 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # with work left is the backoff case that must not clear it). Once nothing
         # is left to file, the record clears: an empty spool is not proof of health,
         # but it is proof of nothing, and freezing a red on it would be the
-        # false-block direction. `terminal` is excluded from that test for the same
-        # reason — a terminal entry is never retried, so it can never be "filed
-        # later" and would hold the red for ever.
+        # false-block direction.
+        #
+        # ⛔ A PASS THAT OBSERVED NOTHING HOLDS THE VERDICT WHATEVER THE COUNTERS
+        # SAY. A claim-held pass returns before it scans the spool (`held_by_claim`,
+        # plus the unavailable/lost-claim arms), so EVERY counter is zero and
+        # `waiting` is 0 — keying the hold on `waiting` alone let routine contention
+        # ERASE a recorded crash: `capture: OK (0 queued), store-sync FAILED
+        # (entry_failed)` became `capture: OK (0 queued)` at the next claim-held
+        # sweep, and every SessionStart backgrounds a drain. `_flush_claimed`'s own
+        # comment says the same thing from the other side: "this pass observed
+        # nothing, and overwriting the holder's record with an empty one would erase
+        # the last thing actually known about the box".
+        #
+        # ⛔ `terminal` IS NOT WAITING WORK. A terminal entry was marked by a
+        # PERMANENT refusal and is never retried (`_flush_one` skips it), so on a box
+        # carrying one — the `window_shrunk`/too-large shape 55 of 292 measured
+        # session files carry — `attempted` is 0 and `terminal` is 1 on every later
+        # pass, and counting it pins the red for ever while naming the CRASH as the
+        # cause.
+        #
+        # ⛔ `skipped` IS NOT A PER-PASS EVENT EITHER, and `deferred` cannot help
+        # here. `skipped` counts entries ALREADY FILED that still sit on the spool
+        # until the ceiling prunes them (`prune_spool` runs on the WRITE path, so a
+        # quiet box keeps them), which makes `skipped > 0` persist across passes
+        # exactly like `terminal`. Measured (review round 2): a filed-then-idle spool
+        # held `entry_failed` indefinitely, and a LOG-half reason was held for ever
+        # over three fully healthy passes. `deferred` is unreachable with
+        # `attempted == 0` except through a pre-POST raise — the crash case itself,
+        # whose reason is `entry_failed` anyway. So the set is `held_by_backoff`
+        # (a deferred `entry_failed` entry awaiting its next attempt — the honest
+        # signal) plus `held_back` (a live session left for its own final flush).
         held = None
         if (bool(receipt.get("ok"))
                 and isinstance(spool_half, dict)
                 and "attempted" in spool_half
                 and not spool_half.get("attempted")):
-            # ⛔ `terminal` is NOT in this set. A terminal entry was marked
-            # `terminal_failure` by a PERMANENT refusal and is never retried
-            # (`_flush_one` skips it), so it is not "work still waiting": on a box
-            # carrying one — the `window_shrunk`/too-large shape 55 of 292 measured
-            # session files carry — `attempted` is 0 and `terminal` is 1 on every
-            # later pass, and counting it pins the red for ever while naming the
-            # CRASH as the cause. `held_by_backoff` is the honest signal (a deferred
-            # `entry_failed` entry awaiting its next attempt); `held_back`,
-            # `deferred` and `skipped` are per-pass events, so they stay.
+            observed_nothing = any(bool(spool_half.get(key)) for key in (
+                "held_by_claim", "claim_unavailable", "lost_claim"))
             waiting = sum(int(spool_half.get(key) or 0) for key in (
-                "held_by_backoff", "held_back", "deferred", "skipped"))
-            if waiting > 0:
+                "held_by_backoff", "held_back"))
+            if observed_nothing or waiting > 0:
                 held = _prior_failure(target)
         if held is not None:
             payload["ok"] = False

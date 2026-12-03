@@ -239,13 +239,16 @@ own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
 | a pass that ATTEMPTED NOTHING over a recorded failure | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by silence |
 | a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one (a raw read/parse error included) | `no_header_id` cannot mask a crash, and one header-less file cannot demote a real error |
 
-The rule is `attempted > 0`, `filed == 0`, and the `entry_failed` ledger count at
-least the attempt count **less `capacity_refusals`** (a capacity refusal retries the
-SAME entry and adds an attempt without adding a filing attempt, so a 429 refusal
+The rule is `filed == 0`, at least one `entry_failed` ledger record, and that count
+at least the attempt count **less `capacity_refusals`** (a capacity refusal retries
+the SAME entry and adds an attempt without adding a filing attempt, so a 429 refusal
 before a crash would otherwise hide it). It is `capacity_refusals`, not
 `capacity_yields`: the refusal that STOPS the pass breaks before the yield counter
 is incremented, so the yield count is short by one on exactly the saturated boxes
-this verdict exists for. `entry_failed` is a DEFERRAL — the entry
+this verdict exists for. There is deliberately **no `attempted > 0` arm** — an entry
+can raise in the steps before its POST (turn read, digest), which records
+`entry_failed` without incrementing `attempted`, and that pass filed nothing and
+crashed everything it touched. `entry_failed` is a DEFERRAL — the entry
 stays on the spool with a backoff (`FlushSummary.lost` excludes it) — so this
 verdict never implies data loss and never blocks a retry; it only stops the
 *report*. Two corollaries the code states in situ:
@@ -255,9 +258,13 @@ verdict never implies data loss and never blocks a retry; it only stops the
   overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
   that attempts and succeeds writes `ok` again, and an **empty** spool clears the
   verdict outright — nothing left to file is not a failure. The hold requires work
-  still WAITING (`held_by_backoff`/`held_back`/`terminal`/`deferred`/`skipped`),
-  because `attempted == 0` over an empty spool is permanent, and a red that nothing
-  can clear is the false-BLOCK direction. The write itself is never suppressed: the
+  still WAITING — only `held_by_backoff` and `held_back`, not `terminal` (never
+  retried) or `skipped` (already filed), which would pin a red for ever — **or** a
+  pass that observed nothing at all (`held_by_claim`, `claim_unavailable`,
+  `lost_claim`: a claim-held pass returns before scanning, so every counter is zero
+  and keying the hold on the counters let routine contention erase the verdict).
+  `attempted == 0` over an empty spool is permanent, and a red that nothing can
+  clear is the false-BLOCK direction. The write itself is never suppressed: the
   record must keep advancing `at` and its counts while it holds a verdict, or the
   line reports a stale backlog for ever.
 - a **transport outage does not raise** — `_session_post` converts every transport

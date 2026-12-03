@@ -1194,8 +1194,13 @@ def test_a_TERMINAL_only_spool_clears_the_hold(tmp_path):
     that verdict names the CRASH, so it also mislabels the cause.
 
     `held_by_backoff` is the honest signal: a deferred `entry_failed` entry is
-    waiting for its next attempt. `deferred`/`skipped`/`held_back` remain: they are
-    per-pass events, not permanent.
+    waiting for its next attempt. `skipped` does NOT remain, contrary to the first
+    draft of this rule: it counts entries ALREADY FILED that still sit on the spool
+    until the ceiling prunes them (`prune_spool` runs on the WRITE path, so a quiet
+    box keeps them), which makes it permanent in exactly the way `terminal` is —
+    measured below by `test_a_SPOOL_of_already_filed_entries_clears_the_hold`.
+    `deferred` cannot help either: with `attempted == 0` it is unreachable except
+    through a pre-POST raise, which is the crash case itself.
 
     MUTATION THAT REDS THIS: put `"terminal"` back into the `waiting` tuple → the
     second write keeps the old red.
@@ -1218,6 +1223,110 @@ def test_a_TERMINAL_only_spool_clears_the_hold(tmp_path):
     assert status["ok"] is True, (
         "a terminal entry is never retried, so it cannot hold a crash verdict for ever: "
         f"{status}")
+    assert status["reason"] is None, status
+
+
+def test_a_SPOOL_of_already_filed_entries_clears_the_hold(tmp_path):
+    """`skipped` is not a per-pass event, so counting it pins the red for ever.
+
+    `skipped` counts entries ALREADY FILED that are still on the spool — they stay
+    there until the ceiling prunes them, and `prune_spool` runs on the WRITE path,
+    so a box that has stopped capturing keeps them indefinitely. `attempted` is 0
+    and `skipped` is N on every later pass, so a hold that counts `skipped` as
+    waiting work releases only when a NEW capture arrives or pruning fires. Measured
+    (review round 2): a filed-then-idle spool held `entry_failed` indefinitely, and
+    a LOG-half reason (`node_unavailable`) was held over three fully healthy passes.
+
+    MUTATION THAT REDS THIS: put `"skipped"` back into the `waiting` tuple → the
+    second write keeps the old red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0,
+                                "worker_status": "node_unavailable"},
+                        "spool": {"filed": 0, "attempted": 1}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    # Every entry left on the spool was already filed — nothing can ever be retried.
+    retained = {"ok": True,
+                "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 0, "attempted": 0, "skipped": 3, "deferred": 0}}
+    write_sweep_status(retained, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, (
+        "entries that can never be retried pinned the red for ever: "
+        f"{status}")
+    assert status["reason"] is None, status
+
+
+def test_a_CLAIM_HELD_pass_cannot_erase_a_recorded_failure(tmp_path):
+    """Contention must not clear a crash verdict — the pass observed NOTHING.
+
+    A claim-held pass returns from `flush_spool` BEFORE it scans the spool, so
+    `attempted`, `held_by_backoff` and every other counter are zero. Keying the hold
+    on the counters alone therefore let the next routine contention sweep overwrite
+    `capture: OK (0 queued), store-sync FAILED (entry_failed)` with `capture: OK
+    (0 queued)` — the false PASS this change exists to close, on the path where the
+    manual `store-sync` verdict lives (every SessionStart backgrounds a drain).
+
+    `_flush_claimed`'s own comment states the rule from the other side: "this pass
+    observed nothing, and overwriting the holder's record with an empty one would
+    erase the last thing actually known about the box".
+
+    MUTATION THAT REDS THIS: drop the `observed_nothing` arm (key the hold on
+    `waiting` alone) → the claim-held sweep clears the red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    contended = {"ok": True,
+                 "log": {"ok": True, "errors": [], "shipped": 0},
+                 "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 0,
+                           "held_back": 0, "terminal": 0, "deferred": 0,
+                           "skipped": 0, "held_by_claim": True}}
+    write_sweep_status(contended, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a claim-held pass that observed nothing cleared a red"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_pass_that_FILED_clears_a_red_even_while_others_wait(tmp_path):
+    """The hold must not survive a pass that DID attempt and filed something.
+
+    The hold's whole premise is "nothing was attempted, so there is no evidence" —
+    a pass that filed a capture is evidence, whatever else is sitting in a backoff.
+    The `attempted` term had no row of its own: dropping it left all 58 rows green
+    (measured, review round 2), so the term that keeps a real failure from being
+    held past real progress is now pinned here.
+
+    MUTATION THAT REDS THIS: drop `and not spool_half.get("attempted")` → the
+    passing sweep keeps the old verdict.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    # One capture filed; two entries are still inside their backoff window.
+    progress = {"ok": True,
+                "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 1, "attempted": 1, "held_by_backoff": 2}}
+    write_sweep_status(progress, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, "a pass that filed a capture still held the old red"
     assert status["reason"] is None, status
 
 
