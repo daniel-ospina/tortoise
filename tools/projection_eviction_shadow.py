@@ -32,10 +32,20 @@ FalkorDB (never production, never `live-v5`), in four stages:
 
 ⛔ WHAT THIS TOOL NEVER DOES
 ----------------------------
-* It never touches a production graph: the graph name is required and it refuses
-  `tortoise`/`live-v5`-style names unless `--i-mean-it` names that graph.
-* It does not decide anything. Stage D is a DRY RUN; stage A mutates only when
-  `--execute` is passed, because it is measuring whether mutation works at all.
+* It never touches a production graph, and the guard is **DERIVED, never a list
+  of literals**. The hosted door mints every org's graph as ``org_{org_id}``
+  (``hosted_api``: ``graph_name = f"org_{org_id}"``), so a literal set
+  (`tortoise`, `live-v5`, …) cannot see them at all — a production graph's name
+  is not in any list of production graph names. The guard therefore refuses
+  **the literals AND the shapes** (`org_*`/`team_*`, both separators), and every
+  one of them needs `--i-mean-it <that exact name>`.
+* It does not decide anything. Stage D is a DRY RUN; the graph is only RESET,
+  and stage A only mutates, when `--execute` is passed, because it is measuring
+  whether mutation works at all. ⛔ **A run without `--execute` issues no
+  `GRAPH.DELETE` whatsoever** — it measures whatever the named graph already
+  holds, so give it a fresh name. The report says `graph_reset: false` when it
+  did not reset, so a figure that includes an earlier run's nodes is visible as
+  such instead of being attributed to this fixture.
 * It does not choose a budget. `--cap-mb` is an INPUT to the arithmetic so the
   units can be exercised; the number that governs production is `#13989`'s
   policy and `#14275`'s commercial surface, not this file's.
@@ -44,12 +54,11 @@ FalkorDB (never production, never `live-v5`), in four stages:
         --host 127.0.0.1 --port 16393 --graph sha13989 --org team-13989 \
         --cap-mb 6 --retired-mb 12 --execute --out /tmp/shadow.json
 
-Exit codes: 0 measured · 2 usage · 3 could not measure (not a verdict).
+Exit codes: 0 measured · 2 usage or refusal · 3 could not measure (not a verdict).
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -61,6 +70,33 @@ from typing import Any
 PROTECTED_GRAPHS = frozenset({
     "tortoise", "live-v5", "live", "default", "production", "prod",
 })
+
+#: ⛔ THE SHAPES A LITERAL SET CANNOT SEE, and that is the whole point of it.
+#: Every hosted org's graph is ``org_{org_id}`` (``hosted_api``:
+#: ``graph_name = f"org_{org_id}"``, and ``sdk.canonical_org_graph_name`` derives
+#: the same string), so the production population is **name-shaped, not
+#: name-listed**: the guard's literal set contained not one of them, and a lane
+#: handed ``--graph org_team_acme`` passed it without an override. `team_*` is
+#: the pre-`#3543` spelling of the same namespace and is kept for the same reason.
+#: Rendered in BOTH separators, because the door validates which one it minted and
+#: this guard must not be the thing that guesses.
+PROTECTED_PREFIXES = (
+    "org_", "org-", "team_", "team-",
+)
+
+
+def protected_name(graph: str) -> bool:
+    """Is *graph* a name this tool must not address without an explicit override?
+
+    ⛔ DERIVED FROM THE NAMING CONVENTION, not from a list of the graphs that
+    happen to exist today: a literal set answers "which production graphs did
+    someone think of", while the tool needs "could this name be a production
+    graph". The second question has a syntactic answer and the first does not.
+    """
+    name = (graph or "").strip().lower()
+    if not name:
+        return True
+    return name in PROTECTED_GRAPHS or name.startswith(PROTECTED_PREFIXES)
 
 #: Per-node payload sizes, in the same order of magnitude the production graph
 #: carries (`#13083`'s census: a `:Point` renders ~1.3 KB of content + embedding).
@@ -271,16 +307,29 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
     ``query(cypher, **params)`` while the eviction executor issues
     ``query(statement, params)`` (`cache_evictor._delete_nodes`) — so the tool
     measures both rather than assuming the one the fakes accept is the real one.
+
+    ⛔ ``target_handle`` IS THE ONLY SHAPE THE NON-VACUITY ARM MAY USE. That arm
+    asks a different question from the main pass — *"is the record gate actually
+    holding this node back?"* — and it can only answer it on a handle the pass can
+    RESOLVE ids through. Run it on `proj` and the resolver's `query(statement,
+    params)` raises `TypeError` against `FalkorProjection.query(cypher, **params)`,
+    the exception is swallowed, every candidate comes back unresolvable, and the
+    arm reports `0 node(s) removed` — the answer it was built to distinguish
+    ("the record held it") from, arrived at by the HANDLE instead of by the gate.
     """
     from tortoise.graph_storage import measure_projection_storage
     from tortoise.projection_eviction import make_room
 
     target_handle = proj if handle is None else handle
-    before = measure_projection_storage(proj)
+
+    def measure() -> Any:
+        return measure_projection_storage(proj)
+
+    before = measure()
     report = make_room(
         target_handle,
         target_mb=target_mb,
-        measure=lambda: measure_projection_storage(proj),
+        measure=measure,
         record_probe=record_probe(record, org_id, graph_id),
         folded=folded,
         tenant=None,
@@ -288,7 +337,7 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         max_passes=6,
         dry_run=not execute,
     )
-    after = measure_projection_storage(proj)
+    after = measure()
     # What actually left: ask the GRAPH, not the report. `_evicted_coordinates`
     # re-runs the policy's own order and keeps the keys the graph no longer holds,
     # so "the coldest left" is a measurement rather than a restatement of the plan.
@@ -310,21 +359,9 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
     # not asserted — the probe is the real `record_serve.read_node`.
     held: dict[str, Any] = {"checked": 0, "held": 0}
     if execute and gone:
-        label, key = _coldest_still_resident(proj, folded)
-        if key is not None:
-            record.drop(label, key)
-            sub = make_room(
-                proj, target_mb=0.0,
-                measure=lambda: measure_projection_storage(proj),
-                record_probe=record_probe(record, org_id, graph_id),
-                folded=folded, tenant=None, batch=1, max_passes=1,
-                dry_run=False)
-            still = proj.g.query(
-                f"MATCH (n:{label}) WHERE n.{_key_prop(label)} = $k "
-                f"RETURN n LIMIT 1", {"k": key}).result_set
-            held = {"checked": 1, "key": key, "label": label,
-                    "still_resident": bool(still),
-                    "report_reason": sub.reason}
+        held = _non_vacuity(proj, record, folded, org_id=org_id,
+                            graph_id=graph_id, handle=target_handle,
+                            measure=measure)
     return {
         "handle": type(target_handle).__name__,
         "execute": execute,
@@ -335,6 +372,65 @@ def stage_a_seam(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
         "evidence": evicted_readable,
         "non_vacuity": held,
     }
+
+
+def _non_vacuity(proj: Any, record: FakeRecord, folded: Any, *, org_id: str,
+                 graph_id: str, handle: Any,
+                 measure: Any) -> dict[str, Any]:
+    """Drop one resident node's record row and check the executor HOLDS it.
+
+    ⛔ ``handle`` MUST be the shape `make_room` resolves ids through (see
+    `stage_a_seam`), and the result publishes ``errors``/``cause`` beside
+    ``report_reason``: the report's own `reason` blames the PASS BOUND ("still
+    over target after the pass bound … 0 node(s) removed") for *every* all-held
+    outcome, so it cannot tell "the record gate held this node" from "nothing
+    could be resolved" — which are the two answers this arm exists to separate.
+    The cause is only ever in the executor's per-pass ``errors`` line.
+    """
+    from tortoise.projection_eviction import make_room
+
+    label, key = _coldest_still_resident(proj, folded)
+    if key is None:
+        return {"checked": 0, "held": 0, "cause": "no-resident-candidate"}
+    record.drop(label, key)
+    sub = make_room(
+        handle, target_mb=0.0, measure=measure,
+        record_probe=record_probe(record, org_id, graph_id),
+        folded=folded, tenant=None, batch=1, max_passes=1, dry_run=False)
+    still = proj.g.query(
+        f"MATCH (n:{label}) WHERE n.{_key_prop(label)} = $k "
+        f"RETURN n LIMIT 1", {"k": key}).result_set
+    return {"checked": 1, "key": key, "label": label,
+            "held": not still,
+            "still_resident": bool(still),
+            "removed": sub.removed,
+            "report_reason": sub.reason,
+            "errors": list(sub.errors),
+            "cause": _held_cause(sub)}
+
+
+def _held_cause(report: Any) -> str:
+    """WHY the pass removed nothing, read from the executor's OWN words.
+
+    `cache_evictor._held_reason` composes the verdict from the causes that are
+    actually present ("N held (the record cannot serve them)", "N unresolvable
+    (no id could be read)", "N pinned", …), and `make_room` carries that line
+    verbatim into ``errors``. Classifying it here — rather than re-deriving the
+    cause from the fixture — is the only version that stays honest when the
+    executor learns a new gate.
+    """
+    if getattr(report, "removed", 0):
+        return "removed"
+    text = " ".join(getattr(report, "errors", ()) or ()).lower()
+    if "unresolvable" in text:
+        return "unresolvable"
+    if "the record cannot serve" in text:
+        return "record-held"
+    if "pinned" in text:
+        return "pinned"
+    if "leased" in text:
+        return "leased"
+    return "unknown"
 
 
 def _key_prop(label: str) -> str:
@@ -395,6 +491,16 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
       graph, while the gauge was measured at sweep time, so every byte the graph
       GAINED between the two is subtracted from a figure that never included it.
       The understatement is measured here, not asserted.
+
+    ⛔ WHAT IS MEASURED, EXACTLY — this is the gate's ARITHMETIC on a GIVEN figure,
+    not a live reading. Both arms `unittest.mock.patch`
+    `tortoise.metering.get_graph_storage_reading` with a fixed gauge and re-run
+    `enforce_allowances`, because a real gauge is written only by a backup sweep
+    and no lane-local run can produce one. So "today's reader still reads N MB"
+    is a statement about the figure the arm was HANDED (`org_recorded_mb`) and
+    the refusal the gate derives from it — never a claim that a real eviction left
+    the meter sitting at N. `outcomes["mechanism"]` carries the same sentence into
+    the JSON so the published table cannot be read as the stronger claim.
     """
     from unittest.mock import patch
 
@@ -448,6 +554,14 @@ def stage_b_reread(*, org_id: str, cap_mb: float, org_recorded_mb: float,
 
     _arm("today_reader", figure)
     _arm("delta_refresh", derived)
+    outcomes["mechanism"] = (
+        "both arms REPLACE tortoise.metering.get_graph_storage_reading with a "
+        "fixed gauge (unittest.mock.patch) and re-run the gate. `meter_mb` is the "
+        "figure the arm was GIVEN, not a reading of a live meter: what is measured "
+        "is the gate's ARITHMETIC on that figure (it refuses a figure it was just "
+        "handed, and it accepts a delta-refreshed one), never what a real "
+        "eviction left behind. Reading a real gauge needs a backup sweep to have "
+        "written one, which no lane-local run can produce.")
     outcomes["delta_refresh"].update({
         "recorded_after": derived,
         "true_org_now_mb": round(figure + growth - freed, 3),
@@ -474,6 +588,16 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
       verdict below is only trustworthy because BOTH say unreachable — measured,
       not assumed (48 MB excess vs the cap, 38 MB vs the stop, against a 23 MB
       graph).
+
+    ⛔ AND THAT INEQUALITY IS STRICT, SO THE STOP ARM PUBLISHES A BOUNDARY RATHER
+    THAN A TARGET. ``shed_target_mb(size, org, stop)`` returns the figure that
+    lands the org EXACTLY on the stop — and `used >= refuse_at` refuses, so a
+    caller who takes that figure for the target sheds to it and is refused
+    anyway. It is therefore published as ``per_graph_target_at_stop_boundary_mb``
+    and ``admits_at_stop_boundary`` says, computed rather than assumed, that the
+    boundary does NOT admit. What DOES admit is any figure strictly below it, and
+    such a figure exists exactly when the retired bytes alone sit strictly under
+    the stop — which is what ``reachable_at_stop`` reports.
     """
     from tortoise.projection_eviction import shed_target_mb
 
@@ -481,6 +605,10 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
     stop = cap_mb * 1.5  # CapBand(warn_at=1.0, refuse_at=1.5) — the gate's own band
     at_cap = shed_target_mb(live_mb, org_mb, cap_mb)
     at_stop = shed_target_mb(live_mb, org_mb, stop)
+    # The org figure the boundary target lands on — the stop itself, whenever the
+    # graph can reach it, which is why it never admits (`used < refuse_at`).
+    org_at_stop_boundary = (None if at_stop is None
+                            else round(org_mb - (live_mb - at_stop), 3))
     return {
         "live_graph_mb": live_mb,
         "retired_graph_mb": retired_mb,
@@ -490,8 +618,14 @@ def stage_c_units(live_mb: float, *, cap_mb: float,
         "org_excess_mb": round(org_mb - cap_mb, 3),
         "org_excess_over_stop_mb": round(org_mb - stop, 3),
         "per_graph_target_mb": at_cap,
-        "per_graph_target_at_stop_mb": at_stop,
+        "per_graph_target_at_stop_boundary_mb": at_stop,
+        "org_after_at_stop_boundary_mb": org_at_stop_boundary,
+        "admits_at_stop_boundary": (org_at_stop_boundary is not None
+                                    and org_at_stop_boundary < stop),
         "reachable": at_cap is not None,
+        # `shed_target_mb` returns None exactly when the excess is not strictly
+        # smaller than the graph, i.e. when no figure in [0, live) lands the org
+        # under the stop — so this IS the strict predicate, not an equality test.
         "reachable_at_stop": at_stop is not None,
         "note": (
             "the live graph alone cannot bring the org under the CAP or the "
@@ -509,7 +643,6 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
                    record: FakeRecord, org_id: str) -> dict[str, Any]:
     """What WOULD the policy evict — under a default deployment and instrumented."""
     from tortoise.projection_eviction import make_room, rank
-    from tortoise.read_ledger import LedgerFold
 
     ranked = rank(folded)
     labels: dict[str, int] = {}
@@ -537,7 +670,15 @@ def stage_d_shadow(proj: Any, folded: Any, *, graph_id: str, target_mb: float,
         proj.g, target_mb=target_mb,
         measure=lambda: _reading(proj),
         record_probe=record_probe(record, org_id, graph_id),
-        folded=LedgerFold(), batch=200, max_passes=6, dry_run=True)
+        # ⛔ THE SAME FOLD THE COUNT CAME FROM. A hand-made `LedgerFold()` beside
+        # `ranked_keys: len(rank(default_fold))` is two different deployments in
+        # one row: on a box where the ledger IS on, `ranked_keys` reports the real
+        # candidates while the plan beside it is built from an empty fold, so the
+        # report publishes "N ranked keys" next to `considered: 0` / "no
+        # evictable candidates" — a contradiction a reader would resolve in the
+        # direction that flatters the arm. The fold is the policy's ONLY input;
+        # count and plan must come from the same one.
+        folded=default_fold, batch=200, max_passes=6, dry_run=True)
     never_read = sum(1 for c in ranked if c.heat == 0.0)
     return {
         "instrumented": {
@@ -617,6 +758,59 @@ def _reading(proj: Any) -> Any:
 # ── entry point ────────────────────────────────────────────────────────────
 
 
+def reset_graph(db: Any, graph: str, *, execute: bool) -> bool:
+    """Delete the fixture graph — ⛔ ONLY when this run is allowed to mutate it.
+
+    Returns whether the delete actually SUCCEEDED, which is the fact the report
+    publishes (``graph_reset``) and the fact the guard test pins.
+
+    ⛔ WHY THIS IS A FUNCTION AND NOT AN `if` INSIDE `main`. The delete used to be
+    issued unconditionally, *before* any stage ran, so a run that was measuring
+    read-only still wiped the named graph — and the only thing between that and a
+    production graph was a name test whose own help text presented
+    ``--i-mean-it`` as the way to *measure* a protected graph. A reader following
+    the tool's instruction therefore destroyed what it was telling them to
+    measure. ``--execute`` is the tool's stated mutation opt-in; the graph reset
+    is a mutation, so it is behind the same switch.
+
+    ⛔ A SUPPRESSED FAILURE IS NOT A RESET. The delete used to sit inside
+    `contextlib.suppress(Exception)` and nothing read whether it had worked, so a
+    refused delete left the previous run's nodes in place and the report still
+    described a fresh fixture. The failure is contained (`False`, never a
+    traceback — an absent graph is a legitimate answer) but it is now REPORTED,
+    and `nodes` beside `nodes_planned` in the report makes the residue visible.
+    """
+    if not execute:
+        return False
+    try:
+        db.execute_command("GRAPH.DELETE", graph)
+    except Exception:
+        return False
+    return True
+
+
+def count_nodes(proj: Any) -> int | None:
+    """How many nodes the graph ACTUALLY holds — ``None`` when it cannot be read.
+
+    ⛔ `build_graph` returns the arithmetic it was asked to create, which is a
+    PLAN, not a count: the `GRAPH.DELETE` above is inside
+    `contextlib.suppress(Exception)`, so a refused or partial delete leaves the
+    old graph in place and the arithmetic number would still be published as what
+    the run measured. Read it back instead — and `None`, not `0`, when the read
+    itself fails, because a count nobody could read is not an empty graph.
+    """
+    try:
+        rows = proj.g.query("MATCH (n) RETURN count(n)").result_set
+    except Exception:
+        return None
+    if not rows or not rows[0]:
+        return None
+    try:
+        return int(rows[0][0])
+    except (TypeError, ValueError):
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -639,30 +833,40 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--growth-points", type=int, default=800,
                     help="writes the graph accepts between the sweep and the refusal")
     ap.add_argument("--execute", action="store_true",
-                    help="let stage A mutate the lane-local graph")
+                    help="reset the graph and let stage A mutate it; WITHOUT this "
+                         "the run is read-only and issues no GRAPH.DELETE at all")
     ap.add_argument("--i-mean-it", dest="mean_it", default=None,
-                    help="required when --graph names a protected graph")
+                    help="required when --graph names a protected graph — the "
+                         "fleet's literals, or an org_*/team_* production shape")
     ap.add_argument("--out", default=None, help="write the JSON report here")
     args = ap.parse_args(argv)
 
-    if args.graph.strip().lower() in PROTECTED_GRAPHS and args.mean_it != args.graph:
+    if protected_name(args.graph) and args.mean_it != args.graph:
         print(f"refusing to address {args.graph!r} — it is a protected graph name "
-              f"({sorted(PROTECTED_GRAPHS)}); pass --i-mean-it {args.graph} only if "
-              f"you truly mean to measure THAT graph", file=sys.stderr)
+              f"(the literals {sorted(PROTECTED_GRAPHS)} and every "
+              f"{list(PROTECTED_PREFIXES)}-prefixed hosted shape); pass "
+              f"--i-mean-it {args.graph} only if you truly mean to measure THAT "
+              f"graph. ⛔ Reading is not what the override buys: `--execute` is "
+              f"what resets a graph, and without it this run deletes nothing.",
+              file=sys.stderr)
         return 2
 
     from tortoise.projection import FalkorProjection
 
-    proj = FalkorProjection(host=args.host, port=args.port,
-                            password=args.password, graph_name=args.graph)
-    # An absent graph is fine: the fixture rebuilds it below.
-    with contextlib.suppress(Exception):
-        proj.db.execute_command("GRAPH.DELETE", args.graph)
+    try:
+        proj = FalkorProjection(host=args.host, port=args.port,
+                                password=args.password, graph_name=args.graph)
+    except Exception as exc:  # the exit code IS the verdict here
+        print(f"could not measure: no usable projection at "
+              f"{args.host}:{args.port} ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return 3
+    reset = reset_graph(proj.db, args.graph, execute=args.execute)
     proj = FalkorProjection(host=args.host, port=args.port,
                             password=args.password, graph_name=args.graph,
                             skip_health_check=True)
-    nodes = build_graph(proj, points=args.points, hubs=args.hubs,
-                        sources=args.sources)
+    planned = build_graph(proj, points=args.points, hubs=args.hubs,
+                          sources=args.sources)
     record = FakeRecord(args.org, args.graph_id)
     folded = ledger_fold(points=args.points, hubs=args.hubs,
                          sources=args.sources)
@@ -676,9 +880,27 @@ def main(argv: list[str] | None = None) -> int:
 
     before = _reading(proj)
     live_mb = before.total_mb or 0.0
+    # ⛔ A BROKEN METER IS NOT A 0 MB GRAPH. `graph_storage._failed_reading`
+    # reports `total_mb=0.0`, and every stage below divides that 0.0 into a
+    # verdict — so an unmeasurable projection would publish "0 MB → 0 MB, both
+    # reachabilities false" as if it had measured something. That is exit 3's
+    # only honest meaning, and it is why the code documents one.
+    if not getattr(before, "ok", False):
+        proj.close()
+        print(f"could not measure: {args.graph!r} returned no usable storage "
+              f"reading ({getattr(before, 'error', None) or 'no reading'})",
+              file=sys.stderr)
+        return 3
+    nodes = count_nodes(proj)
     report: dict[str, Any] = {
         "measured_at": datetime.now(UTC).isoformat(),
-        "graph": args.graph, "org": args.org, "nodes": nodes,
+        "graph": args.graph, "org": args.org,
+        # What the graph HOLDS (read back) beside what the fixture was asked to
+        # create — a failed/partial reset shows up as a gap between them instead
+        # of being announced as the planned number.
+        "nodes": nodes,
+        "nodes_planned": planned,
+        "graph_reset": reset,
         "live_graph_mb": live_mb,
         "cap_mb": args.cap_mb,
         "stages": {},

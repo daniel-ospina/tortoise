@@ -39,10 +39,19 @@ accepts a signature the real object refuses — which is why
 `tests/test_13989_eviction_arming.py` pins both handles against a real
 `FalkorProjection`.
 
-**Non-vacuity is also measured, not asserted:** a node whose record row was
-removed was **HELD** by the executor (`0 node(s) removed`, the node still
-resident), so "every evicted key is still readable" is not a probe that always
-says yes.
+**Non-vacuity is also measured, not asserted — but ⛔ NOT by the JSON in this
+directory, and the difference matters.** The recorded run's arm reported
+`0 node(s) removed` with the node still resident, which is the answer "held back"
+— except that the arm passed the **`FalkorProjection`** handle, not `proj.g`, so
+the policy's resolver raised `TypeError` against `query(cypher, **params)` and the
+executor's own cause was **`unresolvable (no id could be read)`**, not "the record
+cannot serve it". `0 removed` from the handle is not evidence about the record
+probe, and the artifact recorded only `report.reason` ("still over target after
+the pass bound") which names neither cause. The arm now runs on the same handle
+the real pass uses and publishes `cause` / `errors`, and
+`tests/test_13989_eviction_arming.py` pins **both** answers (`record-held` on
+`proj.g`, `unresolvable` on `proj`) so the field cannot be a constant. The
+non-vacuity conclusion therefore rests on that test, not on this run.
 
 ⚠️ **`_HANDLE_GUARD_ENFORCES` is `False` today** (measure mode), so the delete
 through `proj.g` is counted and logged, not refused. When §17.1 PART 2 flips it,
@@ -53,12 +62,24 @@ with no declared lane. An arm-shaped fix must therefore route through
 
 ## B — the re-read is blind, and the cheap refresh is fail-open
 
-A **truthful 6 MB eviction** happened and the gate's own meter was asked again:
+A **truthful 6 MB eviction** happened and the gate's arithmetic was asked again:
 
-| arm | figure the gate re-read | outcome |
+| arm | figure the gate was handed | outcome |
 |---|---|---|
-| today's reader (ledger gauge) | **70 MB** (recorded before the pass) | **refused** — 6 MB freed, write still denied |
+| today's reader (ledger gauge) | **70 MB** (the gauge recorded before the pass) | **refused** — 6 MB freed, write still denied |
 | subtract-the-delta refresh | 64 MB, against a true org figure of **68 MB** | understates by **4 MB** — exactly the bytes the graph gained between the sweep and the refusal |
+
+⛔ **WHAT THAT TABLE MEASURES, exactly — read the column head, not the prose that
+used to sit here.** Both arms **REPLACE**
+`tortoise.metering.get_graph_storage_reading` with a fixed gauge
+(`unittest.mock.patch`, `stage_b_reread`) and re-run `enforce_allowances`. So
+"the gate's own meter still reads 70 MB" was never a reading of a live meter: a
+real gauge is written only by a backup sweep, and no lane-local run can produce
+one. What is measured is the gate's **arithmetic** — it refuses the figure it was
+just handed and would accept a delta-refreshed one — and the 64-vs-68 gap, which
+is the fail-open error the delta refresh would introduce. The tool now emits the
+same sentence as `B_reread.mechanism` in the JSON, so the artifact cannot be read
+as the stronger claim.
 
 The gauge (`_graph_storage_mb` → `metering.get_graph_storage_reading`) is written
 only by the backup sweep, so a truthful eviction is invisible to it. The obvious
@@ -150,6 +171,15 @@ before an arm can be justified.
 * **The usage distribution is a fixture.** `#13103` owns measuring the real one;
   this run measures what the policy does with a given distribution, which is the
   question arming needs answered.
+* **`measurement.json` is an EARLIER run's output and is not re-cut here.** Two
+  things it carries differ from what the tool emits now, and neither is a measured
+  figure: `C_units.per_graph_target_at_stop_mb` was renamed to
+  `per_graph_target_at_stop_boundary_mb` (the figure it always was — one that lands
+  the org exactly ON the stop, which the gate refuses), and `B_reread` now carries
+  `mechanism` saying the gauge is a patched constant. Both are `null`/absent in
+  this run, so nothing measured is missing; regenerating the file needs a fresh
+  lane container and would rewrite every figure in it, which is not this fix's
+  call to make.
 * **`GRAPH.MEMORY USAGE` reports whole MB**, so the fixture is sized so the
   figures are not one node's rounding (9 MB is the smallest readable graph here);
   the arithmetic is scale-free but the granularity is not.
