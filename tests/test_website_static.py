@@ -15886,6 +15886,12 @@ def _targets_hero_video(selector: str) -> bool:
 #: 2-tuples — measured, 37 rows red. One owner per predicate.
 
 
+#: Markup containers whose contents NEVER apply in a JS-enabled browser.
+#: A rule parked in one is inert, not coverage (#15049 review 15, finding 3).
+_INERT_CONTENT_SPAN_RE = re.compile(
+    r"<(noscript|template)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+
+
 def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
     """Every style rule as `(prelude, body, blocked_by)`.
 
@@ -15902,12 +15908,25 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
     """
     blanked = _css_blanked(text)
     conditional = _conditional_at_rule_spans(text)
+    # ⛔ AN INERT-CONTENT CONTAINER IS THE SAME CONDITION ONE LEVEL UP (#15049
+    # review 15, finding 3, measured). The class refuses a `<style media=…>`
+    # attribute, but `media` is one of several MARKUP-level conditions: a rule
+    # parked inside `<noscript><style> … </style></noscript>` (or `<template>`)
+    # never applies in any JS-enabled browser — i.e. to every real visitor,
+    # since these pages' play handler is JS — while every reader here reported it
+    # as the shipped fix. Measured: the pair moved into `<noscript>` left all six
+    # rows GREEN with the live sheet carrying no fullscreen rule.
+    inert = [
+        _match.span() for _match in
+        _INERT_CONTENT_SPAN_RE.finditer(blanked)]
     out: list[tuple[str, str, str | None]] = []
     for m in re.finditer(r"([^{}]+)\{", blanked):
         prelude = m.group(1).strip()
         if not prelude or prelude.startswith("@"):
             continue
         position = m.start()
+        if any(start <= position < end for start, end in inert):
+            continue
         blocked_by: str | None = None
         for start, end in conditional:
             if start <= position < end:
@@ -16663,6 +16682,28 @@ def _hero_video_inline_object_fit(html: str) -> str | None:
     return None
 
 
+def _hero_video_inline_object_fit_important(html: str) -> bool:
+    """Is the hero's inline `object-fit` declared `!important`?
+
+    An element-attached `!important` out-ranks an author style-rule `!important`
+    (CSS Cascade 5 §6.1 sorts ELEMENT-ATTACHED STYLES above style rules
+    "separately for normal and important declarations"), so it is UNBEATABLE
+    from the sheet and the only remedy is deleting the attribute. The fullscreen
+    row used to prescribe `contain !important` for every non-`contain` attribute
+    and went GREEN on its own advice over a live crop (#15049 review 15,
+    finding 1, measured).
+    """
+    tag = _hero_video_tag(html)
+    if tag is None:
+        return False
+    for attribute in _inline_style_attributes(tag):
+        declarations = attribute.partition("=")[2].strip().strip("\"'")
+        ranked = _effective_decl_ranked(declarations, "object-fit")
+        if ranked is not None:
+            return ranked[0]
+    return False
+
+
 def _hero_video_tag(html: str) -> str | None:
     """The ONE `<video>` tag that carries `id="video"`, or `None`.
 
@@ -16904,7 +16945,7 @@ def _base_scope_winners(text: str, pseudo: str) -> dict[str, str]:
     restricted to `blocked_by is None` members, so it answers "what applies
     unconditionally" rather than "what applies overall".
     """
-    winners: dict[str, tuple[tuple[int, tuple[int, int, int], int], str]] = {}
+    winners: dict[str, tuple[tuple[int, tuple[int, int, int], int, int], str]] = {}
     for prop in ("object-fit",):
         # ⛔ `include_merged=False` HERE, unlike the VALUE reader (#15049 review
         # 10, finding 1, measured). "Is there an UNCONDITIONAL `contain`" must
@@ -16922,7 +16963,15 @@ def _base_scope_winners(text: str, pseudo: str) -> dict[str, str]:
             if ranked is None:
                 continue
             important, value = ranked
-            rank = (1 if important else 0, specificity, index)
+            # ⛔ THE FOURTH ELEMENT IS COMPUTED, NOT JUST DOCUMENTED (#15049
+            # review 15, finding 4, measured). The docstring promised the same
+            # rank as `_winning_fullscreen_decl_ranked` including the
+            # declaration index, while the code computed three elements — the
+            # exact defect the previous commit set out to remove, re-introduced
+            # in the opposite direction. Harmless while the loop holds one
+            # property, and a trap the moment a second one joins it.
+            rank = (1 if important else 0, specificity, index,
+                    _last_decl_index(body, prop) or 0)
             held = winners.get(prop)
             if held is None or rank > held[0]:
                 winners[prop] = (rank, value.strip().lower())
@@ -17725,6 +17774,25 @@ class TestHeroVideoFullscreenLetterboxes:
                 inline_fit = _hero_video_inline_object_fit(css)
                 if (inline_fit is not None
                         and inline_fit.strip().lower() not in ("", "contain")):
+                    # ⛔ AN ELEMENT-ATTACHED `!important` IS UNBEATABLE (#15049
+                    # review 15, finding 1, measured). The message below used to
+                    # tell the maintainer to add `contain !important` to the
+                    # sheet — but CSS Cascade 5 §6.1 puts ELEMENT-ATTACHED STYLES
+                    # above style rules "separately for normal and important
+                    # declarations", so an inline `!important` still wins: the
+                    # crop stays live and this row goes GREEN on its own
+                    # prescribed remedy. The only fix for that shape is removing
+                    # the attribute, so it is graded separately.
+                    assert not _hero_video_inline_object_fit_important(css), (
+                        f"{name}: the hero `<video>` carries "
+                        f"`style=\"object-fit: {inline_fit} !important\"`. An "
+                        "element-attached `!important` out-ranks an author "
+                        "style-rule `!important` too (CSS Cascade 5 §6.1 — the "
+                        "element-attached step is NOT reversed for important "
+                        "declarations), so no rule in the sheet can beat it and "
+                        "`contain !important` is not the fix. Remove the "
+                        "attribute: the inline 224px frame is the case `cover` "
+                        "is right for.")
                     winner = _winning_fullscreen_decl_ranked(
                         css, pseudo, "object-fit")
                     assert winner is not None and winner[0][0] == 1, (
@@ -17934,6 +18002,78 @@ class TestHeroVideoFullscreenLetterboxes:
         assert _hero_video_inline_object_fit(
             '<video id="video" playsinline></video>') is None, (
             "a `<video>` tag with no `style` must read as no inline override.")
+
+    def test_the_reader_predicates_are_pinned(self):
+        """One synthetic-sheet pin per reader predicate in this class.
+
+        Eight predicates carry a docstring citing a MEASURED false PASS from a
+        named review round, and NOT ONE of them was held by an assertion:
+        reverting any of them in place left the whole class GREEN (6/6),
+        measured at #15049 review 15, finding 2. That is the mutation
+        contract's rule 3 in its inverse form — there is no assertion at all,
+        so nothing can vary. Each row below reds if its predicate is tidied
+        away, and each is a shape no shipped page carries, which is why the
+        shipped pages stay green without them.
+        """
+        # 1. A state qualifier is not fullscreen coverage (review 14, f1).
+        assert _fullscreen_object_fit_declarations(
+            "#video:fullscreen:hover { object-fit: contain }") == {}, (
+            "`:fullscreen:hover` applies only while the pointer is over the "
+            "video (never, on most touch devices), so it is not coverage.")
+        # 2. A class-qualified type is not the hero (review 9, f1).
+        assert _fullscreen_object_fit_declarations(
+            "video.thumb:fullscreen { object-fit: contain }") == {}, (
+            "`video.thumb` names SOME video, not the hero — crediting it let "
+            "an unrelated element satisfy the page's coverage.")
+        # 3. A near-miss spelling is not a spelling (review 11, f2).
+        for near_miss in ("#video:-webkit-fullscreen",
+                          "#video:full-screen",
+                          "#video:fullscreenx"):
+            assert _fullscreen_object_fit_declarations(
+                f"{near_miss} {{ object-fit: contain }}") == {}, (
+                f"`{near_miss}` parses in NO engine, so it is coverage for "
+                "neither spelling.")
+        # 4. `:not(:fullscreen)` applies INLINE (review 13, f1).
+        assert _inline_object_fit_winner(
+            "#video:not(:fullscreen) { object-fit: contain }") == (
+            "contain", "#video:not(:fullscreen)"), (
+            "`#video:not(:fullscreen)` applies precisely INLINE, at (1,1,0) — "
+            "it letterboxes the 224px frame and the ruling row must see it.")
+        # 5. An inline `!important` background wins inside the attribute
+        #    (review 12, f6).
+        assert _hero_video_inline_background(
+            '<video id="video" style="background: #060b14 !important; '
+            'background: #000"></video>') == "#060b14", (
+            "`!important` is compared before source order, so the near-navy "
+            "smudge is what paints the pillar bars.")
+        # 6. A commented-out `<video>` is not the subject (review 5, f1c).
+        assert _hero_video_inline_object_fit(
+            '<!-- <video id="video" style="object-fit: contain"> -->\n'
+            '<video id="video" playsinline></video>') is None, (
+            "the tag quoted in prose above the real one must not be read.")
+        # 7. A MERGED colour-only prelude is not bars for a single-spelling
+        #    engine (review 6, f2): Gecko drops it whole and paints the smudge.
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; "
+            "background: #060b14 }\n"
+            "#video:-webkit-full-screen { object-fit: contain; "
+            "background: #060b14 }\n"
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ background: #000 }", ":fullscreen") == ("#060b14", None), (
+            "a merged prelude is dropped WHOLE by Gecko, so the bars stay the "
+            "inline smudge; reporting black certifies a texture that is not "
+            "painted there.")
+        # 8. The strip enumerates the READER's rules, not a literal prelude
+        #    (review 12, f2) — both blessed rewrites must be found.
+        for rewrite in (
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain }",
+            ".video .frame video:fullscreen { object-fit: contain }",
+        ):
+            assert _base_scope_hero_fullscreen_rule_spans(rewrite), (
+                f"this row cannot find the fullscreen rule in {rewrite!r}. "
+                "A literal `#video:...` regex misses it, which is the "
+                "false RED (#15049 review 12, finding 2).")
 
     def test_the_base_scope_questions_answer_the_cascade_and_not_presence(
             self):
