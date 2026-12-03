@@ -96,6 +96,7 @@ from .pipeline import (
 from .pipeline import (
     CORE_WORK_ITEM_PIPELINE_KEY as _CORE_WORK_ITEM_PIPELINE_KEY,
 )
+from .pipeline import validate_pipeline_decl as _validate_pipeline_decl
 
 log = logging.getLogger(__name__)
 
@@ -771,6 +772,22 @@ def validate_core_state_decls(
         )
         errors.extend(f"core: {m}" for m in kind_errors)
         warnings.extend(f"core: {m}" for m in kind_warnings)
+        # ⛔ THE PIPELINE'S SHAPE IS A SECOND LEG, and it must not be missing
+        # here. The pack route validates it separately
+        # (``pack_registry._validate`` calls ``pipeline.validate_pipeline_decl``
+        # on ``spec['pipeline']``); ``validate_status_decl`` only HARVESTS the
+        # stage ids. Without this leg a core declaration with a stage missing
+        # ``label``/``order``/``slot`` validated CLEAN and then raised
+        # ``KeyError: 'label'`` out of ``_pipeline_from_decl`` on the FIRST
+        # event write of that kind — a false PASS whose failure lands on a
+        # customer write, on the projection hot path, instead of on the
+        # declaration (measured: ``TORTOISE_TEST_CARVE_OUT=1`` repro of
+        # ``{"stages": [{"id": "achieved"}]}``).
+        pipeline_decl = spec.get("pipeline")
+        if isinstance(pipeline_decl, dict):
+            errors.extend(
+                f"core: kindDefs '{kind}': {m}"
+                for m in _validate_pipeline_decl(pipeline_decl))
     return errors, warnings
 
 
@@ -990,10 +1007,33 @@ def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
                 pipelines_by_kind=pipelines_by_kind,
                 by_event=by_event, kind_forms=kind_forms)
     decls = CORE_KIND_STATE_DECLS if core_decls is None else core_decls
-    for kind, spec in (decls or {}).items():
+    # A caller passing a non-map (a list, a string) must not raise out of a
+    # function documented as total on a half-loaded graph: the validator returns
+    # a diagnostic for the same input, and this reader degrades to "no core
+    # declarations" exactly as the pack readers degrade to "no lifecycle".
+    if not isinstance(decls, dict):
+        decls = {}
+    for kind, spec in decls.items():
         if not isinstance(kind, str) or not kind or not isinstance(spec, dict):
             continue
         if not _spec_declares_state(spec):
+            continue
+        # FAIL CLOSED on a malformed pipeline, for the same reason a pack with a
+        # manifest error is DROPPED rather than loaded: a stage missing
+        # ``label``/``order``/``slot`` makes ``_pipeline_from_decl`` raise
+        # ``KeyError`` out of the projection's fold, i.e. on a customer's event
+        # write. Declaring NOTHING is the safe degradation (the kind then keeps
+        # the built-in connector fold); the validator that would have refused the
+        # declaration is ``validate_core_state_decls``, and this is the
+        # hot-path half that must not depend on it having been run.
+        pipeline_decl = _spec_pipeline(spec)
+        if pipeline_decl is not None \
+                and _validate_pipeline_decl(pipeline_decl):
+            log.warning(
+                "core state declaration %r declares a malformed pipeline; "
+                "skipping it — no fold can fire for that kind (fix it with "
+                "`pack_registry.validate_core_kind_state_decls()`, which names "
+                "every error)", kind)
             continue
         _compile_state_surface(
             namespaced=f"{CORE_STATE_NAMESPACE}:{kind}", bare=kind,
