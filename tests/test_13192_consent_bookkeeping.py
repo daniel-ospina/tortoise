@@ -636,12 +636,29 @@ _ECHO_OPTION_RE = re.compile(r"-[neE]+")
 #: Arguments of an emitter, tokenised so a QUOTED argument stays one word: a plain
 #: `.split()` breaks `printf '%s ' resolve` at the space INSIDE the quotes, which made the
 #: format `'%s` and the operand empty (#15023 review cycle 4, P2 — MEASURED).
-_ARG_TOKEN_RE = re.compile(r'''"[^"]*"|'[^']*'|\S+''')
+#: ⛔ A MAXIMAL RUN IS ONE ARGUMENT (#15023 review cycle 4, P2 — MEASURED, REGRESSION).
+#: bash CONCATENATES adjacent quoted segments, so `"res""olve"` is the single word
+#: `resolve`. An earlier cut tokenised each quoted run separately, so `_emitted_word` saw
+#: `res`, and `$(echo "res""olve")` — RED before that cut — went GREEN on a live red-arm
+#: resolve. A token is therefore a run of unquoted characters AND quoted segments, which is
+#: what bash' word model says.
+_ARG_TOKEN_RE = re.compile(r'''(?:[^\s"']|"[^"]*"|'[^']*')+''')
 
 
 def _split_args(args: str) -> list[str]:
-    """Split an emitter's argument list, keeping a quoted argument whole and unquoted."""
-    return [tok.strip("'\"") for tok in _ARG_TOKEN_RE.findall(args)]
+    """Split an emitter's argument list into WORD tokens, as bash sees them.
+
+    Quotes are KEPT in the returned token (`"resolve"`), because the value is inserted
+    back into the text and flattened by the caller exactly as the rest of the line is —
+    stripping here would lose `re$'solve'`, which only normalises correctly after the
+    `$'…'` handling. Use `_unquoted` for CLASSIFICATION only.
+    """
+    return _ARG_TOKEN_RE.findall(args)
+
+
+def _unquoted(tok: str) -> str:
+    """The token with its quote characters removed, for CLASSIFICATION only."""
+    return tok.replace('"', "").replace("'", "")
 
 
 def _substitution_spans(text: str):
@@ -758,18 +775,18 @@ def _emitted_word(body: str) -> str | None:
     if m.group("cmd") == "echo":
         # ⛔ `echo` CONSUMES ITS LEADING OPTIONS (#15023 review cycle 2, P3 — MEASURED):
         # `$(echo -n resolve)` emits `resolve`, but taking the first word folded `-n` and
-        # read GREEN on a live red-arm resolve.
-        while words and _ECHO_OPTION_RE.fullmatch(words[0]):
+        # read GREEN on a live red-arm resolve. Classification uses the UNQUOTED view so
+        # `echo "-n" resolve` is still an option.
+        while words and _ECHO_OPTION_RE.fullmatch(_unquoted(words[0])):
             words = words[1:]
         return words[0] if words else None
     # printf: the FORMAT is the first argument. A directive (`%s`, `%s\n`, `%d`, …) takes
     # its output from the NEXT argument; a format with no directive IS the output. A
     # directive with no operand is not folded (`printf '100%'`), which is the conservative
     # choice rather than a guess.
-    fmt = words[0].strip("'\"")
-    if "%" in fmt:
-        return words[1].strip("'\"") if len(words) > 1 else None
-    return fmt
+    if "%" in _unquoted(words[0]):
+        return words[1] if len(words) > 1 else None
+    return words[0]
 
 
 def _fold_substitutions(text: str) -> str:
@@ -925,8 +942,10 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
         a="$b"; b=…; … "$a"                         # a FORWARD reference (bash: empty)
         echo "::warning::af_resolve did not close …"    # a quoted PROSE mention of a route
         verb_probe=resolve; bash -c '… "$verb_probe"'   # the INNER shell has no `verb_probe`
+        $(printf 'hello %s' resolve)                    # a MIXED format folds to its operand,
+                                                       # not to the literal prefix bash emits
 
-    All six are category B and all are accepted rather than left unstated — the
+    All seven are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -4626,6 +4645,17 @@ class TestARedReadingStillFailsLoudly:
             # quote strip that runs before the fold (#15023 review, P3 — the `'` made the
             # alternative unreachable).
             'bash .github/scripts/auto-file-issue.sh $(printf %s resolve) --title x',
+            # ⛔ bash CONCATENATES ADJACENT QUOTED SEGMENTS, so these are the single word
+            # `resolve` (#15023 review cycle 4, P2 — a REGRESSION a tokeniser introduced:
+            # each quoted run was taken as its own token, so `"res""olve"` folded to `res`
+            # and the red-arm resolve read GREEN).
+            'bash .github/scripts/auto-file-issue.sh $(echo "res""olve") --title x',
+            "bash .github/scripts/auto-file-issue.sh $(echo 'res''olve') --title x",
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' "res""olve") --title x',
+            # ⛔ A MIXED FORMAT OVER-BLOCKS, declared in `_expand_bindings`' list: bash's
+            # first word is the literal prefix (`hello`), not the operand — so this row
+            # records the accepted cost of folding the operand.
+            'bash .github/scripts/auto-file-issue.sh $(printf \'hello %s\' resolve) --title x',
             # ⛔ THE ORDINARY `printf` FORMATS (#15023 review cycle 4, P2 — MEASURED).
             # Pinning the format to exactly `%s` left `$(printf '%s\n' resolve)` — the
             # spelling anyone would write — GREEN while bash handed the substrate
