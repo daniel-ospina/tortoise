@@ -1014,7 +1014,7 @@ _CEILING_PREDICATE = re.compile(
 #: the same thing as `… as the ceiling, amounts vary` — but only the comma spelling was granted,
 #: and base `de39a8bba55` records BOTH. One fact, two spellings, two answers is this module's
 #: named class of defect, so the bracket is in the class rather than described in a comment.
-_CEILING_CLAUSE_TERMINATOR = re.compile(r"[,;:!?)]")
+_CEILING_CLAUSE_TERMINATOR = re.compile(r"[,;:!?]")
 #: ⛔ A NUMERAL THAT CANNOT BE A CAPACITY (#15045 review, P1). The value test asks "does the
 #: clause after the marker state a value", and a CROSS-REFERENCE or a DATE answers a different
 #: question — `see schedule 2`, `per clause 12`, `signed 1 March` name a document location or a
