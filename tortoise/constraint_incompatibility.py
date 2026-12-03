@@ -754,8 +754,13 @@ _CEILING_CARRIES_A_VALUE = re.compile(
 #: abbreviation, a dotted token, an initial? — and keeps the one extra rule this seam needs: a
 #: stop ends the statement only before a capitalised word or the end of the text, so the OCR
 #: spelling `as the ceiling.The team` still ends it.
-def _statement_prefix(text: str) -> str:
-    """The statement about a marker: `text` up to its first real sentence end."""
+def _statement_prefix_wide(text: str) -> str:
+    """The statement bound for the VALUE test: a CAPITALISED token is never sentence-final.
+
+    ⛔ THIS BOUND EXISTS FOR ONE QUESTION ONLY — "does the marker's statement state a value?" —
+    and it is deliberately LOOSER than `_statement_prefix`. A misjudged cut here HIDES a stated
+    ceiling, which promotes an allocation to a capacity: the fabrication direction.
+    """
     for match in re.finditer(r"[.!?]", text):
         window = text[max(0, match.start() - 48):match.start()]
         token = _WORD_TOKEN_BEFORE.search(window)
@@ -781,19 +786,25 @@ def _statement_prefix(text: str) -> str:
             #
             # ⛔ THE ENUMERATION WAS TRIED AND CANNOT BE COMPLETED: `Assoc.`/`Attys.`/`Trustees.`
             # added, then the next sweep produced `Solic.`/`Trust.`/`Accts.`, and 192 still leaked.
-            # A lexicon that must be COMPLETE to be correct is the wrong instrument. Nearly every
-            # English sentence ends on a word that is not capitalised, so "a capitalised token is
-            # not sentence-final" costs almost no recall and needs no vocabulary.
+            # A lexicon that must be COMPLETE to be correct is the wrong instrument.
             # ⛔ THIS IS DELIBERATELY STRICTER THAN `_is_boundary`: it calls `Col. Smith` a boundary
             # even when the next word is capitalised, which is harmless for the CLAUSE SPLITTER but
             # destructive here — a short statement read BLINDS the value test, the one guard
-            # between an allocation and a fabricated ceiling. Making this bound looser (reading
-            # MORE text) can only add values and predicates, i.e. add REFUSALS: it is monotone in
-            # the safe direction, so it cannot re-open the anaphor pin that a blind character
-            # window would.
-            # ⚠️ RESIDUAL, fail-closed: a sentence that genuinely ends on a capitalised word
-            # (`… agreed by ACME. The team is growing.`) is not split there, so a number or a
-            # predicate in the next sentence refuses that ceiling. Silence, not a wrong answer.
+            # between an allocation and a fabricated ceiling.
+            # ⛔ IT IS **NOT** "ALMOST NO RECALL COST", AND IT IS **NOT** MONOTONE — both were
+            # claimed here and both were MEASURED FALSE (#15045 re-review, P1). Applying this
+            # bound to the STRUCTURAL tests cost 35 of 84 realistic two-sentence rows their
+            # conflict (`… as the ceiling for the UK. We have five teams.` went silent), and it
+            # could even turn a refusal into a GRANT through the adjectival continuance arm
+            # (`… as the ceiling Federal. The vendor disputes it.` minted, because the longer tail
+            # gave `Federal` a word to govern). That is why this bound is used by the VALUE test
+            # ONLY and `_statement_prefix` remains the structural bound — see
+            # `_ceiling_marker_governs`.
+            # ⚠️ RESIDUAL, fail-closed and MEASURED: when a statement genuinely ends on a
+            # capitalised word AND the next sentence states a number, the value test sees that
+            # number and the ceiling is refused (`… as the ceiling agreed with Contoso. We have
+            # five teams.` beside a 35-person demand records nothing). Silence, not a wrong
+            # answer — the price of never letting a title abbreviation hide a stated ceiling.
             if bare[:1].isupper():
                 continue
         following = text[match.end():].lstrip()
@@ -804,6 +815,37 @@ def _statement_prefix(text: str) -> str:
         # fabricated `12 > 8`. The capital+lowercase test is what distinguishes a sentence start
         # from a designator (`A`, `VI`) and it keeps the no-space OCR spelling
         # `as the ceiling.The team` a real stop.
+        if not following or re.match(r"[A-Z][a-z]", following):
+            return text[:match.start()]
+    return text
+
+
+def _statement_prefix(text: str) -> str:
+    """The statement bound for the STRUCTURAL tests: empty-tail, postmodifier, predicate, extent.
+
+    ⛔ NOT THE SAME BOUND AS `_statement_prefix_wide`, AND THE SPLIT IS MEASURED (#15045
+    re-review, P1). Using the wide bound for these tests cost 35 of 84 realistic two-sentence
+    rows their conflict — e.g. `… as the ceiling for the UK. We have five teams.` beside a
+    35-person demand went SILENT, because the second sentence landed inside the extent budget.
+    The wide bound is only safe where reading more can only ADD refusals (the value test); these
+    tests read the LENGTH and the POSTMODIFIER of the tail, so a longer tail changes their answer
+    in the granting direction through the adjectival continuance arm. Hence two bounds.
+    """
+    for match in re.finditer(r"[.!?]", text):
+        window = text[max(0, match.start() - 48):match.start()]
+        token = _WORD_TOKEN_BEFORE.search(window)
+        if token is not None:
+            word = token.group(0)
+            # Dotted tokens (`U.S.`, `e.g.`) and the shared abbreviation vocabulary.
+            if "." in word:
+                continue
+            bare = word.strip(".")
+            if bare.lower() in _ABBREVIATIONS:
+                continue
+            # A single capital is an INITIAL (`J. Smith`), not a sentence end.
+            if bare[:1].isupper() and len(bare) == 1:
+                continue
+        following = text[match.end():].lstrip()
         if not following or re.match(r"[A-Z][a-z]", following):
             return text[:match.start()]
     return text
@@ -874,9 +916,21 @@ def _ceiling_marker_governs(after: str) -> bool:
     when the marker is a postmodifier of the figure, i.e. the sentence states the figure IS
     the ceiling.
 
-    The scan is bounded by the SENTENCE (a `.` or the end), not by a clause segment: a
-    semicolon or colon introduces a further statement ABOUT the same marker, which is
-    exactly the case that wrote `12 > 8` while the text said 20.
+    ⛔ THERE ARE **TWO** STATEMENT BOUNDS, AND WHICH TEST USES WHICH IS LOAD-BEARING (#15045
+    re-review, P1):
+
+    * the VALUE test reads `_statement_prefix_wide`, where a token beginning with a capital is
+      never sentence-final. Its failure direction is the FABRICATION one — a misjudged short read
+      hides a stated ceiling — so it is deliberately loose, and a value in a slightly LATER
+      sentence is visible exactly when the first sentence ends on a capitalised word;
+    * the STRUCTURAL tests (empty tail, postmodifier/adjectival, predicate, extent) read
+      `_statement_prefix`, the pre-existing bound. They read the tail's LENGTH and its
+      POSTMODIFIER, so a longer tail can move them in the GRANTING direction; the wide bound
+      used here cost 35 of 84 realistic two-sentence rows their conflict and could turn a
+      refusal into a grant.
+
+    Neither is bounded by a clause segment: a semicolon or colon introduces a further statement
+    ABOUT the same marker, which is exactly the case that wrote `12 > 8` while the text said 20.
 
     ⛔ THE MARKER MUST BE THE COMPLEMENT OF THE GRANT (#15045 review, P1). The scan below is
     bounded on the RIGHT of the marker, and bounding it only there admitted a marker that
@@ -935,24 +989,32 @@ def _ceiling_marker_governs(after: str) -> bool:
     # direction the bound was supposed to make impossible, and it is why the bound is the
     # sentence: it cannot cut a statement short, and a value stated late in its own sentence is
     # still its own value.
+    # ⛔ TWO BOUNDS, ON PURPOSE, AND THE SPLIT IS MEASURED (#15045 re-review, P1).
+    # `wide` is `_statement_prefix_wide`: a CAPITALISED token is never sentence-final, so a title
+    # abbreviation cannot cut a stated value out of view.
+    # `tail` is `_statement_prefix`: the pre-existing bound, kept for the STRUCTURAL tests.
+    # ⛔ Do NOT collapse them into one. The wide bound used for the structural tests cost 35 of
+    # 84 realistic two-sentence rows their conflict — `… as the ceiling for the UK. We have five
+    # teams.` beside a 35-person demand went SILENT, because the second sentence entered the
+    # extent budget. It is safe only where reading MORE can only ADD refusals; the structural
+    # tests read the tail's LENGTH and its POSTMODIFIER, so a longer tail can move them in the
+    # GRANTING direction (`… as the ceiling Federal. The vendor disputes it.` fired once the
+    # widened tail made the adjectival continuance arm see a word after `Federal`).
+    wide = _statement_prefix_wide(rest)
     tail = _statement_prefix(rest)
     # ⛔ AND THE STATEMENT DOES NOT ALWAYS END AT ITS FIRST STOP (#15045 re-review, P1): a figure
     # stated in the NEXT sentence is a value FOR THIS MARKER, and reading only the marker's own
     # sentence promoted the smaller figure to a capacity. See `_CEILING_VALUE_ANAPHOR`.
-    continuation = _statement_prefix(rest[len(tail):].lstrip(" .!?;:,\t"))
+    continuation = _statement_prefix_wide(rest[len(wide):].lstrip(" .!?;:,\t"))
     if (continuation and _CEILING_VALUE_ANAPHOR.search(continuation)
             and _CEILING_CARRIES_A_VALUE.search(continuation)):
         return False
-    # ⛔ THE VALUE TEST READS THAT SAME SENTENCE-BOUNDED TAIL, NOT A CHARACTER WINDOW AND NOT AN
-    # UNSLIT SLICE (#15045 review, P1 — and the earlier comment here claimed "one unsplit
-    # window" while the code read the split product, which is the kind of doc/code divergence
-    # that reads as coverage). An abbreviation (`Acme Inc.`, `Ltd.`, `per Sched. 2`) must not end
-    # the statement early, and it does not: `_statement_prefix` refuses to treat those periods —
-    # or a contract designator like `Sched. A`, or an initial like `J. Smith` — as stops, so
-    # `tail` already carries the digit and the predicate past them. A value stated late in its OWN sentence is therefore visible, and a
-    # value in a LATER sentence is not, which is the correct cut in both directions.
     # The marker is being given its OWN value here, so it is not describing the figure.
-    if _CEILING_CARRIES_A_VALUE.search(tail):
+    # ⛔ This reads `wide`, NOT `tail`: the question is "does this statement state a value", and
+    # the failure direction of a short read is a FABRICATED ceiling. A value in a later sentence
+    # IS therefore visible when the first sentence ends on a capitalised token — that is the
+    # deliberate fail-closed price, and it is why the structural tests below use `tail`.
+    if _CEILING_CARRIES_A_VALUE.search(wide):
         return False
     if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():
         # The marker ends the statement, or is closed by punctuation that carries no words:

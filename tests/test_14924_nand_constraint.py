@@ -6337,27 +6337,62 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             f"a stated value was hidden by a misjudged sentence cut and the allocation became a "
             f"ceiling: {fabricated[:8]}")
 
-    def test_widening_the_statement_bound_did_not_re_open_the_anaphor_pin(self) -> None:
-        """⛔ THE BOUND IS LOOSER, AND THE ANAPHOR PIN MUST STILL HOLD (P0 companion).
+    #: First clauses whose LAST token is CAPITALISED — the shape the wide bound deliberately does
+    #: not split at. These are the rows that expose the two-bound split: the value test must still
+    #: see a title abbreviation, while the structural tests must keep the shorter statement or the
+    #: real `35 > 30` is lost to the extent budget.
+    CAPITALISED_FINAL_CLAUSE = (
+        "as the ceiling for the UK",
+        "as the ceiling agreed with Contoso",
+        "as the ceiling documented in the SOW",
+        "as the cap applicable to Acme",
+    )
 
-        A token beginning with a capital is no longer sentence-final, so the statement bound reads
-        FURTHER. That is safe in the fabrication direction (more text can only add values and
-        predicates, i.e. add refusals), and this pin proves it did not simply swallow the
-        anaphor rule: a follow-up sentence that merely MENTIONS a number must still not refuse,
-        while one that BACK-REFERENCES the marker and carries a value still must.
+    def test_the_two_bounds_are_split_and_neither_subsumes_the_other(self) -> None:
+        """⛔ ONE BOUND CANNOT DO BOTH JOBS, AND THIS PIN PROVES IT (#15045 re-review, P1).
+
+        ⛔ THIS TEST REPLACES A NON-DISCRIMINATING ONE. The earlier version used
+        `… as the ceiling on headcount.` — a LOWERCASE-final first sentence, the one shape the
+        widened bound does not touch — and it PASSED with the pre-change module swapped in, so it
+        proved nothing about the change it was named for.
+
+        The two halves:
+        * STRUCTURE — a capitalised-final clause followed by a sentence with NO number must still
+          record its real `35 > 30`. With the wide bound used structurally, the second sentence
+          entered the extent budget and these went silent (35 of 84 rows measured).
+        * VALUE — a title abbreviation must not hide the stated value, which is what the wide
+          bound is for.
+
+        ⛔ MUTANT: use `_statement_prefix_wide` for `tail` too, and the structural half reddens.
         """
-        demand30 = "Thirty-five people need access to the Acme licence."
-        # A follow-up that only mentions a number: the 35 > 30 conflict must still be recorded.
+        demand = "Thirty-five people need access to the Acme licence."
+        for clause in self.CAPITALISED_FINAL_CLAUSE:
+            ceiling = f"The Acme licence has 30 seats reserved {clause}. Support renews in March."
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"the wide bound was used structurally, so a real 35 > 30 was lost to the extent "
+                f"budget: {ceiling!r}")
+
+    def test_the_wide_bound_keeps_a_follow_up_number_from_being_mistaken_for_a_ceiling(self) -> None:
+        """⛔ …AND THE WIDE BOUND'S PRICE IS RECORDED, NOT HIDDEN (#15045 re-review, P1).
+
+        When the first sentence ends on a CAPITALISED word and the next sentence states a number,
+        the value test cannot tell that number from a stated ceiling, so the ceiling is REFUSED.
+        That is the fail-closed price of never letting a title abbreviation hide a value, and it is
+        pinned here so the next reader sees the trade rather than a claim that there is none.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling agreed with Contoso. "
+            "We have five teams.",
+            demand, constraints=[self.CAP]) is None, (
+            "the documented fail-closed residual no longer holds — if the wide bound got "
+            "smarter, delete this pin and restore the conflict")
+        # A LOWERCASE-final first clause is unaffected: its number-bearing follow-up is read only
+        # through the anaphor rule, so a plain mention of a number does not refuse.
         assert check_pair(
             "The Acme licence has 30 seats reserved as the ceiling on headcount. "
             "We have five teams.",
-            demand30, constraints=[self.CAP]) is not None
-        # A follow-up that back-references the ceiling AND states a value: 8 + 12 = 20 is fine.
-        assert check_pair(
-            "The Acme licence has 8 seats reserved as the ceiling on headcount. "
-            "The contract sets it at 20.",
-            "Twelve people need access to the Acme licence.",
-            constraints=[self.CAP20]) is None
+            demand, constraints=[self.CAP]) is not None
 
     def test_a_bare_clause_segment_terminator_still_states_the_ceiling(self) -> None:
         """⛔ `;` AND `:` ARE PUNCTUATION THAT CARRIES NO WORDS (#15045 re-review, P2).
