@@ -618,13 +618,30 @@ _PARAM_DEFAULT_RE = re.compile(
 _BACKTICK_SUBST_RE = re.compile(r"`([^`]*)`")
 
 #: The command in a substitution body whose OUTPUT is decidable: `echo …` and
-#: `printf '%s' …` emit their arguments.
+#: `printf …` emit their arguments.
+#:
+#: ⛔ `printf` IS MATCHED WITHOUT PINNING ITS FORMAT (#15023 review cycle 4, P2 — MEASURED).
+#: The arm used to require the format to be exactly `%s`, so the most ORDINARY spelling —
+#: `$(printf '%s\n' resolve)` — read GREEN while bash handed the substrate `resolve`: a
+#: false PASS in the one direction this pin exists to refuse. The format is inspected in
+#: `_emitted_word` instead: a format carrying a directive takes its output from the NEXT
+#: argument, and a format with no directive IS the output (`printf 'resolve'` prints
+#: `resolve` — MEASURED with `od -c`).
 _EMITTER_RE = re.compile(
-    r"^\s*(?P<cmd>echo|printf\s+['\"]?%s['\"]?)\s+(?P<args>.*)$", re.S)
+    r"^\s*(?P<cmd>echo|printf)\s+(?P<args>.*)$", re.S)
 #: Leading options `echo` CONSUMES, so they are not the emitted word. `--` is deliberately
 #: NOT stripped: `echo -- resolve` prints `-- resolve` (MEASURED with `od -c`), so treating
 #: it as an option would create a new false BLOCK.
 _ECHO_OPTION_RE = re.compile(r"-[neE]+")
+#: Arguments of an emitter, tokenised so a QUOTED argument stays one word: a plain
+#: `.split()` breaks `printf '%s ' resolve` at the space INSIDE the quotes, which made the
+#: format `'%s` and the operand empty (#15023 review cycle 4, P2 — MEASURED).
+_ARG_TOKEN_RE = re.compile(r'''"[^"]*"|'[^']*'|\S+''')
+
+
+def _split_args(args: str) -> list[str]:
+    """Split an emitter's argument list, keeping a quoted argument whole and unquoted."""
+    return [tok.strip("'\"") for tok in _ARG_TOKEN_RE.findall(args)]
 
 
 def _substitution_spans(text: str):
@@ -681,14 +698,24 @@ def _emitted_word(body: str) -> str | None:
     m = _EMITTER_RE.match(body)
     if m is None:
         return None
-    words = m.group("args").split()
+    words = _split_args(m.group("args"))
+    if not words:
+        return None
     if m.group("cmd") == "echo":
         # ⛔ `echo` CONSUMES ITS LEADING OPTIONS (#15023 review cycle 2, P3 — MEASURED):
         # `$(echo -n resolve)` emits `resolve`, but taking the first word folded `-n` and
         # read GREEN on a live red-arm resolve.
         while words and _ECHO_OPTION_RE.fullmatch(words[0]):
             words = words[1:]
-    return words[0] if words else None
+        return words[0] if words else None
+    # printf: the FORMAT is the first argument. A directive (`%s`, `%s\n`, `%d`, …) takes
+    # its output from the NEXT argument; a format with no directive IS the output. A
+    # directive with no operand is not folded (`printf '100%'`), which is the conservative
+    # choice rather than a guess.
+    fmt = words[0].strip("'\"")
+    if "%" in fmt:
+        return words[1].strip("'\"") if len(words) > 1 else None
+    return fmt
 
 
 def _fold_substitutions(text: str) -> str:
@@ -798,6 +825,12 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     so none of them is a guess): `read -r v <<< resolve`, `printf -v v resolve`, arrays and
     `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, and a verb
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
+    ⛔ AND PARAMETER-EXPANSION MODIFIERS (#15023 review cycle 4, P3 — MEASURED): `${v%pat}`,
+    `${v:off:len}`, `${!name}` and the case modifiers (`${V,,}`, `${V^^}`) are matched by
+    NEITHER `_VAR_REF_RE` nor `_PARAM_DEFAULT_RE`, so the whole expansion stays a literal
+    token and the line matches nothing — measured GREEN on the RED arm for every one, on the
+    real pin (`v=resolvex; … "${v%x}"` and `n=v; v=resolve; … "${!n}"` both read GREEN
+    while bash closes the ledger).
     Each needs scope or execution knowledge this lexical scan does not have; folding them
     would mean guessing, and a fabricated reading in a gate is worse than a declared gap.
 
@@ -4539,6 +4572,18 @@ class TestARedReadingStillFailsLoudly:
             # quote strip that runs before the fold (#15023 review, P3 — the `'` made the
             # alternative unreachable).
             'bash .github/scripts/auto-file-issue.sh $(printf %s resolve) --title x',
+            # ⛔ THE ORDINARY `printf` FORMATS (#15023 review cycle 4, P2 — MEASURED).
+            # Pinning the format to exactly `%s` left `$(printf '%s\n' resolve)` — the
+            # spelling anyone would write — GREEN while bash handed the substrate
+            # `resolve`: a false PASS in the one direction this pin exists to refuse.
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s\\n\' resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%s \' resolve) --title x',
+            # a format with NO directive IS the output (`printf 'resolve'` prints resolve)
+            'bash .github/scripts/auto-file-issue.sh $(printf resolve) --title x',
+            # …and the same through the backtick spelling and through a binding
+            'bash .github/scripts/auto-file-issue.sh `printf \'%s\\n\' resolve` --title x',
+            'verb_probe=$(printf \'%s\\n\' resolve)\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
             # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH (#15023 review — MEASURED). Folding only the
             # `$(` spelling left the older one GREEN on the real step, through BOTH routes:
             # the verb in a binding, and the verb in command position. One decider, two
@@ -4610,6 +4655,8 @@ class TestARedReadingStillFailsLoudly:
             # to skip; and a `)` inside quotes is LITERAL, so the span must not end there.
             'bash .github/scripts/auto-file-issue.sh $(echo -- resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(echo "res)olve") --title x',
+            # a `printf` directive with NO operand, and one that is not `resolve`
+            'bash .github/scripts/auto-file-issue.sh $(printf \'%d\' 42) --title x',
         ):
             _, benign_outside = _ledger_resolve_scan(script + "\n" + benign + "\n")
             assert benign_outside == [], (
@@ -4853,8 +4900,10 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
     * the SUBSTITUTION's other SPELLING (`` `cmd` `` for `$(cmd)`, MEASURED GREEN end to end
       before `_BACKTICK_SUBST_RE`, with a recording stub proving bash passed
       `resolve --title t` to the substrate);
-    * the REBIND / APPEND / ECHO-OPTION shapes, each of which read GREEN while bash closed
-      the ledger (`#15023` review cycle 2).
+    * the REBIND / APPEND / ECHO-OPTION / NESTED-SUBSTITUTION shapes, each of which read GREEN
+      while bash closed the ledger (`#15023` review cycle 2) — and the ORDINARY `printf`
+      FORMATS, where pinning the format to exactly `%s` left `$(printf '%s\n' resolve)`
+      GREEN (`#15023` review cycle 4, P2).
 
     Each row is ONE logical line so it grades the scan, not the insertion's indentation.
     """
