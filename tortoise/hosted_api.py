@@ -13993,6 +13993,17 @@ def _graph_unavailable(_exc: object | None = None) -> HTTPException:
     the same one-source reason the 504 uses it: a capacity refusal says "this
     lane is saturated NOW", and the caller's next attempt is worth making after
     about the same patience budget, not in a tight loop.
+
+    ⛔ IT COVERS BOTH ARMS THIS FACTORY SERVES, and the delay is chosen for the
+    one that is now the common one. SATURATION (a full backlog) wants the
+    transport delay: the lane is busy NOW. A BOUND MISS on a cold open is the
+    other arm (``graph_offload_timeout_s`` ≈ 30 s) and is advertised 10 s, i.e.
+    less than the bound that fired — a caller who obeys it re-enters while the
+    abandoned submission may still hold a slot. That is accepted here rather than
+    fixed because it is not a regression: the very same request's transport 504
+    already advertises exactly this delay, so no caller is told anything worse
+    than it was told before, and splitting the factory by arm is a separate
+    change to a seam every graph caller shares.
     """
     return HTTPException(
         status_code=503,
