@@ -26971,8 +26971,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # TIME. The comment above `_VALUE_SHORT` says a missing entry is the UNSAFE
         # direction, but a letter with no case of its own was invisible to the
         # class (`E` is listed twice in the string; an earlier round pinned `D`
-        # alone). No count here either — six was true when this was written and
-        # a written count drifts. Measured, review round 24: deleting `H`, `E`, `d`,
+        # alone). No count here either — one written in this spot had already
+        # drifted. Measured, review round 24: deleting `H`, `E`, `d`,
         # `X`, `m`, `F`, `A`, `b`, `c`, `u`, `x`, `T`, `K`, `U`, `r`, `z`, `Y`,
         # `y`, `o` or `w` EACH left the class GREEN, and the loss is not
         # arithmetic — with `H` gone, `_curl_url_words('curl -s -H
