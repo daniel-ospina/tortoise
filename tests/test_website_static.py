@@ -19074,8 +19074,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # inside the step: a one-line
     #     if [ -z "$STUB_FILE" ]; then exit 0; fi
     # disarms on a real runner (where the variables are unset) and stays green in
-    # every test here (where they are set) — measured `283 passed` in CI too, so
-    # BOTH graders certified a deploy that never issued a request. A grader whose
+    # every test here (where they are set) — measured GREEN IN CI TOO, so BOTH
+    # graders certified a deploy that never issued a request. ⛔ The count is
+    # deliberately not quoted: every lane that lands a pin in this file moves it
+    # (this one did), and the verdict is what the evidence is. A grader whose
     # environment the graded code can read is a grader the graded code can
     # condition on.
     # An unstubbed URL is a HARNESS error: a step that starts fetching somewhere
