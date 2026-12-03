@@ -1423,6 +1423,55 @@ def test_a_STALE_held_verdict_releases_itself(tmp_path):
     assert status["reason"] is None, status
 
 
+def test_the_hold_RELEASES_on_a_BUSY_cadence_not_only_after_idle(monkeypatch, tmp_path):
+    """The age bound must age the VERDICT, not the spacing between two passes.
+
+    `at` is re-stamped on every write — held or not — so a bound that read it
+    measured the gap between consecutive passes and never fired on a box sweeping
+    faster than the ceiling. That is the cadence the bound exists for: the Pi
+    extension spawns a `--no-spool` sweep on every session start, so a held verdict
+    was pinned for ever while `at`-age stayed at ~0.00 h. Measured with a fake clock
+    at hourly passes: still pinned 12 h after arming.
+
+    The fix carries `held_at` (frozen from the arming record on the first held
+    write), so the age is the verdict's own. This row drives the CADENCE — the
+    previous row hand-wrote a pre-aged fixture and a single pass, so it structurally
+    could not see the refresh loop.
+
+    MUTATION THAT REDS THIS: age against `at` only (drop the `held_at` carry) → the
+    hourly passes never release.
+    """
+    import tortoise.store_sync as ss
+
+    clock = {"t": 1_000_000.0}
+    monkeypatch.setattr(ss.time, "time", lambda: clock["t"])
+
+    cursor = tmp_path / "store-sync"
+    ss.write_sweep_status({"ok": False,
+                           "log": {"ok": True, "errors": [], "shipped": 0},
+                           "spool": {"filed": 0, "attempted": 3,
+                                     "error": "entry_failed"}},
+                          cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    # Hourly no-evidence passes: an entry waiting out its backoff, every hour.
+    quiet = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    seen_held = False
+    for _ in range(8):
+        clock["t"] += 3600
+        ss.write_sweep_status(quiet, cursor)
+        status = json.loads((cursor / "sweep-status.json").read_text())
+        if status["ok"] is False:
+            seen_held = True
+    assert seen_held, "the verdict was not held at all — the row proves nothing"
+    assert status["ok"] is True, (
+        "8 hourly passes later the verdict is still pinned — the bound aged the "
+        f"pass spacing, not the verdict: {status}")
+    assert status["reason"] is None, status
+
+
 def test_the_spool_hold_token_IS_the_ledger_token():
     """The hold's reason set is spelled literally, so pin it to the real token.
 

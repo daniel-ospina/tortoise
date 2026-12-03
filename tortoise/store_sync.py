@@ -776,13 +776,20 @@ _HOLD_MAX_AGE_SECONDS = 6 * 60 * 60
 def _hold_is_fresh(held: dict) -> bool:
     """Whether a held verdict is still young enough to be worth carrying.
 
-    Answers ``False`` for a record whose ``at`` is missing or unparseable: this
-    writer always stamps it, so an absent one is corrupt, and the bounded failure
+    Reads ``held_at`` — the stamp the first held write froze from the arming record —
+    and falls back to ``at`` only for a record written before that field existed.
+    It must NOT read ``at`` alone: `at` is re-stamped on every write (deliberately,
+    so the line never reports a stale backlog), which would make this measure the
+    spacing between passes instead of the age of the verdict, and the bound would
+    never fire on a busy box.
+
+    Answers ``False`` for a record whose stamp is missing or unparseable: this
+    writer always stamps one, so an absent one is corrupt, and the bounded failure
     mode is the safe one (the next crash re-arms within one sweep). The verdict is
     cheap to re-arm and expensive to pin.
     """
     try:
-        at = float(held.get("at"))
+        at = float(held.get("held_at") or held.get("at"))
     except (TypeError, ValueError):
         return False
     return (time.time() - at) <= _HOLD_MAX_AGE_SECONDS
@@ -1010,6 +1017,17 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         if held is not None:
             payload["ok"] = False
             payload["reason"] = held.get("reason")
+            # ⛔ THE AGE MUST BE CARRIED, NOT RE-STAMPED. `payload["at"]` is
+            # `time.time()` — refreshed on EVERY write, held or not, because a stale
+            # `at` would misreport the backlog. Ageing the verdict against that field
+            # therefore measured the gap between two consecutive passes, never the
+            # age of the verdict: on any cadence faster than the ceiling (including
+            # the every-session `--no-spool` backstop this bound exists for) the gap
+            # is ~0 and the bound NEVER fires. Measured with a fake clock at hourly
+            # passes: the verdict was still pinned 12 h after it was armed, with
+            # `at`-age 0.00 h at every step. So the first held write freezes the
+            # prior `at` into `held_at`, and every later held write carries it.
+            payload["held_at"] = held.get("held_at") or held.get("at") or payload["at"]
         tmp = _status_tmp_path(target)
         tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
         # `write_text` uses the umask (0644), while the extension writes the

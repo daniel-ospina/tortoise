@@ -315,6 +315,16 @@ longer describes anything that can be waiting out a window the crashed pass arme
 and the next pass replaces it — with a fresh crash verdict if the crash is still
 real, or with `ok` if it is not.
 
+⚠️ The bound ages `held_at`, **not** `at`. `at` is re-stamped on every write
+(deliberately — see the stale-backlog point above), so ageing against it would
+measure the spacing between two consecutive passes rather than the age of the
+verdict, and on a box sweeping faster than the ceiling (the every-session
+`--no-spool` backstop, which is exactly the cadence this bound exists for) it would
+never fire: measured with a fake clock at hourly passes, the verdict was still
+pinned 12 h after it was armed with an `at`-age of 0.00 h at every step. The first
+held write therefore freezes the arming record's `at` into `held_at`, and every
+later held write carries it forward.
+
 The drain that runs on every Pi `SessionStart` is `tortoise session drain` →
 `flush_spool` → `capture_spool._record_capture_status`, whose `attempted > 0`
 arm still writes `state: ok` for a fully crashed pass. So on the AUTOMATED
