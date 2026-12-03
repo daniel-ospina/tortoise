@@ -26912,8 +26912,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # LITERAL HERE — a loop over `_VALUE_LONG` ITSELF cannot detect a deletion,
         # because deleting an entry removes it from the loop the witness iterates:
         # the witness shrinks with the thing it watches. Measured, review round
-        # 23: the first cut of this witness iterated the set and stayed `12
-        # passed` with `--data` deleted. That matters because the direction of the
+        # 23: the first cut of this witness iterated the set and stayed GREEN with
+        # `--data` deleted. Deliberately no count — one written here had already
+        # drifted. That matters because the direction of the
         # loss is the UNSAFE one: an unlisted option is walked as a BOOLEAN, its
         # value becomes a URL position, and `"$PRODUCT_PAGE_URL" --data
         # "$CANONICAL_PRODUCT_URL"` is then SELECTED as the product-page read — a
@@ -26968,11 +26969,12 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         # ⛔ AND THE SHORT LEXICON GETS THE SAME LITERAL INVENTORY, ONE LETTER AT A
         # TIME. The comment above `_VALUE_SHORT` says a missing entry is the UNSAFE
-        # direction, but only six of its 26 distinct letters had a case (`E` is
-        # listed twice in the string; an earlier round pinned `D` alone).
-        # Measured, review round 24: deleting `H`, `E`, `d`,
+        # direction, but a letter with no case of its own was invisible to the
+        # class (`E` is listed twice in the string; an earlier round pinned `D`
+        # alone). No count here either — six was true when this was written and
+        # a written count drifts. Measured, review round 24: deleting `H`, `E`, `d`,
         # `X`, `m`, `F`, `A`, `b`, `c`, `u`, `x`, `T`, `K`, `U`, `r`, `z`, `Y`,
-        # `y`, `o` or `w` EACH left the class `12 passed`, and the loss is not
+        # `y`, `o` or `w` EACH left the class GREEN, and the loss is not
         # arithmetic — with `H` gone, `_curl_url_words('curl -s -H
         # "$CANONICAL_PRODUCT_URL" "$PRODUCT_PAGE_URL"')` returns BOTH words, so
         # a line that sends the reference as a header and fetches a DIFFERENT page
