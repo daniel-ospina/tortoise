@@ -5298,6 +5298,27 @@ class TestTheCeilingExemptionCannotBeTheFabricationItReplaced:
     the seven rows below mint again. Anchoring to the participle instead is NOT sufficient —
     `reserved as the ceiling was set at 20` passes an `^`-anchored form unchanged, which is
     why the assertion is on the fabricated seven and not on the intended two.
+
+    ⛔ THE GUARD MOVED AND THIS PARAGRAPH DID NOT (#15045 review, P3): it named a mutant —
+    "drop the `(?=\\s*(?:[,.;:)]|$))` lookahead" — that `_ceiling_marker_governs` REPLACED, so
+    the named mutant no longer existed and these rows passed for a different reason. The rows
+    stay, because they are the class.
+
+    ⛔ THE MUTANT NAMED HERE HAS BEEN MEASURED THREE TIMES AND THE PARAGRAPH HAS BEEN WRONG TWICE
+    (#15045 review, P2/P3). Dropping one gate at a time against these SEVEN rows:
+
+        drop `_CEILING_POSTMODIFIER` -> 0 of 7 mint   (claimed "ONE")
+        drop `_CEILING_PREDICATE`    -> 1 of 7 mint   (`… for contractors is separate.`)
+        drop `_CEILING_CARRIES_A_VALUE` -> 0 of 7 mint
+
+    The bare-noun row (`as the ceiling figure`) is NOT this gate's discriminator any more: it
+    sits in a FOLLOWING SENTENCE, so `_CEILING_MARKER_ADJACENT` refuses it first — which is why
+    the adjacent spelling of that row lives in
+    `TestACeilingMarkerIsReadByAttachmentNotPunctuation` instead. And the earlier breakdown was
+    internally impossible as well: it named three words (`allows`, `requires`, `dictates`) for
+    "four" rows, and all three are in `_CEILING_PREDICATE`, so those rows were double-covered.
+    A mutation count that overstates is the same defect as a pin that cannot fail: it tells the
+    next reader the guard is the only thing between them and the fabrication, when it is not.
     """
 
     CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
@@ -5367,10 +5388,77 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
     """
 
     def test_a_punctuation_neighbour_does_not_hide_a_share(self) -> None:
+        """⛔ …AND ONLY A PUNCTUATION NEIGHBOUR (#15045). This assertion used to require
+        `"Sales takes.50%"` to sum, on the theory that `.` was a stray separator and the
+        share was 50. It is a LEADING-DOT DECIMAL: `.50` is 0.50, so `60 + 0.5 = 60.5 <= 100`
+        is satisfiable and requiring a NAND pinned the defect in place. It is now the
+        counter-assertion.
+        """
+        # A comma is never a leading decimal marker in any convention: a typo for a space.
         assert check_pair("Engineering takes 60% of the budget.",
                           "Sales takes,50% of the budget.") is not None
+        # A full stop IS the decimal point: `.50 %` is one half of one percent.
         assert check_pair("Engineering takes 60% of the budget.",
-                          "Sales takes.50% of the budget.") is not None
+                          "Sales takes.50% of the budget.") is None
+
+    def test_a_leading_dot_decimal_is_NOT_ten_times_the_share(self) -> None:
+        """#15045, P1 — the wrong-number class, which this module forbids above silence.
+
+        The interior guard read a `.` as part of a number only when a DIGIT preceded it, so
+        `takes .5%` matched `5` and typed **5 %**: `0.5 + 99.4 = 99.9` became `5 + 99.4 =
+        104.4` and a satisfiable pair wrote a NAND.
+
+        ⛔ MUTANT: drop `(?P<leaddot>\\.(?=\\d))?` from `_SHARE` and the first assertion
+        reddens while every other row in this file still passes — a wrong number with a
+        passing test suite is exactly the shape this class exists to catch.
+        """
+        assert check_pair("Marketing takes .5% of the advertising budget.",
+                          "Sales takes 99.4% of the advertising budget.") is None
+        # …and the real conflict above it still fires, so the fix is not a blanket silence.
+        assert check_pair("Marketing takes .5% of the advertising budget.",
+                          "Sales takes 99.9% of the advertising budget.") is not None
+        # The same fact spelled without the dot agrees, which is what makes it one fact.
+        assert check_pair("Marketing takes 0.5% of the advertising budget.",
+                          "Sales takes 99.4% of the advertising budget.") is None
+        assert check_pair("Marketing takes 0.5% of the advertising budget.",
+                          "Sales takes 99.9% of the advertising budget.") is not None
+
+    def test_a_trailing_stop_run_is_not_a_decimal_point(self) -> None:
+        r"""#15045 re-review, P1 — the SAME wrong-number class, one character to the left.
+
+        The leading-dot arm guarded only the LEFT-INTERIOR case (`\d[.,]`), so the LAST dot
+        of a stop run was read as a decimal point and the share was typed ten times too
+        SMALL. Both forms below are silent on base `de39a8bba55` reading `5`, and the second
+        is the module's forbidden outcome in BOTH directions at once: a wrong number on the
+        public `extract_quantities` entry point (`1/2` where the text says `5`) and a REAL
+        over-allocation (`99.4 + 5 = 104.4`) recorded nowhere.
+
+        ⛔ MUTANT: restore `(?P<leaddot>\.(?=\d))?` (drop the `(?<![\w.])`) and every row here
+        reddens while the `.5%` rows above stay green — which is why the two spellings need
+        two pins: the decimal point and the stop run are the same character.
+        """
+        for spelling in ("Sales takes...5% of the budget.",
+                         "Sales takes..5% of the budget."):
+            assert [(str(q.value), q.unit) for q in extract_quantities(spelling)] == [
+                ("5", "pct:budget")], f"a stop run was read as a decimal point: {spelling!r}"
+            # …and the real conflict it had silenced fires again.
+            assert check_pair("Engineering takes 99.4% of the budget.", spelling) is not None
+        # ⛔ THE STOP-RUN CLASS IS TWO CODEPOINTS, NOT ONE (#15045 re-review, P2). `…` (U+2026)
+        # IS an ellipsis and is NOT an ASCII dot, so a class written `(?<!\.)` covered the ASCII
+        # spellings above and left the ordinary ellipsis of extracted/OCR text reading `1/2`
+        # where base reads `5` — the same wrong-number-plus-silenced-conflict pair.
+        ellipsis = "Sales takes\u2026.5% of the budget."
+        assert [(str(q.value), q.unit) for q in extract_quantities(ellipsis)] == [
+            ("5", "pct:budget")], "a Unicode ellipsis was read as a decimal point"
+        assert check_pair("Engineering takes 99.4% of the budget.", ellipsis) is not None
+        # ⛔ AND THE FIX IS NARROW ON PURPOSE — IT DOES NOT TOUCH A DOT ATTACHED TO A WORD.
+        # `takes.50%` reading **0.50 %** is a RECORDED DECISION of this change (an #14978 test
+        # pinned the opposite and was corrected; see the PR body and
+        # `test_a_punctuation_neighbour_does_not_hide_a_share`, which the full suite reddens if
+        # this lookbehind is widened to `[\w.]`). Pinned here so a later reader cannot "tighten"
+        # the guard by widening it and take that decision with it.
+        assert [(str(q.value), q.unit) for q in extract_quantities(
+            "Sales takes.50% of the budget.")] == [("1/2", "pct:budget")]
 
     def test_an_over_long_run_yields_no_quantity_rather_than_a_truncated_one(self) -> None:
         # The wrong answer round 43 closed: the interior match typed 19 digits of a 20.
@@ -5378,6 +5466,36 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
                           "Sales takes 12345678901234567890% of the budget.") is None
         assert check_pair("Engineering takes 60% of the budget.",
                           "Sales takes 1,234.5% of the budget.") is None
+
+    def test_a_leading_dot_does_not_launder_a_token_the_parser_refuses(self) -> None:
+        """⛔ THE PREFIX MUST NOT MAKE AN AMBIGUOUS TOKEN READABLE (#15045 review, P2).
+
+        `_num` refuses `1,2345` — both a decimal and a grouping are defensible — but ACCEPTS
+        `0.1,2345`, because a present `.` settles the comma's role. So prepending one turned a
+        deliberate abstention into a typed number, and `.1,2345 %` beside `99.9 %` summed past
+        100 and wrote a NAND out of nothing. A leading dot is a decimal only over a BARE digit
+        run.
+
+        ⛔ MUTANT: drop the `if not raw.isdigit(): return None` arm of `_share_number`.
+        """
+        from tortoise.constraint_incompatibility import _num
+
+        assert _num("1,2345") is None  # the abstention this fix has to preserve
+        assert check_pair("The Acme licence takes .1,2345% of the budget.",
+                          "Sales takes 99.9% of the budget.") is None
+
+    def test_both_percent_patterns_carry_the_leading_dot(self) -> None:
+        r"""`_SHARE` types the number; `_PERCENT_TOKEN` DECIDES ADMISSION (`_mentions_share`).
+
+        ⚠️ Reverting `_PERCENT_TOKEN`'s leading dot alone reddens no behavioural test, and this
+        pin is honest about why: `\d{1,19}` still matches the `5` of `.5%`, so admission is
+        unchanged — the token carries no VALUE. It is pinned structurally because the arm
+        exists, not because a test could otherwise catch it.
+        """
+        from tortoise.constraint_incompatibility import _PERCENT_TOKEN, _SHARE
+
+        assert r"\.(?=\d)" in _SHARE.pattern
+        assert r"\.(?=\d)" in _PERCENT_TOKEN.pattern
 
     def test_the_interior_and_the_neighbour_are_the_same_pattern(self) -> None:
         """The pin that makes the two halves one change: both patterns in `_SHARE` and
@@ -5454,3 +5572,1295 @@ class TestANegatingIdiomIsOneSetAndLitotesAsserts:
         assert ci._NON_NEGATING_ALTERNATION in ci._NEGATION_BEFORE_SHARE.pattern
         # No inline re-typed copy of the old inline list survives.
         assert "only|just|merely|simply" not in ci._DEMAND_DENIED_AFTER.pattern
+
+
+class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
+    """#15045 — `as the <ceiling noun>`: is it a POSTMODIFIER of the figure, or a SUBJECT?
+
+    The exemption that lets a grant-verb figure still be a ceiling shipped requiring the
+    marker's noun phrase to be followed by terminal punctuation. Punctuation ends a CLAUSE
+    SEGMENT, not a noun phrase, so the test was wrong in BOTH directions at once:
+
+    * it REFUSED a stated ceiling that continues with a postmodifier — a prepositional
+      phrase or a reduced relative keeps the marker as the noun phrase's HEAD — so five
+      measured spellings recorded a real `35 > 30` NOWHERE;
+    * it ACCEPTED a marker that a following relative or coordinated clause turns into a
+      SUBJECT — and those sentences state a DIFFERENT ceiling, so `8 + 12 = 20 <= 20` and
+      the declared bound of 20 was silently replaced by 8.
+
+    The discriminator is now the ONE structural word after the marker (see
+    `_CEILING_POSTMODIFIER` / `_CEILING_PREDICATE`), and the scan is bounded by the
+    SENTENCE rather than the clause, because a semicolon or colon introduces a further
+    statement ABOUT the same marker.
+
+    ⛔ MUTANTS, and each one is named by the arm it reddens: restore the punctuation
+    lookahead and `STATED` goes silent; drop `_CEILING_PREDICATE` and `SUBORDINATED` mints.
+    """
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=30, unit="seat", capacity_by_unit={"seat": "person"})
+    CAP20 = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                           bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+
+    #: A STATED ceiling that continues with a postmodifier — `35 > 30` is real.
+    STATED = (
+        "The Acme licence has 30 seats reserved as the cap on headcount.",
+        "The Acme licence has 30 seats reserved as the ceiling agreed in the contract.",
+        "The Acme licence has 30 seats reserved as the quota for this year.",
+        "The Acme licence has 30 seats reserved as the limit for the period.",
+        "The Acme licence has 30 seats granted as the limit for the period.",
+        "The Acme licence has 30 seats reserved as the ceiling.",
+        "The Acme licence has 30 seats reserved as the cap)",
+    )
+    #: A marker a following clause turns into a SUBJECT — `8 + 12 = 20 <= 20` is satisfiable.
+    SUBORDINATED = (
+        "The Acme licence has 8 seats reserved as the ceiling, which was set at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling, which the vendor set at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the actual cap is 20.",
+        "The Acme licence has 8 seats reserved as the ceiling; the contract sets it at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling: the contract sets it at 20.",
+        # The round-43 seven, kept here so ONE class owns every spelling of the fabrication.
+        "The Acme licence has 8 seats reserved as the ceiling was set at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling allows.",
+        "The Acme licence has 8 seats reserved, as the ceiling requires.",
+        "The Acme licence has 8 seats allocated as the cap dictates.",
+        "The Acme licence has 8 seats reserved as the ceiling for contractors is separate.",
+        "The Acme licence has 8 seats reserved as the quota stood at 20.",
+        # …and the bare-noun form: the marker is a noun ADJUNCT here, not a postmodifier.
+        "The Acme licence has 8 seats reserved. The vendor quotes the pool as the ceiling figure.",
+        # ⛔ FIVE MORE, and they are the reason the LEFT bound exists (#15045 review, P1). The
+        # first cut bounded the scan on the RIGHT of the marker only, so a marker belonging to
+        # a DIFFERENT noun still exempted the figure — and every row below wrote `12 > 8` at
+        # head while being SILENT on base `de39a8bba55`. Note that only ONE of them needs the
+        # adjectival arm: `on headcount` and `agreed in the contract` are postmodifiers the
+        # rule admitted from the start, so the class is not "the adjective list leaked" — it
+        # is "the marker was never required to govern the figure". A representative row is in
+        # `test_a_marker_that_does_not_govern_the_figure_never_promotes_it` below; these stay
+        # in the shared tuple so ONE class owns every spelling, as the comment above asks.
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling applicable to us.",
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved, and the hardware is booked as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling agreed in the contract.",
+    )
+
+    def test_a_stated_ceiling_with_a_postmodifier_still_fires(self) -> None:
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in self.STATED:
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a STATED ceiling was refused, so a real 35 > 30 is recorded nowhere: {ceiling!r}")
+
+    def test_a_marker_that_does_not_govern_the_figure_never_promotes_it(self) -> None:
+        """⛔ ATTACHMENT IS CHECKED ON BOTH SIDES OF THE MARKER (#15045 review, P1).
+
+        The first cut bounded the scan on the RIGHT of the marker (the sentence tail) and never
+        asked whether the marker BELONGS to this figure. A marker in a following clause, a
+        following sentence, or behind an agent phrase therefore exempted the figure anyway, and
+        the round-43 fabrication came back through six spellings — all of them silent on base
+        `de39a8bba55`, so this is a REGRESSION the PR would have shipped:
+
+            "… has 8 seats reserved. The vendor quotes the hardware as the ceiling applicable to us."
+            "… has 8 seats reserved by the vendor as the ceiling agreed in the contract."
+            beside "Twelve people need access"    (8 + 12 = 20 <= 20)
+            -> wrote `12 > 8`: the bound of 20 replaced by 8.
+
+        Only one of the six needs the adjectival arm, which is the tell that the defect is not
+        "the adjective list is too wide" but "the left side was never bounded".
+
+        ⛔ MUTANT: delete the `_CEILING_MARKER_ADJACENT.fullmatch(...)` arm of
+        `_ceiling_marker_governs` and SIX rows mint again — out of the NINETEEN in
+        `NOT_GOVERNING`, not "these nine" and not "nine of nine", and not "every other row in this
+        file stays green", which earlier cuts claimed (#15045 review, P2/P3, measured). The
+        THIRTEEN that still refuse are spread across every arm: the extent bound (8-10 tokens),
+        the value arms, the closed participle list, and non-ASCII numerals. Four tests redden
+        under the mutant, not one.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.NOT_GOVERNING:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a marker that belongs to a DIFFERENT noun promoted this figure to the "
+                f"ceiling — the sentence states 20 and the pair is satisfiable: {ceiling!r}")
+
+    def test_the_complement_of_the_grant_is_still_admitted(self) -> None:
+        """The left bound must not be a blanket refusal — `reserved, as the ceiling` grants."""
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in ("The Acme licence has 30 seats reserved, as the ceiling on headcount.",
+                        "The Acme licence has 30 seats reserved as the ceiling on headcount.",
+                        # ⛔ A BRACKETED COMPLEMENT IS THE COMPLEMENT OF THE GRANT (#15045
+                        # review, P2): `(as the ceiling)` states the ceiling, and refusing it
+                        # lost a real `12 > 8` that base recorded.
+                        "The Acme licence has 30 seats reserved (as the ceiling on headcount)."):
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"the exemption stopped working for its own shape: {ceiling!r}")
+
+    #: ⛔ A QUALIFIER OPENED BY AN ADJECTIVE NAMES NO VALUE, SO THE FIGURE IS THE CEILING
+    #: (#15045 re-review, P2). `subject to …`, `net of …`, `pro rata` are not in the closed
+    #: `-ed` participle list because they are not verbs, so the postmodifier test refused them
+    #: and a REAL `35 > 30` that base `de39a8bba55` recorded was lost — the fail-closed
+    #: direction this file calls worse than a fabrication, because `held_pairs` then vetoes the
+    #: extraction arm's own NAND and the conflict is recorded NOWHERE.
+    #: ⛔ `plus` / `save` are deliberately ABSENT: they are CONJUNCTIONS, and a conjunction
+    #: after the marker is refused on purpose (the rule stated above `_CEILING_POSTMODIFIER`).
+    ADJECTIVAL_QUALIFIER = (
+        ", subject to review.",
+        ", subject to the terms below.",
+        ", net of fees.",
+        ", net of any rebate.",
+        ", pro rata.",
+    )
+
+    def test_an_adjectival_qualifier_still_states_the_ceiling(self) -> None:
+        """⛔ MUTANT: drop `subject|net|pro` from `_CEILING_POSTMODIFIER` and every row here
+        goes silent while the `as amended` rows keep firing — a recall hole with a green suite.
+
+        Measured on `dae097c1cc` before this fix: all five rows `base=FIRES / head=silent`.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in self.ADJECTIVAL_QUALIFIER:
+            ceiling = "The Acme licence has 30 seats reserved as the ceiling" + tail
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"an adjectival qualifier was refused, so a real 35 > 30 is recorded nowhere: "
+                f"{ceiling!r}")
+
+    #: ⛔ A FIGURE STATED IN THE NEXT SENTENCE IS STILL THIS MARKER'S FIGURE (#15045 re-review,
+    #: P1). A contract states the ceiling in one sentence and its figure in the next, and the
+    #: value test read only the marker's OWN sentence — so the smaller figure was promoted to a
+    #: capacity. Silent on base `de39a8bba55` (its punctuation lookahead refused every
+    #: postmodifier), it minted `12 > 8` on `dae097c1cc` (8 + 12 = 20 <= 20).
+    #: ⚠️ The last row is a PRE-EXISTING fabrication — base `de39a8bba55` writes `12 > 8` for the
+    #: terminal spelling — which this rule closes as well.
+    NEXT_SENTENCE_VALUE = (
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets it at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed in the contract. Its maximum is 20.",
+        "The Acme licence has 8 seats reserved as the ceiling for contractors. It is capped at 20.",
+        # …and with NO postmodifier at all — the arm was already wrong on base.
+        "The Acme licence has 8 seats reserved as the ceiling. The contract sets it at 20.",
+        # ⛔ AND THE BACK-REFERENCE NEED NOT BE A PRONOUN (#15045 re-review, P1). The value
+        # NOUN is the commonest way to write the same fact, and it is an OPEN class — the
+        # pronoun-only cut read `sets the bound at 20` as a value-free sentence and promoted 8
+        # again. Every row below was base-silent and minted `12 > 8`:
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the bound at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the level at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the amount at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the value at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the total at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the allowance at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets the entitlement at 20.",
+    )
+
+    def test_a_figure_stated_in_the_next_sentence_is_not_replaced(self) -> None:
+        """⛔ MUTANT: delete the `_CEILING_VALUE_ANAPHOR` lookahead in `_ceiling_marker_governs`
+        and all four rows mint `12 > 8` again, while every other row in this file stays green.
+
+        ⛔ AND THE LOOKAHEAD MUST STAY ANAPHOR-BOUND: widening it to "any value in the next
+        sentence" silences a ceiling whose follow-up merely mentions a number, which the second
+        half of this test pins.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.NEXT_SENTENCE_VALUE:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"the declared bound of 20 was replaced by 8: {ceiling!r}")
+        # A follow-up sentence that is NOT about this figure must not cost the ceiling — this is
+        # a real `35 > 30` and it stays recorded.
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling on headcount. We have 3 sites.",
+            "Thirty-five people need access to the Acme licence.",
+            constraints=[self.CAP]) is not None
+
+    def test_a_marker_that_a_following_clause_subjects_never_promotes_an_allocation(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.SUBORDINATED:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"minted `12 > 8` on a satisfiable pair — the sentence states the ceiling is "
+                f"20, so the declared bound was replaced by 8: {ceiling!r}")
+
+    #: A postmodifier that NAMES ITS OWN VALUE is not a postmodifier of the figure — the
+    #: sentence states a ceiling of 20 and `8 + 12 = 20 <= 20`. Fourteen measured spellings,
+    #: all introduced by the first cut of the postmodifier rule (#15045 review, P1).
+    CARRIES_A_VALUE = (
+        "as the ceiling agreed at 20.", "as the limit fixed at 20.",
+        "as the ceiling stated 20.", "as the ceiling quoted at 20.",
+        "as the ceiling at 20.", "as the ceiling to 20.",
+        "as the ceiling per the contract's 20.",
+        "as the ceiling documented in the contract at 20.",
+        "as the ceiling increased to 20 later.",
+        "as the ceiling including the 20 in the contract.",
+        "as the ceiling agreed by the vendor at 20.",
+        "as the ceiling in the contract at 20.",
+        "as the ceiling per the contract at 20.", "as the ceiling purchased at 20.",
+        # …and a VERSION number does the same job through the sentence split.
+        "as the ceiling for version 2.0 is separate.",
+        "as the cap on v2.0 was set at 20.",
+        "as the ceiling for version 2.0 is 20.",
+        # …an ABBREVIATION truncates a sentence split before the digit, which is why the value
+        # test reads an UNSPLIT window (#15045 re-review, P2). Contract prose is full of these.
+        "as the ceiling agreed by Acme Inc. at 20.",
+        "as the ceiling issued by Acme Ltd. at 20.",
+        "as the ceiling per Sched. 2 at 20.",
+        # …and a VALUE is not always digits: a quantity determiner or a roman numeral states one
+        # too, and `_digitise` only folds number words 0-99 (#15045 re-review, P2).
+        "as the ceiling at a hundred seats.", "as the ceiling agreed at a score.",
+        "as the ceiling at a dozen seats.", "as the ceiling at XX seats.",
+        "as the ceiling agreed at half the pool.",
+    )
+    #: An ADJECTIVE postmodifier states the ceiling without stating a number, so it grants.
+    ADJECTIVAL = (
+        "The Acme licence has 30 seats reserved as the ceiling applicable to us.",
+        "The Acme licence has 30 seats reserved as the ceiling effective now.",
+        "The Acme licence has 30 seats reserved as the cap current in the contract.",
+    )
+    #: ⛔ A marker that does NOT govern this figure — a later sentence, a coordinated clause, or
+    #: an intervening agent phrase. Each wrote `12 > 8` before the left bound existed.
+    NOT_GOVERNING = (
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling applicable to us.",
+        "The Acme licence has 8 seats reserved. The vendor quotes the hardware as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved, and the hardware is booked as the ceiling applicable to us.",
+        "The Acme licence has 8 seats reserved, and the hardware is booked as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling on headcount.",
+        "The Acme licence has 8 seats reserved by the vendor as the ceiling agreed in the contract.",
+        # ⛔ …AND NEITHER A CHARACTER WINDOW NOR AN ABBREVIATION MAY CUT THE STATEMENT OFF
+        # (#15045 review, P1). Each of these three wrote `12 > 8` at `eb1ed69f571` and is
+        # SILENT on base `de39a8bba55`, so they are regressions of the same class:
+        #   - the first states `250 seats` ~150 characters into the marker's OWN sentence —
+        #     past the 120-char value window and the caller's 160-char slice, so the value test
+        #     and the predicate test both read "nothing there" and the 8 became the capacity;
+        #   - `Ltd.` / `Inc.` are abbreviation periods, and splitting on them ended the segment
+        #     the predicate test reads BEFORE the finite verb that says the ceiling does not
+        #     apply, so the one guard that exists to refuse that case never saw it.
+        "The Acme licence has 8 seats reserved as the ceiling agreed in the master services agreement for the northern region and the southern region and the eastern region, and the vendor's schedule states 250 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Ltd. does not apply to the pool.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Inc., which the vendor withdrew.",
+        # ⛔ A CAPITALISED DESIGNATOR IS NOT A SENTENCE START (#15045 review, P1). Narrowing the
+        # stop to "a period followed by an uppercase letter" fixed `Ltd.`/`Inc.` and left the
+        # class open, because a contract exhibit label is an uppercase letter too. All four are
+        # silent on base `de39a8bba55` and wrote `12 > 8` before this row existed.
+        "The Acme licence has 8 seats reserved as the ceiling per Sched. A, which the vendor withdrew.",
+        "The Acme licence has 8 seats reserved as the ceiling per Ex. A, which the vendor withdrew.",
+        "The Acme licence has 8 seats reserved as the ceiling per Sched. A, which does not apply.",
+        "The Acme licence has 8 seats reserved as the ceiling per Sched. A which the vendor withdrew.",
+        # ⛔ A VALUE THE ARMS DO NOT ENUMERATE IS STILL A VALUE (#15045 review, P1). The number
+        # nouns were a closed list, so `a gross` (=144) walked through; `\d` covers Unicode
+        # decimal digits only, so roman numerals and superscripts did too. Each states a ceiling
+        # ABOVE 12, so `12 > 8` is fabricated; all three are silent on base.
+        "The Acme licence has 8 seats reserved as the ceiling agreed at a gross of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed at \u2169\u2169 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed at \u00b2\u2070 seats.",
+        # ⛔ A FINITE PAST-TENSE VERB IS NOT A PARTICIPLE (#15045 review, P1). The `-ed` arm was
+        # open, so a TEMPORAL `as` (`as the ceiling increased with the team` = "while it grew")
+        # granted the exemption and the allocation became a capacity of 8. Silent on base.
+        "The Acme licence has 8 seats reserved as the ceiling increased with the team.",
+        "The Acme licence has 8 seats reserved as the ceiling doubled last year.",
+        "The Acme licence has 8 seats reserved as the ceiling expanded over the period.",
+    )
+
+    def test_the_value_arms_do_not_fire_on_an_article_or_a_roman_looking_word(self) -> None:
+        """⛔ A VALUE ARM MUST MATCH A VALUE (#15045 review, P2).
+
+        `_CEILING_CARRIES_A_VALUE` had a bare `a|an` alternative and a case-INSENSITIVE
+        `[IVXLC]{1,6}` alternative, so ordinary English matched both: the indefinite article in
+        `for a new team` read as a stated value, and `civil` is `cIVIL` over that set. A stated
+        ceiling of 8 was then refused and the real `12 > 8` was recorded NOWHERE — the recall
+        class this whole guard exists to admit, lost to its own value arms.
+
+        ⛔ MUTANT: put the bare `a|an` alternative back into `_CEILING_CARRIES_A_VALUE`, or drop
+        the `(?-i:…)` scope from its roman arm; rows 1 and 3 abstain again while rows 2 and 4
+        keep firing, so this test is the only thing that separates the two arms.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in (
+            # ⚠️ FIVE TOKENS, not six (`for a new team`) — the extent bound refuses a longer
+            # postmodifier by design (`_CEILING_TAIL_MAX_TOKENS`), which would make this row
+            # abstain for the WRONG reason and stop pinning the article arm it exists for.
+            "The Acme licence has 8 seats reserved as the cap on headcount for a team.",
+            "The Acme licence has 8 seats reserved as the cap on headcount for our team.",
+            "The Acme licence has 8 seats reserved as the ceiling agreed for civil works.",
+            "The Acme licence has 8 seats reserved as the ceiling agreed for building works.",
+        ):
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is not None, (
+                f"a stated ceiling of 8 was refused because a value arm matched a word that is "
+                f"not a value, so a real 12 > 8 is recorded nowhere: {ceiling!r}")
+
+    def test_a_marker_that_names_its_own_value_never_promotes_the_figure(self) -> None:
+        """⛔ A POSTMODIFIER OF A FIGURE DOES NOT STATE ITS OWN NUMBER.
+
+        The first cut admitted any preposition or participle after the marker, so `at` / `to` /
+        `per` — the prepositions that INTRODUCE a ceiling's value — plus an `-ed` participle
+        named a DIFFERENT ceiling in the same sentence and the allocation became the ceiling.
+
+        ⛔ MUTANT: remove `_CEILING_CARRIES_A_VALUE` from `_ceiling_marker_governs` and
+        FIFTEEN of the twenty-five rows mint `12 > 8` again — ⛔ not twenty-five (an earlier cut),
+        and not seventeen (this paragraph's own previous cut), both measured wrong (#15045
+        review, P2). The TEN that still refuse are not one class: EIGHT are refused by
+        `_CEILING_TAIL_MAX_TOKENS` (they are 6-7 tokens past the marker) and TWO —
+        `increased to 20 later`, `purchased at 20` — by the closed PARTICIPLE list, at 4 and 3
+        tokens, so the extent bound never sees them. Three of the eight are also refused by
+        `_CEILING_PREDICATE` on `is`/`was`.
+
+        ⛔ AND THE MECHANISM THIS PARAGRAPH USED TO GIVE WAS FALSE: it said the `2.0` rows' tails
+        were "TRUNCATED BY THE SENTENCE SPLIT at the dot inside the number". They are not —
+        `_SENTENCE_END` requires a CAPITAL or end-of-text after the stop, and `0` is neither, so
+        the measured tail is the intact `' for version 2.0 is separate'`. The two earlier cuts of
+        this paragraph were wrong in opposite directions ("all seventeen" overstated,
+        "fourteen of twenty-two" understated AND misattributed); this one is measured through
+        the module before it was written. A mutation count that is off in either direction is
+        the same defect as a pin that cannot fail.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for marker in self.CARRIES_A_VALUE:
+            ceiling = f"The Acme licence has 8 seats reserved {marker}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"the marker names its own value, so the figure is an ALLOCATION: {ceiling!r}")
+
+    def test_a_foreign_marker_a_clause_away_never_grants(self) -> None:
+        """⛔ ATTACHMENT IS NOT DISTANCE — the marker must be the GRANT'S COMPLEMENT (#15045).
+
+        This test was written against a 160-character call-site window, and the window is GONE:
+        `_CEILING_MARKER_ADJACENT` now requires the marker to follow the grant with nothing but
+        whitespace and commas between, so these rows are refused STRUCTURALLY — a marker behind
+        a whole clause is not a postmodifier of this figure however close it sits. The rows are
+        kept because they are the class, but ⛔ the mutant they name has moved with the guard:
+        **delete the `_CEILING_MARKER_ADJACENT.fullmatch(...)` arm** and they mint again.
+
+        (The distance trade is also why the window is gone: a 256 window admitted a foreign
+        marker that happened to fit inside it, AND a 160 window cut the VALUE off a real ceiling
+        stated late in its own sentence, which fabricated `12 > 8` in the other direction — see
+        `NOT_GOVERNING`'s last three rows. Distance was never the discriminator, so it could not
+        be tuned.)
+
+        ⛔ The rows still land in the 161-200 band and are measured there, because that is where
+        a window-based guard and this one disagree most visibly.
+        """
+        # ⛔ THE ROW HAS TO LAND IN THE 161-200 BAND AND BE MEASURED THERE, which is where the
+        # two windows disagree (#15045 re-review): at <=160 BOTH grant (pre-existing, and 145 is
+        # inside the bound), and a jump to ~214 leaves the band by a different route. Landing in
+        # it needs a padded filler rather than a repeated one — a first cut of this test used
+        # `filler * n` (107 -> 214), skipped the band, and could not fail for the mutant it names.
+        filler = (" and the vendor's operations team in the Lisbon office handles the paperwork "
+                  "for every renewal cycle")
+        demand = "Twelve people need access to the Acme licence."
+        landed = 0
+        for pad in range(0, 56):
+            row = (f"The Acme licence has 8 seats reserved{filler}{'x' * pad} "
+                   f"has a headcount target that serves as the ceiling.")
+            after = row[row.index("8 seats") + len("8 seats"):]
+            offset = after.index("as the ceiling")
+            if not 161 <= offset <= 200:
+                continue
+            landed += 1
+            assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
+                f"a FOREIGN marker {offset} chars from the figure granted the exemption")
+        assert landed >= 20, f"the rows never reached the 161-200 band (landed={landed})"
+
+    def test_a_trailing_clause_after_the_marker_never_promotes_the_figure(self) -> None:
+        """⛔ A CLOSED VERB LIST CANNOT BE A BOUND (#15045 review, P1).
+
+        `_CEILING_PREDICATE` enumerates the finite verbs that make the marker a SUBJECT, so every
+        verb NOT in it read as "no predicate" and GRANTED the exemption — fail-open by
+        construction, and it survived the sentence bound: these six spellings are silent on base
+        `de39a8bba55` and each wrote `12 > 8` at `935c299f48` on a sentence that states the ceiling
+        is 20 (`8 + 12 = 20 <= 20`, so the NAND is invented).
+
+        The bound is EXTENT (`_CEILING_TAIL_MAX_TOKENS`), because a postmodifier is a phrase and a
+        phrase still naming words five tokens on is a clause about something else — true whatever
+        verb that clause uses, which is the property a verb list cannot have.
+
+        ⚠️ STATED RESIDUAL, fail-closed: a legitimate postmodifier longer than five tokens
+        (`as the ceiling on headcount for a new team`) is refused and that ceiling is not read.
+        That is why `test_the_value_arms_do_not_fire_on_an_article_or_a_roman_looking_word`'s
+        first row is spelled `for a team` and not `for a new team` — a longer row would abstain
+        for the extent reason and stop pinning the article arm it exists for.
+
+        ⛔ MUTANT: delete the `_CEILING_TAIL_MAX_TOKENS` arm and all six mint again.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in (
+            "for contractors, and the vendor disagrees.",
+            "in the contract needs the vendor's signature.",
+            "for contractors, while the vendor varies the estimate.",
+            "in the agreement depends on the audit.",
+            "on headcount, but the buyer exceeds it.",
+            "for the period, and the licence includes the option.",
+        ):
+            row = f"The Acme licence has 8 seats reserved as the ceiling {tail}"
+            assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
+                f"a trailing clause after the marker granted the exemption on a sentence that "
+                f"states the ceiling is 20: {row!r}")
+
+    def test_a_missing_space_after_the_stop_does_not_silence_the_ceiling(self) -> None:
+        r"""⛔ EXTRACTED AND OCR TEXT DROP THE SPACE AFTER A FULL STOP (#15045 re-review, P3).
+
+        A split on `[.!?](?=\s|$)` refused `… as the ceiling.The team is growing.`, losing a real
+        `35 > 30` on an input class this module is fed constantly. The split is
+        `_SENTENCE_END` — `[.!?]` followed by end-of-text or whitespace and a CAPITAL — ⛔ not "a
+        plain `[.!?]` again", which an earlier cut of this paragraph said and which would split
+        inside `Inc.` / `2.0` and re-open the abbreviation fabrication this PR exists to close.
+        The no-space OCR spelling still ends the statement because `.The` is followed by a capital.
+        ⛔ The lowercase sentence start (`. the team is growing`) is NOT split, and is a stated
+        fail-closed residual: that ceiling is not read.
+
+        ⛔ MUTANT: restore a plain `[.!?]` split and the `Inc.` rows of
+        `test_an_abbreviation_does_not_cut_the_predicate_away` mint; restore `[.!?](?=\s|$)` and
+        these two rows go silent. Lowercase starts are not pinned — that is the residual above.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in ("as the ceiling.The team is growing.", "as the ceiling. The team is growing."):
+            ceiling = f"The Acme licence has 30 seats reserved {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a missing space after the stop silenced a real ceiling: {ceiling!r}")
+
+    def test_an_abbreviation_with_an_uppercase_continuation_still_carries_its_value(self) -> None:
+        """⛔ `Art. VI` IS NOT A SENTENCE (#15045 review, P1).
+
+        `_SENTENCE_END` ends a statement at a stop followed by whitespace and a CAPITAL, so
+        `Art. VI`, `Sched. A` and `J. Smith` DO split — and the value leg, which ran on the split
+        tail, then never saw the digit: `… as the ceiling in Art. VI, which sets it at 20.` wrote
+        `12 > 8` on a sentence stating the ceiling is 20, and is silent on base `de39a8bba55`. The
+        earlier pins all had a lowercase or digit continuation (`Acme Inc. at`, `Ltd. does`,
+        `Sched. 2`), so the uppercase continuation was the one spelling with no row.
+
+        ⛔ THE SEAM NOW ASKS THE QUESTION THIS MODULE ALREADY ANSWERS (#15045 review, P1).
+        `_statement_prefix_wide` reuses `_ABBREVIATIONS` / `_WORD_TOKEN_BEFORE` — the clause splitter's
+        own rule, with `Mr. Smith` pinned as NOT a boundary at `:4203` — instead of a second,
+        weaker one. Every abbreviation that ends in a LOWERCASE letter (`Mr.`, `Dr.`, `Ms.`,
+        `St.`, `Sched.`, `v.`) was in the hole the lookbehind left open, and four of them reached
+        this work as measured `12 > 8` fabrications that base is silent on.
+
+        ⛔ MUTANT: delete the `if bare[:1].isupper(): continue` arm from
+        `_statement_prefix_wide` and the rows below mint. ⚠️ Naming "drop the `_ABBREVIATIONS`
+        lookup" here was ANOTHER mutant that cannot fail: every row in this test puts an
+        abbreviation before a CAPITALISED word, which the capitalised-token rule already refuses,
+        so removing the lexicon reddens NOTHING (measured — the whole file stays green). ⚠️ THIS MUTANT WAS WRONG TWICE, IN OPPOSITE DIRECTIONS,
+        and both were measured: it first named "point the value leg at `tail`" while the value leg
+        ALREADY read `tail` (a no-op), and the correction then named `_statement_prefix` — the
+        NARROW twin — which also does not redden, because the narrow bound never decided a value.
+        Now that the bound is split, "point the value leg at `tail`" is a REAL mutant and reddens
+        this test. A named mutant that cannot fail is the defect this file keeps recording.
+
+        ⚠️ NOT PINNED HERE: `Sched.`/`v.` are covered by the lexicon entries added for them, and
+        the extent bound refuses the longer designator spellings whatever the split does.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in (
+            "agreed by Mr. Smith, who set it at 20.",
+            "agreed by Dr. Jones at 20.",
+            "agreed by Ms. Lee at 20.",
+            "agreed with St. Albans Council at 20.",
+            "per Sched. Alpha, which sets 20 seats.",
+            "agreed in Acme v. Beta, which set it at 20.",
+            "in Art. VI, which sets it at 20.",
+            "per Sched. A, which states 20 seats.",
+            # ⛔ THESE ROWS ARE GUARDED BY THE CAPITALISED-TOKEN RULE, **NOT** BY
+            # `_ABBREVIATIONS` — AND THEY MUST NOT BE "FIXED" BY ADDING ENTRIES TO IT
+            # (#15045 re-review, P2). An earlier cut of this comment said the designator class
+            # "is closed by `_ABBREVIATIONS`, so every common member needs its entry". That is
+            # the INVERSE of the shipped fix and following it RE-INTRODUCES A MEASURED BUG: these
+            # words are ordinary English nouns, so putting them in the shared lexicon stops a
+            # sentence from ending on them, and a negation in the next sentence then reaches the
+            # next one's share — measured, `… in the annex. Sales takes 70%…` went silent, a real
+            # conflict recorded NOWHERE. `test_a_sentence_ending_in_an_ordinary_word_still_ends
+            # _a_clause` pins that. The seam refuses to end a statement at a CAPITALISED token
+            # (`_statement_prefix_wide`), which covers `per Exh. Alpha` with no vocabulary at all.
+            # All nine were silent on base `de39a8bba55` and minted `12 > 8` on `dae097c1cc`:
+            #     Exh. / Ch. / Annex. / App. / Tab. / Vol. / Cl. / Reg. / Co.
+            "per Exh. Alpha, which sets 20 seats.",
+            "per Ch. Alpha, which sets 20 seats.",
+            "per Annex. Alpha, which sets 20 seats.",
+            "per App. Alpha, which sets 20 seats.",
+            "per Tab. Alpha, which sets 20 seats.",
+            "per Vol. Alpha, which sets 20 seats.",
+            "per Cl. Alpha, which sets 20 seats.",
+            "per Reg. Alpha, which sets 20 seats.",
+            "per Co. Alpha, which sets 20 seats.",
+            "agreed by J. Smith, who set it at 20.",
+        ):
+            row = f"The Acme licence has 8 seats reserved as the ceiling {tail}"
+            assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
+                f"an uppercase abbreviation split the value away: {row!r}")
+
+    #: ⛔ AN ORDINARY WORD A SENTENCE CAN END ON MUST NOT BE IN `_ABBREVIATIONS` (#15045
+    #: re-review, P1). The clause splitter (`_is_boundary`) refuses to end a clause at ANY token
+    #: in that lexicon, whatever follows it — so adding the contract designators `sched`, `ex`,
+    #: `art`, `para`, `exh`, `ch`, `annex`, `app`, `tab`, `vol`, `cl`, `reg`, `co` to buy the
+    #: marker seam a vocabulary it NO LONGER NEEDS made every sentence that merely ENDS in one of
+    #: those ordinary nouns run into the next one, and a negation in the following sentence then
+    #: reached the share after it. Measured for all thirteen: base `de39a8bba55` fires, the
+    #: lexicon-carrying head returned None.
+    SENTENCE_FINAL_DESIGNATOR_WORDS = (
+        "annex", "art", "app", "tab", "vol", "co", "reg", "ch", "ex", "cl", "exh", "para",
+        "sched",
+    )
+
+    def test_a_sentence_ending_in_an_ordinary_word_still_ends_a_clause(self) -> None:
+        """⛔ THIS IS THE COST SIDE OF THE DESIGNATOR LEXICON, AND IT IS A SILENCED REAL CONFLICT.
+
+        `Marketing does not take 60% of the budget in the annex. Sales takes 70% of the budget.`
+        beside `Legal takes 40% of the budget.` states a REAL over-allocation (70 + 40 = 110) —
+        the 60 % is the only denied share. Base records it; a lexicon that swallows the stop
+        after `annex` merges the two sentences, lets the `not` reach the next sentence's share,
+        and records the conflict NOWHERE.
+
+        ⛔ MUTANT: put `annex` (or any row's word) back into `_ABBREVIATIONS` and that row
+        returns None. The MARKER seam does not need them: `_statement_prefix_wide` refuses to end
+        a statement at a CAPITALISED token, which covers `Sched. A` / `Art. VI` / `Exh. Alpha`
+        without any vocabulary. ⛔ It is NOT free, and an earlier cut of this docstring claimed it
+        was ("a sentence cannot end on a capitalised word, so that rule cannot silence
+        anything") — a sentence CAN, and that is the measured fail-closed price pinned by
+        `test_the_wide_bound_keeps_a_follow_up_number_from_being_mistaken_for_a_ceiling`.
+        """
+        denied = "Marketing does not take 60% of the budget in the {word}. Sales takes 70% of the budget."
+        other = "Legal takes 40% of the budget."
+        for word in self.SENTENCE_FINAL_DESIGNATOR_WORDS:
+            verdict = check_pair(denied.format(word=word), other)
+            assert verdict is not None, (
+                f"a sentence ending in the ordinary word {word!r} did not end a clause, so a "
+                f"negation in the next sentence silenced a real 70% + 40% = 110%")
+
+    def test_an_as_postmodifier_still_states_the_ceiling(self) -> None:
+        """⛔ `, as amended` IS THE COMMONEST QUALIFIER IN LICENSING PROSE (#15045 review, P1).
+
+        `_CEILING_POSTMODIFIER` listed the prepositions a ceiling's postmodifier uses and did not
+        list `as`, so `, as amended` / `, as varied` / `, as agreed between the parties` were
+        REFUSED — a real ceiling base read (`8/8` measured `base=FIRES / head=silent`). A silent
+        recall loss is the direction this file calls worse than a fabrication, because
+        `held_pairs` then vetoes the extraction arm's own NAND and the conflict is recorded
+        NOWHERE.
+
+        ⚠️ STATED RESIDUAL, and it is wider than an earlier cut of this paragraph admitted (#15045
+        review, P2): `_CEILING_TAIL_MAX_TOKENS` is FIVE, so every SIX-TOKEN member of this family
+        is refused — `as defined in the order form`, `as amended from time to time`, `as varied
+        from time to time`, `as amended by the order form` — and `as amended from time to time`
+        is the most boilerplate qualifier in the class. That is a real recall loss, measured
+        `base=FIRES / head=silent`, and it is the fail-closed direction this module prefers —
+        but it is a LOSS, not a non-event, and a wider grammar is the follow-up rather than
+        another word list.
+
+        ⛔ MUTANT: drop `as` from `_CEILING_POSTMODIFIER` and all seven rows below go silent.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in (
+            "The Acme licence has 30 seats reserved as the ceiling, as amended.",
+            "The Acme licence has 30 seats reserved as the ceiling, as varied.",
+            "The Acme licence has 30 seats reserved as the ceiling, as adjusted annually.",
+            "The Acme licence has 30 seats reserved as the ceiling, as agreed between the parties.",
+            "The Acme licence has 30 seats reserved as the ceiling, as specified by the vendor.",
+            "The Acme licence has 30 seats reserved as the ceiling, as described above.",
+            "The Acme licence has 30 seats reserved as the ceiling, as extended.",
+        ):
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"an `as` postmodifier was refused, so a real 35 > 30 is recorded nowhere: "
+                f"{ceiling!r}")
+
+    def test_an_adjectival_postmodifier_still_states_the_ceiling(self) -> None:
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in self.ADJECTIVAL:
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"an adjectival postmodifier names no value, so the figure IS the ceiling: "
+                f"{ceiling!r}")
+
+    def test_the_discriminator_is_one_word_and_not_a_punctuation_test(self) -> None:
+        """The pin that keeps the halves one rule — a punctuation test cannot express
+        this, which is why it is a function and not a lookahead."""
+        from tortoise.constraint_incompatibility import _ceiling_marker_governs
+
+        assert _ceiling_marker_governs("reserved as the cap on headcount.") is True
+        assert _ceiling_marker_governs("reserved as the ceiling agreed in the contract.") is True
+        assert _ceiling_marker_governs("reserved as the ceiling.") is True
+        assert _ceiling_marker_governs("reserved as the ceiling, which was set at 20.") is False
+        assert _ceiling_marker_governs("reserved as the ceiling; the contract sets it at 20.") is False
+        assert _ceiling_marker_governs("reserved as the ceiling figure.") is False
+        assert _ceiling_marker_governs("reserved as the ceiling was set at 20.") is False
+        # No marker at all: not an exemption, so the allocation role stands.
+        assert _ceiling_marker_governs("reserved for staff.") is False
+        # ⛔ THE LEFT BOUND (#15045 review, P1): the marker has to be the complement of the
+        # grant. Each row here was granted by the first cut (bounded on the right only) and
+        # wrote `12 > 8`, while every one is silent on base `de39a8bba55`.
+        assert _ceiling_marker_governs(
+            "reserved. The vendor quotes the hardware as the ceiling applicable to us.") is False
+        assert _ceiling_marker_governs(
+            "reserved. The vendor quotes the hardware as the ceiling on headcount.") is False
+        assert _ceiling_marker_governs(
+            "reserved, and the hardware is booked as the ceiling on headcount.") is False
+        assert _ceiling_marker_governs(
+            "reserved by the vendor as the ceiling on headcount.") is False
+        # …and the complement of the grant is still admitted, so the bound is not a blanket no.
+        assert _ceiling_marker_governs("reserved, as the ceiling on headcount.") is True
+
+    #: ⛔ A DIGIT IS NOT A VALUE FOR THE MARKER (#15045 review, P1 — the OPEN finding two
+    #: handoffs left). The value test searched the WHOLE statement for any numeral, so an amount
+    #: in a following clause about a DIFFERENT subject refused the exemption and the figure lost
+    #: its role entirely (`_quantity_is_capacity` False, `_quantity_is_allocation` False) — the
+    #: pair abstained and even the declared bound was dropped. Every row below is
+    #: **FIRES on base `de39a8bba55` / SILENT at head** without this arm, and each keeps its
+    #: 20-seat declared bound, so the demand is compared against the STATED figure.
+    #: ⛔ THE FABRICATION SIDE IS THE MUTANT, AND IT IS `VALUE_WITHOUT_ANAPHOR` BELOW: replace the
+    #: scoped value test with `if False:` and every row that states a value — with an anaphor
+    #: (`which was set at 20`, `sets it at 20`, `the actual cap is 20`) AND without one
+    #: (`as amended to 20 seats`, `the board approved 20 more seats`) — mints `12 > 8` again.
+    #: ⛔ THE MUTANT PROVES NECESSITY, NOT SUFFICIENCY. This class reddening says the arm is
+    #: load-bearing; it does NOT say the arm refuses every value-bearing continuation, and the
+    #: first cut of the arm passed a mutant while fabricating on the no-anaphor rows. Those rows
+    #: are pinned explicitly below for that reason.
+    MARKET = (
+        # no numeral at all in the following clause — the marker closes its phrase.
+        "The Acme licence has 8 seats reserved as the ceiling; the schedule confirms this.",
+        "The Acme licence has 8 seats reserved as the ceiling, which the vendor disputes.",
+        # a numeral that is a CROSS-REFERENCE, not a ceiling value.
+        "The Acme licence has 8 seats reserved as the ceiling: see schedule 2.",
+        "The Acme licence has 8 seats reserved as the ceiling, see annex 4.",
+        "The Acme licence has 8 seats reserved as the ceiling, per clause 12.",
+        # a numeral that is a DATE, in the month-name and numeric spellings.
+        "The Acme licence has 8 seats reserved as the ceiling, signed 1 March.",
+        "The Acme licence has 8 seats reserved as the ceiling, delivery on 3 April.",
+        "The Acme licence has 8 seats reserved as the ceiling, dated 1/3/2025.",
+        "The Acme licence has 8 seats reserved as the ceiling, dated 2025-03-01.",
+        # a DESIGNATOR rather than a number — `[A-Z]{1,3}` in the cross-reference arm.
+        "The Acme licence has 8 seats reserved as the ceiling, see Appendix II.",
+        # ⛔ AND THE CLOSING BRACKET, which is the only spelling that reddens when `)` is dropped
+        # from `_CEILING_CLAUSE_TERMINATOR` (#15045 review, P2). Without this row the commit that
+        # ADDED `)` could have been reverted with a fully green suite.
+        "The Acme licence has 8 seats reserved as the ceiling), amounts vary.",
+        # ⛔ AND THE SAME REFERENCE / DATE WITH NO COMMA — one fact, one answer (#15045 review,
+        # P2). These refused while their comma spellings fired, because the exemption filtered
+        # only the text AFTER a clause terminator. Each is silent at base `de39a8bba55` in this
+        # spelling, so the row pins INTERNAL CONSISTENCY, not recall.
+        "The Acme licence has 8 seats reserved as the ceiling per clause 12.",
+        "The Acme licence has 8 seats reserved as the ceiling dated 1 March.",
+        # ⛔ A REAL MONTH AFTER A DAY IS STILL A DATE (#15045 review, P1) — the mutant for the
+        # month-name fix, so narrowing the arm cannot silently make every date a value again.
+        "The Acme licence has 8 seats reserved as the ceiling, dated 20 May.",
+        "The Acme licence has 8 seats reserved as the ceiling, dated 3 June.",
+    )
+
+    #: ⛔ THE OTHER SIDE OF THE SAME RULE, and it is a RESIDUAL rather than a fix (#15045
+    #: review, P1). A following clause whose numeral belongs to ANOTHER SUBJECT (`the fee is
+    #: 5000 dollars`) states no ceiling value, but the numeral cannot be told from a stated one
+    #: without knowing that clause's subject — and the anaphor test that tried was MEASURED
+    #: FABRICATING on every continuation that states a number without a pronoun (`the vendor
+    #: states 20`, `the contract says twenty`, `the supplier allows 20 people`). So the arm
+    #: refuses, which LOSES a real `12 > 8` that base `de39a8bba55` records: silence, the
+    #: fail-closed direction the module states it prefers over a wrong number. Left measured
+    #: rather than absorbed into a heuristic that has already failed once.
+    RESIDUAL_SILENT = (
+        "The Acme licence has 8 seats reserved as the ceiling; the fee is 5000 dollars.",
+        "The Acme licence has 8 seats reserved as the ceiling, the fee is 5000.",
+    )
+
+    #: ⛔ A CONTINUATION THAT STATES THE MARKER'S VALUE WITHOUT AN ANAPHOR (#15045 review, P2).
+    #: This is the class the FIRST cut of the arm missed, and it is the most dangerous one: a
+    #: stated value needs no pronoun, so an arm that refused only anaphor-carrying clauses
+    #: fabricated `12 > 8` on all of these while its own mutant stayed green. Held separately
+    #: from `SUBORDINATED` so the two shapes cannot be confused again — `SUBORDINATED` is
+    #: "the clause talks about the marker", this is "the clause states a number, full stop".
+    VALUE_WITHOUT_ANAPHOR = (
+        # ⛔ A VALUE BEHIND A DOCUMENT NOUN (#15045 review, P2) — the shape the cross-reference
+        # lookahead exists for. Delete that lookahead and this row fabricates `12 > 8` while the
+        # rest of the suite stays green.
+        "The Acme licence has 8 seats reserved as the ceiling, as amended by the notes 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the notes 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, as amended to 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, as varied to 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the board approved 20 more seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the supplier allows 20 people.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the amendment states 20 seats.",
+        "The Acme licence has 8 seats reserved as the ceiling; the contract sets a 20-seat allowance.",
+        # the closing bracket does NOT reach the terminator shortcut, so this one exercises the
+        # empty-tail/postmodifier path instead — kept as the bracket spelling of the same class.
+        "The Acme licence has 8 seats reserved as the ceiling), as amended to 20 seats.",
+    )
+
+    def test_a_value_for_another_subject_does_not_refuse_a_stated_ceiling(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.MARKET:
+            verdict = check_pair(ceiling, demand, constraints=[self.CAP20])
+            assert verdict is not None, (
+                "a numeral naming something else (a schedule, a date, a fee) refused the stated "
+                f"ceiling, so a real 12 > 8 is recorded NOWHERE: {ceiling!r}")
+            assert verdict.bound == 8, (
+                f"the STATED ceiling of 8 must decide, not the declared 20: {ceiling!r}")
+
+    #: ⛔ A VALUE IN THE **NEXT SENTENCE** (#15045 review, P1). The terminator shortcut grants the
+    #: exemption on the strength of "no numeral survives the value test", but `wide` is a
+    #: STATEMENT bound and never held the next sentence, so a value stated there walked straight
+    #: through and minted `12 > 8` on text whose ceiling is 20. Every row here was SILENT at the
+    #: previous head `733bfb3550aa`, so this was a NEW fabricated conflict rather than the
+    #: pre-existing sentence-boundary gap — the distinction a comment in the module got wrong
+    #: once, which is why the rows live in a test now instead of in prose.
+    #: ⛔ AND A WORD-FORM VALUE IN THE SAME CLAUSE (#15045 review, P1) is the same hole from the
+    #: other side: `a gross` / `a brace` / `a century` were quantity nouns only behind a copula,
+    #: so `… the vendor states a gross of seats` fired while `… the vendor states 144 seats` was
+    #: silent — one value, two spellings, two answers.
+    CONTINUATION_VALUE = (
+        "The Acme licence has 8 seats reserved as the ceiling, amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling; amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling: amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling) amounts vary. The vendor states 20.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a gross of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a brace of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states a century of seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, and the vendor states 144 seats.",
+        # ⛔ THE VALUE IS IN THE THIRD STATEMENT (#15045 review, P1). Reading ONE following
+        # sentence only moved the hole one statement out: the shortcut granted and minted
+        # `12 > 8` on text whose cap is stated two statements later.
+        "The Acme licence has 8 seats reserved as the ceiling, amounts vary. Delivery is monthly."
+        " The contract sets the cap at 20.",
+        # ⛔ A MONTH ABBREVIATION IS NOT A WORD STEM (#15045 review, P1). The date arm's
+        # `[a-z]*` matched ANY word starting with `sep`/`mar`/`dec`/`jun`, so these quantities
+        # were deleted as dates before the value test saw them:
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 separate seats.",
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 marked units.",
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 juniors.",
+        "The Acme licence has 8 seats reserved as the ceiling, the vendor states 20 decimal units.",
+    )
+
+    def test_a_value_in_the_next_sentence_or_a_word_form_still_refuses(self) -> None:
+        """The fabrication side of the terminator shortcut (#15045 review, P1).
+
+        Two classes, one rule: a value that the exemption cannot see must still refuse the
+        marker, because promoting the smaller figure writes a conflict on satisfiable text.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.CONTINUATION_VALUE:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a stated ceiling of 20 was replaced by 8 — a fabricated `12 > 8`: {ceiling!r}")
+
+    def test_a_value_stated_without_an_anaphor_still_refuses(self) -> None:
+        """The class the first cut of the arm missed (#15045 review, P2).
+
+        `SUBORDINATED` covers a clause that TALKS ABOUT the marker; this covers a clause that
+        simply STATES a number. The arm must refuse both, because a stated value does not need a
+        pronoun — and an arm that refused only the first fabricated `12 > 8` on every row here
+        while the mutant for the *other* shape stayed green.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.VALUE_WITHOUT_ANAPHOR:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                "a stated ceiling of 20 was replaced by the smaller figure 8: "
+                f"{ceiling!r}")
+
+    def test_a_numeral_for_another_subject_still_refuses_and_is_the_recorded_residual(self) -> None:
+        """The fail-closed side: a numeral the arm cannot attribute is REFUSED, not granted.
+
+        Delete `_CEILING_NONVALUE_NUMERAL` from the value test and every row here (plus the
+        `SUBORDINATED` and `VALUE_WITHOUT_ANAPHOR` spellings) mints `12 > 8` on a sentence stating
+        20 — which pins the recall COST where the next lane reads it instead of asserting it away
+        in prose. ⛔ It pins necessity only: the other two tuples are what prove the arm refuses
+        the value-bearing spellings themselves.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.RESIDUAL_SILENT:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a numeral for another subject was read as the ceiling: {ceiling!r}")
+
+    def test_a_following_clause_that_states_the_markers_own_value_still_refuses(self) -> None:
+        """The fabrication side of the same arm — the mutant named above.
+
+        A following clause that REFERS BACK to the marker (`which` / `it` / `the actual cap`)
+        and states a value IS the marker's value, so the smaller figure must not be promoted.
+        These are the `SUBORDINATED` spellings that carry a number, asserted on the exemption
+        itself so a regression reddens here and not only through `check_pair`.
+        """
+        from tortoise.constraint_incompatibility import _ceiling_marker_governs
+
+        for after in (
+            "reserved as the ceiling, which was set at 20.",
+            "reserved as the ceiling, which the vendor set at 20.",
+            "reserved as the ceiling, and the actual cap is 20.",
+            "reserved as the ceiling; the contract sets it at 20.",
+            "reserved as the ceiling: the contract sets it at 20.",
+            "reserved as the ceiling per Sched. Alpha, which sets 20 seats.",
+        ):
+            assert _ceiling_marker_governs(after) is False, (
+                f"a following clause stated the marker's OWN value, so the smaller figure must "
+                f"not become the ceiling: {after!r}")
+
+    #: A noun that merely ENDS in an adjective suffix — the round-43 bare-noun fabrication
+    #: with a different spelling, and one that states no value for `_CEILING_CARRIES_A_VALUE`
+    #: to catch. Measured at `884cf8fb921`: silent at base `de39a8bba55`, minting `12 > 8`
+    #: (8 + 12 = 20 <= 20) on this branch.
+    #: ⛔ SAME CLAUSE ON PURPOSE. The two-sentence form
+    #: (*"…8 seats reserved. The vendor quotes the pool as the ceiling total."*) is closed by
+    #: the LEFT bound (`_CEILING_MARKER_ADJACENT`), so it does NOT exercise the adjectival
+    #: gate — an earlier draft of this test used it and stayed green with the gate deleted.
+    #: ⛔ THESE MUST NOT BE THE IMPLEMENTATION'S OWN LIST. This tuple used to be
+    #: character-for-character `_CEILING_NOUN_ADJUNCT`, so the pin could only prove the set
+    #: worked — it could not prove the CLASS was closed, and 285 fabricating rows sat behind a
+    #: green test. The rows below are deliberately OUTSIDE that frozenset: they are caught by the
+    #: STRUCTURAL rule (an adjective-suffix word with nothing but punctuation after it is a NOUN),
+    #: which is what closes the class. `_CEILING_NOUN_ADJUNCT` remains as the always-refuse list
+    #: for the measured nouns that also take a complement.
+    ADJECTIVE_SUFFIX_NOUN = (
+        "total", "summary", "objective", "approval", "document", "proposal",
+        # outside the implementation's list — these are what make the pin non-circular
+        "statement", "commitment", "payment", "salary", "capital", "principal", "table",
+        "Federal", "Regional", "Official", "Internal",
+    )
+
+    #: ⛔ THE COST SIDE OF THE SAME GATE (#15045 re-review, P1). A CLOSED SET OF ADMITTED
+    #: ADJECTIVES was tried here and it was WORSE than the bug: base `de39a8bba55` grants any
+    #: comma-separated tail, so a stated ceiling with a comma-separated adjective postmodifier
+    #: is a conflict base RECORDED, and the closed set silenced every one of the rows below —
+    #: a real `35 > 30` recorded NOWHERE, which this file calls the worse direction. The set is
+    #: now the six NOUN adjuncts only; every other word keeps base's recall.
+    #: ⛔ MUTANT: replace `_CEILING_NOUN_ADJUNCT` with a closed set of ADMITTED adjectives and
+    #: these rows go silent while the noun-adjunct rows stay green — the swap a future lane would
+    #: make, which is why it is pinned rather than described.
+    COMMA_SEPARATED_ADJECTIVE = (
+        ", consistent with the master agreement.",
+        ", significant for all staff.",
+        ", relevant to this order.",
+        ", equivalent to the standard.",
+        ", sufficient for now.",
+        ", comparable to last year.",
+        ", reasonable in the circumstances.",
+        ", contractual in nature.",
+        ", nominal in this period.",
+        ", annual in this period.",
+    )
+
+    def test_a_comma_separated_adjective_still_states_the_ceiling(self) -> None:
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in self.COMMA_SEPARATED_ADJECTIVE:
+            ceiling = "The Acme licence has 30 seats reserved as the ceiling" + tail
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a comma-separated adjective postmodifier was refused, so a real 35 > 30 is "
+                f"recorded nowhere: {ceiling!r}")
+
+    def test_a_sentence_final_adjective_suffix_noun_is_not_attachment(self) -> None:
+        """⛔ AN ADJECTIVAL TOKEN MUST GOVERN SOMETHING (P1).
+
+        `as the ceiling applicable to us` is an ADJECTIVE postmodifying the marker. `as the
+        ceiling total` is a NOUN, and the statement says that noun is the ceiling rather than
+        the figure — so the 8 seats stay an allocation of the 20-seat pool.
+
+        ⛔ NOT COVERED BY `_CEILING_TAIL_MAX_TOKENS`: the tail here is ONE token, far inside
+        the five-token bound, so the extent test cannot see it. The two guards are orthogonal
+        and this row is the one that proves the adjectival gate is load-bearing.
+
+        ⛔ MUTANT: drop the `_CEILING_ADJECTIVAL` gate and every row mints `12 > 8`.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        # ⛔⛔ AND A QUALIFIER AFTER THE NOUN DOES NOT MAKE IT AN ADJECTIVE (#15045 re-review,
+        # P1). The gate used to fire only when NOTHING followed the suffix-word, so appending
+        # the very postmodifier this PR added for recall switched it off and every row below
+        # fabricated `12 > 8` on text base `de39a8bba55` is silent on. Structural distinction,
+        # not a longer list: an ADJECTIVE's complement follows it directly (`applicable to us`),
+        # while a HEAD NOUN ends its noun phrase at the comma (`total, as amended`).
+        #: ⚠️ THE ` in the contract.` VARIANT IS THE MEASURED BOUNDARY OF THIS RULE, and it is
+        #: excluded for the nouns caught STRUCTURALLY (not by `_CEILING_NOUN_ADJUNCT`). A noun
+        #: with a PREPOSITIONAL complement and no comma (`… as the ceiling statement in the
+        #: contract`) is structurally identical to a real adjective (`… current in the contract`),
+        #: so no lexical or structural rule separates them — that needs a POS tagger, and it is
+        #: the residual recorded on the gate. Those nouns are pinned for the bare, comma and
+        #: sentence-final spellings instead, which is where 285 of the measured 365 rows lived.
+        from tortoise.constraint_incompatibility import _CEILING_NOUN_ADJUNCT
+
+        for noun in self.ADJECTIVE_SUFFIX_NOUN:
+            tails = ["", ", as amended.", ", as varied."]
+            if noun in _CEILING_NOUN_ADJUNCT:
+                tails.append(" in the contract.")
+            for tail in tails:
+                if tail.startswith(", subject") and noun != "total":
+                    continue  # one row is enough for the comma case
+                ceiling = f"The Acme licence has 8 seats reserved as the ceiling {noun}{tail}"
+                assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                    f"a noun adjunct with a trailing qualifier was read as an adjectival "
+                    f"postmodifier: {ceiling!r}")
+
+    #: `set` / `put` are participles with no `-ed`/`-ing` ending. A stated ceiling using them
+    #: was SILENT while its `agreed`/`fixed` siblings fired — a real `35 > 30` recorded
+    #: nowhere (#15045 review round 2, P2).
+    #: ⚠️ Every row must also fit `_CEILING_TAIL_MAX_TOKENS` (five), or it is refused by the
+    #: extent bound for an unrelated reason: *"put in place by the order form"* is SEVEN
+    #: tokens and is refused as a clause, which is the documented fail-closed residual and
+    #: not this defect. The rows below are 4-5 tokens so this test grades the participle.
+    IRREGULAR_PARTICIPLE = (
+        "The Acme licence has 30 seats reserved as the ceiling set by the contract.",
+        "The Acme licence has 30 seats reserved as the ceiling set in the order form.",
+        "The Acme licence has 30 seats reserved as the cap put by the order form.",
+        # the `-ed` siblings, kept so one class owns the spelling set
+        "The Acme licence has 30 seats reserved as the ceiling agreed in the contract.",
+        "The Acme licence has 30 seats reserved as the ceiling fixed in the contract.",
+    )
+
+    def test_an_irregular_participle_still_states_the_ceiling(self) -> None:
+        """⛔ A PARTICIPLE NEED NOT END IN `-ed`/`-ing` (P2).
+
+        ⛔ MUTANT: remove `set\\b|put\\b` from `_CEILING_POSTMODIFIER` and the first three
+        rows go silent while the `-ed` rows keep firing — a recall hole with a green suite.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in self.IRREGULAR_PARTICIPLE:
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a stated ceiling was refused, so a real 35 > 30 is recorded nowhere: {ceiling!r}")
+
+    def test_a_leading_dot_decimal_reads_the_same_in_a_range(self) -> None:
+        """⛔ ONE FACT, ONE TYPING (P2) — `.5` and `0.5` are the same number.
+
+        `_RANGE_DIGITS` required a leading DIGIT, so `between .5% and 2%` did not read as a
+        range while `between 0.5% and 2%` did, and `extract_quantities` — a public entry
+        point — returned DIFFERENT quantity lists for the two spellings: the `.5` term stayed
+        in the `pct` pool while its partner landed in `pct:budget`, so the two never summed.
+
+        ⛔ MUTANT: restore `_RANGE_DIGITS = r"\\d[\\d.,]{0,40}"`.
+        """
+        dot = extract_quantities("Between .5% and 2% of the budget.")
+        zero = extract_quantities("Between 0.5% and 2% of the budget.")
+        assert [(q.value, q.unit) for q in dot] == [(q.value, q.unit) for q in zero]
+        # ⛔ THE `N to .5` SPELLING IS THE SAME FACT AND WAS STILL TWO TYPINGS (#15045
+        # re-review, P2): `_RANGE_BEFORE` was made leading-dot aware and `_RANGE_AFTER` was
+        # left spelling its own `\d[\d.,]*`, so the `.5` END of a range was invisible to the
+        # after-test. Measured on `dae097c1cc`: `3% to .5%` kept `3` as an EXACT share with its
+        # partner dropped while `3% to 0.5%` refused the range — a wrong reading of a range on
+        # the spelling that lost the dot. The two ends are one rule via `_RANGE_DIGITS`.
+        for spelling in ("Marketing takes 3% to .5% of the budget.",
+                         "Marketing takes 3% to 0.5% of the budget."):
+            assert [(str(q.value), q.unit) for q in extract_quantities(spelling)] == [], (
+                f"the two ends of a range type differently: {spelling!r}")
+
+    #: ⛔ A KNOWN FAIL-OPEN, PINNED AS `xfail` RATHER THAN ASSERTED AWAY (#15045 re-review, P1).
+    #:
+    #: `_CEILING_TAIL_MAX_TOKENS` is a BOUND and `_CEILING_PREDICATE` is a CLOSED verb list, and a
+    #: clause that RESOLVES INSIDE the five-token budget with a verb outside the list is seen by
+    #: NEITHER. All NINE rows below are SILENT on base `de39a8bba55` and MINT `12 > 8` on this
+    #: branch (8 + 12 = 20 <= 20), so they are a regression of the class this change exists to
+    #: close — and they are pinned so the gap cannot quietly become permanent.
+    #:
+    #: ⛔ CLOSING IT NEEDS PART-OF-SPEECH TAGGING. Distinguishing `on headcount rises` (a verb)
+    #: from `for the northern region` (a prepositional phrase) requires knowing where the noun
+    #: phrase ENDS, which this module has no tagger for. A shape rule (`\w+s`) was tried and
+    #: REFUSED a pinned real ceiling (`agreed for civil works`), which is the measured reason it
+    #: is not the fix. `xfail(strict=True)` means a real fix FAILS this pin and must delete it.
+    #:
+    #: ⛔⛔ AN EARLIER CUT OF THIS PARAGRAPH CLAIMED THESE ROWS ARE **UNGRAMMATICAL**, "so real
+    #: English always supplies a relative pronoun, a conjunction, a comma or a semicolon, and each
+    #: of those IS refused". THAT IS FALSE AND A REVIEW MEASURED IT (#15045 re-review, P2). The
+    #: finite verb does not follow the NOUN PHRASE directly — it follows the POSTMODIFIER, so
+    #: `the ceiling on headcount rises each year` is a well-formed clause and `as` is the ordinary
+    #: temporal `as` ("while"). These rows are ORDINARY PROSE and they mint `12 > 8` on
+    #: satisfiable text (base `de39a8bba55` is silent):
+    #:
+    #:     "…has 8 seats reserved as the ceiling on headcount rises each year."
+    #:     "… for contractors grows." / " per the contract changes." / " in the contract increases."
+    #:
+    #: They are in the pin below so the gap is on the record as reachable, not hypothetical. A
+    #: justification that makes a gap look unreachable when ordinary prose reaches it is the same
+    #: defect as a pin that cannot fail.
+    @pytest.mark.xfail(
+        strict=True,
+        reason="known fail-open: a clause resolving inside the 5-token extent budget whose verb "
+               "is outside _CEILING_PREDICATE; closing it needs POS tagging "
+               "(see the _CEILING_TAIL_MAX_TOKENS docstring)",
+    )
+    def test_a_clause_that_resolves_inside_the_extent_budget_is_a_known_gap(self) -> None:
+        demand = "Twelve people need access to the Acme licence."
+        gap = (
+            "The Acme licence has 8 seats reserved as the ceiling on headcount varies.",
+            "The Acme licence has 8 seats reserved as the ceiling for contractors varies by site.",
+            "The Acme licence has 8 seats reserved as the ceiling per the contract differs.",
+            "The Acme licence has 8 seats reserved as the ceiling on headcount needs approval.",
+            "The Acme licence has 8 seats reserved as the ceiling for contractors includes the pool.",
+            # ⛔ ORDINARY PROSE, not the ungrammatical shapes the paragraph above used to claim:
+            # a finite verb after a POSTMODIFIER, with the temporal `as` of `as the ceiling`.
+            "The Acme licence has 8 seats reserved as the ceiling on headcount rises each year.",
+            "The Acme licence has 8 seats reserved as the ceiling for contractors grows.",
+            "The Acme licence has 8 seats reserved as the ceiling per the contract changes.",
+            "The Acme licence has 8 seats reserved as the ceiling in the contract increases.",
+        )
+        for ceiling in gap:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a clause resolving inside the extent budget was read as a postmodifier: "
+                f"{ceiling!r}")
+
+    #: A deliberately UNFAMILIAR spread of capitalised title/company abbreviations — most absent
+    #: from `_ABBREVIATIONS` on purpose. #15045 re-review, P0: `_statement_prefix` cut the
+    #: statement at any unlisted title, the value test never saw the stated ceiling, and
+    #: `8 + 12 = 20 <= 20` wrote `12 > 8`. Measured at `4d3af98a83a`: 192 of 272 rows fabricated,
+    #: every one SILENT on base `de39a8bba55` — a regression this PR introduced.
+    #: ⛔ THE LIST DELIBERATELY CONTAINS TITLES NO LEXICON WOULD CARRY (`Qq.`, `Xyz.`, `Bp.`,
+    #: `Jj.`). The class is closed STRUCTURALLY — a token beginning with a capital is not
+    #: sentence-final — so a patch that "fixes" the sweep by ADDING ENTRIES to `_ABBREVIATIONS`
+    #: still fails here. That was tried: `Assoc.`/`Attys.`/`Trustees.` added, next sweep produced
+    #: `Solic.`/`Trust.`/`Accts.`, 192 still leaked.
+    TITLE_ABBREVIATIONS = (
+        "Col.", "Co.", "Hon.", "Gen.", "Capt.", "Sgt.", "Ald.", "Assoc.", "Assocs.", "Insp.",
+        "Supt.", "Cmdr.", "Pres.", "Mx.", "Ns.", "Pte.", "Esq.", "Gov.", "Rep.", "Attys.",
+        "Trustees.", "Mfrs.", "Distribs.", "Natl.", "Intl.", "Fed.", "Mun.", "Solic.", "Trust.",
+        "Accts.", "Qq.", "Xyz.", "Bp.", "Jj.",
+    )
+    #: Value spellings that state a DIFFERENT ceiling, including the non-digit ones — those are
+    #: the spellings that survived when only the digit rule was in place.
+    VALUE_SPELLINGS = ("at 20", "at twenty", "at a hundred", "at XX", "at xx", "at 20ish",
+                       "at two dozen", "at a gross")
+
+    def test_an_unlisted_title_never_fabricates(self) -> None:
+        """⛔ A MISJUDGED SENTENCE CUT MUST NOT BE ABLE TO HIDE A STATED VALUE (P0).
+
+        Every row states a ceiling of 20 or another number, so `8 + 12 = 20 <= 20` is satisfiable
+        and ANY verdict is a fabricated constraint.
+
+        ⛔ MUTANT: restore `len(bare) == 1` in `_statement_prefix_wide` (only an INITIAL is
+        exempt) and the unfamiliar titles mint again — the shape that shipped at `4d3af98a83a`.
+        ⚠️ Naming `_statement_prefix` here was a NO-OP: the narrow twin ALREADY carries exactly
+        that rule, so the instruction changed nothing and the mutant could not fail.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        fabricated = [f"{abbr} / {value}"
+                      for abbr in self.TITLE_ABBREVIATIONS
+                      for value in self.VALUE_SPELLINGS
+                      if check_pair(
+                          f"The Acme licence has 8 seats reserved as the ceiling agreed by "
+                          f"{abbr} Smith {value} seats.",
+                          demand, constraints=[self.CAP20]) is not None]
+        assert fabricated == [], (
+            f"a stated value was hidden by a misjudged sentence cut and the allocation became a "
+            f"ceiling: {fabricated[:8]}")
+
+    #: First clauses whose LAST token is CAPITALISED — the shape the wide bound deliberately does
+    #: not split at. These are the rows that expose the two-bound split: the value test must still
+    #: see a title abbreviation, while the structural tests must keep the shorter statement or the
+    #: real `35 > 30` is lost to the extent budget.
+    CAPITALISED_FINAL_CLAUSE = (
+        "as the ceiling for the UK",
+        "as the ceiling agreed with Contoso",
+        "as the ceiling documented in the SOW",
+        "as the cap applicable to Acme",
+    )
+
+    def test_the_two_bounds_are_split_and_neither_subsumes_the_other(self) -> None:
+        """⛔ ONE BOUND CANNOT DO BOTH JOBS, AND THIS PIN PROVES IT (#15045 re-review, P1).
+
+        ⛔ THIS TEST REPLACES A NON-DISCRIMINATING ONE. The earlier version used
+        `… as the ceiling on headcount.` — a LOWERCASE-final first sentence, the one shape the
+        widened bound does not touch — and it PASSED with the pre-change module swapped in, so it
+        proved nothing about the change it was named for.
+
+        The two halves:
+        * STRUCTURE — a capitalised-final clause followed by a sentence with NO number must still
+          record its real `35 > 30`. With the wide bound used structurally, the second sentence
+          entered the extent budget and these went silent (35 of 84 rows measured).
+        * VALUE — a title abbreviation must not hide the stated value, which is what the wide
+          bound is for.
+
+        ⛔ MUTANT: use `_statement_prefix_wide` for `tail` too (collapse the bounds) and the
+        STRUCTURE half reddens; point the value test at `tail` instead of `wide` and the VALUE
+        half reddens. Both were applied and both were confirmed.
+        ⚠️ THIS DOCSTRING DESCRIBED TWO HALVES WHILE THE BODY ASSERTED ONE, and the reviewer was
+        right to call it out: with only the structural loop, the test PASSED on the all-narrow
+        build, so it did not show that "neither subsumes the other" at all. The value half is
+        added below so the name is true.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        # STRUCTURE: the narrow bound is what keeps a real 35 > 30 out of the extent budget.
+        for clause in self.CAPITALISED_FINAL_CLAUSE:
+            ceiling = f"The Acme licence has 30 seats reserved {clause}. Support renews in March."
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"the wide bound was used structurally, so a real 35 > 30 was lost to the extent "
+                f"budget: {ceiling!r}")
+        # VALUE: the wide bound is what keeps a title abbreviation from hiding the stated ceiling.
+        for abbr in ("Col.", "Hon.", "Assoc.", "Qq."):
+            ceiling = (f"The Acme licence has 8 seats reserved as the ceiling agreed by "
+                       f"{abbr} Smith at 20.")
+            assert check_pair(ceiling, "Twelve people need access to the Acme licence.",
+                              constraints=[self.CAP20]) is None, (
+                f"the narrow bound was used for the value test, so a title abbreviation hid the "
+                f"stated ceiling and the allocation became a capacity: {ceiling!r}")
+
+    def test_the_wide_bound_keeps_a_follow_up_number_from_being_mistaken_for_a_ceiling(self) -> None:
+        """⛔ …AND THE WIDE BOUND'S PRICE IS RECORDED, NOT HIDDEN (#15045 re-review, P1).
+
+        When the first sentence ends on a CAPITALISED word and the next sentence states a number,
+        the value test cannot tell that number from a stated ceiling, so the ceiling is REFUSED.
+        That is the fail-closed price of never letting a title abbreviation hide a value, and it is
+        pinned here so the next reader sees the trade rather than a claim that there is none.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling agreed with Contoso. "
+            "We have five teams.",
+            demand, constraints=[self.CAP]) is None, (
+            "the documented fail-closed residual no longer holds — if the wide bound got "
+            "smarter, delete this pin and restore the conflict")
+        # A LOWERCASE-final first clause is unaffected: its number-bearing follow-up is read only
+        # through the anaphor rule, so a plain mention of a number does not refuse.
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling on headcount. "
+            "We have five teams.",
+            demand, constraints=[self.CAP]) is not None
+
+    def test_a_bare_clause_segment_terminator_still_states_the_ceiling(self) -> None:
+        """⛔ `;` AND `:` ARE PUNCTUATION THAT CARRIES NO WORDS (#15045 re-review, P2).
+
+        `… as the ceiling;` / `… as the ceiling:` are complete statements, and base
+        `de39a8bba55` read both. Omitting them from the empty-tail strip set REFUSED a real
+        `35 > 30` — the recall direction, which this module calls worse than silence because the
+        conflict is then recorded NOWHERE. When something DOES follow, the value and predicate
+        tests still run, so `; the contract sets it at 20` stays refused.
+
+        ⛔ MUTANT: drop `;` and `:` from the strip set.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for terminator in (";", ":"):
+            ceiling = f"The Acme licence has 30 seats reserved as the ceiling{terminator}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a bare clause terminator silenced a real 35 > 30: {ceiling!r}")
+        for tail in ("; the contract sets it at 20.", ": the contract sets it at 20."):
+            ceiling = f"The Acme licence has 8 seats reserved as the ceiling{tail}"
+            assert check_pair(ceiling, "Twelve people need access to the Acme licence.",
+                              constraints=[self.CAP20]) is None, (
+                f"a terminator stating a different ceiling was read as 8: {ceiling!r}")
+
+    #: Follow-up sentences that contain a VALUE NOUN but name a DIFFERENT quantity — the noun
+    #: heads its own phrase (`the total cost`, `the value of the contract`), so it is not a
+    #: back-reference to the marker's ceiling. #15045 re-review, P1: matching the noun merely
+    #: APPEARING silenced 30 of 120 numeric follow-ups that base `de39a8bba55` recorded, and 12 of
+    #: 17 realistic rows — a real conflict recorded NOWHERE, the direction this module calls
+    #: worse than a fabrication because `held_pairs` then vetoes the extraction arm's own NAND.
+    NOT_A_BACK_REFERENCE = (
+        "The total cost of the rollout is 5000 dollars.",
+        "The value of the contract is 9000 dollars.",
+        "The level of support is 3 tiers.",
+        "The amount of the fee is 400 dollars.",
+        "The capacity of the datacentre is 3 racks.",
+        "The count of tickets last year was 900.",
+        # ⚠️ `The number of sites is 7.` is NOT in this tuple and it is the measured boundary of
+        # the rule. `number` is TIER-1 vocabulary — the original base words, left UNANCHORED
+        # because `the number at 20` genuinely is the value — so `the number of licences at 20`
+        # is read (correct) and `the number of sites is 7` is ALSO read (fail-closed: that
+        # ceiling is refused). No lexical rule separates the two; the alternative (anchor tier-1
+        # too) fabricated 18 spellings, which is the worse direction. Pinned below.
+    )
+
+    def test_a_value_noun_heading_another_phrase_is_not_a_back_reference(self) -> None:
+        """⛔ A VALUE NOUN MUST END ITS PHRASE AND INTRODUCE THE NUMBER (P1).
+
+        Every row below is a follow-up sentence whose value noun heads a LONGER phrase naming an
+        unrelated quantity. Reading it as a back-reference pulled that unrelated number in and
+        REFUSED a real `35 > 30`, losing the conflict entirely.
+
+        ⛔ MUTANT: remove the `(?=\\s*,?\\s*(?:at|to|is|was|…)\\b)` lookahead from
+        `_CEILING_VALUE_ANAPHOR` and every row goes silent.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        lost = []
+        for tail in self.NOT_A_BACK_REFERENCE:
+            ceiling = f"The Acme licence has 30 seats reserved as the ceiling. {tail}"
+            if check_pair(ceiling, demand, constraints=[self.CAP]) is None:
+                lost.append(tail)
+        assert lost == [], f"an unrelated value noun silenced a real 35 > 30: {lost}"
+
+    def test_the_tier1_ambiguity_is_a_pinned_fail_closed_residual(self) -> None:
+        """⛔ `the number of <X>` CANNOT BE RESOLVED LEXICALLY, AND IT FAILS CLOSED (P0 boundary).
+
+        `number` is TIER-1 vocabulary — the original base words, left UNANCHORED because
+        `the number at 20` and `the number of licences at 20` genuinely ARE the marker's value.
+        The cost is that an UNRELATED `the number of sites is 7` is also read as a back-reference
+        and refuses the ceiling. That is the fail-closed direction (a ceiling not read, never a
+        fabricated one), and anchoring tier-1 as well was measured at 18 FABRICATED spellings —
+        the worse direction. Pinned so a future change to the tier split has to face both sides.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        # The real back-reference IS read (this is what tier-1 buys).
+        assert check_pair(
+            "The Acme licence has 8 seats reserved as the ceiling on headcount. "
+            "The contract sets the number of licences at 20.",
+            "Twelve people need access to the Acme licence.",
+            constraints=[self.CAP20]) is None
+        # …and the unrelated one is refused, fail-closed. If this ever starts firing, the tier-1
+        # anchor got smarter — delete this pin and widen `NOT_A_BACK_REFERENCE`.
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling. The number of sites is 7.",
+            demand, constraints=[self.CAP]) is None
+
+    def test_a_real_back_reference_still_states_the_ceiling(self) -> None:
+        """…and the narrowing did not break the back-reference it exists for (P1 companion).
+
+        The lookahead applies to the `the <value noun>` arm ONLY. A pronoun needs no complement,
+        so `Its maximum is 20` must still carry the value — and a bare `the bound at 20` must too.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in ("It is 20.", "Its maximum is 20.", "The contract sets the same at 20.",
+                     "The contract sets the ceiling at 20.", "The bound is 20."):
+            ceiling = f"The Acme licence has 8 seats reserved as the ceiling on headcount. {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a real back-reference stopped carrying its value: {ceiling!r}")
+
+    #: Back-references that insert ONE word between `the` and the value noun — a possessive or an
+    #: attributive. #15045 handoff, P1: the anaphor required the noun to follow `the` ADJACENTLY,
+    #: so a single inserted word defeated it and the smaller figure was promoted. Every row below
+    #: was SILENT at base `de39a8bba55` and minted `12 > 8` on a sentence stating 20.
+    ONE_WORD_BEFORE_THE_NOUN = (
+        "The contract sets the licence ceiling at 20.",
+        "The contract's ceiling is 20.",
+        "The vendor's cap is 20.",
+        "The contracted level is 20.",
+        "The agreed total is 20.",
+        "The licence's maximum is 20.",
+    )
+
+    def test_one_attributive_word_does_not_defeat_the_back_reference(self) -> None:
+        """⛔ ONE INSERTED WORD MUST NOT DEFEAT THE ANAPHOR (P1).
+
+        `\\bthe\\s+ceiling\\b` was adjacency-bound, so `the contract's ceiling`, `the licence
+        ceiling` and `The contracted level` all read as NO back-reference and the allocation was
+        promoted to a capacity on text that states 20.
+
+        ⛔ MUTANT: remove the `(?:\\w+(?:'s)?\\s+)?` modifier from `_CEILING_VALUE_ANAPHOR` and
+        every row mints `12 > 8`.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in self.ONE_WORD_BEFORE_THE_NOUN:
+            ceiling = (f"The Acme licence has 8 seats reserved as the ceiling on headcount. {tail}")
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"one attributive word defeated the back-reference and the allocation became a "
+                f"capacity: {ceiling!r}")
+
+    def test_a_second_attributive_word_is_a_different_phrase(self) -> None:
+        """…and the allowance is ONE word, not a phrase (P0 companion).
+
+        `the total cost of the rollout` and `the level of support` name a DIFFERENT quantity, so
+        they must not be read as back-references — that was the P1 in the opposite direction.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in ("The total cost of the rollout is 5000 dollars.",
+                     "The level of support is 3 tiers.",
+                     "The value of the contract is 9000 dollars.",
+                     "The count of sites is 5."):
+            ceiling = f"The Acme licence has 30 seats reserved as the ceiling. {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a phrase naming another quantity silenced a real 35 > 30: {ceiling!r}")
+
+    #: Possessives and MULTI-WORD attributives before the value noun, including the U+2019
+    #: apostrophe that extracted/OCR text actually produces, hyphenated compounds and abbreviation
+    #: possessives. #15045 review, P0: the first cut admitted exactly ONE ASCII-possessive word, so
+    #: every other shape fell through and `8` became the capacity on text that states 20. All
+    #: silent at base `de39a8bba55`.
+    POSSESSIVE_AND_MULTIWORD = (
+        "The contract\u2019s ceiling is 20.",
+        "The vendor\u2019s cap is 20.",
+        "The contract's ceiling is 20.",
+        "The Acme contract's ceiling is 20.",
+        "The agreed annual total is 20.",
+        "The per-seat cap is 20.",
+        "The co.'s cap is 20.",
+        "The contract's (revised) ceiling is 20.",
+        "The vendor\u2019s ceiling of 20 seats applies.",
+    )
+
+    def test_a_possessive_or_multi_word_back_reference_is_still_read(self) -> None:
+        """⛔ THE ATTRIBUTIVE RUN IS OPEN, NOT CAPPED AT ONE WORD (P0).
+
+        The one-word cap was wrong twice: it left two-word attributives and the U+2019 possessive
+        fabricating, and it was never what rejected `the total cost of the rollout` — the ANCHOR
+        is (`total` must lead to `is/at/to`). Widening the run to hyphens, abbreviations and
+        parentheses keeps that negative control firing (pinned in the companion test below).
+
+        ⛔ MUTANT: restore the single-word form `(?:\\w+(?:'s)?\\s+)?` and these rows mint `12 > 8`.
+        ⚠️ RESIDUAL: a hyphenated COMPOUND whose noun is the second element
+        (`The licence-ceiling is 20.`) is read as one token by the prefix and is not matched.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in self.POSSESSIVE_AND_MULTIWORD:
+            ceiling = f"The Acme licence has 8 seats reserved as the ceiling on headcount. {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a possessive or multi-word back-reference was not read, so the allocation "
+                f"became a capacity: {ceiling!r}")
