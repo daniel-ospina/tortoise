@@ -1590,10 +1590,19 @@ export async function resolveBlock(
   // `300ms` assertion in `tortoise-volunteer.test.ts` non-deterministic (2 of 3
   // runs red on a green tree). The message is supposed to name the BUDGET the
   // attempt was given (the only thing an operator can act on), so the budget is
-  // now the configured total minus what completed attempts actually spent: the
-  // first attempt's figure is exactly `cfg.timeoutMs` by construction, and the
-  // one-deadline bound above is preserved because the remainder only shrinks by
-  // time already spent.
+  // now CARRIED: the first attempt is handed exactly `cfg.timeoutMs`, and each
+  // later one is handed what remains after the commands that already ran.
+  //
+  // ⛔ WHAT IS CONSERVED IS THE *REMAINING* BUDGET, NOT THE SUM OF WHAT IS HANDED
+  // OUT (review round 5, measured). `handed₁ = T` and `handed₂ = T − spent₁`, so
+  // the SUM of handed budgets is `2T − spent₁`, which EXCEEDS `T` for any chain of
+  // two or more — only the chain's cumulative EXECUTION time is bounded by `T`.
+  // And the figure charged per attempt is the wall clock spent inside
+  // `runReflexCommand`, so the loop's own work between attempts (`parseReflexJson`
+  // over a large stdout, the `continue`) is NOT charged. So the precise bound the
+  // one-deadline sentence above states is: the whole chain's wall clock is bounded
+  // by `cfg.timeoutMs` PLUS the inter-attempt overhead — not by `cfg.timeoutMs`
+  // exactly, and not by any sum of the budgets handed to attempts.
   let remaining = cfg.timeoutMs;
   for (const command of chain) {
     if (remaining <= 0) {

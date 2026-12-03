@@ -4812,9 +4812,34 @@ class TestProductRootMarkerContract:
             "200, and curl leaves an `-o` file it never wrote UNTOUCHED — so without "
             "the removal the grep reads the PREVIOUS attempt's document and the "
             "poll certifies a deploy it never read.")
-        assert remove_at < probe_at, (
-            f"`rm -f \"$SHA_BODY\"` sits AFTER the fetch (remove at {remove_at}, "
-            f"probe at {probe_at}) — it then deletes the document it just fetched")
+        for_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip().startswith("for i in $(seq 1 $MAX_ATTEMPTS); do")), None)
+        done_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip() == "done"), None)
+        assert for_at is not None and done_at is not None, (
+            "the `Poll deploy completion` step no longer has its bounded retry "
+            f"loop (for at {for_at}, done at {done_at}) — this row's subject")
+        # ⛔ PER ATTEMPT, not merely before the fetch (review round 5, measured):
+        # hoisting `rm -f "$SHA_BODY"` ABOVE the `for` left every positional pin
+        # above GREEN and the seeded arm green too (the stub's contract is a
+        # static URL→response map, so it cannot express "attempt 1 wrote it,
+        # attempt 2 answered header-only"). The property the fix exists to
+        # guarantee is that attempt N never reads attempt N-1's file.
+        assert for_at < remove_at < done_at, (
+            f"`rm -f \"$SHA_BODY\"` is not INSIDE the retry loop (loop at "
+            f"{for_at}, remove at {remove_at}, done at {done_at}) — hoisted above "
+            "the loop it runs once, so a LATER attempt that answers header-only "
+            "still greps an EARLIER attempt's document: the same stale-document "
+            "state, one attempt up, and `[ \"$D\" = \"200\" ]` still passes")
+        _remove_line = poll_code.splitlines()[remove_at]
+        _probe_line = poll_code.splitlines()[probe_at]
+        assert (len(_remove_line) - len(_remove_line.lstrip())
+                == len(_probe_line) - len(_probe_line.lstrip())), (
+            "`rm -f \"$SHA_BODY\"` is not at the same nesting depth as the fetch "
+            f"it protects ({_remove_line!r} vs {_probe_line!r}) — a depth change "
+            "is how the removal escapes the loop while staying textually first")
 
         assert "https://premiselabs.co/tortoise" in poll_flat, (
             "the poll's commit-scoped probe no longer reads "
@@ -4853,13 +4878,28 @@ class TestProductRootMarkerContract:
             .get("run") or "")
         deploy_code = "\n".join(
             ln for ln in deploy_run.splitlines() if not ln.lstrip().startswith("#"))
-        write_at = deploy_code.find('>> "$STAGE/product.html"')
+        # ⛔ THE MARKER GOES **INSIDE** THE DOCUMENT (review round 5, measured).
+        # The write used to be `printf >> "$STAGE/product.html"`, which appends
+        # AFTER the closing `</html>` — served today, but the first thing a
+        # re-serialising or trailing-content-trimming transform drops, and losing
+        # it reds EVERY deploy. The step now inserts before the LAST `</body>`.
+        write_at = deploy_code.find('awk -v marker="$DEPLOY_SHA_MARKER"')
         verify_at = deploy_code.find('grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html"')
         upload_at = deploy_code.find("pages deploy")
         assert write_at != -1, (
-            "the deploy step no longer writes the #14965 marker into the staged "
+            "the deploy step no longer inserts the #14965 marker into the staged "
             "product document — the poll then waits for a marker no upload "
             "carries and reds every deploy")
+        assert '/<\\/body>/' in deploy_code and 'if (last == "") exit 3' in deploy_code, (
+            "the marker insertion no longer anchors on the document's LAST "
+            "`</body>` and no longer fails closed when there is none — an anchor "
+            "that silently inserts nothing uploads a document no poll can "
+            "certify, and the deploy then reds 10 minutes later instead of here")
+        assert '>> "$STAGE/product.html"' not in deploy_code, (
+            "the deploy step APPENDS the marker to the end of the document again — "
+            "that lands it after `</html>`, outside the document, where a "
+            "re-serialising or trailing-trimming transform drops it and EVERY "
+            "deploy reds. Insert it before the closing `</body>` (round 5)")
         assert verify_at != -1, (
             "the deploy step writes the marker without VERIFYING it landed in "
             "$STAGE/product.html — a write that silently misses turns every "

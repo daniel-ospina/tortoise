@@ -249,7 +249,31 @@ jobs:
           test -s "$STAGE/product.html" \
             || { echo "::error::$STAGE/product.html is missing — /tortoise is served from it by the middleware rewrite, and the #14965 commit marker goes into that document"; exit 1; }
           DEPLOY_SHA_MARKER="<!-- deploy-sha: ${GITHUB_SHA:?GITHUB_SHA is set by the runner and is the commit-scoped signal #14965 needs — refusing to write an empty marker} -->"
-          printf '\n%s\n' "$DEPLOY_SHA_MARKER" >> "$STAGE/product.html"
+          # ⛔ INSERTED **INSIDE** THE DOCUMENT, immediately before its closing
+          # `</body>` — never appended after `</html>` (review round 5, measured).
+          # The served bytes are the uploaded bytes, so a marker after the closing
+          # `</html>` IS served today; but it is the first thing a re-serialising
+          # or trailing-content-trimming transform drops, and losing the marker
+          # reds EVERY deploy rather than passing silently. `</body>` is located
+          # by its LAST occurrence so a document containing the literal in prose
+          # or a template still gets the marker in the right place, and a document
+          # with no `</body>` at all fails HERE instead of uploading something no
+          # poll can certify.
+          if ! awk -v marker="$DEPLOY_SHA_MARKER" '
+            { line[NR] = $0 }
+            /<\/body>/ { last = NR }
+            END {
+              if (last == "") exit 3
+              for (i = 1; i <= NR; i++) {
+                if (i == last) print marker
+                print line[i]
+              }
+            }
+          ' "$STAGE/product.html" > "$STAGE/product.html.tmp"; then
+            rm -f "$STAGE/product.html.tmp"
+            echo "::error::the #14965 deploy-sha marker could not be inserted before </body> in $STAGE/product.html — the document is served to the poll, so a marker outside it would be the first thing a transform drops and every deploy would time out"; exit 1
+          fi
+          mv "$STAGE/product.html.tmp" "$STAGE/product.html"
           grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html" \
             || { echo "::error::the #14965 deploy-sha marker did not land in $STAGE/product.html — the poll below waits for it, so this upload would never be certified and every deploy would time out"; exit 1; }
           # wrangler resolves `functions/` against the PROCESS CWD, not against

@@ -1695,6 +1695,20 @@ exit 0
 """
 
 
+#: The fixture's `product.html`. It is the ONE fixture file whose SHAPE is
+#: load-bearing rather than its presence: the deploy step inserts the #14965
+#: commit marker before the document's closing `</body>` and fails closed when
+#: there is none (a marker outside the document is what a re-serialising
+#: transform drops), so a fixture of bare `"x\n"` would be refused by the very
+#: guard the test exists to drive. Mirrors the real `website/product.html`
+#: envelope (`<!doctype html>` … `</body>` … `</html>`) and nothing else — no
+#: test asserts the staged bytes equal the fixture's.
+_PRODUCT_FIXTURE_DOCUMENT = (
+    '<!doctype html>\n<html lang="en"><body data-page="product">\n'
+    "<p>product</p>\n</body>\n</html>\n"
+)
+
+
 def _write_website_fixture(root: Path, omit: str | None = None) -> Path:
     """Build a synthetic `website/` tree; `omit` drops one entry (or dir)."""
     site = root / "website"
@@ -1703,7 +1717,9 @@ def _write_website_fixture(root: Path, omit: str | None = None) -> Path:
             continue
         f = site / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("x\n", encoding="utf-8")
+        f.write_text(
+            _PRODUCT_FIXTURE_DOCUMENT if rel == "product.html" else "x\n",
+            encoding="utf-8")
     return site
 
 
@@ -1903,13 +1919,28 @@ def test_the_staged_product_document_carries_THIS_commits_sha(tmp_path) -> None:
         "GENERATION, so a slow upload is certified as the previous deployment "
         "(#14965).")
     # The served bytes are this file verbatim (measured 2026-12-03), so the marker
-    # must sit in the DOCUMENT BODY — an HTML comment anywhere after </html> would
-    # still be served, but a marker outside the document is a rewrite waiting to
-    # drop it.
-    assert document.rstrip().endswith("<" + "!-- deploy-sha: " + DEPLOY_SHA + " -->"), (
-        "the deploy-sha marker is not the document's last line — a browser or a "
-        "transform that trims trailing content after </html> would drop it, and "
-        "the poll would then red every deploy")
+    # must sit INSIDE the document — the deploy step INSERTS it immediately before
+    # the closing `</body>`, and never appends it after `</html>`.
+    # ⛔ ROUND 5 CORRECTED THIS PIN'S DIRECTION (measured): it used to require the
+    # marker to be the document's LAST content, i.e. AFTER `</html>`, while its own
+    # comment called that placement the dangerous one. Trailing content beyond the
+    # document is the first thing a re-serialising or trailing-trimming transform
+    # drops, and dropping it reds EVERY deploy — so the pin held the risk it named.
+    marker_text = "<!-- deploy-sha: " + DEPLOY_SHA + " -->"
+    marker_at = document.find(marker_text)
+    body_close_at = document.rfind("</body>")
+    html_close_at = document.rfind("</html>")
+    assert body_close_at != -1 and html_close_at != -1, (
+        "the staged product document lost its `</body>`/`</html>` — the deploy "
+        f"step locates `</body>` to place the marker: {document[-200:]!r}")
+    assert 0 <= marker_at < body_close_at < html_close_at, (
+        "the deploy-sha marker is not INSIDE the document (marker at "
+        f"{marker_at}, `</body>` at {body_close_at}, `</html>` at "
+        f"{html_close_at}). Anything outside the document — in particular a "
+        "marker APPENDED after `</html>`, which is what an earlier version of "
+        "this pin demanded — is the first thing a re-serialising or "
+        "trailing-content-trimming transform drops, and losing the marker reds "
+        "every deploy instead of passing silently (#14965)")
 
 
 def test_the_deploy_refuses_to_upload_without_a_commit_sha(tmp_path) -> None:
