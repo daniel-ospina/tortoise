@@ -5298,6 +5298,12 @@ class TestTheCeilingExemptionCannotBeTheFabricationItReplaced:
     the seven rows below mint again. Anchoring to the participle instead is NOT sufficient —
     `reserved as the ceiling was set at 20` passes an `^`-anchored form unchanged, which is
     why the assertion is on the fabricated seven and not on the intended two.
+
+    ⛔ THE GUARD MOVED AND THIS PARAGRAPH DID NOT (#15045 review, P3): it named a mutant —
+    "drop the `(?=\s*(?:[,.;:)]|$))` lookahead" — that `_ceiling_marker_governs` REPLACED, so
+    the named mutant no longer existed and these rows passed for a different reason. The rows
+    stay, because they are the class; the mutant they name now is the real one: **drop the
+    `_CEILING_POSTMODIFIER` gate** and the seven fabricate again.
     """
 
     CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
@@ -5408,6 +5414,36 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
                           "Sales takes 12345678901234567890% of the budget.") is None
         assert check_pair("Engineering takes 60% of the budget.",
                           "Sales takes 1,234.5% of the budget.") is None
+
+    def test_a_leading_dot_does_not_launder_a_token_the_parser_refuses(self) -> None:
+        """⛔ THE PREFIX MUST NOT MAKE AN AMBIGUOUS TOKEN READABLE (#15045 review, P2).
+
+        `_num` refuses `1,2345` — both a decimal and a grouping are defensible — but ACCEPTS
+        `0.1,2345`, because a present `.` settles the comma's role. So prepending one turned a
+        deliberate abstention into a typed number, and `.1,2345 %` beside `99.9 %` summed past
+        100 and wrote a NAND out of nothing. A leading dot is a decimal only over a BARE digit
+        run.
+
+        ⛔ MUTANT: drop the `if not raw.isdigit(): return None` arm of `_share_number`.
+        """
+        from tortoise.constraint_incompatibility import _num
+
+        assert _num("1,2345") is None  # the abstention this fix has to preserve
+        assert check_pair("The Acme licence takes .1,2345% of the budget.",
+                          "Sales takes 99.9% of the budget.") is None
+
+    def test_both_percent_patterns_carry_the_leading_dot(self) -> None:
+        """`_SHARE` types the number; `_PERCENT_TOKEN` DECIDES ADMISSION (`_mentions_share`).
+
+        ⚠️ Reverting `_PERCENT_TOKEN`'s leading dot alone reddens no behavioural test, and this
+        pin is honest about why: `\d{1,19}` still matches the `5` of `.5%`, so admission is
+        unchanged — the token carries no VALUE. It is pinned structurally because the arm
+        exists, not because a test could otherwise catch it.
+        """
+        from tortoise.constraint_incompatibility import _PERCENT_TOKEN, _SHARE
+
+        assert r"\.(?=\d)" in _SHARE.pattern
+        assert r"\.(?=\d)" in _PERCENT_TOKEN.pattern
 
     def test_the_interior_and_the_neighbour_are_the_same_pattern(self) -> None:
         """The pin that makes the two halves one change: both patterns in `_SHARE` and
@@ -5555,8 +5591,57 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
                 f"minted `12 > 8` on a satisfiable pair — the sentence states the ceiling is "
                 f"20, so the declared bound was replaced by 8: {ceiling!r}")
 
+    #: A postmodifier that NAMES ITS OWN VALUE is not a postmodifier of the figure — the
+    #: sentence states a ceiling of 20 and `8 + 12 = 20 <= 20`. Fourteen measured spellings,
+    #: all introduced by the first cut of the postmodifier rule (#15045 review, P1).
+    CARRIES_A_VALUE = (
+        "as the ceiling agreed at 20.", "as the limit fixed at 20.",
+        "as the ceiling stated 20.", "as the ceiling quoted at 20.",
+        "as the ceiling at 20.", "as the ceiling to 20.",
+        "as the ceiling per the contract's 20.",
+        "as the ceiling documented in the contract at 20.",
+        "as the ceiling increased to 20 later.",
+        "as the ceiling including the 20 in the contract.",
+        "as the ceiling agreed by the vendor at 20.",
+        "as the ceiling in the contract at 20.",
+        "as the ceiling per the contract at 20.", "as the ceiling purchased at 20.",
+        # …and a VERSION number does the same job through the sentence split.
+        "as the ceiling for version 2.0 is separate.",
+        "as the cap on v2.0 was set at 20.",
+        "as the ceiling for version 2.0 is 20.",
+    )
+    #: An ADJECTIVE postmodifier states the ceiling without stating a number, so it grants.
+    ADJECTIVAL = (
+        "The Acme licence has 30 seats reserved as the ceiling applicable to us.",
+        "The Acme licence has 30 seats reserved as the ceiling effective now.",
+        "The Acme licence has 30 seats reserved as the cap current in the contract.",
+    )
+
+    def test_a_marker_that_names_its_own_value_never_promotes_the_figure(self) -> None:
+        """⛔ A POSTMODIFIER OF A FIGURE DOES NOT STATE ITS OWN NUMBER.
+
+        The first cut admitted any preposition or participle after the marker, so `at` / `to` /
+        `per` — the prepositions that INTRODUCE a ceiling's value — plus an `-ed` participle
+        named a DIFFERENT ceiling in the same sentence and the allocation became the ceiling.
+
+        ⛔ MUTANT: remove `_CEILING_CARRIES_A_VALUE` from `_ceiling_marker_governs` and all
+        seventeen rows mint `12 > 8` again.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for marker in self.CARRIES_A_VALUE:
+            ceiling = f"The Acme licence has 8 seats reserved {marker}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"the marker names its own value, so the figure is an ALLOCATION: {ceiling!r}")
+
+    def test_an_adjectival_postmodifier_still_states_the_ceiling(self) -> None:
+        demand = "Thirty-five people need access to the Acme licence."
+        for ceiling in self.ADJECTIVAL:
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"an adjectival postmodifier names no value, so the figure IS the ceiling: "
+                f"{ceiling!r}")
+
     def test_the_discriminator_is_one_word_and_not_a_punctuation_test(self) -> None:
-        """The pin that keeps the two halves one rule — a punctuation test cannot express
+        """The pin that keeps the halves one rule — a punctuation test cannot express
         this, which is why it is a function and not a lookahead."""
         from tortoise.constraint_incompatibility import _ceiling_marker_governs
 

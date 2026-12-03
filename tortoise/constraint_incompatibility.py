@@ -577,7 +577,13 @@ _CEILING_POSTMODIFIER = re.compile(
     # and past tense, and the postmodifier reading is the commoner one in licensing prose
     # (`the ceiling agreed in the contract`), so it is admitted — the residual is recorded
     # in the class docstring rather than guessed.
-    r"|\w+(?:ed|ing)\b)",
+    r"|\w+(?:ed|ing)\b"
+    # …or an ADJECTIVE postmodifier (`as the ceiling applicable to us`), which the two
+    # classes above missed — #15045 review. Safe to admit BECAUSE the value test above
+    # refuses any marker whose sentence tail carries a digit: an adjective can only grant
+    # the exemption when the sentence states no other number, which is exactly when the
+    # marker is describing the figure.
+    r"|\w+(?:able|ible|al|ive|ous|ary|ant|ent)\b)",
     re.IGNORECASE)
 
 #: What turns the marker into the SUBJECT of a following clause, or predicates a DIFFERENT
@@ -585,6 +591,29 @@ _CEILING_POSTMODIFIER = re.compile(
 #: work (see `_CEILING_POSTMODIFIER`), and this second test only refuses the case where a
 #: postmodifier is followed by a finite verb in the same sentence
 #: (`as the ceiling for contractors IS separate`).
+#: ⛔ A MARKER THAT IS GIVEN ITS OWN VALUE IS NOT A POSTMODIFIER OF THE FIGURE (#15045
+#: review, P1 — and it is the same circle this file closed in round 44, re-opened from the
+#: other side). The postmodifier rule bought RECALL and did not ask whether the
+#: postmodifier CARRIES the ceiling's value — so `at`/`to`/`per` (the prepositions that
+#: introduce one) plus an `-ed` participle admitted fourteen spellings in which the
+#: sentence states a DIFFERENT ceiling:
+#:
+#:     "The Acme licence has 8 seats reserved as the ceiling agreed at 20."
+#:     "… as the limit fixed at 20."          "… as the ceiling stated 20."
+#:     "… as the ceiling at 20."              "… as the ceiling per the contract's 20."
+#:     "… as the ceiling increased to 20 later."     "… as the ceiling including the 20 …"
+#:     (all fourteen) beside "Twelve people need access"    (8 + 12 = 20 <= 20)
+#:     -> wrote `12 > 8`: the bound of 20 replaced by 8.
+#:
+#: A POSTMODIFIER OF A FIGURE DOES NOT STATE ITS OWN NUMBER. Any digit after the marker
+#: means the marker is being given the value it names, so the figure keeps its ALLOCATION
+#: role and the exemption is refused. This also settles the version-number truncation a
+#: narrower sentence split would have fixed (`as the ceiling for version 2.0 IS separate`,
+#: `as the cap on v2.0 WAS set at 20`) by not depending on the split at all.
+#: ⚠️ RESIDUAL, fail-closed: a postmodifier that names a YEAR or a version
+#: (`as the ceiling for the 2027 contract`) is refused, so that ceiling is not read.
+_CEILING_CARRIES_A_VALUE = re.compile(r"\d")
+
 _CEILING_PREDICATE = re.compile(
     r"\b(?:"
     # copulas, auxiliaries, modals — any finite operator
@@ -622,8 +651,14 @@ def _ceiling_marker_governs(after: str) -> bool:
     if match is None:
         return False
     rest = after[match.end():]
-    # The part of the sentence that follows the marker.
-    sentence = re.split(r"[.!?]", rest, maxsplit=1)[0]
+    # The part of the sentence that follows the marker. ⛔ SPLIT ON A SENTENCE STOP, NOT ON
+    # ANY FULL STOP (#15045 review, P2): `version 2.0` truncated the "sentence" BEFORE the
+    # predicate that would have refused the grant, so a version number inside the window
+    # turned a correct refusal into a fabrication.
+    sentence = re.split(r"[.!?](?=\s|$)", rest, maxsplit=1)[0]
+    if _CEILING_CARRIES_A_VALUE.search(sentence):
+        # The marker is being given its OWN value here, so it is not describing the figure.
+        return False
     if not sentence.replace(")", "").replace(",", "").strip():
         # The marker ends the sentence, or is closed by a parenthetical/commas that carry no
         # words: `… as the ceiling.` / `… as the cap)` / `… as the cap,`.
@@ -828,7 +863,12 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
     # and `_ceiling_marker_governs` for the one exception — which is a FUNCTION and not a
     # lookahead because attachment is not punctuation (#15045).
     if (_PASSIVE_GRANT_AFTER.match(after[:64])
-            and not _ceiling_marker_governs(after[:160])):
+            # ⛔ 256, NOT 160 (#15045 review, P3 — the residual is pre-existing, but the
+            # window is cheap to widen and `after` is already bounded by the row): a marker
+            # behind a longer postmodifier was cut off and a real ceiling refused. Still
+            # BOUNDED, because a marker a thousand characters later is not a postmodifier of
+            # this figure.
+            and not _ceiling_marker_governs(after[:256])):
         return False
     # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
     # plain `search` over 96 characters found a pool noun in an UNRELATED clause —
@@ -1552,7 +1592,17 @@ def _share_number(match: re.Match[str]) -> Fraction | None:
     if match.group("leaddot"):
         # ⛔ `"0" + num` WOULD TYPE `.5` AS `05` = 5 — the whole bug, reintroduced by the
         # fix for it (#15045 review). The dot has to travel with the digits.
-        return _num("0." + match.group("num"))
+        raw = match.group("num")
+        # ⛔ …AND THE PREFIX MUST NOT LAUNDER A TOKEN `_num` REFUSES (#15045 review, P2).
+        # `_num` refuses `1,2345` (both a decimal and a grouping are defensible) but ACCEPTS
+        # `0.1,2345` = 2469/20000, because a present `.` settles the comma's role — so
+        # prepending one turned a deliberate abstention into a typed number:
+        #   "The licence takes .1,2345% of the budget." -> 0.12345 %, and with a 99.9 %
+        #   partner that sums PAST 100 and writes a NAND out of nothing. A wrong number is
+        #   worse than silence, so a leading dot is only a decimal over a BARE DIGIT RUN.
+        if not raw.isdigit():
+            return None
+        return _num("0." + raw)
     return _num(match.group("num"))
 
 
