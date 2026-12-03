@@ -1822,6 +1822,23 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
         _stages = _pipeline_stages(stmt)
         if _stdout_redirected(_stages[-1]):
             continue
+        # ⛔ STILL OPEN AT THIS HEAD — DECLARED, NOT CLAIMED CLOSED (#15023 review round 20,
+        # P1/A — MEASURED at `ad92f8e07a4d`). `_pass_through` answers for `cat` only, so a
+        # substitution whose tail is a PASS-THROUGH filter still executes the substrate with
+        # `resolve` while the pin reads GREEN:
+        #
+        #     bash …/auto-file-issue.sh $(echo resolve | head -1) --title t
+        #       bash: STUB GOT: resolve --title t   ·  pin: GREEN   (MEASURED)
+        #
+        # `head -1`, `head -n1`, `tail -1`, `tr -d .`, `sed 's/x//'`, `sed -n 1p`,
+        # `awk '{print}'`, `grep resolve`, `cut -c1-7`, `tee /dev/null`, `sort`, `uniq` and
+        # `expand` all reproduce it, and so does the binding route
+        # (`v=$(echo resolve | head -1); … "$v"`). ⛔ `$(… | head -1)` is how an ordinary edit
+        # takes a first line, so this is NOT a constructed obfuscation: the pin must not be
+        # read as covering it. The next lane's task is to make `_pass_through` a real
+        # per-stage decision (does this stage emit its input?), which is why it is declared
+        # here rather than widened tonight — a blanket fallback re-opens round 19's
+        # `$(printf %s hi | grep -q .; echo resolve)`.
         # ⛔ THE DECIDING STAGE IS FOUND BY WALKING THE CHAIN, NOT BY SKIPPING HITS (#15023
         # review round 20, P1/A — MEASURED). Only an operand-less `cat` passes its input
         # through untouched, so only `cat` may be stepped over; the first stage that is not a
