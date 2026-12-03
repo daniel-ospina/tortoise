@@ -868,31 +868,6 @@ def _emitted_word(body: str) -> str | None:
     return words[0]
 
 
-def _first_command(body: str) -> str:
-    """The FIRST command in `body`, split at an UNQUOTED separator.
-
-    ⛔ A MULTI-COMMAND BODY STILL EMITS ITS FIRST COMMAND'S OUTPUT FIRST (#15023 review,
-    P1 — MEASURED). `$(echo resolve; echo x)` prints `resolve` then `x`, so bash hands the
-    substrate `resolve` as `$1`; `$(echo x; echo resolve)` hands it `x`. Leaving such a span
-    wholly unfolded hid the verb behind `$(`, which is why the pin read GREEN on it.
-    """
-    quote = None
-    i = 0
-    while i < len(body):
-        ch = body[i]
-        if quote:
-            if ch == quote:
-                quote = None
-        elif ch in "'\"":
-            quote = ch
-        elif ch == "\\":
-            i += 1
-        elif ch in ";\n|&":
-            return body[:i]
-        i += 1
-    return body
-
-
 def _split_commands(body: str) -> list[str]:
     """Split a substitution body into commands at UNQUOTED `;`, `|`, `&` and newline."""
     parts: list[str] = []
@@ -1140,6 +1115,20 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     def _subst_default(m: re.Match[str]) -> str:
         name, op, default = m.group(1), m.group(2), m.group(3)
         bound = env.get(name)
+        # ⛔ `${NAME:=word}` ASSIGNS; `${NAME:-word}` DOES NOT (#15023 review cycle 4, P2 —
+        # MEASURED). POSIX: `${parameter:=word}` assigns `word` to the parameter when it is
+        # unset or null, so a LATER `"$NAME"` sees it. This function returned the default
+        # and dropped the assignment, so
+        #
+        #     : "${verb_probe:=resolve}"; bash …/auto-file-issue.sh "$verb_probe" --title x
+        #
+        # read GREEN — `_ledger_resolve_scan` returned `outside == []` and the REAL pin
+        # passed end-to-end while bash dispatched `resolve` (measured: `bash -c 'resolve(){
+        # echo HIT; }; : "${v:=resolve}"; "$v"'` prints HIT). The `:-` forms must NOT assign,
+        # because bash does not — assigning there would be a new FALSE BLOCK.
+        if op == ":=" and not bound:
+            env[name] = default
+            bound = default
         if op in (":-", ":="):          # `:` forms: unbound OR empty → default
             return bound if bound else default
         return bound if bound is not None else default   # bare forms: only unbound
@@ -4826,6 +4815,14 @@ class TestARedReadingStillFailsLoudly:
             # over-claim (#15023 review, P2 — MEASURED).
             'bash .github/scripts/auto-file-issue.sh "${verb_probe:-resolve}" --title x',
             'bash .github/scripts/auto-file-issue.sh "${verb_probe:=resolve}" --title x',
+            # ⛔ `${NAME:=word}` AT ASSIGNMENT POSITION, NOT ONLY AT THE CALL SITE (#15023
+            # review cycle 4, P2 — MEASURED). POSIX assigns there, so a LATER `"$NAME"`
+            # carries the verb: `bash -c 'resolve(){ echo HIT; }; : "${v:=resolve}"; "$v"'`
+            # prints HIT. `_subst_default` returned the default and dropped the assignment,
+            # so this row read GREEN end-to-end (`_ledger_resolve_scan` → `outside == []`)
+            # while the substrate really resolved the ledger.
+            ': "${verb_probe:=resolve}"; '
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
             # the substituion's OWN argument list may carry more than the verb; bash's word
             # splitting still hands the substrate `resolve` as `$1` (#15023 review, P3)
             'bash .github/scripts/auto-file-issue.sh $(echo resolve --title x) --why y',
