@@ -16319,7 +16319,22 @@ def _selector_list_members(prelude: str) -> list[str]:
     reader must not confuse with a prelude that names two spellings in two
     separate members.
     """
-    members: list[str] = []
+    return [m.strip(" \t\n\r\f") for m in _selector_list_parts(prelude)
+            if m.strip(" \t\n\r\f")]
+
+
+def _selector_list_parts(prelude: str) -> list[str]:
+    """Every top-level member of a selector list, EMPTY members included.
+
+    ⛔ EMPTIES MUST SURVIVE THE SPLIT (#15049 review 25, finding 1, MEASURED).
+    Selectors 4 §3.1: a selector list is invalid if ANY of its selectors is
+    invalid, and an empty member is invalid — so `#video:fullscreen,` is a rule no
+    engine parses. Dropping the empty member here read that prelude as the single
+    member `#video:fullscreen` and credited both spellings; measured on the shipped
+    page with one trailing comma added to each hero rule, the row PASSED while
+    Chrome's CSSOM held NO fullscreen rule at all and the inline `cover` cropped.
+    """
+    parts: list[str] = []
     depth, start = 0, 0
     for i, ch in enumerate(prelude):
         if ch == "(":
@@ -16327,10 +16342,10 @@ def _selector_list_members(prelude: str) -> list[str]:
         elif ch == ")":
             depth = max(0, depth - 1)
         elif ch == "," and depth == 0:
-            members.append(prelude[start:i])
+            parts.append(prelude[start:i])
             start = i + 1
-    members.append(prelude[start:])
-    return [m for m in (m.strip() for m in members) if m]
+    parts.append(prelude[start:])
+    return parts
 
 
 #: The two pseudo-classes whose ARGUMENTS NEGATE the state instead of describing
@@ -16626,70 +16641,94 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
     inert = inert + [
         _match.span() for _match in
         _SCRIPT_CONTENT_SPAN_RE.finditer(blanked)]
+    # ⛔ RULES ARE ENUMERATED INSIDE THE `<style>` ELEMENTS, NOT THE WHOLE
+    # DOCUMENT (#15049 review 25, finding 2, MEASURED). `[^{}]+{` starts after
+    # the previous `}` ANYWHERE in the text, so a prelude could span markup and
+    # `<script>` source — measured: on a page whose `<style>` follows
+    # `<script>var x=1;</script>`, the prelude came out as
+    # `'<!doctype html>…<script>var x=1;</script><style>#video:fullscreen'`, and
+    # the `;`/non-CSS-space rejections added in review 24 then discarded the REAL
+    # rule. A hero rule that is the first rule of its sheet, preceded by any `;`
+    # or a literal U+00A0 in the head markup, REDded a page whose fix is intact
+    # and live, with a message about a missing rule. Scoping to the sheet's own
+    # content is the root fix: a prelude can no longer begin in markup or JS, so
+    # those rejections only ever speak about a SELECTOR. Text with no `<style>`
+    # at all is walked whole, which is what the class-level fixtures pass.
+    windows = [(match.start(2), match.end(2))
+               for match in _STYLE_ELEMENT_RE.finditer(blanked)]
+    windows = [(lo, hi) for lo, hi in windows
+               if not any(start <= lo < end for start, end in inert)]
+    if not windows:
+        windows = [(0, len(blanked))]
     out: list[tuple[str, str, str | None]] = []
-    for m in re.finditer(r"([^{}]+)\{", blanked):
-        # ⛔ CSS WHITESPACE ONLY, NOT PYTHON'S `strip()` (#15049 review 24,
-        # finding 3, MEASURED). A selector is tokenised by the engine, and a
-        # U+00A0 is a DELIM token there, not whitespace: Chrome's own
-        # `CSS.supports('selector(#v:fullscreen\u00a0)')` returns FALSE, so the
-        # rule is dropped and the inline `cover` crop is live. `.strip()`
-        # removed the character on this side, so the guard read `contain` for
-        # both spellings while the browser resolved `cover`/`rgb(6, 11, 20)` —
-        # measured end to end on the real page with the two hero preludes
-        # spelled `#video:fullscreen\u00a0{ … }`: row PASS, browser cropping.
-        #
-        # ⛔ TRIMMING IS NOT ENOUGH: the character INVALIDATES THE WHOLE
-        # SELECTOR, so a prelude that still carries a non-CSS space is REJECTED
-        # rather than credited. An engine drops the entire rule, so there is no
-        # coverage to read — the same all-or-nothing shape as the comma list.
-        prelude = m.group(1).strip(" \t\n\r\f")
-        if _NON_CSS_SPACE_RE.search(prelude):
-            continue
-        # ⛔ A PRELUDE CARRYING A DECLARATION IS NOT A SELECTOR, and reading one
-        # as a selector invents specificity (#15049 review 24, finding 4,
-        # MEASURED). With CSS NESTING, `[^{}]+` between two braces can span
-        # `&:fullscreen` PLUS the enclosing block's declarations — the measured
-        # debug state was literally
-        # `('object-fit: cover; background: #060b14;\n  &:fullscreen', …)` —
-        # and the flat walk then ranked the real rule against a prelude that is
-        # not a selector at all. Nesting is a DECLARED RESIDUAL (see the class
-        # docstring), so such a rule is SKIPPED rather than credited: skipping
-        # cannot invent coverage, and it stops the phantom member from shadowing
-        # a real rule in the ranking (measured: it produced `(1, 1, 3)` for a
-        # spelling whose real rule ranked `(0, 1, 0)`).
-        # ⛔ THE `;` TEST IS QUOTE-BLIND, AND THAT IS A DECLARED OVER-BLOCK. A
-        # selector carrying a `;` inside an attribute value
-        # (`[data-x="a;b"]:fullscreen`) is VALID CSS and is skipped here too,
-        # so such a page REDs rather than being credited. Chosen over a
-        # quote-aware variant because that variant would need its own
-        # measurement pass against a real engine, and this direction cannot
-        # ship a crop. No page carries it; the doctrine is fails-closed.
-        if ";" in prelude:
-            continue
-        if not prelude or prelude.startswith("@"):
-            continue
-        # ⛔ THE ANCHOR IS THE RULE'S `{`, NOT `m.start()` (#15049 review 18,
-        # finding 1, measured). `[^{}]+` begins at the character right after the
-        # PREVIOUS `}` — which is normally WHITESPACE — so a rule parked in an
-        # inert container was tested at an index one outside the container and
-        # KEPT. Measured: parking the shipped pair as
-        # `</style>\n<noscript><style>#video:fullscreen { object-fit: contain }`
-        # left `_fullscreen_object_fit_declarations` reporting `contain` (and
-        # `_winning_fullscreen_bar_colour` reporting `#000`) for `:fullscreen`
-        # over a page whose live sheet carries no fullscreen rule at all — the
-        # exact false PASS the `inert` bucket above exists to close, reachable
-        # by a newline. The `{` cannot precede its container's start, so it is
-        # the only anchor that is INSIDE for every shape.
-        brace = m.end() - 1
-        if any(start <= brace < end for start, end in inert):
-            continue
-        blocked_by: str | None = None
-        for start, end in conditional:
-            if start <= brace < end:
-                at_rule = re.match(r"@[\w-]+", blanked[start:])
-                blocked_by = at_rule.group(0).lower() if at_rule else "@conditional"
-                break
-        out.append((prelude, _brace_block(blanked, m.end() - 1), blocked_by))
+    for window_start, window_end in windows:
+        for m in re.finditer(r"([^{}]+)\{", blanked[window_start:window_end]):
+            # ⛔ CSS WHITESPACE ONLY, NOT PYTHON'S `strip()` (#15049 review 24,
+            # finding 3, MEASURED). A selector is tokenised by the engine, and a
+            # U+00A0 is a DELIM token there, not whitespace: Chrome's own
+            # `CSS.supports('selector(#v:fullscreen\u00a0)')` returns FALSE, so the
+            # rule is dropped and the inline `cover` crop is live. `.strip()`
+            # removed the character on this side, so the guard read `contain` for
+            # both spellings while the browser resolved `cover`/`rgb(6, 11, 20)` —
+            # measured end to end on the real page: row PASS, browser cropping.
+            #
+            # ⛔ TRIMMING IS NOT ENOUGH: the character INVALIDATES THE WHOLE
+            # SELECTOR, so a prelude that still carries a non-CSS space is REFUSED
+            # rather than credited — an engine drops the entire rule, so there is
+            # no coverage to read.
+            prelude = m.group(1).strip(" \t\n\r\f")
+            if _NON_CSS_SPACE_RE.search(prelude):
+                continue
+            # ⛔ A PRELUDE CARRYING A DECLARATION IS NOT A SELECTOR, and reading one
+            # as a selector invents specificity (#15049 review 24, finding 4,
+            # MEASURED). With CSS NESTING, `[^{}]+` between two braces can span
+            # `&:fullscreen` PLUS the enclosing block's declarations — the measured
+            # debug state was literally
+            # `('object-fit: cover; background: #060b14;\n  &:fullscreen', …)`.
+            # Nesting is a DECLARED RESIDUAL (see the class docstring), so such a
+            # rule is SKIPPED rather than credited: skipping cannot invent coverage,
+            # and it stops the phantom member from shadowing a real rule in the
+            # ranking (measured: it produced `(1, 1, 3)` for a spelling whose real
+            # rule ranked `(0, 1, 0)`).
+            # ⛔ THE `;` TEST IS QUOTE-BLIND, AND THAT IS A DECLARED OVER-BLOCK. A
+            # selector carrying a `;` inside an attribute value
+            # (`[data-x="a;b"]:fullscreen`) is VALID CSS and is skipped here too,
+            # so such a page REDs rather than being credited. Chosen over a
+            # quote-aware variant because that variant would need its own
+            # measurement pass against a real engine, and this direction cannot
+            # ship a crop. No page carries it; the doctrine is fails-closed.
+            if ";" in prelude:
+                continue
+            # ⛔ A TRAILING DELIM IS NOT A SELECTOR (#15049 review 25, finding 4,
+            # MEASURED): `#video:fullscreen!` was credited while Chrome parses no
+            # rule at all — a false PASS of the same all-or-nothing family. The
+            # check is deliberately narrow, because modelling the token grammar is
+            # not what this reader is for; an ESCAPED identifier
+            # (`:full\73 creen`) is a DECLARED RESIDUAL — a page that spells one
+            # should write it literally.
+            if prelude.endswith("!"):
+                continue
+            if not prelude or prelude.startswith("@"):
+                continue
+            # ⛔ THE ANCHOR IS THE RULE'S `{`, NOT `m.start()` (#15049 review 18,
+            # finding 1, measured). `[^{}]+` begins at the character right after the
+            # PREVIOUS `}` — which is normally WHITESPACE — so a rule parked in an
+            # inert container was tested at an index one outside the container and
+            # KEPT. Measured: parking the shipped pair in `<noscript>` left
+            # `_fullscreen_object_fit_declarations` reporting `contain` over a page
+            # whose live sheet carries no fullscreen rule at all. The `{` cannot
+            # precede its container's start, so it is the only anchor that is INSIDE
+            # for every shape.
+            brace = window_start + m.end() - 1
+            if any(start <= brace < end for start, end in inert):
+                continue
+            blocked_by: str | None = None
+            for start, end in conditional:
+                if start <= brace < end:
+                    at_rule = re.match(r"@[\w-]+", blanked[start:])
+                    blocked_by = at_rule.group(0).lower() if at_rule else "@conditional"
+                    break
+            out.append((prelude, _brace_block(blanked, brace), blocked_by))
     return out
 
 
@@ -16986,6 +17025,14 @@ def _fullscreen_rule_members(text: str, pseudo: str,
     """
     out: list[tuple[int, tuple[int, int, int], str, str | None]] = []
     for index, (prelude, body, blocked_by) in enumerate(_hero_video_rules(text)):
+        # ⛔ ONE INVALID MEMBER REMOVES THE WHOLE LIST (#15049 review 25, finding
+        # 1, MEASURED): an EMPTY member is invalid (Selectors 4 §3.1), so
+        # `#video:fullscreen,` is parsed by no engine and is not coverage for
+        # either spelling. Measured on the shipped page with one trailing comma
+        # per hero rule: the row PASSED over a CSSOM with zero fullscreen rules.
+        if any(not part.strip(" \t\n\r\f")
+               for part in _selector_list_parts(prelude)):
+            continue
         members = _selector_list_members(prelude)
         # POSITIVE spelling only: `:not(:fullscreen)` names the state the rule
         # excludes, so it is the opposite of coverage.
@@ -18383,6 +18430,11 @@ class TestHeroVideoFullscreenLetterboxes:
     above; a nested block that declares something else is still credited, so
     the arm cannot false-RED a page that nests an unrelated rule (measured, both
     directions).
+    ⛔ THIRD DECLARED LIMIT — an ESCAPED selector is not decoded (#15049
+    review 25, finding 4). `#video:full\73 creen` is `#video:fullscreen` to an
+    engine, but this reader does not unescape identifiers, so it is not credited
+    and the page REDs. The same trade as nesting: a refusal, never a false PASS.
+    Write the pseudo-class literally.
     """
 
     def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
@@ -18549,6 +18601,44 @@ class TestHeroVideoFullscreenLetterboxes:
         hardened = (
             "#video:fullscreen { object-fit: contain !important }\n"
             "#video:-webkit-full-screen { object-fit: contain !important }")
+        # ⛔ ONE INVALID MEMBER REMOVES THE WHOLE LIST (#15049 review 25,
+        # finding 1, MEASURED). An EMPTY member is invalid (Selectors 4 §3.1), so
+        # a trailing comma makes the prelude unparseable to EVERY engine: measured
+        # on the shipped page with one trailing comma per hero rule, the row
+        # PASSED while Chrome's CSSOM held zero fullscreen rules and the inline
+        # `cover` cropped.
+        for empty_member in ("#video:fullscreen, ", "#video:fullscreen,,",
+                             ", #video:fullscreen"):
+            assert _fullscreen_object_fit_declarations(
+                f"{empty_member}{{ object-fit: contain }}") == {}, (
+                f"`{empty_member}` has an EMPTY member, which is invalid, so no "
+                "engine parses the rule and it is coverage for nothing — got "
+                f"{_fullscreen_object_fit_declarations(empty_member)}.")
+        # ⛔ AND A TRAILING DELIM IS NOT A SELECTOR (#15049 review 25, finding
+        # 4, measured): `#video:fullscreen!` was credited while Chrome parses no
+        # rule at all.
+        assert _fullscreen_object_fit_declarations(
+            "#video:fullscreen! { object-fit: contain }") == {}, (
+            "`#video:fullscreen!` is not a selector an engine parses, so the "
+            "rule is coverage for nothing.")
+        # ⛔ THE PRELUDE IS SCOPED TO THE SHEET, so markup and script text BEFORE
+        # a `<style>` cannot invalidate a real rule (#15049 review 25, finding 2,
+        # MEASURED — a regression this diff introduced). The un-scoped walk
+        # produced the prelude
+        # `'<!doctype html>…<script>var x=1;</script><style>#video:fullscreen'`,
+        # and the `;`/non-CSS-space rejections then discarded a LIVE rule.
+        for prefix in ("<script>var x=1;</script>",
+                       "<meta name=x content=\"a;b\">",
+                       "<p>a\u00a0b</p>"):
+            scoped = (f"<head>{prefix}<style>#video:fullscreen"
+                      "{ object-fit: contain }</style></head>")
+            assert _fullscreen_object_fit_declarations(scoped)[":fullscreen"] == (
+                "contain", None), (
+                f"a live hero rule preceded by {prefix!r} was NOT credited — "
+                "the prelude spans markup, so the selector checks were applied "
+                "to text that is not a selector. Rules must be enumerated "
+                "inside the `<style>` elements.")
+
         assert _fullscreen_object_fit_declarations(hardened) == {
             ":fullscreen": ("contain", None),
             ":-webkit-full-screen": ("contain", None),
