@@ -558,7 +558,19 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 #: is the FIRST argument after the path" is unchanged (`file --title "resolve the drift"`
 #: stays out, row m3).
 _REDIRECTION = (r"""(?:[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)\s*"""
-                r"""(?:&\s*[0-9-]+|[^\s;|&<>()]+)\s*)""")
+                r"""(?:&\s*[0-9-]+|\$\([^)]*\)|[^\s;|&<>()]+)\s*)""")
+#: ⛔ A REDIRECTION'S TARGET CAN BE A COMMAND SUBSTITUTION, and then it is still a target
+#: (#15023 review round 13, P2/A — MEASURED). The first cut's target class `[^\s;|&<>()]+`
+#: cannot match `$(mktemp)` (it excludes the parens), so the whole `finditer` match FAILED and
+#: NO substrate call was seen at all — the pin read GREEN while bash passed `resolve`:
+#:
+#:     bash …/auto-file-issue.sh 2>"$(mktemp)" resolve --title t   ->  STUB GOT: resolve
+#:     bash …/auto-file-issue.sh 2>$(mktemp)   resolve --title t   ->  STUB GOT: resolve
+#:     errf=$(mktemp); bash …/auto-file-issue.sh 2>"$errf" resolve  ->  STUB GOT: resolve
+#:
+#: This is the STEP's OWN idiom (`errf="$(mktemp)" … 2>"$errf"`), i.e. reachable by an
+#: ordinary edit, which is why it is category A rather than a residual. Declared, not closed:
+#: a target with a SUFFIX after the substitution (`2>$(mktemp)x`) still reads GREEN.
 #: ⛔ AN OPERATOR ATTACHED TO THE PATH IS STILL A REDIRECTION (#15023 review round 11, P1 —
 #: MEASURED). The first cut of the skip required `\s+` right after `.sh`, so
 #: `…/auto-file-issue.sh</dev/null resolve` produced NO match at all — the capture never
@@ -1373,7 +1385,7 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
             # `test_the_red_arm_scan_is_graded_on_crafted_inputs`. Interior spaces are
             # KEPT (`v=" resolve"`), because bash's word splitting turns them into a
             # separate word the substrate still reads as `$1`.
-            _flat_value = _flatten(value)
+            _flat_value = _flatten(value, env)
             # ⛔ RESOLVE AGAINST WHAT IS ALREADY KNOWN, AT STORE TIME (#15023 review
             # cycle 2, P2 — MEASURED). Storing the value RAW left two live holes:
             #
@@ -1436,6 +1448,15 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     name — deliberately NOT closed by resolving an unbound name to the empty string, because
     this scan cannot tell an unset shell variable from the workflow's ambient `env:` names,
     and deciding those are empty would be the fabricated reading this file refuses.
+    ⛔ AND THE SAME TWO SPELLINGS INSIDE A **BINDING VALUE** (#15023 review round 13, P3/A —
+    MEASURED, so the width above is not read as call-site-only):
+
+        b_probe=resolve$ghost_probe; bash … "$b_probe" --title t     ->  STUB GOT: resolve  ·  GREEN
+        b_probe=resolve${ghost_probe}; bash … "$b_probe" --title t   ->  STUB GOT: resolve  ·  GREEN
+
+    bash expands the unset name to nothing and the literal prefix IS the word. Declared for
+    the same reason as above, and it is the residual of the fix on the line before it: the
+    binding-value glue (`b="$a"lve`) IS closed, the unbound one is not.
     ⛔ AND AN ESCAPE DECODED BY THE CONSUMING COMMAND (#15023 review cycle 10, P2 —
     MEASURED, three spellings). `$'…'`-quoted escapes ARE decoded by `_decode_ansi_c`,
     because that is a property of the WORD SPELLING alone; an escape that only the
@@ -1518,7 +1539,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). NINE channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). TEN channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -1563,6 +1584,16 @@ decides whether a backslash is decoded, this lexical reader does not model it �
                                                        # only channel here the DECODER
                                                        # manufactures (#15023 review cycle 12,
                                                        # P3/B — declared, not implied covered)
+        v_probe=resolve; … '$v_probe'                   # a SINGLE-QUOTED reference in the VERB
+                                                       # position: bash passes `$v_probe`
+                                                       # literally, but `_flatten`'s
+                                                       # quote-blind strip removes the quotes
+                                                       # before the name is expanded, so the
+                                                       # fold produces `resolve`. MEASURED
+                                                       # (stub: `$1 = $v_probe`) — the direct-
+                                                       # argument twin of the emitter channel
+                                                       # above, through a different code path
+                                                       # (#15023 review round 13, P3/B)
 
     The count moved EIGHT → NINE when the double-quoted `$'…'` channel above was added, and it
     had moved NINE → EIGHT in the commit before that, when a `printf` FORMAT became a TEMPLATE
@@ -1571,7 +1602,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     the authority, and every item in it is measured RED while bash resolves nothing on that
     line.
 
-    All nine are category B and all are accepted rather than left unstated — the
+    All ten are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -6121,6 +6152,21 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # folds to `resolve`. Its UNBOUND twin (`"${x_unset}resolve"`) stays GREEN and is the
         # declared residual in `_expand_bindings` — this row is the boundary between them.
         'x_probe=; bash .github/scripts/auto-file-issue.sh "${x_probe}resolve" --title x',
+        # ⛔ A REDIRECTION'S TARGET CAN BE A COMMAND SUBSTITUTION (#15023 review round 13,
+        # P2/A — MEASURED). The target class excluded parens, so the whole match FAILED and
+        # no substrate call was seen: GREEN on the step's OWN idiom (`errf="$(mktemp)" …`),
+        # while the stub receives `resolve`.
+        'bash .github/scripts/auto-file-issue.sh 2>"$(mktemp)" resolve --title t',
+        'bash .github/scripts/auto-file-issue.sh 2>$(mktemp) resolve --title t',
+        'errf=$(mktemp); bash .github/scripts/auto-file-issue.sh 2>"$errf" resolve --title t',
+        # ⛔ THE GLUE FIX HAS TO REACH BINDING VALUES TOO (#15023 review round 13, P2/A —
+        # MEASURED). `_collect_bindings` flattened a stored value without `env`, so the
+        # same word-concatenation the call site just closed re-opened one hop away: the
+        # stored value was `$a_probelve`, which matches nothing.
+        'a_probe=reso; b_probe="$a_probe"lve; '
+        'bash .github/scripts/auto-file-issue.sh "$b_probe" --title t',
+        'a_probe=reso; b_probe=$a_probe"lve"; '
+        'bash .github/scripts/auto-file-issue.sh "$b_probe" --title t',
         # …and the APPEND idiom, which `_ASSIGNMENT_RE` correctly did not match before
         # (the row above is the SPLIT-NAME form — `resolve_ledger` written literally in a
         # binding line is itself an entry point, so a single-token row graded the binding
