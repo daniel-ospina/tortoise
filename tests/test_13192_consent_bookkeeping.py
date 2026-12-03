@@ -2593,7 +2593,16 @@ class TestARedReadingStillFailsLoudly:
                 if start is None:
                     start = i
                 if ln.rstrip().endswith("\\"):
-                    buf += ln.rstrip()[:-1] + " "
+                    # ⛔ BASH DELETES THE BACKSLASH-NEWLINE PAIR — IT DOES NOT REPLACE IT WITH A
+                    # SPACE (#15022-side review, P2 — MEASURED, a FALSE PASS). Concatenating a
+                    # space made `resolve_\` ⏎ `ledger "$t"` read as `resolve_ ledger`, so an
+                    # INTRA-TOKEN split of the verb was invisible while bash really ran it
+                    # (measured: sentinel printed and 2 `gh api search/issues` calls vs 1 in
+                    # the control, with the pin GREEN). Same for a split script path
+                    # (`auto-file-issue.\` ⏎ `sh resolve`). The harness's own wrapping keeps
+                    # its separating space because that space sits BEFORE the backslash, and
+                    # `" ".join(text.split())` normalises it; only the pair is dropped.
+                    buf += ln.rstrip()[:-1]
                     continue
                 out.append((start, buf + ln))
                 buf, start = "", None
