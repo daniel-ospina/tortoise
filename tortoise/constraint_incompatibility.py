@@ -473,7 +473,29 @@ _CAPACITY_NOUN = re.compile(r"\b(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b"
 #: same statement as its fronted twin. No comma, no subordinator, no unbounded filler.
 #: Derived from the same tuple as `_CAPACITY_NOUN`, so one vocabulary decides both sides.
 _CAPACITY_NOUN_AFTER = re.compile(
-    r"^\s*(?:(?:is|are|was|were)\s+(?:the\s+|a\s+|an\s+|our\s+|its\s+|their\s+|your\s+)?)?"
+    r"^\s*(?:(?:is|are|was|were)\s+)?"
+    r"(?:(?:the|a|an|our|its|their|your)\s+)?"
+    # ⛔ UP TO TWO MODIFIERS, because a MODIFIER cannot cross a clause (#14978 round-37
+    # review, P2). The first cut of the narrowed bridge required the noun IMMEDIATELY after
+    # the determiner, and that traded the fabrication below for five measured SILENT losses
+    # of a real `25 > 20`: *"20 seats is the hard quota on the Acme licence."*, *"…is the
+    # annual ceiling…"*, *"…is the agreed headcount."*, *"…is the current seat count."*,
+    # *"…is a firm quota for the team."* — the head noun is in the table in every one, and
+    # only the adjective blocked it. An adjective is not a clause boundary, so admitting it
+    # reopens nothing: the fabrication the copula bridge exists to stop needs a comma or a
+    # subordinator, and neither fits in two `\w+` tokens.
+    # ⛔ A SUBORDINATOR IS NOT A MODIFIER. Widening the filler to two words revived
+    # *"Twelve seats WHILE THE ceiling applies."* — measured: `while the` is exactly two
+    # tokens, so the noun was reached again across a clause. A modifiER and a subordinatOR
+    # are told apart by CLASS: subordinating/coordinating conjunctions and prepositions are a
+    # CLOSED set in English, while adjectives are not, so the filler refuses the closed one.
+    # ⛔ RESIDUAL, declared: an unlisted subordinator would still be read as a modifier and
+    # could lend the role across a clause. The set below is the closed class this capture
+    # uses; it is a DENYLIST and therefore fail-open in principle, which is why the clause
+    # CROSSING shapes the review measured are also pinned in the suite.
+    r"(?:(?!(?:while|and|but|or|however|although|though|because|if|when|whenever|unless"
+    r"|whereas|since|until|after|before|per|against|depending|which|who|whose|where|that"
+    r"|as|with|by|from)\b)\w+\s+){0,2}"
     r"(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
     re.IGNORECASE)
 #: ⛔ A FIGURE GOVERNED BY ITS SUBJECT AND NO VERB IS STILL THE CEILING (#14978 review round

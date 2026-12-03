@@ -4560,10 +4560,14 @@ class TestACapacityNounDecidesFromEitherSide:
         "The ceiling on the Acme licence is 20 seats."   + "25 people need access" -> MINT
         "20 seats is the ceiling on the Acme licence."   + the same               -> abstain
 
-    The arm is now anchored the way `_CAPACITY_AFTER` already is — leading separators, up to
-    three words, no comma crossing — and derived from the same tuple as `_CAPACITY_NOUN`, so
-    one vocabulary decides both sides. The sweep is DERIVED, so a noun added later is graded
-    in both positions automatically.
+    The arm is now anchored on the COPULA that makes *"20 seats IS the ceiling"* the same
+    statement as its fronted twin — `is|are|was|were`, an optional determiner, up to two
+    modifiers that are NOT subordinators, then the noun — and it is derived from the same
+    tuple as `_CAPACITY_NOUN`, so one vocabulary decides both sides. Two earlier cuts of this
+    anchor are recorded below rather than left to be rediscovered: one was dead code, the next
+    one fabricated across a clause, and the third (this one) traded that for five silent
+    losses until the modifier window came back with a subordinator guard. The member sweep is
+    DERIVED, so a noun added later is graded in both positions automatically.
     """
 
     CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
@@ -4595,16 +4599,35 @@ class TestACapacityNounDecidesFromEitherSide:
                 "conflict is real and must fire — an abstention here is the recall loss the "
                 "round-35 P2 records")
 
+    def test_a_MODIFIER_between_determiner_and_noun_still_fires(self) -> None:
+        """The recall side of the same bridge: an adjective is not a clause boundary.
+
+        Requiring the noun immediately after the determiner traded the fabrication below for
+        five measured SILENT losses of a real `25 > 20` — the head noun is in the table in
+        every one of these, and only the adjective blocked it.
+        """
+        for sentence in ("20 seats is the hard quota on the Acme licence.",
+                         "20 seats is the annual ceiling on the Acme licence.",
+                         "20 seats is the agreed headcount.",
+                         "20 seats is the current seat count.",
+                         "20 seats is a firm quota for the team."):
+            assert check_pair(sentence, self.DEMAND, constraints=[self.CAP]) is not None, (
+                f"{sentence!r} states a ceiling of 20 seats against a demand of 25 — a "
+                "modifier is not a clause boundary, so this must fire")
+
     def test_a_noun_in_a_LATER_clause_never_lends_the_ceiling_role(self) -> None:
         """The bridge is a COPULA, not "a few words" — the over-detection mirror.
 
         The anchor's first cut admitted a comma and up to three arbitrary words, and that
-        FABRICATED: measured on it, each sentence below wrote
-        `15 person of demand against a capacity of 12 seat` on a `15 <= 20` state. The last
-        one has NO comma — the filler counted words rather than structure, so a subordinator
-        was enough to cross the clause. A noun that governs a later clause must never lend
-        THIS number the ceiling role, so the bridge is exactly the copula that makes
-        *"20 seats IS the ceiling"* the same statement as its fronted twin.
+        FABRICATED: measured on it, FIVE of the shapes below wrote
+        `15 person of demand against a capacity of 12 seat` on a `15 <= 20` state. ⛔ NOT all
+        six, and the earlier cut of THIS docstring said "each sentence below", which is the
+        same false-measurement class the commit it documents was correcting — the sixth
+        (*"8 seats, reserved per the ceiling policy."*) abstained on that anchor. The
+        `while the` shape has NO comma: the filler counted words rather than structure, so a
+        subordinator alone crossed the clause. A noun that governs a later clause must never
+        lend THIS number the ceiling role, so the bridge needs both a copula AND a
+        subordinator guard.
 
         ⛔ This pin replaces one that PASSED FOR THE WRONG REASON: it used
         *"8 seats have been reserved per the ceiling policy"*, where `have been reserved`
@@ -4616,7 +4639,12 @@ class TestACapacityNounDecidesFromEitherSide:
                          "Twelve seats, and the ceiling applies.",
                          "Twelve seats free against the ceiling.",
                          "Twelve seats while the ceiling applies.",
-                         "8 seats, reserved per the ceiling policy."):
+                         "8 seats, reserved per the ceiling policy.",
+                         # ⛔ and the SUBORDINATOR family, which is what widening the
+                         # modifier window revived: `while the` is exactly two tokens.
+                         "Twelve seats and the quota applies.",
+                         "Twelve seats although the ceiling allows.",
+                         "Twelve seats as the quota allows."):
             assert check_pair(sentence, "Fifteen people need access to the tool.",
                               constraints=[self.CAP]) is None, (
                 f"{sentence!r} is satisfiable against a declared 20-seat licence — the noun "
