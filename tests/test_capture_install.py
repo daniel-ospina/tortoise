@@ -9029,6 +9029,24 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
         "a READ-seam generation other than 37 carries this branch's digest — the "
         "same re-cut on the read half, which blocks installs exactly as the write "
         "half does")
+    # ⛔ AND THE ENTRY COUNT, or the two rows above are satisfied by ERASURE
+    # (review at `bad77d10`, measured): a set comprehension over VALUES says nothing
+    # about which keys must exist, so deleting `_GENERATION_DIGESTS[34]` — or `33`,
+    # or `36`, or both — left this file at `299 passed`. A dropped entry destroys
+    # the only fingerprint of a shipped generation, so its next re-cut becomes
+    # undetectable, which is exactly the `modified-artifact` accusation against every
+    # `main`-installed user that this row exists to prevent. The ranges are LITERAL on
+    # purpose: a bump is meant to have to touch this line, like the four `37`s around
+    # it. Do NOT derive them from `min(...)` — deleting the minimum moves the minimum
+    # and stays green, which is the same hole one level down.
+    assert set(_GENERATION_DIGESTS) == set(range(3, 38)), (
+        "a shipped WRITE-seam generation is missing from `_GENERATION_DIGESTS` — its "
+        "bytes are then unrecorded, so re-cutting that generation is undetectable and "
+        f"every install made from `main` grades as modified-artifact: {sorted(_GENERATION_DIGESTS)}")
+    assert set(_READ_SEAM_GENERATION_DIGESTS) == set(range(18, 38)), (
+        "a shipped READ-seam generation is missing from "
+        "`_READ_SEAM_GENERATION_DIGESTS` — same consequence on the read half: "
+        f"{sorted(_READ_SEAM_GENERATION_DIGESTS)}")
 
 
 def test_pi_symlink_refusal_receipt_states_the_seam_it_installed(home):
