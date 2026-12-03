@@ -19912,7 +19912,13 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 unquoted = unquoted[1:-1]
             if (re.fullmatch(r"\$\([^()]*\)", unquoted)
                     and re.match(r"\$\(\s*curl\b", unquoted)):
-                return ""
+                # \u2026AND IT MUST BE ONE COMMAND. `$(curl \u2026; echo done)` is a
+                # substitution too, but it PRINTS `done`, so the value is NOT
+                # empty. Strip quoted arguments first (a `&` inside a url is not
+                # a separator), then look for a statement or background operator.
+                skeleton = re.sub(r'"[^"]*"|\'[^\']*\'', "Q", unquoted)
+                if not re.search(r"[;&`]", skeleton.replace("&&", "")):
+                    return ""
             return "stub-value"
 
         prelude = "".join(
@@ -20777,6 +20783,49 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "assignment is not part of its value, so the quoted spelling is the "
                 "same empty result as the unquoted one — strip the quotes before "
                 "deciding the placeholder")
+
+        # ⛔ AND A VALUE THAT ONLY *STARTS* WITH A SUBSTITUTION IS NOT EMPTY
+        # (measured, review round 16). The rule above says "`$(curl …)` leaves the
+        # name empty"; each shape below ALSO holds a `$(curl …)`, and every one of
+        # them leaves a NON-EMPTY value in the workflow — so each must be graded
+        # able-to-fail, not unable. All four were graded EMPTY by a rule that
+        # stripped quotes of either kind and then PREFIX-matched `$(curl`:
+        #   - single quotes SUPPRESS expansion, so `HOP='$(curl …)'` is that
+        #     literal text;
+        #   - a trailing space inside the quotes survives (`"… "` is `" "`);
+        #   - a suffix after the `)` survives (`"…-x"` is `-x`);
+        #   - a second command in the substitution prints (`…; echo done` is
+        #     `done`).
+        hop_prefix, hop_rhs = hop_line.split("HOP=", 1)
+        for label, rewritten in (
+                ("single-quoted, so the substitution never runs",
+                 hop_prefix + "HOP='" + hop_rhs + "'"),
+                ("a trailing space inside the quotes",
+                 hop_prefix + 'HOP="' + hop_rhs + ' "'),
+                ("a suffix after the substitution",
+                 hop_prefix + 'HOP="' + hop_rhs + '-x"'),
+                ("a second command inside the substitution",
+                 hop_prefix + "HOP="
+                 + hop_rhs.replace("|| true)", "|| true; echo done)"))):
+            variant_body = body.replace(hop_line, rewritten)
+            assert variant_body != body, label
+            # `|| [ -n "$HOP" ]` SUCCEEDS on a non-empty value, so the span cannot
+            # fail; `|| [ -z "$HOP" ]` FAILS, so it can. Grading either the other
+            # way means the value was bound empty.
+            assert self._cannot_fail_under_e(
+                old.replace("|| true)", '|| [ -n "$HOP" ])'),
+                variant_body) is True, (
+                f"`{label}` ({rewritten}) was graded as an EMPTY HOP, so a guard "
+                "that SUCCEEDS on it was called able-to-fail — a false RED. The "
+                "rule strips quotes of either kind and then prefix-matches "
+                "`$(curl`; only a DOUBLE-quoted, whole substitution is empty")
+            assert self._cannot_fail_under_e(
+                old.replace("|| true)", '|| [ -z "$HOP" ])'),
+                variant_body) is False, (
+                f"`{label}` ({rewritten}) was graded as an EMPTY HOP, so a guard "
+                "that FAILS on it was called unable-to-fail — a fail-OPEN. The "
+                "rule strips quotes of either kind and then prefix-matches "
+                "`$(curl`; only a DOUBLE-quoted, whole substitution is empty")
 
         # ⛔ …AND THE SPAN IS NOT EXECUTED IN THE CHECKOUT. It is a line lifted
         # from a workflow, so a literal redirect in it (`> out.html`) creates that
