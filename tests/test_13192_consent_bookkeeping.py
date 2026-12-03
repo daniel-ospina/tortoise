@@ -189,28 +189,27 @@ def _bash_fn_closes_here(line: str) -> bool:
 def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | None:
     """The LINE index of the `}` closing a definition opened at `lines[opened]`.
 
-    ⛔ THE FIRST BRACE-STARTING LINE IS THE DETERMINATION — SEARCHING PAST IT IS A FALSE
-    PASS (#15023 review, P1 — MEASURED). Bash closes the definition at the first `}` it
-    meets; if that `}` carries code (`}; bash …/auto-file-issue.sh resolve …`), the
-    definition still ENDS there and the code still RUNS. An earlier cut kept searching for
-    a `_bash_fn_closes_here` line after refusing that one, so it latched onto an unrelated
-    `}` several lines below — and because a span INCLUDES its last line, the real resolve
-    on the true close line was freed as "body": the pin certified GREEN a red reading that
-    closed the ledger (MEASURED: whole file green; control RED).
+    ⛔ THE CLOSE IS FOUND BY BRACE DEPTH — `{` AND `}` MATCH, `}` ALONE DOES NOT (#15023
+    review, P2 — MEASURED, and the premise two earlier cuts got wrong). "Bash closes the
+    definition at the first `}` it meets" is FALSE for a group nested in the body
+    (`bash -e -c 'f() {\n  {\n    echo inner\n  }\n  echo after\n}\nf'` prints BOTH lines),
+    and "a `}` at the opening brace's indent" is false for ordinary bash, which attaches no
+    meaning to indentation. Both cuts were right about the case in front of them and wrong
+    about the rule; the rule is depth. The walk starts at the header's `{` and ends where
+    depth returns to 0.
 
-    So this returns `None` — "the close is UNREADABLE" — rather than skipping ahead. The
-    caller must treat that as a fail-closed no-exemption, the same as an unclosed body.
+    ⛔ AND A CODE-CARRYING CLOSE IS UNREADABLE, NOT A REASON TO SEARCH ON (#15023 review,
+    P1 — MEASURED). If the depth-0 `}` is followed by code (`}; bash …/auto-file-issue.sh
+    resolve …`), the definition still ENDS there and the code still RUNS. Returning the
+    line would free that code as "body" — the pin certified GREEN a red reading that closed
+    the ledger — and searching PAST it reaches an unrelated `}` and frees the same line. So
+    a code-carrying close returns `None`: the caller must treat it as a fail-closed
+    no-exemption, exactly like an unclosed body.
 
-    ⛔ INDENT IS NOT A DISCRIMINATOR, DELIBERATELY (#15023 review, P3 — MEASURED). A `}`
-    one level deeper than the opening brace is ordinary bash, and an indent-preferring cut
-    false-RED the hoist-above-guard artifact this pin exists to PERMIT. `indent` is kept in
-    the signature because both call sites pass it and a silent change of shape would hide
-    the decision; it is deliberately unused.
-
-    ⛔ DISCLOSED BOUNDARY: a `}`-only line belonging to a group NESTED inside the body is
-    read as the definition's close, so the rest of the body is graded. That is the same
-    lexical (not-a-bash-interpreter) boundary the file states everywhere else, and its
-    direction is fail CLOSED — a possible false block, never a freed line.
+    ⛔ DISCLOSED BOUNDARY: quotes and comments are not parsed, so a `}` inside a string or
+    a `# …` note moves the depth. Its direction is fail CLOSED — a premature close ends the
+    span EARLY, which grades the rest of the body (a possible false block), never frees a
+    line (a false pass).
 
     ONE implementation for every caller — the span helpers and the red-arm pin's
     def-span collection — because two copies of this scan is how the `
@@ -218,10 +217,20 @@ def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | No
     divergence arose in the first place.
     """
     del indent          # see the docstring: indentation carries no meaning in bash
-    for j in range(opened + 1, len(lines)):
-        if not lines[j].lstrip().startswith("}"):
-            continue
-        return j if _bash_fn_closes_here(lines[j]) else None
+    depth = 0
+    for j in range(opened, len(lines)):
+        line = lines[j]
+        for k, ch in enumerate(line):
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    tail = line[k + 1:]
+                    code = tail.split("#", 1)[0].strip().strip(";").strip()
+                    return j if code == "" else None
+                if depth < 0:
+                    return None
     return None
 
 
@@ -3284,6 +3293,21 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
     def test_a_deeper_or_respelled_close_still_ends_the_definition(self, close):
         assert _bash_fn_def_spans(
             ["  resolve_ledger() {", "    echo hi", close]) == [("resolve_ledger", 0, 2)]
+
+    #: ⛔ A GROUP NESTED IN THE BODY DOES NOT CLOSE THE DEFINITION (#15023 review, P2 —
+    #: MEASURED). "Bash closes at the first `}` it meets" is FALSE — `bash -e -c 'f() {
+    #: {\n echo inner\n }\n echo after\n}\nf'` prints BOTH lines — and a first-brace rule
+    #: truncated the span at the group's `}`, so the three arms that EXTRACT the function
+    #: got half a function and died with `bash: syntax error: unexpected end of file` (3
+    #: failed, 86 passed), on a body edit that changed no behaviour.
+    def test_a_nested_group_does_not_end_the_definition(self):
+        lines = ["f() {", "  {", "    echo hi", "  }", "  echo after", "}"]
+        assert _bash_fn_def_spans(lines) == [("f", 0, 5)]
+        assert _bash_fn_line_span(lines, "f") == (0, 5)
+        # …and the P1 it replaced is still closed: a depth-0 `}` carrying CODE is
+        # unreadable, so the definition gets NO span and its code stays graded.
+        assert _bash_fn_def_spans(
+            ["f() {", "  echo hi", '}; bash x.sh resolve "$t"', "{", "  :", "}"]) == []
 
     #: ⛔ `af_resolve` IS A SUPPORTED ROUTE, NOT AN OBFUSCATION (#15023 review, P2 —
     #: MEASURED): the substrate takes library-only sourcing, so this needs no trickery —
