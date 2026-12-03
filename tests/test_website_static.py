@@ -19105,22 +19105,77 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # (measured: dropping `-w` from either body stayed green).
     document='<html><body data-page="product">stub</body></html>'
     if [ "$body" = "plain" ]; then
-      document='<html><body><p>no marker here</p></body></html>'
+      # ⛔ THE MARKER IS THE ONLY DIFFERENCE (round 13, measured). The markerless
+      # document used to be `<p>no marker here</p>`, which differs from this one
+      # in more than the attribute — so a `grep` keyed on any of the marked
+      # document's TEXT (`grep -qF stub`) stood in for the marker check and the
+      # arm stayed green. Same bytes, minus the attribute.
+      document='<html><body>stub</body></html>'
     fi
-    if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
-      printf '%s' "$document" > "$out"
-    fi
-    if [ -z "$fmt" ]; then
-      if [ "$loc" = "-" ] && { [ -z "$out" ] || [ "$out" = "/dev/null" ]; }; then
-        printf '%s' "$document"
+    # ⛔ WHAT THIS STUB ACTUALLY DELIVERED, in a record an arm can read. $PROBE_LOG
+    # is one URL per probe because arms assert its EXACT list; the ANSWER a body
+    # got belongs on its own line anyway, and it is what a driven arm must
+    # discriminate on. A body is free to retry, to break out of its loop early,
+    # or to ask for the status and the document in TWO requests — none of those
+    # changes the answer, and any probe COUNT calls some of them a failure
+    # (review rounds 9 and 10, measured: `== 1` redded a split status/body fetch;
+    # a `1 <= n < 3` band redded a loop without its early `break`, where a
+    # correct body costs three probes for a `200`).
+    # ⛔ IT IS WRITTEN WHERE THE DOCUMENT IS ACTUALLY HANDED OVER — to an `-o`
+    # file, or to the CALLER on stdout (`curl URL > file` is a correct body too,
+    # and a record that only saw `-o` false-RED it, round 12 measured) — and
+    # never from the contract alone: a line printed before the write would say
+    # "200 markerless" for a request whose document went to `/dev/null`, or for a
+    # redirect where nothing is delivered at all (round 11, measured).
+    record() {
+      if [ "$body" = "plain" ]; then
+        printf '%s %s markerless\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
+      else
+        printf '%s %s marked\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
       fi
+    }
+    if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
+      if printf '%s' "$document" > "$out"; then
+        record
+      else
+        # Real curl: 23 = write error. Reported, never silently served.
+        echo "harness-error: cannot write $out" >&2
+        exit 23
+      fi
+    fi
+    # ⛔ REAL curl WITH NO `-o` PRINTS THE DOCUMENT, `-w` OR NOT, and `-o
+    # /dev/null` prints NOTHING — the document went to the target. The stub
+    # printed the document only when `-w` was absent (so a correct body reading
+    # stdout with `-w` saw none, and this arm false-REDed it) and printed it even
+    # for `-o /dev/null` (so a body that DISCARDED its document could read one
+    # back off stdout) — both measured against real curl, round 13.
+    if [ "$loc" = "-" ] && [ -z "$out" ]; then
+      printf '%s' "$document"
+      record
+    fi
+    # curl prints an EMPTY `%{redirect_url}` when the response is not a redirect;
+    # `-` is this contract's spelling of that, never a literal dash.
+    location_for_fmt=""
+    if [ "$loc" != "-" ]; then location_for_fmt="$loc"; fi
+    if [ -z "$fmt" ]; then
       exit 0
     fi
-    case "$fmt" in
-      *redirect_url*)
-        if [ "$loc" = "-" ]; then printf '%s ' "$code"; else printf '%s %s' "$code" "$loc"; fi ;;
-      *) printf '%s' "$code" ;;
-    esac
+    # (the write-out below appends to whatever was already printed — a body with
+    # `-w` AND no `-o` gets the document and then the format, as real curl does)
+    # ⛔ THE FORMAT IS RENDERED, NOT GUESSED FROM (round 14, MEASURED against
+    # curl 8.5.0). This used to print the code (or code+location) and DROP
+    # everything else the format carries — its literal text and its escapes — so a
+    # body written the way this repo already writes one (a leading-newline
+    # write-out, as `.github/workflows/deploy-pages.yml:598` spells it) got the
+    # document GLUED to the code where curl separates them, and the arm false-REDed
+    # a CORRECT body: measured, a body splitting on that newline read
+    # the whole document as the status and red the healthy AND the stale arm.
+    # %{http_code} and %{redirect_url} are curl's whole surface HERE, so both are
+    # substituted and the result is printed with printf %b so the format's escapes
+    # behave as curl's do. A missing location is curl's EMPTY redirect_url, not a
+    # literal dash.
+    printf '%b' "$(printf '%s' "$fmt" \
+      | sed -e "s|%{http_code}|$code|g" -e "s|%{redirect_url}|$location_for_fmt|g")"
     """
 
     def _run_step(
@@ -19147,6 +19202,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                     for url, spec in contract.items()))
         probe_log = tmp_path / "probes.txt"
         probe_log.write_text("")
+        delivered_log = tmp_path / "delivered.txt"
+        delivered_log.write_text("")
         env_file = tmp_path / "github_env.txt"
         env_file.write_text("")
 
@@ -19157,6 +19214,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "STUB_FILE": str(stub_file),
             "PROBE_LOG": str(probe_log),
+            "STUB_DELIVERED": str(delivered_log),
             "GITHUB_ENV": str(env_file),
             "RUNNER_TEMP": str(tmp_path),
         }
@@ -19371,14 +19429,101 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         (tmp_path / "markerless").mkdir()
         rc, out, env_text, _probes = self._run_step(
             body, markerless, tmp_path / "markerless")
+        # ⛔ WHICH BRANCH REFUSED — never the WORDING of the message that reports
+        # it. The arm was pinned on `"root-marker" in out or "marker" in out`
+        # (review round 8), which is still text: it reds on a benign rewording of
+        # `deploy-pages.yml:1681` while the gate refuses correctly, and it accepts
+        # ANY message that happens to carry the word. The two assertions below
+        # name the branch from the PROCESS's behaviour instead: strictly stronger
+        # in the fail-OPEN direction (a body that goes PAST the marker reds here
+        # where the wording pin stayed green); a body that refuses EARLY for some
+        # other reason is caught by the sibling healthy-path test beside this one.
+        # ⛔ AND NOT A PROBE SHAPE EITHER (review rounds 9-11, measured). The
+        # arm's subject is the ANSWER the body got, not the REQUESTS it made to
+        # get it: a body that fetches the status and then re-fetches the document
+        # refuses correctly, and `== 1` red it; a loop without its early `break`
+        # refuses correctly while costing three probes for a `200`, and a
+        # `1 <= n < 3` band red it; a DIAGNOSTIC probe of the tortoise host above
+        # the gate changes no verdict, and a "no tortoise probe" assertion red it
+        # — all benign rewrites, i.e. the false-RED class this PR exists to
+        # remove. So the arm reads the stub's record of what it DELIVERED and
+        # pins nothing about the request shape.
+        # ⛔ AND "WENT PAST THE MARKER" IS NOT COVERED BY THE ENV ASSERTION ALONE
+        # (round 12, MEASURED). An earlier revision of this comment claimed that
+        # anything reaching the warn-only half must also export
+        # TORTISE_HOST_CHECK, so no probe assertion was needed. That claim is
+        # FALSE on this body: the half WARNS AND SKIPS (`exit 0`) *before* the
+        # export whenever the tortoise host does not answer — #677's own path —
+        # so a body that reports the marker miss only after fetching that host
+        # exits 0 with no export, and every assertion above stays green. Measured
+        # on such a body (the miss deferred to just before the export, a dead
+        # nested `exit 1` kept in the miss arm): this arm GREEN and this whole
+        # class GREEN (6 passed) — a deploy that shipped NO product page
+        # reporting green in the arm that exists to retire exactly that (#8605).
+        # The last drive in this test therefore names the ANSWER: with the
+        # tortoise host answering NOTHING, this body still refuses at the marker,
+        # BEFORE that half, so rc stays non-zero. Measured: the committed body is
+        # green on it, and the deferred-refusal body above reds there.
+        # ⚠️ Stated precisely, because the rest of the file is not blind to it: a
+        # TEXT pin elsewhere (`TestProductRootMarkerContract::
+        # test_the_preflight_asserts_the_product_page_before_any_skip_arm`) still
+        # reds the same body — which is the point. Behavioural detection was what
+        # this arm removed, and a wording anchor is not a substitute for it.
+        delivered = (tmp_path / "markerless" / "delivered.txt").read_text().splitlines()
+        assert delivered, (
+            "the stub recorded no delivery at all, so this arm graded nothing: "
+            "either the product URL was never fetched, the body never read the "
+            "document (a status-only request delivers none), or the record is "
+            f"unwired: out={out[-400:]!r}")
+        assert "https://premiselabs.co/tortoise 200 markerless" in delivered, (
+            "the product URL was never DELIVERED a `200` carrying the markerless "
+            "document, so this arm graded the status branch (or a harness "
+            f"error) rather than the marker's: delivered={delivered}")
         assert rc != 0, (
             "driving the committed `Host preflight` body against a product URL "
             "that answers 200 WITHOUT the root marker exited 0 — the marker "
             f"check never fired: out={out[-400:]!r}")
-        assert "root-marker" in out or "marker" in out, (
-            f"the marker-less 200 said nothing about the marker: out={out[-400:]!r}")
         assert "TORTISE_HOST_CHECK=1" not in env_text, (
             "a product page without its marker still enabled the tortoise half")
+        # ⛔ THE SAME CONTRACT WITH THE WARN-ONLY HALF UNABLE TO RESCUE IT. The
+        # tortoise host answers nothing (`000`), so a body that reports the marker
+        # miss only after fetching that host takes #677's warn+skip arm and exits
+        # 0 — with no export, satisfying every assertion above. The marker's
+        # refusal must happen BEFORE it, so rc must still be non-zero. This is an
+        # ANSWER assertion: it says nothing about how many requests were made, in
+        # what order, or with which flags.
+        silent = dict(markerless)
+        silent["https://tortoise.premiselabs.co/"] = ("000", "-")
+        (tmp_path / "silent").mkdir()
+        rc, out, _env_text, _probes = self._run_step(body, silent, tmp_path / "silent")
+        assert rc != 0, (
+            "a product URL answering 200 WITHOUT the root marker exited 0 once "
+            "the tortoise host stopped answering — the marker's refusal was "
+            "deferred past the warn-only `#677` skip arm, which exits 0 before it "
+            "exports TORTISE_HOST_CHECK, so the deploy's own product page was "
+            f"never asserted: out={out[-400:]!r}")
+        # ⛔ AND THE OTHER DIRECTION, or `rc != 0` above cannot tell WHICH branch
+        # refused (round 14, MEASURED: a body that reds on an unreachable tortoise
+        # host — the #677 false RED — satisfies every assertion in this class).
+        # A MARKED product page cannot red at the marker, so with the tortoise host
+        # still answering nothing the only correct answer is #677's warn+skip:
+        # rc == 0, a `::warning::` in the output, and no export. Together the two
+        # drives discriminate "refused at the marker" from "refused at the hop".
+        marked_silent = dict(self.PREFLIGHT_CONTRACT)
+        marked_silent["https://tortoise.premiselabs.co/"] = ("000", "-")
+        (tmp_path / "marked-silent").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body, marked_silent, tmp_path / "marked-silent")
+        assert rc == 0, (
+            "a HEALTHY product page whose tortoise host did not answer red the "
+            f"job (rc={rc}) — #677 rules that a stale subdomain must never red "
+            f"this job: out={out[-400:]!r}")
+        assert "::warning::" in out, (
+            "the skipped host-map comparison was SILENT — #677 requires a "
+            f"`::warning::` so the skip is visible: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "the tortoise half was enabled off a host map that was never "
+            "compared (no answer from the subdomain)")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
