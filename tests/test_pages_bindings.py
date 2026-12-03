@@ -348,6 +348,11 @@ DASHBOARD_DEPLOY = "Deploy to Cloudflare Pages (tortoise-dashboard project)"
 ONBOARDING_PARITY = "Onboarding instructions are staged for the dashboard deploy"
 PROBE = "Post-deploy — sign-in is actually reachable"
 DEPLOY = "Deploy to Cloudflare Pages (premise-labs project)"
+
+#: The commit the deploy step is driven for (#14965: it writes this into the
+#: staged product document as the poll's commit-scoped signal). A literal, so a
+#: test that changes it cannot "pass by sha coincidence" with the real repo.
+DEPLOY_SHA = "0123456789abcdef0123456789abcdef01234567"
 #: #3620 — the pre-upload gate that every tracked top-level entry under
 #: `website/` is classified before anything is staged/uploaded.
 UPLOAD_PREFLIGHT = "Preflight — every website/ top-level entry is classified (#3620)"
@@ -1744,6 +1749,11 @@ def _run_deploy(
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "STUB_DIR": str(tmp_path),
+        # #14965: the deploy step writes this commit's sha into the staged
+        # product document (the `verify-legal` poll's commit-scoped signal).
+        # Actions always provides it; a local run does not, so it is FIXED here
+        # for hermeticity — a test may override it through `extra_env`.
+        "GITHUB_SHA": DEPLOY_SHA,
         **(extra_env or {}),
     }
     if set_runner_temp:
@@ -1854,6 +1864,7 @@ def test_the_staged_upload_root_equals_the_classified_public_tree(tmp_path) -> N
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "STUB_DIR": str(tmp_path),
+        "GITHUB_SHA": DEPLOY_SHA,
         "RUNNER_TEMP": str(tmp_path),
     }
     r = subprocess.run(
@@ -1869,6 +1880,54 @@ def test_the_staged_upload_root_equals_the_classified_public_tree(tmp_path) -> N
     stage = tmp_path / "pages-upload"
     actual = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()}
     _assert_stage_matches(actual, _expected_public(_tracked_website_files()), out)
+
+
+def test_the_staged_product_document_carries_THIS_commits_sha(tmp_path) -> None:
+    """#14965: the upload must NAME the commit it is, or the poll cannot tell.
+
+    The poll's host contract (`/docs` 301, `/privacy` 200) is identical for every
+    deployment of this middleware generation, so a slow upload was certifiable as
+    the current commit. The marker written into the staged product document is
+    what makes the wait commit-scoped — and it is only useful if it is
+    (a) PRESENT, (b) exactly ONE occurrence (a stale marker from a reused stage
+    would otherwise sit beside it), and (c) this run's sha, not a literal.
+    """
+    rc, out, stage, _site = _run_deploy(tmp_path)
+    assert rc == 0, f"the shipped deploy step failed:\n{out}"
+    document = (stage / "product.html").read_text(encoding="utf-8")
+    markers = re.findall(r"<!-- deploy-sha: ([0-9a-f]*) -->", document)
+    assert markers == [DEPLOY_SHA], (
+        "the staged product document does not carry exactly this commit's "
+        f"deploy-sha marker (found {markers!r}, expected {[DEPLOY_SHA]!r}). "
+        "Without it the `verify-legal` poll can only grade the middleware "
+        "GENERATION, so a slow upload is certified as the previous deployment "
+        "(#14965).")
+    # The served bytes are this file verbatim (measured 2026-12-03), so the marker
+    # must sit in the DOCUMENT BODY — an HTML comment anywhere after </html> would
+    # still be served, but a marker outside the document is a rewrite waiting to
+    # drop it.
+    assert document.rstrip().endswith("<" + "!-- deploy-sha: " + DEPLOY_SHA + " -->"), (
+        "the deploy-sha marker is not the document's last line — a browser or a "
+        "transform that trims trailing content after </html> would drop it, and "
+        "the poll would then red every deploy")
+
+
+def test_the_deploy_refuses_to_upload_without_a_commit_sha(tmp_path) -> None:
+    """A missing `GITHUB_SHA` must fail the DEPLOY, not the poll 10 minutes later.
+
+    The direction matters, and it is the DANGEROUS one: with an empty sha the
+    deploy writes `<!-- deploy-sha:  -->` and the poll greps for the identical
+    string, so it MATCHES on every deployment — a vacuous PASS with no commit
+    identity at all (measured: the grep matches the empty marker). `:?` makes
+    that state unreachable, and this pin keeps it that way; the alternative
+    (`:-`) would ship a check that certifies whatever is live.
+    """
+    rc, out, _stage, _site = _run_deploy(tmp_path, extra_env={"GITHUB_SHA": ""})
+    assert rc != 0, (
+        "the deploy step uploaded with an EMPTY GITHUB_SHA — the marker it writes "
+        f"is then unassertable and the poll waits for nothing:\n{out}")
+    assert "GITHUB_SHA" in out, (
+        f"the failure never names GITHUB_SHA: {out[-400:]!r}")
 
 
 def test_the_deploy_uploads_the_staged_directory_not_website(tmp_path) -> None:

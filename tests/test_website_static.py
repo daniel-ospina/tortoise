@@ -4703,6 +4703,113 @@ class TestProductRootMarkerContract:
             "$CANONICAL_PRODUCT_URL. A literal there can drift from the URL "
             "whose 200 + marker this step actually fetched.")
 
+    def test_the_poll_waits_on_THIS_commits_marker_not_the_generation(self) -> None:
+        """#14965: the wait must be COMMIT-scoped, and the two steps must agree.
+
+        The measured false PASS this pins: every deployment since #12031 answers
+        `/docs` 301 and `/privacy` 200 identically, so a poll accepting that
+        contract certifies the PREVIOUS deployment whenever an upload is slow.
+        Three properties make the wait commit-scoped, and each is one edit away
+        from being absent while every other pin in this class stays green:
+
+          * the marker is derived from `$GITHUB_SHA` with `:?` — a literal, or a
+            bare `$GITHUB_SHA`, makes the test `grep -qF '<!-- deploy-sha:  -->'`
+            on every deployment;
+          * the poll's acceptance requires BOTH the document's 200 AND that
+            marker, nested inside the generation condition — dropping the
+            `grep` restores the pre-#14965 poll exactly;
+          * the deploy step writes the SAME marker into the staged product
+            document and verifies it BEFORE `pages deploy`, so a marker that did
+            not land reds the deploy instead of stalling the poll for 10 min.
+        """
+        poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
+        poll_code = "\n".join(
+            ln for ln in poll_run.splitlines() if not ln.lstrip().startswith("#"))
+        poll_flat = re.sub(r"[ \t]+", " ", re.sub(r"\\\n[ \t]*", " ", poll_code))
+
+        marker_at = re.search(
+            r'^DEPLOY_SHA_MARKER="<!-- deploy-sha: \$\{GITHUB_SHA:\?',
+            poll_code, re.M)
+        assert marker_at is not None, (
+            "the `Poll deploy completion` step no longer derives its marker from "
+            "`${GITHUB_SHA:?…}` — with a literal the poll waits for a sha no "
+            "deployment can carry, and with a bare `$GITHUB_SHA` an empty value "
+            "makes the test `grep -qF '<!-- deploy-sha:  -->'`, which certifies "
+            "nothing on every deployment (#14965).")
+
+        assert ('[ "$D" = "200" ] && grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"'
+                in poll_flat), (
+            "the `Poll deploy completion` step no longer requires the served "
+            "document to carry THIS commit's marker (`[ \"$D\" = \"200\" ] && "
+            "grep -qF \"$DEPLOY_SHA_MARKER\" \"$SHA_BODY\"`). Without it the "
+            "poll accepts the generation contract alone — the pre-#14965 poll, "
+            "which certifies whatever deployment happens to be live while the "
+            "new one uploads.")
+
+        # The commitment must be NESTED INSIDE the generation condition and
+        # before the break, i.e. it is an ADDITIONAL requirement, never a
+        # replacement for the `/docs` + `/privacy` assertions.
+        cond_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip().startswith('if [ "$C" = "301')), None)
+        marker_check_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if 'grep -qF "$DEPLOY_SHA_MARKER" "$SHA_BODY"' in ln), None)
+        break_at = next(
+            (i for i, ln in enumerate(poll_code.splitlines())
+             if ln.strip() == "break"), None)
+        assert None not in (cond_at, marker_check_at, break_at), (
+            "the `Poll deploy completion` step lost its generation condition, "
+            "its commit check or its success `break`")
+        assert cond_at < marker_check_at < break_at, (
+            f"the commit-marker check sits outside the success path (condition "
+            f"at {cond_at}, marker check at {marker_check_at}, break at "
+            f"{break_at}) — a check placed before the generation condition can "
+            "pass on a retired-direction host, and one after the `break` never "
+            "runs.")
+        assert "https://premiselabs.co/tortoise" in poll_flat, (
+            "the poll's commit-scoped probe no longer reads "
+            "https://premiselabs.co/tortoise — the URL is the document the "
+            "deploy step writes the marker into, so it cannot drift from it")
+        assert "THIS commit" in next(
+            ln for ln in poll_code.splitlines()
+            if "deploy did not complete after" in ln), (
+            "the poll's EXHAUSTION message no longer says which half missed "
+            "(`THIS commit`). Graded on that line specifically, not on the whole "
+            "body: the success echo also contains the phrase, so a whole-body "
+            "assertion stayed GREEN when the exhaustion clause was deleted "
+            "(measured) — it pinned the wrong line.")
+
+        # ── The DEPLOY side, and the ORDER that makes it a guard ──────────────
+        deploy_run = str(
+            _deploy_step("Deploy to Cloudflare Pages (premise-labs project)")
+            .get("run") or "")
+        deploy_code = "\n".join(
+            ln for ln in deploy_run.splitlines() if not ln.lstrip().startswith("#"))
+        write_at = deploy_code.find('>> "$STAGE/product.html"')
+        verify_at = deploy_code.find('grep -qF "$DEPLOY_SHA_MARKER" "$STAGE/product.html"')
+        upload_at = deploy_code.find("pages deploy")
+        assert write_at != -1, (
+            "the deploy step no longer writes the #14965 marker into the staged "
+            "product document — the poll then waits for a marker no upload "
+            "carries and reds every deploy")
+        assert verify_at != -1, (
+            "the deploy step writes the marker without VERIFYING it landed in "
+            "$STAGE/product.html — a write that silently misses turns every "
+            "deploy into a 10-minute poll timeout after a successful upload")
+        assert upload_at != -1, (
+            "the deploy step no longer calls `pages deploy` — this pin has lost "
+            "its ordering subject")
+        assert write_at < verify_at < upload_at, (
+            f"the marker write/verify does not precede the upload (write at "
+            f"{write_at}, verify at {verify_at}, upload at {upload_at}) — a "
+            "marker written after `pages deploy` is in no upload at all")
+        assert 'DEPLOY_SHA_MARKER="<!-- deploy-sha: ${GITHUB_SHA:?' in deploy_code, (
+            "the deploy step's marker is not built from `${GITHUB_SHA:?…}` — it "
+            "must be the same expression the poll compares against, and an "
+            "empty sha must fail the deploy rather than upload an unassertable "
+            "document")
+
     def test_no_guarded_operand_can_be_forced_by_an_inserted_line(self):
         """Every guarded operand is what its PROBE wrote — not what a line forced.
 
@@ -5120,6 +5227,7 @@ class TestProductRootMarkerContract:
                 ("C", poll_lines, "poll's"),
                 ("P", poll_lines, "poll's"),
                 ("T", poll_lines, "poll's"),
+                ("D", poll_lines, "poll's"),
                 ("HOP", pre_lines, "preflight's hop"),
                 ("TARGET_CODE", pre_lines, "preflight's product-URL")):
             probes = [ln for ln in lines
@@ -19107,6 +19215,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     if [ "$body" = "plain" ]; then
       document='<html><body><p>no marker here</p></body></html>'
     fi
+    # #14965: the commit-scoped body kind. The deploy step writes
+    # `<!-- deploy-sha: $GITHUB_SHA -->` into the staged product document, so a
+    # poll that WAITS on it can only be driven against a document that carries
+    # the marker for THIS run's sha — and against one that carries a STALE sha,
+    # which is the hole the wait closes (a previous deployment answers the
+    # generation contract identically). `$GITHUB_SHA` is passed in by `_run_step`.
+    if [ "$body" = "sha" ]; then
+      document="<html><body data-page=\"product\">stub<!-- deploy-sha: ${GITHUB_SHA:-} --></body></html>"
+    fi
+    if [ "$body" = "stale-sha" ]; then
+      document='<html><body data-page="product">stub<!-- deploy-sha: 0000000000000000000000000000000000000000 --></body></html>'
+    fi
     if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
       printf '%s' "$document" > "$out"
     fi
@@ -19158,6 +19278,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "STUB_FILE": str(stub_file),
             "PROBE_LOG": str(probe_log),
             "GITHUB_ENV": str(env_file),
+            # #14965: the step's commit-scoped marker is `$GITHUB_SHA`; a driven
+            # body needs a FIXED sha so "carries THIS commit" is decidable.
+            "GITHUB_SHA": self.FIXTURE_SHA,
             "RUNNER_TEMP": str(tmp_path),
         }
         done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
@@ -19168,6 +19291,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 env_file.read_text(), probes)
 
     # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
+    #: The commit the driven bodies are run for (#14965's `deploy-sha` marker).
+    FIXTURE_SHA: ClassVar[str] = "0123456789abcdef0123456789abcdef01234567"
     PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
         "https://premiselabs.co/tortoise": ("200", "-"),
         "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
@@ -19176,6 +19301,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         "https://premiselabs.co/docs": ("301", "https://premiselabs.co/tortoise/docs"),
         "https://premiselabs.co/privacy": ("200", "-"),
         "https://tortoise.premiselabs.co/privacy": ("301", "https://premiselabs.co/privacy"),
+        # #14965: the commit-scoped half. `sha` makes the stub serve a document
+        # carrying THIS run's `deploy-sha` marker, which is what a live deploy of
+        # this commit serves.
+        "https://premiselabs.co/tortoise": ("200", "-", "sha"),
     }
 
     def test_the_config_layer_cannot_shell_the_gates_away_or_exile_them(self) -> None:
@@ -19400,17 +19529,20 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "https://premiselabs.co/docs",
             "https://premiselabs.co/privacy",
             "https://tortoise.premiselabs.co/privacy",
+            # #14965: the commit-scoped read, last because it is the one that
+            # decides whether this commit (not the generation) is live.
+            "https://premiselabs.co/tortoise",
         ], (
-            f"the healthy poll probed {probes!r}, not the three hosts the step's "
+            f"the healthy poll probed {probes!r}, not the four hosts the step's "
             "own message names. The tortoise probe is warn-only by design, so a "
             "probe moved onto the apex is answered plausibly by the stub and "
             "kills the diagnostic that the warning text is about (measured: it "
             "then prints a false 'stale DNS?' warning on every real deploy).")
-        assert len(probes) == 3 * 1, (
+        assert len(probes) == 4 * 1, (
             f"the healthy poll issued {len(probes)} probes; a first-attempt "
-            "success issues three (the `/docs`, `/privacy` and tortoise probes) "
-            "and then BREAKS. More means it kept polling a live deploy; fewer "
-            "means it certified without looking.")
+            "success issues four (the `/docs`, `/privacy`, tortoise and "
+            "product-document probes) and then BREAKS. More means it kept "
+            "polling a live deploy; fewer means it certified without looking.")
 
         unsatisfiable = dict(self.POLL_CONTRACT)
         unsatisfiable["https://premiselabs.co/docs"] = ("200", "-")
@@ -19423,10 +19555,74 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "deploy it never confirmed (an inert fail-closed guard)")
         assert "::error::" in out, (
             f"the exhausted poll said nothing: out={out[-400:]!r}")
-        assert len(probes) == 3 * 20, (
-            f"the exhausted poll issued {len(probes)} probes, not 3 x 20 = 60: "
+        assert len(probes) == 4 * 20, (
+            f"the exhausted poll issued {len(probes)} probes, not 4 x 20 = 80: "
             "the retry budget or the loop changed, and a shorter budget reds a "
             "deploy that is still propagating while the comment promises ~10 min")
+
+    def test_the_poll_waits_for_THIS_commits_upload_not_the_generation(
+        self, tmp_path: Path,
+    ) -> None:
+        """#14965: a live generation is NOT a shipped commit.
+
+        The measured false PASS this closes: every deployment since #12031 answers
+        `/docs` 301 and `/privacy` 200 identically, so a poll that accepts that
+        contract certifies the PREVIOUS deployment whenever the upload is slow.
+        A body column of `stale-sha` is that state exactly — the generation is
+        live, the document is a DIFFERENT commit's — and the poll must exhaust and
+        red rather than print "deploy complete".
+        """
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        stale = dict(self.POLL_CONTRACT)
+        stale["https://premiselabs.co/tortoise"] = ("200", "-", "stale-sha")
+        (tmp_path / "stale").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, stale, tmp_path / "stale")
+        assert rc != 0, (
+            "driving the committed poll with the generation live but the served "
+            "document carrying ANOTHER commit's deploy-sha exited 0 — the poll "
+            "certified a deploy of a commit that was not served (#14965): "
+            f"out={out[-400:]!r}")
+        assert "::error::" in out and "THIS commit" in out, (
+            "the stale-commit exhaustion said nothing about which half missed — "
+            f"out={out[-400:]!r}")
+        assert len(probes) == 4 * 20, (
+            f"the stale-commit poll issued {len(probes)} probes, not 4 x 20 = 80: "
+            "it must keep waiting for its own upload, not stop early")
+        assert "deploy complete" not in out, (
+            "the stale-commit poll printed 'deploy complete' before it red: "
+            f"out={out[-400:]!r}")
+
+    def test_the_poll_reds_when_the_product_document_is_unreadable(
+        self, tmp_path: Path,
+    ) -> None:
+        """The `D` arm's own gate: a `/tortoise` that answers non-200 is not accepted.
+
+        What this actually pins is `[ "$D" = "200" ]` — the status gate on the
+        commit-scoped read. That matters because `$SHA_BODY` is a FIXED path: a
+        transport failure after headers (`curl` exit 18 still reports
+        `%{http_code}=200`) leaves the PREVIOUS attempt's bytes in the file, and
+        only the status gate stands between that and a marker read from a stale
+        file. Removing `[ "$D" = "200" ]` while keeping the `grep` is a measured
+        false PASS (`rc=0`, "deploy complete" on a `/tortoise` 503).
+
+        ⛔ SCOPE, so this docstring cannot be read for more than it is: the driven
+        stub writes its body whenever `-o` names a file, so this row does NOT
+        reproduce the stale-body state (the file holds THIS attempt's body). The
+        real hazard is real but unpinned as a `$SHA_BODY`-reuse case; what is
+        pinned is the gate that makes it harmless.
+        """
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        unreadable = dict(self.POLL_CONTRACT)
+        unreadable["https://premiselabs.co/tortoise"] = ("503", "-", "sha")
+        (tmp_path / "unreadable").mkdir()
+        rc, out, _env_text, _probes = self._run_step(
+            body, unreadable, tmp_path / "unreadable")
+        assert rc != 0, (
+            "a `/tortoise` answering 503 was certified as this commit's deploy: "
+            f"out={out[-400:]!r}")
+        assert "::error::" in out
+        assert "deploy complete" not in out
 
 
 # Bash is tokenised, not searched: `ex"it" 0`, `e\xit 0`, `{ exit 0; }` and
