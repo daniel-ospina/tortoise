@@ -199,15 +199,15 @@ Both statements are true and **neither is a reducible-by-reference saving** — 
 reference is not something a model can dereference across stages. Stated with the measured
 numbers rather than as a slogan:
 
-**S1's story** — 2,110 tokens as the later stages see it (narrative alone; the corpus's 9
+**S1's story** — 2,078 tokens as the later stages see it (narrative alone; the corpus's 9
 documents carrying a SOURCE TRANSCRIPT tail have it subtracted, per the bundle's §1):
 
 | where | measured | reducible how |
 |---|---|---|
 | S1's **output** | 2,798 completion tokens/doc (the whole S1 output) | not by rendering — it is the model's own emission |
-| S2's **user message** | 1.16 calls × (2,110 + 93 envelope) | only by **caching**, not by removing |
-| S4's `{story}` slot | 1.14 calls × (2,110 + 93 envelope) | only by **caching**, not by removing |
-| **input total** | **5,066 tokens/doc** | — |
+| S2's **user message** | 1.16 calls × (2,078 + 93 envelope) | only by **caching**, not by removing |
+| S4's `{story}` slot | 1.14 calls × (2,078 + 93 envelope) | only by **caching**, not by removing |
+| **input total** | **4,994 tokens/doc** | — |
 
 Both later stages genuinely need the narrative (S2 maps it, S4 gap-reviews against it), so
 "don't re-send it" means "make the re-read cheap", i.e. **prompt caching** — which `#14277`
