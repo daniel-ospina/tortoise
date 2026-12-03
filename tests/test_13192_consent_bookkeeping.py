@@ -4819,27 +4819,35 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
 
     ⛔ RE-DERIVED ON #15022's BASE (#15023 review at `29cf6577`; the two PRs rewrote this
     file in parallel and the reviewer's instruction was "land #15022 first, then re-derive").
-    The list is **seventeen** spellings. Twelve are the ones the review measured: of those,
-    **eight were GREEN on `origin/main`** — the ones this class exists for — and **four are
-    already RED there**, because they carry a LITERAL path and verb
-    (`echo "$(bash …/auto-file-issue.sh resolve …)"`, the quoted path, the `$PWD`-qualified
-    path, and `/bin/bash -c 'auto-file-issue.sh resolve …'`). The four re-grade #15022's
-    existing coverage from the end-to-end direction rather than adding to it; an earlier cut
-    of this docstring claimed "eleven" and implied all of them were GREEN before this branch,
-    and both were wrong (`#15023` review, P3 — MEASURED: 8 GREEN / 4 RED at `origin/main`).
+    The rows fall into four GROUPS, and the enumeration's own length is deliberately not
+    restated: `--collect-only` on this class is the authority. Twelve are the spellings the
+    review measured — of those, **eight were GREEN on `origin/main`** (the ones this class
+    exists for) and **four are already RED there**, because they carry a LITERAL path and
+    verb (`echo "$(bash …/auto-file-issue.sh resolve …)"`, the quoted path, the
+    `$PWD`-qualified path, and `/bin/bash -c 'auto-file-issue.sh resolve …'`). The four
+    re-grade #15022's existing coverage from the end-to-end direction rather than adding to
+    it; an earlier cut of this docstring claimed "eleven" and implied all of them were GREEN
+    before this branch, and both were wrong (`#15023` review, P3 — MEASURED: 8 GREEN / 4 RED
+    at `origin/main`).
 
-    ⛔ THE NEXT THREE ROWS ARE THE OTHER DECLARED RESIDUAL (#15023: "a verb or path held in a
-    VARIABLE"), and they are here for the same reason — a binding `_collect_bindings`
-    resolves is worthless if the pin cannot reach it. Each is ONE logical line so the row
-    grades the scan, not the insertion's indentation.
+    ⛔ NO TOTAL IS WRITTEN HERE, ON PURPOSE (#15023 — the count went stale three times: "eleven"
+    beside twelve rows, "fifteen" beside eighteen, then a carried "seventeen" beside twenty).
+    A number in prose cannot red anything and every row added elsewhere edits its truth; the
+    collector's report moves with the list, so it is what a reader should quote.
 
-    ⛔ AND THE LAST TWO ARE THE SUBSTITUTION'S OTHER SPELLING (#15023 review — MEASURED).
-    `` `echo resolve` `` IS `$(echo resolve)` to bash, so folding only the `$(` form left
-    the identical ledger close GREEN end-to-end: both rows read **GREEN** before
-    `_BACKTICK_SUBST_RE`, on the real step, with a recording stub proving bash passed
-    `resolve --title t` to the substrate. They are here rather than only in the crafted row
-    because a fix in the decider is worthless if the exemption the pin consults cannot
-    reach it — the `}; <command>` lesson this class exists for.
+    The other three groups are the residuals this branch closes, each here because a fix in
+    the decider is worthless if the exemption the pin consults cannot reach it (the
+    `}; <command>` lesson):
+
+    * the declared VARIABLE residual — "a verb or path held in a VARIABLE" — where the
+      binding must be resolved for the row to be seen at all;
+    * the SUBSTITUTION's other SPELLING (`` `cmd` `` for `$(cmd)`, MEASURED GREEN end to end
+      before `_BACKTICK_SUBST_RE`, with a recording stub proving bash passed
+      `resolve --title t` to the substrate);
+    * the REBIND / APPEND / ECHO-OPTION shapes, each of which read GREEN while bash closed
+      the ledger (`#15023` review cycle 2).
+
+    Each row is ONE logical line so it grades the scan, not the insertion's indentation.
     """
 
     #: The RED arm begins at the first line FOLLOWING the green arm's closing `fi`.
