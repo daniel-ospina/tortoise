@@ -1152,7 +1152,11 @@ def test_the_documented_reproduce_command_regenerates_the_committed_bundle(
     # generated under the production defaults. The `TORTOISE_REFERENTIALITY`
     # pin is the FOURTH, found by measuring rather than by reading the three the
     # README named: measured, it moves `output_contract` 951 -> 1,019 and the
-    # S1 story 2,656 -> 2,588. `docs/evidence/7949-capstone/probes/
+    # S1 story (measured at the time: 2,656 -> 2,588 — the story term has since
+    # moved with the `indicator` kind, #15118; the DERIVED before/after pair is
+    # `source_transcript.story_with_the_tail` / `.story_after_the_subtraction` in
+    # `docs/evidence/14343-amplify/decomposition.json`, which is what a reader
+    # should quote). `docs/evidence/7949-capstone/probes/
     # capstone_measure.py`'s `DOOR_PINNED_OFF` already listed it as an ambient
     # prompt-contract switch, which is why the `#14343` capstone session — the
     # one the README sends a re-runner into — is exactly the session that
