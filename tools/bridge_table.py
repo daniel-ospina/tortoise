@@ -39,6 +39,7 @@ if sys.version_info < (3, 12):  # noqa: UP036 — intentional RUNTIME guard
 
 import argparse
 import ast
+import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -144,7 +145,11 @@ DESTINATION = {
     "tortoise_supersede": "supersede_knowledge",
     # ── Search / read ───────────────────────────────────────────────
     "tortoise_search": "search_knowledge",
-    "tortoise_query": "search_knowledge",
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_query`: its row leaves the map with the
+    # registry entry it describes (a `DESTINATION` key may not outlive it), and its
+    # reason moved to `REMOVED_IN_LAST_THREE` — the map a reader searching
+    # "why can't I call X?" still finds. The two retired pointers still map here: they
+    # now name this container's `mode="full_text"` / `mode="tag"` arms directly.
     "tortoise_paginated_query": "search_knowledge",
     "tortoise_query_points_by_tag": "search_knowledge",
     "tortoise_search_sessions": "search_knowledge",
@@ -272,7 +277,12 @@ DESTINATION = {
     # `REMOVED_IN_BATCH_1` — the record of WHY a name left, which no validator can read
     # once the registry no longer carries it.
     # ── Tenancy / admin ─────────────────────────────────────────────
-    "tortoise_org_create": "tenancy:create_memory_graph",
+    # ⛔ #11609 lane P12 ARCHIVED `tortoise_org_create` (batch `b12-last-three`):
+    # account provisioning is not on the MCP (settled 2026-09-22) and the door was
+    # excluded from tenant HTTP, so it had no tenant caller to preserve. Its
+    # destination rows and its reason left together — the reason is
+    # `REMOVED_IN_LAST_THREE` below, which a reader searching "why can't I call X?"
+    # finds (a DESTINATION key may not outlive the registry entry it describes).
     "tortoise_graph_set_recording": "graph_set_recording",
     # ── Analytics ───────────────────────────────────────────────────
 }
@@ -372,6 +382,35 @@ REMOVED_IN_BATCH_1: dict[str, str] = {
         "settled 2026-09-22 — SDK/REST only and POST-BETA (#4663); the "
         "tenant-visible WRITE is preserved there (`POST /v1/packs/manifests`) rather "
         "than folded into an operator-only tool. ARCHIVED in #11609 batch 1"
+    ),
+}
+
+#: The two of the batch's THREE doors #11609 lane P12 REMOVED with no destination at
+#: all (the third, `tortoise_ingest`, is STILL LIVE — its precondition is #14919) — the
+#: residue where the approved destination is not an MCP door, so no pointer inside
+#: `TOOL_REGISTRY` could name it. Same contract as `REMOVED_IN_BATCH_1`: NOT read by
+#: the validator (the names are gone from the registry, so there is nothing left to
+#: validate) and kept because the reason a name left is what "why can't I call X?"
+#: has to find. Each is ARCHIVED under `archive/mcp-tools/b12-last-three/<tool>.py`
+#: (owner ruling 2026-11-12: everything outside the approved 27 is removed, not
+#: forwarded).
+REMOVED_IN_LAST_THREE: dict[str, str] = {
+    "tortoise_org_create": (
+        "account tenancy is not on the MCP (settled 2026-09-22) and this door was "
+        "already excluded from tenant HTTP — it answered only a stdio caller. "
+        "Provisioning is the console path (`POST /internal/provision`) and the "
+        "approved SDK tenancy block (`create_memory_graph`, row 29). ARCHIVED in "
+        "#11609 lane P12"
+    ),
+    "tortoise_query": (
+        "its recorded reason was a ROLE — the paged destination of two already-retired "
+        "pointers — and that role moves with them: `paginated_query` and "
+        "`query_points_by_tag` now name `search_knowledge`'s `mode=full_text` / "
+        "`mode=tag` arms, which run the SAME `_paginated_query` / "
+        "`_query_points_by_tag` accessors the door bound to, so every caller keeps its "
+        "whole call. The canonical row 2 (`list_knowledge`) already absorbed this "
+        "container, which is why no capability leaves with it. ARCHIVED in #11609 "
+        "lane P12"
     ),
 }
 
@@ -610,13 +649,45 @@ def _known_names() -> set[str]:
     sentence), so a bare token scan would mint `fields`/`become`/`into` as absorbed
     names. Restricting to the known universe is what keeps the parse honest without
     needing the cell to be machine-formatted.
+
+    ⛔ ARCHIVED names are part of that universe. The `Absorbs` cells describe the WHOLE
+    retirement history, so an archived door is exactly as "known" as a live one — and
+    leaving it out silently drops it from `members` the moment it is archived (measured
+    in #11609 lane P12: archiving `tortoise_query` narrowed row 2's `members` from
+    `{list_knowledge, query}` to `{list_knowledge}`, and the transitive-closure check then
+    reported `query` as *"neither a row the doc names nor a member of one"* — blaming the
+    doc for a name the archive had just removed from the universe). That is the SAME
+    silent narrowing this module's closure checks exist to catch, so it is fixed at the
+    universe rather than by editing the doc's prose.
     """
     names = set(TARGET_MCP)
     for r in _registry_rows():
         if r["sdk_method"]:
             names.add(r["sdk_method"])
         names.add(r["name"].removeprefix("tortoise_"))
+    for entry in _archived_tool_names():
+        names.add(entry.removeprefix("tortoise_"))
     return names
+
+
+def _archived_tool_names() -> set[str]:
+    """The `mcp-tool` symbols `archive/MANIFEST.json` records as removed.
+
+    A missing or unreadable manifest answers the empty set rather than failing: the
+    manifest's own grader (`archive_surface.py check`) is what refuses that, and this
+    function only widens a parse. A silent failure here cannot mask a defect — the
+    closure check above goes RED when a member it needs is absent from the universe.
+    """
+    path = Path(__file__).resolve().parent.parent / "archive" / "MANIFEST.json"
+    try:
+        entries = json.loads(path.read_text())["entries"]
+    except (OSError, ValueError, KeyError):
+        return set()
+    return {
+        e["symbol"]
+        for e in entries
+        if isinstance(e, dict) and e.get("kind") == "mcp-tool" and e.get("symbol")
+    }
 
 
 def _split_clauses(cell: str) -> list[dict]:
@@ -1357,14 +1428,17 @@ def _approved_readings(
     for group in findings:
         for f in group:
             disputed.setdefault(f["tool"], f)
-
     out: list[dict] = []
     for tool, f in sorted(disputed.items()):
         method = methods.get(tool, "")
         aliases = {a for a in (method, tool.removeprefix("tortoise_")) if a}
         homes = sorted(n for n, r in menu.items() if aliases & r["members"])
         home = homes[0] if len(homes) == 1 else None
-        dest = DESTINATION[tool]
+        # `.get`, not `[]`: an ARCHIVED tool has no `DESTINATION` row by construction
+        # (the row leaves with the registry entry — see `REMOVED_IN_LAST_THREE`), so a
+        # disputed row for one would otherwise crash the whole build with a KeyError
+        # instead of rendering the reading that says so.
+        dest = DESTINATION.get(tool, "")
         rivals = [t for t in f["named"] if t != dest]
         out.append(
             {

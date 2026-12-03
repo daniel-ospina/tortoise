@@ -299,13 +299,23 @@ family_rank:
 #                         lands is (#14645 review P3: this line said `graph_overview` and was
 #                         stale relative to the pointer the registry ships).
 #   · `operate` 2 -> 1  — `expand_relationships` retires into `explore_connections`.
-# ⛔ `link`, `create`, `find`, `delete` and `trace` are unmoved, and that is the derivation's
+#   · `create` 6 -> 5  (#11609 lane P12) — `tortoise_org_create` derives `create` (its name
+#                         token), and the door is ARCHIVED rather than retired forward, so its
+#                         row leaves the ADVERTISED set outright. The other nine keywords are
+#                         unmoved: one row moved, one keyword moved.
+#   · `fetch` 6 -> 5   (#11609 lane P12) — `tortoise_query` derives `fetch` (via the `query`
+#                         token), and it too is ARCHIVED, so its row leaves the ADVERTISED set.
+#                         ⛔ The capability did NOT leave: the two retired pointers that named
+#                         this container now name `tortoise_search_knowledge`'s `mode` arms,
+#                         which is a row this table already counted — so no keyword GAINS a
+#                         row from the move, and the total falls by exactly the archived one.
+# ⛔ `link`, `find`, `delete` and `trace` are unmoved, and that is the derivation's
 # own output rather than a hand-count: the nine retired rows simply do not derive them.
 # Recorded deliberately, per the rule above: the distribution moved WITH the registry, and a
 # re-cut that left this table alone would turn the AC13 check off instead of re-basing it.
 baseline_counts:
-  fetch: 6
-  create: 6
+  fetch: 5
+  create: 5
   list: 1
   check: 4
   operate: 1
