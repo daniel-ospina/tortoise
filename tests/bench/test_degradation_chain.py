@@ -375,6 +375,16 @@ def test_the_censored_read_does_not_wait_out_a_straggler(monkeypatch):
                         fast_structural)
 
     shutdowns = _ShutdownRecorder(monkeypatch)
+    discarded: list[str] = []
+    real_discard = __import__(
+        "tortoise.search_engine", fromlist=["x"])._discard_abandoned_leg_outcome
+
+    def _spy(future):
+        discarded.append(repr(future))
+        return real_discard(future)
+
+    monkeypatch.setattr("tortoise.search_engine._discard_abandoned_leg_outcome",
+                        _spy)
     trace: list[dict] = []
     box: dict = {}
 
@@ -415,6 +425,11 @@ def test_the_censored_read_does_not_wait_out_a_straggler(monkeypatch):
     assert not worker.is_alive(), (
         "the abandoned worker did not exit after its leg returned — abandoning "
         "the join turned a wait into a leak")
+    # …and the RUNNING leg's outcome was handed to the consumer exactly once.
+    # ⛔ It must be the straggler's, not a done leg's: a done future invokes a
+    # done-callback inline, so attaching to every future would satisfy a bare
+    # count without ever observing the abandoned one.
+    assert len(discarded) == 1, discarded
 
     # …and the abandoned leg is recorded as the verdict it is: timeout, not
     # silently absent, and its rows are not in the fused result.

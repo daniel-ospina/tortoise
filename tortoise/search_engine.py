@@ -5245,20 +5245,29 @@ def _leg_executor(max_workers: int, futures: dict):
       path exists because the read declined them, so a query that is
       interrupted, or that fails with "I/O operation on closed file", cannot
       reach the caller's result;
-    * its exception is consumed by the done-callback below, so it can never
-      surface later as an unretrieved-future traceback;
+    * its outcome is RETRIEVED by the done-callback below, which is what makes
+      an abandoned leg observable at all: it reports at debug and, just as
+      importantly, releases the traceback the exception would otherwise pin
+      until the future is collected. ⚠️ This is DEFENSIVE, not a fix for a
+      live hazard — on CPython ≥3.12 ``concurrent.futures.Future`` has no
+      ``__del__`` and the stdlib has no "never retrieved" path (that one is
+      *asyncio*'s), so an unconsumed ``concurrent.futures`` future cannot
+      surface a traceback. Stated plainly so nobody reads the callback as
+      load-bearing for correctness;
     * the resource it can hold is a pool slot / a little server work until its
       round trip ends — the same posture the graph offload seam already takes
-      for a bound miss (``hosted_api``: *"a bound miss abandons the worker …
-      which keeps holding its pool slot until it returns"*).
+      for a bound miss (``hosted_api.py:12425``: *"a bound miss ABANDONED the
+      worker, which keeps holding its pool slot"*).
 
     ⚠️ DECLARED RESIDUAL: these are non-daemon ``ThreadPoolExecutor`` threads,
     and ``concurrent.futures`` joins them at interpreter exit. Pre-change the
     request thread had already waited them out, so a SIGTERM found none; now a
-    graceful shutdown can wait out at most one straggler per in-flight read,
-    bounded by that leg's remaining round trip. ``hosted_api.py`` already
-    records this class for the offload pools (*"ThreadPoolExecutor workers can
-    delay interpreter exit by up to ~85 s"*).
+    graceful shutdown can wait out **one straggler per leg still running at the
+    deadline — up to three**, since the pool is ``max_workers=3`` and all three
+    legs (fts, vector, structural) are submitted together and can all be
+    outstanding when ``as_completed`` raises. ``hosted_api.py`` records this
+    class for the offload pools (*"ThreadPoolExecutor workers can delay
+    interpreter exit by up to ~85 s"*).
     """
     import concurrent.futures
 
@@ -5271,18 +5280,26 @@ def _leg_executor(max_workers: int, futures: dict):
         # still going". An empty or complete set takes the ordinary join.
         wait = all(f.done() for f in futures)
         if not wait:
-            # Nobody will read these futures again. Attach a consumer so a
-            # straggler that outlives the caller's handle (see above) reports
-            # at debug instead of surfacing as an unretrieved exception.
+            # Nobody will read these futures again. Attach a consumer to the
+            # ones still RUNNING — a done future needs none (and would invoke
+            # the callback inline right here) — so a straggler that outlives
+            # the caller's handle is reported rather than silently dropped.
             for future in futures:
-                future.add_done_callback(_discard_abandoned_leg_outcome)
+                if not future.done():
+                    future.add_done_callback(_discard_abandoned_leg_outcome)
         executor.shutdown(wait=wait)
 
 
 def _discard_abandoned_leg_outcome(future) -> None:
-    """Consume an abandoned leg's outcome so it is never an unretrieved
-    exception (#10893). Non-blocking by construction: the callback only runs
-    once the worker has already finished."""
+    """Retrieve an abandoned leg's outcome so it is reported and its traceback
+    is released early (#10893).
+
+    Non-blocking by construction: the callback only runs once the worker has
+    already finished. ⚠️ Defensive, not load-bearing — on CPython ≥3.12 a
+    ``concurrent.futures`` future has no ``__del__`` and cannot log an
+    unretrieved exception, so deleting this would change no behaviour. It is
+    kept (and pinned) because an abandoned leg is otherwise invisible.
+    """
     if future.cancelled():
         return
     exc = future.exception()
@@ -5356,7 +5373,7 @@ def degradation_chain(
     never append to the shared trace after the merge); the merge reads only
     ``future.done()`` futures via ``result(timeout=0)`` so it is
     non-blocking — a still-running worker is never joined past the deadline
-    (#10893: the executor is :func:`_leg_executor`, which declines that join;
+    (#10893: the executor is :func:`_leg_executor`, which declines that join);
     on ``TimeoutError`` it is discarded and self-recorded as
     ``reason="timeout", ran=True, degraded=True`` (never absent). Default
     None = no trace (byte-identical behavior).
