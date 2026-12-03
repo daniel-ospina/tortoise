@@ -1899,6 +1899,19 @@ def check_pair(a: str, b: str, *,
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return None
+    # ⛔ MATERIALISE `subjects` ONCE — A GENERATOR WOULD BE CONSUMED BY THE FIRST
+    # CONSTRAINT AND LEAVE THE OTHERS WITH NOTHING (#14978 review cycle 3, P2 — MEASURED).
+    # `Iterable[str] | None` is the declared type, so a caller may legally pass a
+    # generator; the specs below each re-read it, and a spent generator reads as an
+    # empty set — which this gate's own rule treats as "no shared evidence", so the
+    # SECOND declared constraint decided against a pair the first had refused. Measured:
+    # `subjects=(s for s in ("acme",))` with two capacity specs returned
+    # `incompatible_under_constraint` where `subjects=["acme"]` returned `None`. No
+    # shipped caller passes a generator today (`connection_dispatch._triage_one` passes a
+    # set, the eval passes nothing), so this closes the hole the type opens rather than a
+    # live failure — the reason it is fixed here and not argued away as latent.
+    if subjects is not None:
+        subjects = tuple(subjects)
     # ⛔ A SENTENCE IS NOT INCOMPATIBLE WITH ITSELF (#14978 review F4). Duplicate
     # ingestion is exactly when two rows carry ONE sentence, and the arithmetic leg
     # happily read it as two shares and returned `60% + 60% = 120% of one budget` —
@@ -2726,10 +2739,30 @@ def _declared_verdict(spec: Any, a: str, b: str,
                                and _on_matches(on, kinds_a)
                                and _on_matches(on, kinds_b))
                 if not (_on_matches(on, shared_subjects) or kind_shared):
-                    demand_sides = tuple(text for text, dem in ((a, dem_a), (b, dem_b))
-                                         if dem)
-                    if not demand_sides or not all(
-                            _on_matches(on, (text,)) for text in demand_sides):
+                    # ⛔ ONLY THE DEMAND THE BRANCH BELOW ACTUALLY CONSUMES (#14978 review
+                    # cycle 3, P2 — MEASURED). Requiring EVERY demand-carrying side to name
+                    # the pool silenced a real conflict: a side that states the ceiling AND
+                    # carries its own demand (`dem_a`) is never read when the other side
+                    # states the ceiling (`cap_a and not cap_b` consumes `dem_b` alone).
+                    # Measured: *"Our enterprise plan holds 20 seats and serves 25
+                    # people."* beside *"The Acme licence period starts in 2026 and 30
+                    # people are covered."* decided `30 > 20` before this gate and went
+                    # `held` after the `all(...)` cut — a genuine conflict recorded nowhere,
+                    # feeding `held_pairs` and the cross-arm veto.
+                    #
+                    # The consumed set is read from the SAME `cap_a`/`cap_b`/`dem_a`/`dem_b`
+                    # the arithmetic uses, so the gate cannot drift from it: the side paired
+                    # against a stated ceiling, or BOTH sides when the declaration supplies
+                    # the bound (that branch sums them).
+                    if cap_a and not cap_b:
+                        consumed = tuple((text, dem) for text, dem in ((b, dem_b),) if dem)
+                    elif cap_b and not cap_a:
+                        consumed = tuple((text, dem) for text, dem in ((a, dem_a),) if dem)
+                    else:
+                        consumed = tuple((text, dem)
+                                         for text, dem in ((a, dem_a), (b, dem_b)) if dem)
+                    if not consumed or not all(
+                            _on_matches(on, (text,)) for text, _ in consumed):
                         return None
         # One side states the capacity, the other the demand. A pair where BOTH state
         # a capacity is not a capacity question — that is an ordinary value conflict.
