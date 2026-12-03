@@ -1046,26 +1046,34 @@ def _same_kind(a: object, b: object) -> bool:
     :func:`_binds_core_work_item` documents for the built-in folds (#11824 S0
     review P2, #11927).
 
-    ⛔ THE ALIAS IS ONLY ``core:``, and stripping it on BOTH sides is safe: a
-    pack kind keeps its namespace (``acme:widget`` vs ``core:widget`` strip to
-    ``acme:widget`` vs ``widget`` — still different), so this can never let one
-    pack's pipeline bind another's kind. It is deliberately local rather than an
-    import of ``pack_registry.expand_kind``: ``status_folds`` imports THIS
-    module, and this module must stay free of that direction.
+    ⛔ THE ALIAS IS BOUNDED BY A CORE DECLARATION, and that bound is the whole
+    correctness argument. Stripping ``core:`` from BOTH sides would be too wide:
+    a bare spelling is a first-class stored form of a PACK kind too
+    (``status_folds`` registers ``venture:tranche`` AND ``tranche``, which is why
+    the fold index is form-widened), so the naive rule says
+    ``tranche`` == ``core:tranche`` — and then a caller could bind the pipeline
+    key ``core:tranche`` to a venture Object, stamp
+    ``pipelineStageKey='core:tranche'``, and permanently inert that kind's own
+    folds (they resolve as ``cross-pipeline`` afterwards). Measured, and it is
+    the reason this function consults the declaration table instead of the
+    string shape alone: a bare/``core:`` pair is ONE pipeline only when CORE
+    DECLARED a pipeline for that kind (``CORE_KIND_STATE_DECLS``), so the alias
+    is exactly as wide as the surface that needs it and no wider.
+
+    It is deliberately local rather than an import of
+    ``pack_registry.expand_kind``: ``status_folds`` imports THIS module, and this
+    module must stay free of that direction.
     """
     if not isinstance(a, str) or not isinstance(b, str):
         return False
     if a == b:
         return True
-    # Only ONE side may carry the prefix, and the other must be BARE — a pack
-    # kind is namespaced (`acme:widget`), so it can never match a core spelling
-    # of the same bare name. (`core:widget` for a bare pack kind resolves no
-    # declaration and is refused a step later by "no pipeline is configured",
-    # but the alias itself does not admit it.)
     prefix = "core:"
     for prefixed, bare in ((a, b), (b, a)):
         if prefixed.startswith(prefix) and bare and ":" not in bare:
-            return prefixed[len(prefix):] == bare
+            if prefixed[len(prefix):] != bare:
+                return False
+            return _core_declared_pipeline(prefixed) is not None
     return False
 
 
