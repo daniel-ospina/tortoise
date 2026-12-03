@@ -189,26 +189,39 @@ def _bash_fn_closes_here(line: str) -> bool:
 def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | None:
     """The LINE index of the `}` closing a definition opened at `lines[opened]`.
 
-    ⛔ INDENT IS THE FIRST DISCRIMINATOR, AND THAT IS DELIBERATE (#15023 review, P3 —
-    MEASURED). The strict arm — a `}` at the SAME indent as the opening brace — is what a
-    uniform re-indent preserves, and what stops a body's own nested `}`-only line being
-    taken for the definition's end. But bash does not require it: `    }` (one level
-    deeper) and `  } # end` are ordinary spellings, and the strict-only cut false-RED both
-    on the hoist-above-guard artifact this pin exists to PERMIT. So a tolerant arm follows
-    the strict one, accepting any `_bash_fn_closes_here` line.
+    ⛔ THE FIRST BRACE-STARTING LINE IS THE DETERMINATION — SEARCHING PAST IT IS A FALSE
+    PASS (#15023 review, P1 — MEASURED). Bash closes the definition at the first `}` it
+    meets; if that `}` carries code (`}; bash …/auto-file-issue.sh resolve …`), the
+    definition still ENDS there and the code still RUNS. An earlier cut kept searching for
+    a `_bash_fn_closes_here` line after refusing that one, so it latched onto an unrelated
+    `}` several lines below — and because a span INCLUDES its last line, the real resolve
+    on the true close line was freed as "body": the pin certified GREEN a red reading that
+    closed the ledger (MEASURED: whole file green; control RED).
+
+    So this returns `None` — "the close is UNREADABLE" — rather than skipping ahead. The
+    caller must treat that as a fail-closed no-exemption, the same as an unclosed body.
+
+    ⛔ INDENT IS NOT A DISCRIMINATOR, DELIBERATELY (#15023 review, P3 — MEASURED). A `}`
+    one level deeper than the opening brace is ordinary bash, and an indent-preferring cut
+    false-RED the hoist-above-guard artifact this pin exists to PERMIT. `indent` is kept in
+    the signature because both call sites pass it and a silent change of shape would hide
+    the decision; it is deliberately unused.
+
+    ⛔ DISCLOSED BOUNDARY: a `}`-only line belonging to a group NESTED inside the body is
+    read as the definition's close, so the rest of the body is graded. That is the same
+    lexical (not-a-bash-interpreter) boundary the file states everywhere else, and its
+    direction is fail CLOSED — a possible false block, never a freed line.
 
     ONE implementation for every caller — the span helpers and the red-arm pin's
     def-span collection — because two copies of this scan is how the `
   }`-vs-indent
     divergence arose in the first place.
     """
+    del indent          # see the docstring: indentation carries no meaning in bash
     for j in range(opened + 1, len(lines)):
-        if (_bash_fn_closes_here(lines[j])
-                and len(lines[j]) - len(lines[j].lstrip()) == indent):
-            return j
-    for j in range(opened + 1, len(lines)):
-        if _bash_fn_closes_here(lines[j]):
-            return j
+        if not lines[j].lstrip().startswith("}"):
+            continue
+        return j if _bash_fn_closes_here(lines[j]) else None
     return None
 
 
@@ -3216,6 +3229,29 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
         # false block), never open (a freed line, i.e. a false PASS in this gate).
         lines = ["close() {", "  echo hi", '}; close "$t" "w"', "echo after"]
         assert _bash_fn_def_spans(lines) == []
+
+    #: ⛔ A LATER `}` MUST NOT RESCUE AN UNREADABLE CLOSE (#15023 review, P1 — MEASURED).
+    #: The `[]` above was true for the WRONG REASON: that 4-line fixture simply contained
+    #: no other `}`-only line, so an implementation that SKIPPED the code-carrying close and
+    #: searched on satisfied it. On the real step there is always another `}` a few lines
+    #: down, and the span then reached it and freed the resolve on the true close line —
+    #: pin GREEN on the RED arm (MEASURED). This fixture is the discriminating one: add a
+    #: later brace-group and the answer must STILL be `[]`.
+    def test_a_later_brace_cannot_rescue_an_unreadable_close(self):
+        lines = ["close() {", "  echo hi", '}; bash x.sh resolve "$t"',
+                 "{", "  :", "}", "echo after"]
+        assert _bash_fn_def_spans(lines) == [], (
+            "the first brace-starting line IS the definition's close; if it carries code "
+            "the close is unreadable and the definition gets NO span — searching past it "
+            "reaches an unrelated `}` and frees the code on the real close line")
+
+    #: …and the indent preference it replaced stays behaviourally covered: a uniform
+    #: re-indent, a `}` one level DEEPER, and a bare `};` all still close the definition
+    #: (that deeper-`}` case is the P2 false block the old tolerant arm existed for).
+    @pytest.mark.parametrize("close", ["}", "    }", "  }; ", "  } # end"])
+    def test_a_deeper_or_respelled_close_still_ends_the_definition(self, close):
+        assert _bash_fn_def_spans(
+            ["  resolve_ledger() {", "    echo hi", close]) == [("resolve_ledger", 0, 2)]
 
     #: ⛔ `af_resolve` IS A SUPPORTED ROUTE, NOT AN OBFUSCATION (#15023 review, P2 —
     #: MEASURED): the substrate takes library-only sourcing, so this needs no trickery —
