@@ -1776,8 +1776,23 @@ def _stdout_redirected(cmd: str) -> bool:
     return False
 
 
+#: A stdin redirect turns `cat` into a copy of SOMETHING ELSE (or of nothing), so it is not a
+#: pass-through — `cat </dev/null` reads EOF and prints nothing.
+_STDIN_SOURCE_RE = re.compile(r"^0*(?:<<<|<<|<>|<)(?!&0(?![0-9]))")
+
+
+def _stdin_takes_a_source(cmd: str) -> bool:
+    """Does `cmd` redirect its own STDIN (other than duplicating fd 0 onto itself)?"""
+    for _tok in _split_args(cmd):
+        if _tok[:1] in "'\"":               # a quoted `<` is text, not an operator
+            continue
+        if _STDIN_SOURCE_RE.match(_unquoted(_tok)):
+            return True
+    return False
+
+
 def _pass_through(stage: str) -> bool:
-    """Is `stage` an operand-less `cat` with fd 1 intact — the ONE stage a pipeline can walk over?
+    """Is `stage` an operand-less `cat` with BOTH descriptors intact — the one stage a walk may cross?
 
     ⛔ THE FALLBACK IS A CHAIN WALK, NOT A LIST WALK (#15023 review round 20, P1/A —
     MEASURED). `$(echo hi | cat >/dev/null | cat; echo resolve)` was GREEN on the pin while
@@ -1788,13 +1803,52 @@ def _pass_through(stage: str) -> bool:
     first stage that is not. Sixteen further shapes reproduced under the same root cause
     (`| head -1 >/dev/null | cat`, `| true | cat`, `| grep -q . | cat`, `| cat /dev/null | cat`,
     `| cat &>/dev/null | cat`, …).
+
+    ⛔ AND STDIN IS THE OTHER HALF (#15023 review round 21, P1/A — MEASURED). `_pass_through`
+    asked about fd 1 only, so `cat </dev/null` was admitted as a pass-through: the walk reached
+    `echo hi`, put `hi` in verb position and the live `echo resolve` behind it went unseen. Six
+    spellings were GREEN with a recording stub holding `[resolve]`: `<`, `0<`, `< ` (spaced),
+    `<&-`, `<>`, and the same as a TAIL (`$(echo hi | cat </dev/null; echo resolve)`). A `cat`
+    whose INPUT is redirected is not a pass-through — it copies something else (or nothing).
     """
-    if _stdout_redirected(stage):
+    if _stdout_redirected(stage) or _stdin_takes_a_source(stage):
         return False
     _words = _strip_redirect_tokens(_split_args(stage))
     if len(_words) != 1:
         return False
     return _unquoted(_words[0]).rsplit("/", 1)[-1] == "cat"
+
+
+#: A stage that CONSUMES its input and prints none of it. Falling back to an earlier stage's
+#: word for one of these puts a word in verb position that bash never passes — which is exactly
+#: how round 19 hid a later live `echo resolve` (`$(printf %s hi | grep -q .; echo resolve)`).
+#: Every OTHER unmodelled tail is treated as FORWARDING, because `tee`, `head`, `sed`, `awk`,
+#: `tr`, `sort`, `uniq`, `cut`, `expand` and a pattern `grep` all emit something derived from
+#: what they read — see `_first_word_of`.
+_DISCARDING_STAGES = frozenset({"true", ":", "logger"})
+
+
+def _stage_discards_its_input(stage: str) -> bool:
+    """Does this stage read its input and print NONE of the input? (`grep -q`, `true`, `cat </x`)"""
+    _words = _strip_redirect_tokens(_split_args(stage))
+    if not _words:
+        return False
+    _name = _unquoted(_words[0]).rsplit("/", 1)[-1]
+    if _name in _DISCARDING_STAGES:
+        return True
+    if _name == "grep":
+        _i = 0
+        while _i < len(_words):
+            _w = _unquoted(_words[_i])
+            if _w in ("-q", "--quiet", "--silent", "-c", "--count", "-l", "--files-with-matches"):
+                return True
+            if _w == "--":
+                return False
+            _i += 1
+    # `cat /dev/null`, `cat file`: it prints the FILE, not what the pipe handed it, so the
+    # earlier stage's word is NOT reachable through it (#15023 review round 21 — MEASURED:
+    # `$(echo hi | cat /dev/null | cat; echo resolve)` passes `resolve` to bash).
+    return _name == "cat" and len(_words) > 1
 
 
 def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
@@ -1822,23 +1876,6 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
         _stages = _pipeline_stages(stmt)
         if _stdout_redirected(_stages[-1]):
             continue
-        # ⛔ STILL OPEN AT THIS HEAD — DECLARED, NOT CLAIMED CLOSED (#15023 review round 20,
-        # P1/A — MEASURED at `ad92f8e07a4d`). `_pass_through` answers for `cat` only, so a
-        # substitution whose tail is a PASS-THROUGH filter still executes the substrate with
-        # `resolve` while the pin reads GREEN:
-        #
-        #     bash …/auto-file-issue.sh $(echo resolve | head -1) --title t
-        #       bash: STUB GOT: resolve --title t   ·  pin: GREEN   (MEASURED)
-        #
-        # `head -1`, `head -n1`, `tail -1`, `tr -d .`, `sed 's/x//'`, `sed -n 1p`,
-        # `awk '{print}'`, `grep resolve`, `cut -c1-7`, `tee /dev/null`, `sort`, `uniq` and
-        # `expand` all reproduce it, and so does the binding route
-        # (`v=$(echo resolve | head -1); … "$v"`). ⛔ `$(… | head -1)` is how an ordinary edit
-        # takes a first line, so this is NOT a constructed obfuscation: the pin must not be
-        # read as covering it. The next lane's task is to make `_pass_through` a real
-        # per-stage decision (does this stage emit its input?), which is why it is declared
-        # here rather than widened tonight — a blanket fallback re-opens round 19's
-        # `$(printf %s hi | grep -q .; echo resolve)`.
         # ⛔ THE DECIDING STAGE IS FOUND BY WALKING THE CHAIN, NOT BY SKIPPING HITS (#15023
         # review round 20, P1/A — MEASURED). Only an operand-less `cat` passes its input
         # through untouched, so only `cat` may be stepped over; the first stage that is not a
@@ -1849,7 +1886,33 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
         _d = len(_stages) - 1
         while _d > 0 and _pass_through(_stages[_d]):
             _d -= 1
-        for cmd in [_stages[_d]]:
+        # ⛔ A TAIL THAT PRINTS NOTHING STOPS THE STATEMENT; ANY OTHER UNMODELLED TAIL FORWARDS
+        # (#15023 review round 21, P1/A — MEASURED). The round-20 walk abandoned the statement
+        # whenever the deciding stage produced no modelled word, so a FORWARDING filter hid the
+        # verb: `$(echo resolve | tee)`, `| tee /dev/null`, `| head -1`, `| grep resolve`,
+        # `$(printf resolve | awk 1)` were all GREEN while a recording stub received
+        # `ARG1=[resolve]` (`$(… | head -1)` is how an ordinary edit takes a first line, not a
+        # constructed obfuscation). The distinction is real and one predicate wide: a DISCARD
+        # (`grep -q`, `logger`, `true`, `:`) prints none of its input, so falling back to an
+        # earlier word would put a word in verb position bash never passes — the round-19
+        # defect. Everything else forwards something derived from its input, so the earlier
+        # stages' words stay candidates. Over-blocking is the acceptable direction here; a
+        # false PASS in this gate is not.
+        if _stdout_redirected(_stages[_d]):
+            # The pipeline's own output leaves for a file, so the whole statement emits
+            # nothing and a LATER statement decides the verb.
+            continue
+        # ⛔ AN EMITTER EMITS REGARDLESS OF ITS STDIN (#15023 review round 21 — MEASURED):
+        # `$(echo resolve <>/dev/null)` still prints `resolve`, so a stdin redirect only means
+        # "copies something else" for a stage whose word cannot be modelled. The graded row
+        # `$(echo resolve <>/dev/null; echo x)` caught the first cut of this, which treated the
+        # redirect alone as a discard and turned that row GREEN.
+        if _emitted_word(_stages[_d], env) is None and (
+            _stage_discards_its_input(_stages[_d]) or _stdin_takes_a_source(_stages[_d])
+        ):
+            continue
+        _candidates = [_stages[_d], *reversed(_stages[:_d])]
+        for cmd in _candidates:
             # ⛔ A STAGE THAT REDIRECTS ITS OWN STDOUT CONTRIBUTES NOTHING (#15023 review
             # round 16, P1 — MEASURED). Checked BEFORE the emitter, because `_emitted_word`
             # answers "which word would this command print", and the answer does not matter
@@ -2193,7 +2256,7 @@ decides whether a backslash is decoded, this lexical reader does not model it �
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
     RE-MEASURED at this head, because the list itself went stale and two earlier cuts
-    disagreed on its LENGTH). TWELVE channels, each MEASURED RED while bash resolves nothing
+    disagreed on its LENGTH). THIRTEEN channels, each MEASURED RED while bash resolves nothing
     on that line:
 
         verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
@@ -2281,13 +2344,22 @@ decides whether a backslash is decoded, this lexical reader does not model it �
     ⛔ THE `echo`-ARM ENTRY COUNTS, AND ITS OWN HEADER SAID IT DID NOT (#15023 review round
     15, P3 — MEASURED). It satisfies the list's admission test — RED while bash resolves
     nothing on that line, because `set -u` ABORTS the substitution — so it is a channel like
-    the other eleven, and the header above now says so. A list whose disputed item is
+    the other twelve, and the header above now says so. A list whose disputed item is
     classified two ways in two adjacent sentences is how this list's length went stale three
     times.
     Every move is recorded rather than re-counted silently: the list is the authority, and
     every item in it is measured RED while bash resolves nothing on that line.
 
-    All twelve are category B and all are accepted rather than left unstated — the
+    ⛔ THE THIRTEENTH ARRIVED WITH THE ROUND-21 CHAIN WALK, AND IT IS A REAL OVER-BLOCK
+    (#15023 review round 21, P2/B — MEASURED): a PASS-THROUGH FILTER OTHER THAN `cat` in the
+    middle of a pipeline is now treated as forwarding its input, so
+    `$(echo hi | tee /dev/null | cat; echo resolve)` is RED while bash hands the substrate `hi`
+    (a recording stub: `ARG1=[hi]`). `tee`, `head`, `sed`, `awk`, `tr`, `sort` are all
+    forwarding, and the pin cannot yet tell a filter that forwards from one that discards
+    except by this enumerated list — so the enumerated list is where the error lands, in the
+    acceptable direction.
+
+    All thirteen are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
     false PASS ships a monitor that closes its own alert.
     """
@@ -7509,6 +7581,27 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat &>/dev/null | cat; echo resolve)" --title t',
         'bash .github/scripts/auto-file-issue.sh "$(echo hi | sort >/dev/null | cat; echo resolve)" --title t',
         'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat >/dev/null | cat | cat; echo resolve)" --title t',
+        # ⛔ STDIN IS THE OTHER HALF OF "PASS-THROUGH" (#15023 review round 21, P1/A — MEASURED).
+        # `_pass_through` asked about fd 1 only, so `cat </dev/null` was stepped over: the walk
+        # reached `echo hi`, put `hi` in verb position and the live `echo resolve` behind it went
+        # unseen. Six spellings were GREEN with a recording stub holding `ARG1=[resolve]`.
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat </dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat 0</dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat <&- | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat <>/dev/null | cat; echo resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo hi | cat </dev/null; echo resolve)" --title t',
+        # ⛔ A FORWARDING TAIL IS NOT A DISCARD (#15023 review round 21, P1/A — MEASURED). The
+        # round-20 walk ABANDONED the statement whenever the deciding stage had no modelled
+        # word, so every forwarding filter hid the verb: `| tee`, `| tee /dev/null`,
+        # `| head -1`, `| grep resolve`, `awk 1` and the binding route all read GREEN with a stub
+        # holding `ARG1=[resolve]`. `| head -1` is how an ordinary edit takes a first line.
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | tee)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | tee /dev/null)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | head -1)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(echo resolve | grep resolve)" --title t',
+        'bash .github/scripts/auto-file-issue.sh "$(printf resolve | awk 1)" --title t',
+        'v_probe=$(echo resolve | head -1); '
+        'bash .github/scripts/auto-file-issue.sh "$v_probe" --title t',
         # ⛔ THE PASS-THROUGH CHAIN IS THE OTHER DIRECTION, AND NOTHING GRADED IT (#15023 review
         # round 20, P2/B — MEASURED): reverting `_pipeline_stages` to `[stmt]` left 111 passed
         # while THIS line flipped RED → GREEN on a line where bash passes `resolve`. A rule that
