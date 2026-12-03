@@ -15667,13 +15667,6 @@ _FORGIVING_SELECTOR_FN_RE = re.compile(r":(?:is|where)\(", re.IGNORECASE)
 #: The fullscreen crop below is a property of that component, not of one page,
 #: so the guard covers all three rather than only the page the report named —
 #: otherwise fixing one page silently leaves the same defect live on two others.
-#: Matches one shipped fullscreen rule line, so a test can swap the pair for a
-#: merged prelude on REAL page text (the synthetic sheet has no state-inert
-#: competitor, which is what hid the cycle-8 hole).
-_MERGEABLE_FULLSCREEN_RULE_RE = re.compile(
-    r"[ \t]*#video:(?:-webkit-full-screen|fullscreen)\s*\{[^}]*\}\n")
-
-
 HERO_VIDEO_PAGES = (
     PRODUCT_TEAMS_HTML,
     INVESTORS_HTML,
@@ -16010,6 +16003,66 @@ def _names_spelling(selector: str, pseudo: str) -> bool:
         _negations_blanked(selector), re.IGNORECASE) is not None
 
 
+#: Functional pseudo-classes, whose arguments are conditions rather than the
+#: state the rule applies in. Blanked whole (name included) before a state
+#: question, so `:not(.paused)` does not read as a state qualifier.
+_FUNCTIONAL_PSEUDO_RE = re.compile(r":(?:not|has|is|where)\(", re.IGNORECASE)
+
+
+def _functional_pseudos_blanked(selector: str) -> str:
+    """`selector` with every functional pseudo-class removed WHOLE.
+
+    Name, parentheses and arguments, replaced by spaces so positions survive.
+    Removing only the arguments leaves the `:not(` token behind, which would
+    then read as a state qualifier — and `#video:fullscreen:not(.paused)` is a
+    correct fix that must stay accepted.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(selector):
+        m = _FUNCTIONAL_PSEUDO_RE.match(selector, i)
+        if not m:
+            out.append(selector[i])
+            i += 1
+            continue
+        open_paren = m.end() - 1
+        depth, j = 0, open_paren
+        while j < len(selector):
+            if selector[j] == "(":
+                depth += 1
+            elif selector[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(" " * (j + 1 - i))
+        i = j + 1
+    return "".join(out)
+
+
+def _has_only_fullscreen_state(selector: str) -> bool:
+    """Does `selector` restrict the element ONLY by a fullscreen spelling?
+
+    Blanks the modelled spellings, then asks whether ANY pseudo-class is left.
+    `#video:fullscreen` → yes; `#video:fullscreen:hover` → no (a browser applies
+    it only on hover, so crediting it is a false PASS — #15049 review 14,
+    finding 1, measured); `#video:fullscreen:not(.paused)` → yes, because the
+    functional pseudo-class is blanked whole.
+    """
+    stripped = _functional_pseudos_blanked(selector)
+    for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+        stripped = re.sub(re.escape(pseudo) + r"(?![\w-])", " " * len(pseudo),
+                          stripped, flags=re.IGNORECASE)
+    if "[" in stripped:
+        # ⛔ AN ATTRIBUTE QUALIFIER IS A CONDITION TOO (#15049 review 14,
+        # finding 1, measured): `#video[data-letterbox]:fullscreen` applies only
+        # when the hero carries that attribute, and it does not — measured
+        # GREEN over the crop. No plausible correct fix to this page needs an
+        # attribute selector, so rejecting one fails CLOSED.
+        return False
+    return _PSEUDO_CLASS_RE.search(stripped) is None
+
+
 def _fullscreen_rule_members(text: str, pseudo: str,
                              include_merged: bool = False,
                              ) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
@@ -16069,6 +16122,18 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         naming = [
             m for m in members
             if _names_spelling(_selector_subject(m), pseudo)
+            # ⛔ AND NOTHING ELSE ON THE SUBJECT (#15049 review 14, finding 1,
+            # measured). The `inert` bucket excluded `:hover`/`:focus`, but
+            # `naming` had no state filter, so
+            # `#video:fullscreen:hover { object-fit: contain }` was credited as
+            # fullscreen coverage — and a browser applies it only while the
+            # pointer is over the video, so all four rows went GREEN over the
+            # 64.8%-height crop. `:fullscreen:focus` and a `[data-letterbox]`
+            # qualifier the hero does not carry behave identically, and unlike
+            # the `.dark` residual this is reachable with one token.
+            # `#video:fullscreen:not(.paused)` must stay GREEN, so functional
+            # pseudo-classes are blanked (name and args) before the check.
+            and _has_only_fullscreen_state(_selector_subject(m))
         ]
         # ...and only on a member that selects the hero video.
         naming = [m for m in naming if _targets_hero_video(m)]
@@ -17735,7 +17800,6 @@ class TestHeroVideoFullscreenLetterboxes:
             # last-wins AND does not strip `!important`, so
             # `object-fit: cover !important` read as the string
             # `'cover !important'` and REDdened a correct page. And
-            # `declaring[-1]` took the LAST matching rule in source order,
             # `declaring[-1]` took the LAST matching rule in source order, so a
             # redundant `@media` restatement of the SAME `cover` REDdened — the
             # non-defect commit 2455db8 ruled on for the fullscreen row,
