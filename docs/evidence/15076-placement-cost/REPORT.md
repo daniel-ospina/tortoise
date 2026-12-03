@@ -40,11 +40,14 @@ order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)   # :938
 and three positional scans per placement. The width is reachable: `_recall_state` reads a pool of
 `max(limit * 3, 30)` (`sdk.py:51205` at `6da99c4b8`, the commit this section is about) with
 `limit <= 10000` (`:51175` at that same commit), i.e. **30 000 rows**, where a single chain spent
-**160.96 s** against #3834's 10 s wait bound. ⚠️ **Those are the SHIPPED commit's line numbers, not
-this head's**: the same two statements sit at `sdk.py:51267` and `:51233` on the #15109 head (the
-`_whole_limit` header above the SDK class moved every later line down). Both anchors are named because
-a reader checking one will meet the other — §5 item 4's `[:limit]` repair is cited against the head,
-this paragraph against the commit whose body it quotes. The previous pin stopped at
+**160.96 s** against #3834's 10 s wait bound. ⚠️ **Those are the SHIPPED commit's line numbers**: the
+same two statements sit at `sdk.py:51267` and `:51233` at `1b1ca93e` (the reviewed #15109 head), and
+at `sdk.py:51351` and `:51317` once `origin/main` is integrated there (`90b39cea`) — our `_whole_limit`
+header above the SDK class, plus `main`'s own `sdk.py` additions, moved every later line down. Both
+anchors are named because a reader checking one will meet the other, and each is an immutable commit
+rather than "the head": a base merge moves every line number in this file, so a head-relative number
+is true only until the next integration (§5 item 4 describes the `[:limit]` repair by content and
+test name for the same reason). The previous pin stopped at
 `n = 300`, where the quadratic term cannot be seen — which is why the cost shipped twice.
 
 ## 2. The fix
