@@ -3568,14 +3568,14 @@ the declaration half hermetically; `--write-probe` is what fills `written`, and
   carriers this record and its probes print, so every `extractor_v2.py` cite at or above them moved.
 - **The measured shift.** TWO insertions in `extractor_v2.py` (numstat `71`/`−1`, net `+70`; the
   single deleted line is the import rewritten in place, `Mapping, Sequence` →
-  `Callable, Mapping, Sequence`): the helper lands at `:15168`–`:15226` for **`+59`** (its hunk's old
+  `Callable, Mapping, Sequence`): the helper lands at `:15168`–`:15225` for **`+59`** (its hunk's old
   head is `:15165`), and the call-site block lands at `:16323`–`:16333` for a further **`+11`** (its
   hunk's old head is `:16261`, and the block is spliced in after old `:16263`). So a cite at old
   `:15168`–`:16263` moves `+59`, and a cite at or above old `:16264` moves `+70`; anything below old
   `:15168` is untouched. Measured per cite against this tree:
   `:15168`→`:15227` (the entry point), `:15262`→`:15321` (the classify flag), `:15293`→`:15352`
   (the vet flag), `:15296`→`:15355` (`_edus_from_conversation`), `:15297`→`:15356` (the
-  `if not edus:` early return), `:15324`→`:15383` (the classify early block, closing `:15386`),
+  `if not edus:` early return), `:15324`→`:15383` (the classify early block, `:15383`–`:15386`),
   `:15328`→`:15387` (its vet surface), `:15746`→`:15805` and `:15749`→`:15808` (the two
   `if items:` gates and the gate that wraps the first), `:15762`→`:15821` (its fail-open
   `except`), `:15767`→`:15826` (`search_graph`), `:15788`→`:15847` (`run_s4`),
