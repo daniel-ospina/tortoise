@@ -199,6 +199,33 @@ def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | No
     return None
 
 
+def _bash_fn_header_tail(line: str) -> str | None:
+    """The text AFTER the definition's matching `}` when it closes on THIS line.
+
+    `None` means the definition does not close on this line (a multi-line body), which is
+    a DIFFERENT answer from `""` (it closes, nothing follows). The caller needs both:
+    `None` sends it to the closer search, `""` is a genuine one-line definition, and
+    anything else is CODE that must be graded.
+
+    ⛔ LEXICAL, LIKE EVERY OTHER READER HERE: quotes are not parsed, so a `}` inside a
+    string literal closes the walk early. That is the disclosed boundary of this pin, not a
+    new one — and the direction is fail CLOSED at the call sites that grade the line.
+    """
+    start = line.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    for k in range(start, len(line)):
+        ch = line[k]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return line[k + 1:]
+    return None
+
+
 def _bash_fn_closes_on_its_own_line(line: str) -> bool:
     """True when `line` opens AND closes a definition, with no CODE after the `}`.
 
@@ -213,9 +240,17 @@ def _bash_fn_closes_on_its_own_line(line: str) -> bool:
     FAILED the same mutant (measured both ways). The exemption therefore requires the `}`
     to be the last significant token; a trailing `;` and a trailing comment are still the
     definition, and ANYTHING else is re-graded as code (fail closed).
+
+    ⛔ THE TAIL COMES FROM THE MATCHING BRACE, NOT FROM `endswith("}")` (#15023 review,
+    P1 — MEASURED). The string test was RIGHT and still useless: `resolve_\\`⏎`ledger` and a
+    body containing a closing brace both fooled it, and it says nothing about WHERE the
+    definition ended. `_bash_fn_header_tail` walks the depth from the opening `{`, so the
+    tail is the text after the brace that actually closes THIS definition.
     """
-    code = line.split("#", 1)[0].rstrip().rstrip(";").rstrip()
-    return code.endswith("}")
+    tail = _bash_fn_header_tail(line)
+    if tail is None:
+        return False
+    return tail.split("#", 1)[0].strip().strip(";").strip() == ""
 
 
 def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
@@ -365,6 +400,60 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         f"{len(fis)} at {fis!r} — with more than one the green arm's extent is "
         "ambiguous, and a pin that guesses certifies a red-arm resolve as inside it")
     return start, fis[0]
+
+
+def _bash_fn_def_spans(lines: list[str]) -> list[tuple[str, int, int]]:
+    """Every `(name, first, last)` function-DEFINITION span in the step.
+
+    ⛔ ONE AUTHORITY FOR "WHAT IS A DEFINITION AND WHERE DOES IT END" (#15023 review, P1
+    — MEASURED). The red-arm pin carried its own copy of this scan, and the copy is where
+    a FALSE PASS lived: the "does the definition END this line" test was consulted only
+    when the closer search came back EMPTY — which it never does in a script this size,
+    because `_bash_fn_close_index`'s tolerant arm accepts a `}`-only line at ANY indent. So
+    an unmatched header swallowed the next 150 lines and exempted a real resolve sitting on
+    its own line:
+
+        noop() { :; }; resolve_ledger "$drift_title" "closing on a red reading" || true
+
+    MEASURED at 6fa721c6 — the commit that claimed this class closed: that line on the RED
+    arm left `test_no_ledger_resolve_is_reachable_from_a_red_reading` **GREEN**, and
+    `_bash_fn_close_index` answered line 198 (`  }`) for a definition opened at line 48.
+    The predicate was right (`_bash_fn_closes_on_its_own_line` returned False); it was
+    unreachable. A unit pin on a predicate does not pin the exemption that consumes it.
+
+    ⛔ THE HEADER DECIDES FIRST. If the definition's matching `}` is ON the header line, the
+    definition ends THERE, and the header's tail decides whether the line is a definition
+    (only `;`/a comment after the brace) or CODE (anything else — the line is graded, fail
+    closed). Only a header whose braces do NOT close on that line consults the closer search,
+    which is the arm the P2 false-block fix exists for (a `{` on the next line, or a `}`
+    deeper-indented than the header).
+    """
+    spans: list[tuple[str, int, int]] = []
+    i = 0
+    while i < len(lines):
+        hit = _bash_fn_def_at(lines, i)
+        if hit is None:
+            i += 1
+            continue
+        name, opened = hit
+        if _bash_fn_header_tail(lines[opened]) is not None:
+            if not _bash_fn_closes_on_its_own_line(lines[opened]):
+                # ⛔ A DEFINITION **PLUS CODE** ON ONE LINE IS CODE: the exemption is
+                # LINE-based, so freeing the line frees the code on it too.
+                i += 1
+                continue
+            spans.append((name, i, opened))
+            i = opened + 1
+            continue
+        end = _bash_fn_close_index(lines, opened,
+                                   _bash_fn_open_indent(lines, i, opened))
+        if end is None:
+            # ⛔ AN UNCLOSED DEFINITION IS NOT AN EXEMPTION — leave the line graded.
+            i += 1
+            continue
+        spans.append((name, i, end))
+        i = end + 1
+    return spans
 
 
 def _mentions_a_ledger_resolve(text: str) -> bool:
@@ -2800,32 +2889,7 @@ class TestARedReadingStillFailsLoudly:
         # is a resolve ENTRY POINT too, and a CALL to it outside the guard reds — which also
         # keeps the non-vacuity leg alive for the refactor that MOVES the three calls into
         # a wrapper (its call inside the guard counts).
-        defs: list[tuple[str, int, int]] = []
-        i = 0
-        while i < len(lines):
-            hit = _bash_fn_def_at(lines, i)
-            if hit is None:
-                i += 1
-                continue
-            _name, _opened = hit
-            _indent = _bash_fn_open_indent(lines, i, _opened)
-            _end = _bash_fn_close_index(lines, _opened, _indent)
-            if _end is None:
-                # ⛔ AN UNCLOSED DEFINITION IS NOT AN EXEMPTION (#15023 review, P1 —
-                # MEASURED). `"}" in lines[_opened]` was the test for "a genuine ONE-LINE
-                # definition", and bash allows CODE AFTER a definition on the same line:
-                #     noop() { :; }; resolve_ledger "$drift_title" …   ← the RED arm
-                # That line really resolves the ledger, and the old test exempted all of
-                # it as a "body": 48 passed HERE while origin/main's own pin FAILED the
-                # same mutant. So the test is now "the definition ENDS this line" — a
-                # trailing `;` or comment is still the definition, anything else is code
-                # and the line is graded (fail closed).
-                if not _bash_fn_closes_on_its_own_line(lines[_opened]):
-                    i += 1
-                    continue
-                _end = _opened
-            defs.append((_name, i, _end))
-            i = _end + 1
+        defs = _bash_fn_def_spans(lines)
 
         def _body(a: int, b: int) -> str:
             # ⛔ A COMMENT RUNS NOTHING, SO IT CANNOT TAINT (#15022-side review, P2 —
@@ -2890,7 +2954,7 @@ class TestARedReadingStillFailsLoudly:
         assert not outside, (
             "a ledger resolve is reachable from a RED reading: "
             + ", ".join(f"line {i + 1}: {text.strip()!r}" for i, text in outside)
-            + f". The green arm is the `{guard}` block at line {start + 1}..{end + 1}; "
+            + f". The green arm is the `{_GREEN_ARM_GUARD}` block at line {start + 1}..{end + 1}; "
             "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
             "close the ledger issue on the very reading that says the drift is real "
             "(#2140, #13192). The fix lives on the GREEN arm only")
@@ -2972,6 +3036,33 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
             'noop() { :; }; resolve_ledger "$drift_title" "closing" || true')
         assert not _bash_fn_closes_on_its_own_line(
             "noop() { :; }; bash .github/scripts/auto-file-issue.sh resolve \\\n")
+        # ⛔ The tail comes from the MATCHING brace, not from a `endswith("}")` string test
+        # (#15023 review, P1). A nested `}` in the body must not read as the close.
+        assert _bash_fn_header_tail("noop() { nested() { :; }; }") == ""
+        assert _bash_fn_header_tail("noop() {") is None      # closes on a LATER line
+        assert _bash_fn_header_tail("noop() { :; }; rm -rf x") == "; rm -rf x"
+
+    #: ⛔ THE EXEMPTION IS DECIDED BY THE HEADER, BEFORE THE CLOSER SEARCH (#15023 review,
+    #: P1 — MEASURED). The predicate above was already right and the pin was still GREEN,
+    #: because the scan only consulted it when `_bash_fn_close_index` came back EMPTY — and
+    #: that never happens: the tolerant arm accepts a `}`-only line at ANY indent, so this
+    #: header "closed" 150 lines later and swallowed the resolve on its own line. This test
+    #: pins the SCAN, which is the thing that was wrong.
+    def test_a_header_carrying_code_gets_no_definition_span(self):
+        lines = [
+            'noop() { :; }; resolve_ledger "$drift_title" "closing" || true',  # 0 RED arm
+            "if [ x = y ]; then",                                              # 1
+            "  echo hi",                                                      # 2
+            "  }",                                                            # 3 a distant closer
+            "fi",                                                             # 4
+        ]
+        assert _bash_fn_def_spans(lines) == [], (
+            "a header carrying CODE after its definition must get NO span — else the "
+            "line-based exemption frees the resolve sitting on that same line")
+        # …and the legitimate shapes still DO get a span, with the right extent
+        assert _bash_fn_def_spans(["noop() { :; }", "echo after"]) == [("noop", 0, 0)]
+        assert _bash_fn_def_spans(["f() {", "  echo hi", "}"]) == [("f", 0, 2)]
+        assert _bash_fn_def_spans(["f() { # why", "  echo hi", "}"]) == [("f", 0, 2)]
 
     #: ⛔ `af_resolve` IS A SUPPORTED ROUTE, NOT AN OBFUSCATION (#15023 review, P2 —
     #: MEASURED): the substrate takes library-only sourcing, so this needs no trickery —
