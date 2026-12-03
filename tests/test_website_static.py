@@ -17674,11 +17674,30 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 previous = structural[cursor:cursor + 1]
                 continues_ident = bool(previous) and (
                     previous.isalnum() or previous in "-_")
-                # The characters that can INTRODUCE an ident: a member/
-                # selector separator (`(`, `,`), an id/class/pseudo/
-                # namespace sigil, or the nesting `&`. Combinators do NOT:
-                # `, + \\!x` builds no rule in Chrome (measured).
-                starts_ident = bool(previous) and previous in ",(.#:|&"
+                # ⛔ THE INTRODUCERS ARE MEASURED, ONE BY ONE (#15049 review 39,
+                # P2, headless Chrome `cssRules`). An escape begins a legal
+                # ident-token at: the PRELUDE'S START, after `,` or `(`, after
+                # `#`/`.`/`|`, and after a COMBINATOR THAT FOLLOWS A COMPOUND.
+                # NOT after `:` (that starts a pseudo-class NAME, so `:\!x` is
+                # the unknown pseudo `!x` and the rule is dropped) and NOT after
+                # `&` (a nesting selector cannot be followed by a type selector)
+                # — Chrome drops both, so those stay fatal. A LEADING combinator
+                # is invalid on its own (`#video:fullscreen, + \!x` builds no
+                # rule), so a combinator only introduces an ident when a compound
+                # precedes it.
+                # ⛔ `previous and …`, NOT `… in ">+~"` (#15049 review 39): the
+                # EMPTY string is a substring of every string, so `"" in ">+~"`
+                # is True and the combinator branch then sliced NEGATIVE indices
+                # — reading real characters from the end of the prelude.
+                starts_ident = (not previous) or (
+                    previous and previous in ",(#.|")
+                if previous and previous in ">+~":
+                    cursor_before = cursor - 1
+                    while (cursor_before >= 0
+                           and structural[cursor_before] in " \t\n\r\f"):
+                        cursor_before -= 1
+                    before = structural[cursor_before:cursor_before + 1]
+                    starts_ident = bool(before) and before not in ",>+~("
                 if brackets == 0 and not (continues_ident or starts_ident):
                     return True
                 if enclosing:
@@ -19102,7 +19121,7 @@ class TestHeroVideoFullscreenLetterboxes:
     THOUGH (`_bang_is_fatal`): inside a FORGIVING `:is()`/`:where()` only the bad
     MEMBER is dropped and the rule is still BUILT, so such a rule is RETAINED —
     measured BOTH WAYS (dropping it certified a live crop AND REDded a correct
-    page). So that family is CLOSED rather than a residual, bounded by six
+    page). So that family is CLOSED rather than a residual, bounded by seven
     DECLARED limits:
 
     * a `!` inside a quoted attribute value is a `<string-token>`, so the
@@ -19532,24 +19551,41 @@ class TestHeroVideoFullscreenLetterboxes:
             "a TOP-LEVEL `\\!` starts a valid ident, the rule keeps its "
             "fullscreen member and matches the hero — got "
             f"{_fullscreen_object_fit_declarations(_escaped_top_level)}.")
-        # ⛔ AND THE IDENT INTRODUCERS ARE PINNED ONE BY ONE (#15049 review 38,
-        # P3, MEASURED): `#`, `.`, `:` and `&` can all BEGIN an ident, so an
-        # escaped `!` after them is NOT dangling — Chrome keeps `#\!x` and `.\!x`
-        # and the rule matches the hero. A COMBINATOR cannot: `, + \!x` builds
-        # no rule (measured), so it stays refused.
-        for _introducer, _expect_credit in (("#", True), (".", True),
-                                           (":", True), ("+", False)):
-            _sheet = ("<style>#video:is(:fullscreen!important, :fullscreen), "
-                      f"{_introducer}\\!x {{ object-fit: contain }}</style>")
+        # ⛔ AND THE IDENT INTRODUCERS ARE PINNED ONE BY ONE, MEASURED
+        # (#15049 review 39, P2 — headless Chrome, `cssRules`). SIX positions let
+        # an escape begin a legal ident-token; three do not, and each verdict
+        # below is the engine's:
+        #   kept    -> the rule survives WITH its fullscreen member, so credit;
+        #   dropped -> the rule is gone, so the page must RED.
+        # `:` starts a pseudo-class NAME (`:\!x` is the unknown pseudo `!x`) and
+        # `&` cannot be followed by a type selector; a LEADING combinator is
+        # invalid on its own, while one after a compound is fine.
+        for _prefix, _member, _expect_credit in (
+                ("", "\\!x, #video:fullscreen", True),  # prelude start
+                ("#video:fullscreen, ", "\\!x", True),   # after a comma
+                ("#video:fullscreen, ", ".a + \\!x", True),
+                ("#video:fullscreen, ", "+ \\!x", False),
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 ":\\!x", False),
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 "&\\!x", False),
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 "#\\!x", True),
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 ".\\!x", True),
+                ("#video:is(:fullscreen!important, :fullscreen), ",
+                 "|\\!x", True)):
+            _sheet = f"<style>{_prefix}{_member} {{ object-fit: contain }}</style>"
             _got = _fullscreen_object_fit_declarations(_sheet)
             if _expect_credit:
                 assert _got == {":fullscreen": ("contain", None)}, (
-                    f"`{_introducer}\\!x` begins a legal ident, so the rule "
-                    f"keeps its fullscreen member — got {_got}.")
+                    f"`{_member!r}` after {_prefix!r} begins a legal ident, so an "
+                    f"engine KEEPS the rule with its fullscreen member — got {_got}.")
             else:
                 assert _got == {}, (
-                    f"`{_introducer}\\!x` introduces nothing an engine can "
-                    f"parse, so the rule is coverage for nothing — got {_got}.")
+                    f"`{_member!r}` after {_prefix!r} does not introduce an "
+                    f"ident, so the rule is dropped and is coverage for nothing "
+                    f"— got {_got}.")
         _escaped_dangling_only = (
             "<style>#video:is(:fullscreen)\\! "
             "{ object-fit: contain }</style>")
