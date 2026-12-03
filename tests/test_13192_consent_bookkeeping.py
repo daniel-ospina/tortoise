@@ -269,6 +269,66 @@ def _resolve_ledger_fn_text(step_text: str) -> str:
 
 _GREEN_ARM_GUARD = 'if [ "${RC:-}" = "0" ]; then'
 
+#: A bash `if` is a RESERVED WORD only when it can begin a command — unquoted and followed
+#: by whitespace or end-of-line (`bash(1)`: reserved words are recognised "in their proper
+#: grammatical position", not by textual match; a `case` pattern `if)` is therefore not the
+#: keyword). Position on the PHYSICAL line is NOT part of that rule: `x=1 && if …` opens a
+#: real block, and this scan refuses that shape rather than guessing (see
+#: `_green_arm_line_span`).
+_IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
+#: A `fi` closes only when the rest of its STATEMENT is nothing or a `;`-separated tail
+#: (`fi`, `fi; …`, `fi # …` — the comment is blanked before this runs). `fi )`, `fi|other)`
+#: are `case` PATTERNS, and `fi && …` / `fi 2>/dev/null` are closers whose tail this scan
+#: cannot attribute: none of them match here.
+_FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
+
+
+def _bash_code_text(line: str) -> str | None:
+    r"""`line` with `#` comments and quoted spans blanked out — the text bash TOKENIZES.
+
+    ⛔ A QUOTED WORD IS NOT A RESERVED WORD, AND THIS IS WHAT THE SCAN RELIES ON
+    (#15022 review cycle 17, P2 — MEASURED). `echo 'the route if the dark half is stale'`
+    sits in the checked-in arm: counting `if` there would open a block that no `fi` closes,
+    so the arm would WIDEN over the red reading — the #2140 false PASS this pin exists to
+    refuse. Blanks are used, not deletions, so a message can still name the physical line.
+
+    Returning `None` means UNREADABLE (an unmatched quote): the rest of the line may be a
+    multi-line string, so code and prose cannot be told apart. The caller raises.
+    """
+    out: list[str] = []
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\":                      # outside quotes an escape hides one character
+            out.append("  " if i + 1 < n else " ")
+            i += 2
+            continue
+        if ch in "'\"":
+            # `$'…'` is ANSI-C quoting: a backslash escapes INSIDE it, so `$'it\'s'` is one
+            # span. `$` does not change where the span ENDS for `'` in any other case, and
+            # for `"` no escape handling is needed beyond the one bash applies.
+            ansi = ch == "'" and i > 0 and line[i - 1] == "$"
+            j = i + 1
+            while j < n:
+                if line[j] == "\\" and (ansi or ch == '"'):
+                    j += 2
+                    continue
+                if line[j] == ch:
+                    break
+                j += 1
+            if j >= n:
+                return None
+            out.append(" " * (j - i + 1))
+            i = j + 1
+            continue
+        # A `#` comments the rest of the line only when it BEGINS a word — otherwise it is
+        # part of a word (`${x#y}`, `$#`, `foo#bar`) and is code.
+        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            break
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
 
 def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     r"""The [guard, closing `fi`] LINE indices of the step's `RC == 0` green arm.
@@ -279,10 +339,30 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     cannot observe can move it (#15022 review cycle 12, P1). A shape this cannot read raises
     an ASSERTION naming what it measured, never a bare `StopIteration`. The previous
     indentation-derived rule is the defect this replaces: it silently widened over the red
-    reading on a dead re-indent of the guard line alone. `if`/`fi` are counted as KEYWORDS
-    anywhere on a line (after blanking `#` comments and quoted strings), so bash's one-line
-    `if …; then …; fi` counts as a balanced pair.
+    reading on a dead re-indent of the guard line alone.
 
+    ⛔ THE GRAMMAR IS THE ONE STATED HERE — NOT "KEYWORDS ANYWHERE", NOT ALL OF BASH
+    (#15022 review cycle 17, P2 — MEASURED). The previous docstring claimed keywords were
+    counted "anywhere on a line (after blanking `#` comments and quoted strings)" while the
+    code counted an OPENER only at line start and blanked nothing. Measured on a shape
+    `bash -n` accepts (`x = 1 && if …; then …` plus its own `fi`, inserted in the arm): the
+    derived span collapsed `(48,202)` → `(48,50)`, the real calls at 198-200 fell OUTSIDE
+    it, and the pin reddened with "NO ledger-resolve entry point sits inside the green arm"
+    — a diagnosis FALSE about that artifact. What is true is:
+
+    * `#` comments and quoted spans are blanked (`_bash_code_text`), so prose cannot open a
+      block; an UNMATCHED quote makes the line unreadable and raises.
+    * An OPENER is an `if` reserved word, unquoted, at any column; `if)` is a `case`
+      pattern and is not one.
+    * A CLOSER is a `fi` reserved word whose statement ends there (`fi`, `fi; …`). A pure
+      closer line ends the arm at its own depth; a line that BEGINS with an opener is
+      balanced by the closers on it, so bash's one-line `if …; then …; fi` (and the `& fi`
+      spelling) is neutral.
+    * A line that carries an opener NOT at its start and does NOT balance it is REFUSED,
+      loudly. Counting it would make the arm's WIDTH depend on the quoted-string blanking
+      above — a hole there WIDENS the arm, and a widened arm is the false PASS. Refusing is
+      the fail-closed direction and the message says exactly that, instead of deriving a
+      span that is wrong about the artifact.
     """
     starts = [i for i, ln in enumerate(lines)
               if ln.strip().startswith(_GREEN_ARM_GUARD)]
@@ -316,8 +396,15 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     depth = 0
     end = None
     for j in range(start + 1, len(lines)):
-        stripped = lines[j].strip()
-        if not stripped or stripped.startswith("#"):
+        code = _bash_code_text(lines[j])
+        assert code is not None, (
+            f"the green arm's line {j + 1} carries an UNMATCHED QUOTE "
+            f"({lines[j].strip()!r}) — this scan blanks quoted spans before it reads a "
+            "keyword, and it cannot tell where a string that continues past the newline "
+            "ends. The arm's extent is unreadable, so no verdict resting on it is evidence. "
+            "Close the quote on its own line (or spell the string without one)")
+        stripped = code.strip()
+        if not stripped:
             continue
         # ⛔ THE GRAMMAR THIS SCAN READS IS THE GRAMMAR STATED HERE, AND IT IS NOT ALL OF
         # BASH (#15022 review cycle 15, P3 — MEASURED, `bash -c` as the primary source).
@@ -329,16 +416,33 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # a regression against the pre-cycle-14 word-level test it replaced.
         #
         # A `case` PATTERN is not the keyword: `fi )`, `fi|other)` and `if)` are patterns,
-        # so a `fi` line must be `fi` plus an optional `; …` or `# …`, and an OPENER must
-        # be `if` followed by whitespace or end-of-line. Anything else (`fi && true`,
-        # `fi 2>/dev/null` — both legal closers in bash) is NOT read: the scan raises the
-        # named assertion below rather than spanning wrongly. That is the fail-closed
-        # direction and it is graded by row (h1d), not asserted in this comment.
-        if re.match(r"if\b", stripped) and re.search(r"(?:;|&)\s*fi\b", stripped):
-            continue
-        if re.match(r"if(?=\s|$)", stripped):
-            depth += 1
-        elif re.fullmatch(r"fi\s*(?:;.*|#.*)?", stripped):
+        # so a `fi` counts only when what follows it is the end of the statement, and an
+        # OPENER must be `if` followed by whitespace or end-of-line. Anything else
+        # (`fi && true`, `fi 2>/dev/null` — both legal closers in bash) is NOT read: the
+        # scan raises the named assertion below rather than spanning wrongly. That is the
+        # fail-closed direction and it is graded by row (h1d), not asserted in this comment.
+        _opens = len(_IF_OPENER_RE.findall(code))
+        _closers = sum(1 for m in re.finditer(r"\bfi\b", code)
+                       if _FI_CLOSER_TAIL_RE.match(code, m.end()))
+        _opens_line = re.match(r"if(?=\s|$)", stripped) is not None
+        # ⛔ A MID-LINE OPENER IS REFUSED, NOT COUNTED (#15022 review cycle 17, P2 —
+        # MEASURED). `x=1 && if …; then …` opens a REAL block and bash runs it — but
+        # attributing it needs the quoted-string blanking to be perfect for the arm's
+        # WIDTH, and a hole there widens the arm over the red reading (the #2140 false
+        # PASS). A span that is silently three lines long is worse than a refusal whose
+        # message is true, so this raises — and says what it cannot read.
+        if _opens and not _opens_line and _opens > _closers:
+            raise AssertionError(
+                f"the green arm's line {j + 1} carries a MID-LINE `if` BLOCK OPENER "
+                f"({stripped!r}) that this scan cannot attribute: an `if` here opens a "
+                "block that continues past the line, and counting it would make the "
+                "derived arm's WIDTH depend on quoted-string blanking — a hole there "
+                "WIDENS the arm over the red reading, so the shape is refused loudly "
+                "instead of derived. The arm's extent is unreadable, so no verdict "
+                "resting on it is evidence. Put the opener at the start of its own line")
+        if _opens_line:
+            depth += _opens - _closers
+        elif re.fullmatch(r"fi\s*(?:;.*)?", stripped):
             if depth == 0:
                 end = j
                 break
@@ -431,6 +535,12 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # REGRESSION against the base commit, and it is not a dataflow class: the fix is the
 # character class, so the verb stops where the shell stops it.
 _SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+([^\s;|&<>()]+)""")
+#: `$'…'` / `$"…"` introduce a QUOTED WORD whose `$` is not part of the word's value:
+#: `re$'solve'` is `resolve` to bash (measured: `bash -c 'v=re$'"'"'solve'"'"'; echo "$v"'`
+#: prints `resolve`). Dropping the `$` and keeping the quote lets the single strip below do
+#: the work. A bare `$v` is a VARIABLE and is untouched here — it stays the declared
+#: dataflow residual.
+_DOLLAR_QUOTE_RE = re.compile(r"""\$(["'])""")
 _QUOTES_AND_ESCAPES_RE = re.compile(r"""["'\\]""")
 # ⛔ `resolve_ledger` IS MATCHED AS A CALL, NOT A MENTION (#15022 review cycle 12, P3).
 # A bare substring red `echo "resolve_ledger: no ledger on a red reading"` — a prose
@@ -456,12 +566,15 @@ def _is_ledger_resolve(norm: str) -> bool:
 
     Declared residuals, not claimed closed: a verb built by COMMAND SUBSTITUTION
     (`$(echo resolve)`, which needs the substituted output) and a verb or path held in a
-    VARIABLE need dataflow analysis, which is #15023's scope. `$'resolve'` IS caught —
-    flattening leaves `$resolve`, which is stripped. A quoted prose MENTION that flattens into
-    `auto-file-issue.sh resolve` (e.g. inside a `file --why "…"` argument) is counted —
+    VARIABLE need dataflow analysis, which is #15023's scope. `$'resolve'` IS caught — and
+    so is the MID-TOKEN spelling `re$'solve'`, which is `resolve` to bash and read GREEN
+    until the `$`-prefixed quote was normalised away before the strip (#15022 review cycle
+    17, P3 — MEASURED; `origin/main`'s literal needle misses it too, so this is a live
+    fail-open closed here rather than a regression). A quoted prose MENTION that flattens
+    into `auto-file-issue.sh resolve` (e.g. inside a `file --why "…"` argument) is counted —
     fail-closed, and ungraded.
     """
-    flat = _QUOTES_AND_ESCAPES_RE.sub("", norm)
+    flat = _QUOTES_AND_ESCAPES_RE.sub("", _DOLLAR_QUOTE_RE.sub(r"\1", norm))
     if _RESOLVE_HELPER_RE.search(flat):
         return True
     for m in _SUBSTRATE_CALL_RE.finditer(flat):
@@ -3242,23 +3355,61 @@ class TestARedReadingStillFailsLoudly:
             "the crafted re-indent left the closing brace at the two spaces the pre-fix "
             "spelling hard-codes, so this row grades nothing")
 
-        # …and the PRE-FIX spelling cannot land on that span: the hard-coded two-space
-        # closing brace needs a `}` at TWO spaces, which the re-indented arm no longer has.
-        # Evaluate it, don't assume.
+        # …and the PRE-FIX spelling cannot land on that span: it is anchored on a literal
+        # `name() {` and closed by a `}` at exactly TWO spaces. Both halves are EVALUATED in
+        # this row — first on the PRISTINE step, so the row shows the pre-fix derivation is
+        # faithful there (not a strawman), then on the crafted one, where it produces no
+        # span at all.
+        # ⛔ "IT LANDS ELSEWHERE" WAS SATISFIED BY "IT LANDS NOWHERE" (#15022 review cycle
+        # 17, P3 — MEASURED). The previous cut allowed `legacy_end == -1`, and that is
+        # exactly what this input produced (`legacy_end == -1`, `span_end == 14328`), so the
+        # leg demonstrated nothing a derivation which finds NOTHING would not also satisfy.
         # ⛔ THE PRE-FIX DERIVATION IS ITSELF SPELLING-BOUND (#15022 review cycle 13, P1 —
         # MEASURED). It anchors on the literal `name() {`, so on a workflow spelled
-        # `function name {` it raised `ValueError` instead of landing elsewhere — and a
-        # derivation that cannot even find the definition certainly does not land on the
-        # shipped span. Both outcomes satisfy this row; only "it lands on the SAME span"
-        # fails it, so the row grades a property rather than the spelling.
-        legacy_start = reindented.find("resolve_ledger() {")
-        legacy_end = (reindented.find("\n  }\n", legacy_start)
-                      if legacy_start != -1 else -1)
-        if legacy_end != -1:
-            legacy_end += len("\n  }\n")
-        assert legacy_end == -1 or legacy_end != span_end, (
-            "the pre-fix two-space-indent derivation lands on the SAME span for this "
-            "crafted input — the row does not discriminate the derivations")
+        # `function name {` it raises `ValueError` instead of landing elsewhere. The `how`
+        # return records WHICH half missed, so a row that stops grading says why.
+        def _legacy_two_space_span(text: str):
+            """(derived TEXT, how) for the PRE-FIX rule, re-derived as INDENT arithmetic.
+
+            The origin cut was `text.index("\\n  }\\n", start)` — a literal
+            newline-plus-two-spaces-plus-brace needle hard-coded into a test arm. Row (f)
+            reds exactly that shape, and it is right to: a span restated as a needle is how
+            #15022 (b)'s false BLOCK came back three times. The RULE is "the first `}` line
+            at exactly the definition's hard-coded indent", so it is spelled that way —
+            same evaluated semantics, nothing for a needle detector to catch.
+            """
+            _ls = text.splitlines(keepends=True)
+            _off, _acc = [], 0
+            for _ln in _ls:
+                _off.append(_acc)
+                _acc += len(_ln)
+            _i = next((k for k, _ln in enumerate(_ls) if "resolve_ledger() {" in _ln), None)
+            if _i is None:
+                return None, "anchor"           # a respelled definition is not found at all
+            _j = next((k for k in range(_i + 1, len(_ls))
+                       if _ls[k].lstrip().startswith("}")
+                       and len(_ls[k]) - len(_ls[k].lstrip()) == 2), None)
+            if _j is None:
+                return None, "close"            # no `}` left at the two spaces it hard-codes
+            return text[_off[_i]:_off[_j] + len(_ls[_j])], "span"
+
+        _pristine_fn = _resolve_ledger_fn_text(script)
+        _pristine_legacy, _pristine_how = _legacy_two_space_span(script)
+        # The legacy anchor starts AT `resolve_ledger`, not at the definition's indent, and
+        # its close swallows the line's newline — so the two derivations agree on the
+        # definition's TEXT, which is the property this leg needs on the pristine step.
+        assert (_pristine_legacy is not None
+                and _pristine_legacy.strip() == _pristine_fn.strip()), (
+            "the PRE-FIX two-space derivation does not reproduce the definition on the "
+            f"PRISTINE step ({_pristine_how}) — this row cannot claim the crafted input "
+            "defeats it, because it does not describe the artifact it was faithful to.")
+        legacy_derived, legacy_how = _legacy_two_space_span(reindented)
+        assert legacy_derived is None, (
+            "the pre-fix two-space derivation still produces a span on this crafted input "
+            f"({legacy_how}) — the re-indent does not defeat it, so this row grades "
+            f"nothing: legacy={legacy_derived!r}, span_end={span_end}")
+        assert legacy_how in ("anchor", "close"), (
+            f"the pre-fix derivation failed for an unstated reason ({legacy_how!r})")
 
         # ---- (d) the unreadable shape fails LOUDLY -----------------------------------
         # Names the helper rather than escaping as a bare StopIteration (#15022 P3). The
@@ -3564,6 +3715,98 @@ class TestARedReadingStillFailsLoudly:
             with pytest.raises(AssertionError, match="THIS SCAN CAN READ"):
                 _green_arm_line_span(_loud)
 
+        # ---- (h1e) a MID-LINE `if` BLOCK OPENER is REFUSED, and the refusal is TRUE -----
+        # ⛔ THE REFUSAL REPLACES A SILENT SPAN COLLAPSE WITH A FALSE DIAGNOSIS (#15022
+        # review cycle 17, P2 — MEASURED). `x=1 && if …; then …` opens a REAL block (bash
+        # recognises a reserved word in command position, whatever its column) and this
+        # line-anchored scan cannot attribute it. Before this change the opener was simply
+        # not counted, so the block's own `fi` closed the ARM: MEASURED on the shape below,
+        # the derived span collapsed `(48,202)` → `(48,50)`, the arm's real calls at 198-200
+        # fell OUTSIDE it, and the pin reddened with "NO ledger-resolve entry point sits
+        # inside the green arm" — a diagnosis measurably FALSE about that artifact.
+        #
+        # It is refused rather than counted because counting makes the arm's WIDTH depend on
+        # the quoted-string blanking, and a hole there WIDENS the arm over the red reading:
+        # a false PASS is the direction this file forbids, a loud refusal is not.
+        def _line_anchored_depth_span(ls: list[str]):
+            """The PRE-FIX arm rule, evaluated in-row: openers/closers at LINE START only."""
+            _head = next(i for i, ln in enumerate(ls)
+                         if ln.strip().startswith(_GREEN_ARM_GUARD))
+            _d, _got = 0, None
+            for _j in range(_head + 1, len(ls)):
+                _st = ls[_j].strip()
+                if not _st or _st.startswith("#"):
+                    continue
+                if re.match(r"if\b", _st) and re.search(r"(?:;|&)\s*fi\b", _st):
+                    continue
+                if re.match(r"if(?=\s|$)", _st):
+                    _d += 1
+                elif re.fullmatch(r"fi\s*(?:;.*|#.*)?", _st):
+                    if _d == 0:
+                        _got = _j
+                        break
+                    _d -= 1
+            return (_head, _got)
+
+        for _label, _shape in (
+            ("a mid-line `if …; then` opener whose `fi` follows on its own line",
+             ['wire=1 && if [ -n "${wire}" ]; then echo tick', "fi"]),
+            ("the same opener with `then` on the next line",
+             ['wire=1 && if [ -n "${wire}" ]', "then echo tick", "fi"]),
+        ):
+            _shape_text = "\n".join(_shape) + "\n"
+            _ran = _bash(_shape_text, env={}, cwd=ROOT)
+            assert _ran.returncode == 0 and "tick" in _ran.stdout, (
+                f"the crafted shape {_label} is not legal bash, so refusing it would be the "
+                f"right answer and this row would grade nothing: rc={_ran.returncode}, "
+                f"out={_ran.stdout!r}, err={_ran.stderr!r}")
+            _shaped = [*lines[:guard_start + 1],
+                       *(f"  {_ln}" for _ln in _shape),
+                       *lines[guard_start + 1:]]
+            _legacy = _line_anchored_depth_span(_shaped)
+            assert _legacy[1] is not None and _legacy[1] < guard_end + len(_shape), (
+                f"{_label} does not collapse the PRE-FIX line-anchored rule — this row "
+                f"grades nothing: {_legacy!r}")
+            with pytest.raises(AssertionError, match="MID-LINE") as _exc:
+                _green_arm_line_span(_shaped)
+            _msg = str(_exc.value)
+            assert "NO ledger-resolve entry point" not in _msg, (
+                f"{_label} was refused with the FALSE diagnosis this row exists to "
+                f"replace — the message must say the SPAN is unreadable, not that the "
+                f"step resolves nowhere. Got: {_msg!r}")
+            assert (str(guard_start + 2) in _msg or str(guard_start + 3) in _msg), (
+                f"{_label}: the refusal does not name the physical line it could not read, "
+                f"so an operator cannot find the shape: {_msg!r}")
+
+        # ---- (h1f) …and PROSE, a comment or a balanced one-liner still moves NOTHING -----
+        # The refusal above is only safe because the opener it counts is a RESERVED WORD in
+        # CODE: a quoted word and a `#` comment are not, and neither is an `if` balanced on
+        # its own line. Mutant: reading `lines[j]` instead of `_bash_code_text(lines[j])`
+        # reds every row below (each prose line then carries an unattributable opener).
+        for _label, _neutral in (
+            ("a mid-line `if …; fi` one-liner",
+             'wire=1 && if [ -n "${wire}" ]; then echo t; fi'),
+            ("a `#` comment naming an opener and a closer",
+             "wire=1  # the arm's fi follows, and if it did not we would know"),
+            ("single-quoted prose naming an opener",
+             "echo 'the route if the dark half is stale'"),
+            ("double-quoted prose naming a closer", 'echo "the fi marker is inert"'),
+        ):
+            _shaped = [*lines[:guard_start + 1], "  " + _neutral, *lines[guard_start + 1:]]
+            _got = _green_arm_line_span(_shaped)
+            assert _got == (guard_start, guard_end + 1), (
+                f"{_label} INSIDE the green arm moved the derived span — quoted words and "
+                f"`#` comments are not reserved words, so counting them is either a false "
+                f"BLOCK (refused) or, once one is counted without its `fi`, a WIDENED arm "
+                f"over the red reading (a false PASS): {_got} != "
+                f"{(guard_start, guard_end + 1)}")
+
+        # ---- (h1g) an UNCLOSED quote is unreadable, and it says so ----------------------
+        _unclosed = [*lines[:guard_start + 1], '  echo "the arm continues',
+                    *lines[guard_start + 1:]]
+        with pytest.raises(AssertionError, match="UNMATCHED QUOTE"):
+            _green_arm_line_span(_unclosed)
+
         # (h2) the WRAPPED `\`-continuation spelling outside the guard. Row (b) appends an
         # UNWRAPPED call, so it cannot see `_step_logical_lines` failing to join
         # continuations — the spelling this whole pin names as MEASURED.
@@ -3666,6 +3909,15 @@ class TestARedReadingStillFailsLoudly:
             "bash .github/scripts/auto-file-issue\\.sh resolve --title x",
             'bash .github/scripts/auto-file-issue.s"h" resolve --title x',
             f"{_B} $'resolve' --title x",
+            # ⛔ A MID-TOKEN `$'…'` IS STILL THE VERB (#15022 review cycle 17, P3 —
+            # MEASURED). Bash CONCATENATES the parts of one word, so `re$'solve'` and
+            # `re$"solve"` pass `resolve` to the substrate (measured: a `bash -c` with
+            # `v=re$'solve'; echo "$v"` prints `resolve`). Both read GREEN until the `$` of a
+            # quoted span was normalised away before the quote strip; `origin/main`'s
+            # literal needle misses them too, so this is a live fail-open closed here
+            # rather than a regression.
+            f"{_B} re$'solve' --title x",
+            f'{_B} re$"solve" --title x',
         ):
             _, m2b_outside = _ledger_resolve_scan(script + "\n" + second + "\n")
             assert m2b_outside, (
