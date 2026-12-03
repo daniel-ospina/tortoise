@@ -1904,6 +1904,35 @@ alone is not a rotation.** `.github/scripts/fly-managed-secrets.txt` declares
 value and silently reverts a hand-set Fly value — after you had seen `AGREE`. Rotate the **repo secret**
 first, then the Pages value, then redeploy Pages.
 
+⚠️ **A `[ledger]` warning on a GREEN reading is not a red.** When the run reads `RC: 0` / `AGREE` it
+resolves all three ledger titles, and a failure to do so **warns instead of failing the run**
+(#13192). Read the captured `[ledger]` lines for the reason — and read the RIGHT one: the line that
+names a **ledger RESOLVE** failure (`ledger search failed …`, `it stays OPEN`, `answered
+state='…'`, `was CLOSED but the resolution comment failed …`) says WHICH failure occurred, and the
+`::warning::` beside it only states the consequence (all three possible outcomes at once, because
+`af_resolve`'s exit code does not carry which one).
+⛔ On the SEARCH-failure path only, a SECOND `[ledger]` line comes before it — `issue search failed …
+this failing run IS the alert` — which is the substrate's FILING rationale
+(`auto-file-issue.sh:156`), re-emitted verbatim; on a green reading nothing was being filed and this
+run is NOT the alert. ⛔ Its ABSENCE on the other paths means nothing: a refused close and a failed
+resolution comment each emit their own single line and no filing line at all. ⛔ And when the resolve
+could not even get a temp file there is **no `[ledger]` line at all**: the warning is
+self-describing (`could not create a temp file …`) and that is the whole signal. What an operator
+must DO differs by which half failed:
+
+| what the warning describes | the ledger is left | what to do |
+|---|---|---|
+| the ledger could not be READ (no token, `gh`/`jq` missing, the issue search answered an error or something unparseable) | **OPEN**, and nothing was claimed resolved | a **transient** search error: nothing — no re-run is needed, the next green tick that can see the ledger closes it. ⛔ If the reason is a **missing token or `gh`/`jq`**, fix that first: no tick can ever close it until you do. Do not close it by hand either way: that asserts a resolution nobody observed |
+| the close write was **REFUSED** by the API | **OPEN** (`it stays OPEN`) | the next green tick retries — ⛔ **unless the refusal is a permissions one.** A token without `issues: write` leaves this detector deaf while it looks green (#2140), and `af_close_issue` discards the PATCH's stderr, so a 403 is indistinguishable from a transient 5xx in the log. If the refusal repeats, check the token's scopes instead of waiting |
+| the close's **RESPONSE did not confirm it** (`state != closed`) | **UNVERIFIED** — the PATCH may have landed | ⛔ **check the issue itself.** If it is closed, no later tick will ever write the resolution note (a later run sees no open match and reports "nothing to resolve"), so add the `Resolved` note by hand |
+| the **resolution comment could not be POSTED** (after the close landed) | **CLOSED**, and the **record IS missing** | ⛔ add the `Resolved` note by hand; waiting will not produce it |
+| the note posted but its **author could not be verified** (`af_actor_ok`: the write's response carried no `user.login`, or carried the wrong one) | **CLOSED**, the note **EXISTS** — only its author is unverified | nothing to add (do not post a second note); at most check that the note is the one you expect. ⛔ This is the **#2706 write-author trap**, and it is the same trap on the resolve path as on the filing path — `auto-file-issue.sh:321-322`: *"the resolution comment's author is asserted from the write's own response, so the PAT trap fails loudly here too"*. The dedupe search's `author:` qualifier is **not** a guard against it: that qualifier filters the *ledger issue's* author, i.e. who filed the open issue on an earlier run (`auto-file-issue.sh:147`), not which credential is resolving now. In **this** workflow it cannot happen only because `consent-key-drift.yml:176` pins `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`; any adopter of `af_resolve` that resolves with a PAT hits it |
+
+⛔ The check colour is green on that arm either way, so **the warning is the only signal** — never
+dismiss it just because the run passed. ⛔ The opposite arm is deliberate and is NOT covered by this:
+on a `MISMATCH` / `SPLIT` / `UNVERIFIABLE` reading a `file` that cannot search **fails the run**, and
+there the failing run IS the alert (never dismiss that red).
+
 ## 4.5 Local Development — Local Stays Local
 
 **Best practice: a self-hosted/local instance is intentionally local.** Do not

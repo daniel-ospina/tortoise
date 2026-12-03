@@ -1689,6 +1689,9 @@ def nand_candidates(embed_list: Mapping,
         for _scope in kept:
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
+            # kept for the per-PAIR fallback: a `shared_entity` scope is keyed on ONE
+            # entity, so the other end of a declared relation lives only on the sides.
+            _scope["_entity_kinds"] = _kinds
     return kept
 
 
@@ -1968,6 +1971,20 @@ def _triage_one(
     # the implicit share rule (two percentages of one pool) is a tautology of the
     # unit, not a business rule, so it needs no declaration. The import is defensive
     # because this leg is additive and must never be able to lose a capture.
+    if record.get("cardinality") is None:
+        try:
+            from .declared_relations import (
+                cardinality_for_entities,
+                declared_relations,
+            )
+
+            _pair_names = frozenset(a.get("names") or ()) | frozenset(b.get("names") or ())
+            if _pair_names:
+                record["cardinality"] = cardinality_for_entities(
+                    _pair_names, (scope.get("_entity_kinds") or {}),
+                    declared_relations())
+        except Exception:
+            pass
     constraint_verdict = None
     try:
         from .constraint_incompatibility import check_pair

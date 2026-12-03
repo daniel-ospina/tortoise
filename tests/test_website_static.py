@@ -75,9 +75,12 @@ import json
 import math
 import os
 import re
+import shlex
 import struct
+import subprocess
 import sys
 import tempfile
+import textwrap
 import zlib
 from html import unescape
 from html.parser import HTMLParser
@@ -3414,9 +3417,140 @@ def _deploy_step(name_prefix: str) -> dict:
     return matches[0]
 
 
+def _statements_of_a_line(ln: str) -> str:
+    """One canonical spelling of a shell line for EQUALITY pins.
+
+    A re-spacing is not a change of gate. `>>"$GITHUB_ENV"` is the same append
+    as `>> "$GITHUB_ENV"`, and grading the raw text redded it with a message
+    saying the export was no longer run as a live command — true of a comment,
+    false of a cosmetic edit (measured on the committed step). Inner whitespace
+    runs and the spacing around the redirect operator are therefore collapsed.
+    """
+    out = re.sub(r"\s+", " ", ln).strip()
+    out = re.sub(r"\s*(>>?)\s*", r" \1 ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _strip_shell_comment(line: str) -> str:
+    """`line` with its TRAILING `# …` comment removed, respecting shell quoting.
+
+    ⛔ `re.sub(r"\\s+#.*$", …)` is wrong wherever a `#` sits INSIDE a quoted
+    string. `echo "hop 301 #fixture"; exit 0` is not a comment, and truncating
+    at that `#` hid the `exit 0`: measured, `301) echo "hop 301 #fixture"; exit 0
+    ;;` and `301) ;;  3?? ) echo "non-301 3xx #1"; exit 0 ;;` left **all ten**
+    pins in `TestProductRootMarkerContract` GREEN, with the driven step exiting 0
+    on a wrong-target 301 and writing no `TORTISE_HOST_CHECK` — the #8605 false
+    PASS, one quote wide. A `#` starts a comment only at the start of a word and
+    outside quotes.
+    """
+    out: list[str] = []
+    quote = ""
+    prev = " "
+    for ch in line:
+        if not quote and ch == "#" and prev in " \t":
+            break
+        if not quote and ch in ("'", '"'):
+            quote = ch
+        elif quote and ch == quote:
+            quote = ""
+        out.append(ch)
+        prev = ch
+    return "".join(out).rstrip()
+
+
 def _deploy_preflight_step() -> dict:
     """The `verify-legal` `Host preflight` step as a PARSED mapping."""
     return _deploy_step("Host preflight")
+
+
+def _follows_redirects(tokens: list[str]) -> bool:
+    """Does this curl argv follow redirects, in ANY spelling curl accepts?
+
+    `-L`, the fused `-<letters>L<letters>` (`-sL`), `--location`, and
+    `--location-trusted` — the last is `--location` plus forwarding the auth
+    headers to whatever host the redirect names (`curl --help all`: "Like
+    --location, and send auth to other hosts").
+
+    ⛔ Grading ONLY the first three spellings left the pin GREEN (measured):
+    adding `--location-trusted` to the `Poll deploy completion` `C` probe and to
+    the `Host preflight` `HOP` probe left all 10 pins in
+    `TestProductRootMarkerContract` passing, while adding `-L` redded. On `HOP`
+    that green is the #8605 false PASS: curl lands on the fixture's 301 target
+    and reports `200`, the `200|5??` warn arm fires, the step exits 0, and
+    `TORTISE_HOST_CHECK=1` is never written — the tortoise half then skips green
+    while the step claims the host was verified.
+    ⛔ AND THE ABBREVIATION: curl accepts any unambiguous PREFIX of a long
+    option, so `--loc` IS `--location` (measured against a live 301: `-s --loc`
+    → `200 `, exactly like `-s -L`). It left this pin GREEN when the check
+    spelled out `--location`/`--location-trusted` only.
+    """
+    return any(
+        tok.split("=", 1)[0].startswith("--loc")
+        or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
+        for tok in tokens)
+
+
+def _curl_time_bounds(line: str) -> list[str]:
+    """The `--max-time`/`-m` VALUES curl actually reads from one curl line.
+
+    Grade the SHELL-EFFECTIVE bound, not a literal token. Three spellings
+    defeated the earlier versions of this pin, each with a SINGLE one-line edit
+    and the pin still GREEN (measured):
+      - `--max-time 20 --max-time 0` — curl's LAST occurrence wins, so
+        `re.search` (which grades the first) read healthy while the timeout was
+        off;
+      - `--max-time 20 -m 0` — `-m` IS `--max-time`, and the short form was not
+        counted at all (`curl -s --max-time 1 -m 0` against a never-answering
+        socket was still running at 4 s, where `--max-time 1` alone returned in
+        1.0 s);
+      - the flag deleted, `--max-time 20` surviving in a trailing `#` comment or
+        inside the single-quoted `grep -oP` pattern — a literal curl never
+        reads, counted as the bound (curl unbounded, pin GREEN).
+    So: drop quoted spans and a trailing comment the shell never passes to curl,
+    then count BOTH spellings and require exactly one, in range.
+
+    `--max-time` REQUIRES its separator (curl rejects `--max-time20`); `-m0` is
+    valid, so the short form's is optional. The separator class is
+    `[=\\s]+`/`[=\\s]*`, NOT `[= ]`: `-m  0` and `-m<TAB>0` are the same
+    duplicate as `-m 0` to curl (measured: `--max-time 1 -m  0` ran 4005 ms
+    against a blackholed socket where `--max-time 1` returned in 1021 ms), and a
+    one-space class was also false-REDDING a cosmetic `-m  20`.
+
+    A quoted span is CONCATENATED, not dropped, when it abuts a word: the shell
+    turns `-m"0"` into `-m0`, so the span's CONTENT is what curl reads
+    (measured: pin GREEN while `--max-time 1 -m"0"` ran 4006 ms). A
+    whitespace-delimited span is its own argument and is blanked, which is what
+    keeps the quoted `grep -oP '…'` pattern out of the count.
+    """
+    def _unwrap(match: re.Match[str]) -> str:
+        start, end = match.start(), match.end()
+        prev = line[start - 1] if start else " "
+        nxt = line[end] if end < len(line) else " "
+        if prev.isspace() and nxt.isspace():
+            inner = match.group(0)[1:-1]
+            # A QUOTED NUMBER is a cosmetic spelling of the same argument:
+            # `set -- --max-time "20" url` expands exactly like
+            # `--max-time 20 url`. Blanking it red-flagged a correct line (the
+            # class this pin was already fixed once for, on the separator side:
+            # a one-space class false-REDDED `-m  20`). Anything that is not a
+            # bare number stays blanked, which is what keeps the quoted
+            # `grep -oP '…'` pattern out of the count.
+            return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
+        return match.group(0)[1:-1]
+
+    argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, line)
+    argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
+    # Capture the whole VALUE token, not just a leading run of digits, then
+    # require it to be a plain number. `(\d+)` on its own reads a value that the
+    # shell has not finished resolving as absent: `-m$'0'` arrives at curl as the
+    # single word `-m0` (measured `rc=124` at 6005 ms against a blackholed
+    # socket, where `--max-time 1` returned in 1027 ms) but the capture saw `20`
+    # from the earlier `--max-time 20` and stopped, leaving the pin GREEN. A
+    # `$`-led or otherwise non-numeric token now reds instead of disappearing,
+    # and `|`/`)` are excluded so a cosmetic `20 | grep` stays a bound rather
+    # than becoming part of it. Decimals are allowed — `--max-time 20.5` is a
+    # real bound.
+    return re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)([^\s|)]*)", argv)
 
 
 def _verify_legal_job() -> dict:
@@ -3811,8 +3945,7 @@ class TestProductRootMarkerContract:
             "config layer. (`continue-on-error: false` is inert and allowed.)")
         # A trailing `# …` is a comment, not part of the expression.
         raw_if = step.get("if")
-        step_if = None if raw_if is None else re.sub(
-            r"\s+#.*$", "", str(raw_if)).strip()
+        step_if = None if raw_if is None else _strip_shell_comment(str(raw_if)).strip()
         assert step_if in (None, "always()", "${{ always() }}"), (
             "the `Host preflight` step carries an `if:` narrower than "
             f"`always()` ({step_if!r}); a condition that can skip the step "
@@ -3823,7 +3956,15 @@ class TestProductRootMarkerContract:
         # out or redirected to /dev/null, and either leaves TORTISE_HOST_CHECK
         # unset while every assertion above stays perfect.
         write_line = 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"'
-        assert any(ln.strip() == write_line for ln in code.splitlines()), (
+        _live = [_strip_shell_comment(ln).strip() for ln in code.splitlines()]
+        # INNER WHITESPACE IS NOT A SPELLING OF THE GATE. `>>"$GITHUB_ENV"` is
+        # the same append to the shell, and grading the raw text REDDED it with a
+        # message saying the export was "no longer run as a live (uncommented,
+        # undiverted) command" — true of a comment, false of a re-spacing
+        # (measured on the committed step). A pin that reds a cosmetically
+        # equivalent line is a pin the next author weakens.
+        _norm = [_statements_of_a_line(ln) for ln in _live]
+        assert any(ln == write_line for ln in _norm), (
             "the `Host preflight` step no longer runs `" + write_line + "` as "
             "a live (uncommented, undiverted) command. The assertions above it "
             "could stay perfect while the export is commented out or sent to "
@@ -3839,25 +3980,70 @@ class TestProductRootMarkerContract:
         #     and the value is empty. Measured: the driven step's env file reads
         #     `TORTISE_HOST_CHECK=1` then `TORTISE_HOST_CHECK=`.
         # Both measured GREEN on every other pin in this class.
-        export_writes = [ln.strip() for ln in code.splitlines()
-                         if re.search(r"(?<![\w$])TORTISE_HOST_CHECK(?::=|=)", ln)]
+        export_writes = [ln for ln in _norm if "TORTISE_HOST_CHECK" in ln]
         assert export_writes == [write_line], (
-            "the `Host preflight` step WRITES `TORTISE_HOST_CHECK` on "
-            f"{len(export_writes)} line(s): {export_writes}. It must be written "
-            "exactly once, as the live export above: the runner applies appended "
-            "`GITHUB_ENV` lines in order, so a later empty write silently "
-            "overrides the 1, the tortoise half skips green, and nothing else "
-            "fetches the product URL — the #8605 false PASS (measured).")
-        env_target = [ln.strip() for ln in code.splitlines()
-                      if re.search(r"(?<![\w$])GITHUB_ENV(?::=|=)", ln)
-                      or re.search(r"printf\s+-v\s+GITHUB_ENV\b", ln)]
-        assert env_target == [], (
-            "the `Host preflight` step REBINDS `GITHUB_ENV` "
-            f"({env_target}). `GITHUB_ENV=/dev/null` one line above the export "
-            "leaves the export line live, uncommented and undiverted — and the "
-            "value never reaches the suite, because the append follows the "
-            "shell variable, not the runner's path. That is the #8605 false "
-            "PASS with every other pin in this class green (measured).")
+            "the `Host preflight` step MENTIONS `TORTISE_HOST_CHECK` on "
+            f"{len(export_writes)} CODE line(s): {export_writes}. It must appear "
+            "on exactly one, as the live export above. Grading only the "
+            "`NAME=` spelling left three measured defeats green: a later "
+            "`echo \"TORTISE_HOST_CHECK\"= >> \"$GITHUB_ENV\"` (the quoted name "
+            "slips a name-immediately-before-`=` pattern), and the runner "
+            "applies appended `GITHUB_ENV` lines in order, so a later empty "
+            "write overrides the 1 — the tortoise half then skips green and "
+            "nothing else fetches the product URL (#8605, measured).")
+        # ⛔ THE DESTINATION IS PART OF THE EXPORT, AND IT IS GRADED BY MENTION,
+        # NOT BY SPELLING. Any second write to the env file — `truncate -s 0
+        # "$GITHUB_ENV"` below the export is the measured one — empties what the
+        # export just filled, and no `NAME=`-shaped pattern can see it because
+        # it names no operand.
+        # ⛔ THE FIRST FORM OF THIS PIN COUNTED THE `"$GITHUB_ENV"` SPELLING,
+        # and a single missing QUOTE defeated it: `truncate -s 0 ${GITHUB_ENV}`
+        # adds a writer while adding ZERO `"$GITHUB_ENV"` occurrences, so it
+        # left all 10 pins in this class GREEN (measured) and emptied the env
+        # file anyway — the #8605 false PASS this pin exists to refuse,
+        # restored by one character. Grade the NAME, live, whatever the quoting.
+        live_code = "\n".join(_live)
+        assert live_code.count("GITHUB_ENV") == 1, (
+            "the `Host preflight` step MENTIONS `GITHUB_ENV` on "
+            f"{live_code.count('GITHUB_ENV')} live code line(s); it must be "
+            "exactly once, in the export. A second writer needs no operand name "
+            "(`truncate -s 0 \"$GITHUB_ENV\"`, `: > \"$GITHUB_ENV\"`), and it "
+            "does not even need the quotes (`truncate -s 0 ${GITHUB_ENV}`), so "
+            "grading the `\"$GITHUB_ENV\"` spelling alone left that unquoted "
+            "writer green — the measured effect is an EMPTY env file after a "
+            "green preflight: the #8605 false PASS with every other pin green.")
+        # ⛔ THE MENTION COUNT GRADES THE NAME, SO A RUN-TIME-BUILT DESTINATION
+        # NAMES NOTHING. Measured, one inserted line AFTER the export and every
+        # pin in this class green:
+        #     G=GITHUB_; F="${G}ENV"; : > "${!F}"
+        # the env file went from `TORTISE_HOST_CHECK=1` (21 bytes) to EMPTY, the
+        # flag never reached the suite, and the tortoise half skipped green —
+        # the same #8605 shape, one indirection further out. So grade the WRITER
+        # side too: after the export this step has no reason to redirect
+        # anywhere, and a redirect it does not own is a write to a file no pin
+        # here can name. `/dev/null` sinks and fd duplications (`2>&1`) are
+        # spelled out as allowed, so only a real file target reds.
+        def _redirects_to_a_file(ln: str) -> bool:
+            bare = re.sub(r"(?:[0-9]?&?>>?|&>)\s*/dev/null\b", "", ln)
+            bare = re.sub(r"[0-9]?>&[0-9-]", "", bare)
+            return ">" in bare or re.search(r"\btruncate\b", bare) is not None
+
+        # The index comes from the NORMALISED list (the assertion above proves
+        # the export is in it), so a re-spacing of the export cannot raise here.
+        _after_export = _live[_norm.index(write_line) + 1:]
+        _late_writers = [ln for ln in _after_export if _redirects_to_a_file(ln)]
+        assert _late_writers == [], (
+            "the `Host preflight` step REDIRECTS to a file after the export: "
+            f"{_late_writers}. The export's destination is a NAME this class "
+            "grades; a writer after it needs no name at all (measured: "
+            "`G=GITHUB_; F=\"${G}ENV\"; : > \"${!F}\"` emptied the env file "
+            "after a green preflight while every other pin here stayed green, "
+            "so TORTISE_HOST_CHECK never reached the suite and the tortoise "
+            "half skipped green — #8605). Nothing after the export needs a "
+            "redirect; `/dev/null` and `2>&1` are allowed.")
+        # (The `GITHUB_ENV=/dev/null` rebind pin that used to sit here is
+        # SUBSUMED by the mention count above: a rebind is a second mention, so
+        # it reds there first and a second assertion could never fire.)
         # (5) EVERY fail-closed arm must BOTH emit `::error::` AND EXIT NON-ZERO.
         # The step has four fail-closed arms (product URL not 200, marker miss,
         # hop answers a wrong/3xx/4xx status, hop's 301 target wrong). Neutering
@@ -3963,14 +4149,13 @@ class TestProductRootMarkerContract:
             "the `HOP=` probe no longer targets `tortoise.premiselabs.co/` "
             f"(found {hop_probe.strip()!r}), so the 301 fixture this step "
             "certifies is no longer what it reads")
-        # `-L` as its own token AND the fused `-sL` form: curl accepts both, and
-        # the fused spelling is the one a hand-edit produces.
-        follows = any(
-            tok in ("-L", "--location")
-            or re.fullmatch(r"-[a-zA-Z]*L[a-zA-Z]*", tok)
-            for tok in hop_probe.split())
-        assert not follows, (
-            "the tortoise-host probe follows redirects (`-L`/`--location`). "
+        # `-L` as its own token, the fused `-sL` form, AND `--location-trusted`:
+        # curl accepts all of them, and `_follows_redirects` is the ONE place the
+        # spellings are listed (a second copy here is how the `--location-trusted`
+        # form stayed green — see that function's docstring).
+        assert not _follows_redirects(hop_probe.split()), (
+            "the tortoise-host probe follows redirects "
+            "(`-L`/`--location`/`--location-trusted`). "
             "curl then lands on the fixture's 301 target and reports `200`, the "
             "`200|5??` warn arm fires, the step exits 0 and "
             "`TORTISE_HOST_CHECK=1` is never written — the tortoise half then "
@@ -3996,23 +4181,64 @@ class TestProductRootMarkerContract:
             "the `Host preflight` step no longer branches on `$HOP_CODE` via "
             '`case "$HOP_CODE" in` — the propagation split moved, so the '
             "warn-arm label pin below cannot find it")
-        warn_at = next(
+        esac_at = next(
             (i for i in range(case_at + 1, len(arm_lines))
-             if arm_lines[i].strip().endswith(")")), None)
-        assert warn_at is not None, (
-            'the `case "$HOP_CODE" in` has no pattern label — the propagation '
-            "split was emptied out")
-        # A trailing `# …` is a COMMENT, not part of the pattern: the step's
-        # own `301) ;;  # …` arm shows the idiom, and grading the raw text redded
-        # a comment-only edit as a widening (measured).
-        warn_label = re.sub(r"\s+#.*$", "", arm_lines[warn_at].strip())
-        assert warn_label == "200|5??)", (
-            "the propagation `case` no longer selects exactly `200|5??)` as its "
-            f"warn-and-skip label (found {arm_lines[warn_at].strip()!r}). "
-            "Widening it (e.g. `200|3??|5??)`) moves the non-301 3xx class out "
-            "of the `*)` fail-closed arm and into warn+skip, so a deployed 3xx "
-            "answer certifies the host. The warn set is a MEASURED shape set — "
-            "widen it only with a run id, in the step's own comment.")
+             # A trailing `# …` is a COMMENT, not part of the `esac` — the same
+             # rule the `fi` handler applies two hundred lines up, where
+             # `fi  # end of marker check` is named as a measured false RED.
+             # Requiring the bare token redded an annotated close with a message
+             # saying the `case` had NO `esac` at all (measured).
+             if re.sub(r"\s+#.*$", "", arm_lines[i]).strip() == "esac"), None)
+        assert esac_at is not None, (
+            'the `case "$HOP_CODE" in` has no `esac` — the pin cannot bound the '
+            "arm set it grades")
+        # ⛔ THE WHOLE ARM SET, not the first label. Two measured holes in the
+        # single-label form this replaces:
+        #   * it read `strip().endswith(")")`, so a trailing COMMENT — the style
+        #     `301) ;;  # the fixture …` uses two lines below — made the label
+        #     line stop `endswith(")")` and the pin then graded the NEXT label,
+        #     reporting "found '*'", a FALSE RED accusing the contract of a
+        #     change that did not happen;
+        #   * and it could only catch the SAME label widening, so adding a NEW
+        #     arm (`3??)` → `::warning::` → `exit 0 ;;`) left all 8 pins green
+        #     while the non-301 3xx class moved out of the fail-closed `*)` arm
+        #     into warn+skip.
+        # The step's own comment says the set is CLOSED, so grade the SET.
+        # ⛔ The label match tolerates SPACE BEFORE the `)` (`3?? )` is the same
+        # arm to the shell as `3??)`): requiring the paren to abut the pattern
+        # let an inserted `3?? )` arm leave the set unchanged and the exit count
+        # silent — measured GREEN — which is exactly the hole this assertion
+        # exists for. The exit count scans the JOINED case body, not per line,
+        # so an INLINE arm (`3?? ) echo …; exit 0 ;;`) is counted too.
+        # ⛔ AND SPACE AROUND THE `|` IS FORMATTING TOO: `200 | 5??)` is the same
+        # label as `200|5??)` (bash-verified), and a pattern requiring the pipe to
+        # abut both words read it as a MISSING `200|5??` arm — measured 1 failed,
+        # 9 passed on a shell-identical re-spacing, the false-RED class this PR
+        # exists to remove. Normalise the pipe's padding before comparing.
+        labels = {
+            re.sub(r"\s*\|\s*", "|", m.group(1)).strip()
+            for ln in arm_lines[case_at + 1:esac_at]
+            if (m := re.match(r"^([^\s)]*(?:\s*\|\s*[^\s)]*)*)\s*\)",
+                              _strip_shell_comment(ln.strip())))
+        }
+        assert labels == {"200|5??", "301", "*"}, (
+            "the propagation `case` no longer selects exactly the three measured "
+            f"labels — found {sorted(labels)}. ⛔ THE SET IS CLOSED, so this "
+            "grades the whole arm set: reading only the first label caught the "
+            "same-label widening it named and nothing else, so a NEW arm "
+            "(`3??)` → `::warning::` → `exit 0 ;;`) left every pin green while "
+            "the non-301 3xx class moved out of the fail-closed `*)` arm into "
+            "warn+skip. Widen only with a run id, in the step's own comment.")
+        case_body = " ".join(
+            _strip_shell_comment(ln.strip())
+            for ln in arm_lines[case_at + 1:esac_at])
+        case_exits0 = re.findall(r"(?<![\w$])exit\s+0(?![\w.\d])", case_body)
+        assert len(case_exits0) == 1, (
+            f"the propagation `case` carries {len(case_exits0)} `exit 0` "
+            "arm(s); it needs exactly one — the single warn-and-skip its "
+            "comment describes. Each extra one is a status class that stops "
+            "failing the job. (Graded on the JOINED body, so an inline arm "
+            "`3?? ) echo …; exit 0 ;;` counts.)")
         # The EXPORT must be reachable: no step-level `exit`/`return` between the
         # hop-location compare and the export. The compare's OWN nested `exit 1`
         # is deeper-indented and is the arm's verdict, so indent decides.
@@ -4025,22 +4251,48 @@ class TestProductRootMarkerContract:
             "removed, so a 301 onto the wrong target is no longer checked")
         export_at = next(
             (i for i, ln in enumerate(arm_lines)
-             if ln.strip() == write_line), None)
+             if _statements_of_a_line(
+                 _strip_shell_comment(ln)) == write_line),
+            None)
         assert export_at is not None and export_at > loc_at, (
             "`TORTISE_HOST_CHECK=1` is not exported AFTER the hop-location "
             "compare, so the host-map comparison cannot gate the export")
+        # ⛔ THE WINDOW WAS ONE LINE SHORT (measured, review round 4). Scanning
+        # only `loc_at + 1 … export_at` left every step-level exit ABOVE the
+        # compare invisible: `exit 0` inserted immediately above `HOP=$(curl …`,
+        # above `case "$HOP_CODE" in`, or above the compare itself kept all ten
+        # pins green (`10 passed`; the last of the three also `260 passed` on the
+        # whole file). Driven on the real step body, the compare placement was
+        # worse than the first: a host map landing on `https://evil.example/
+        # tortoise` returned **rc=0 with no `::error::`** and wrote NO
+        # `TORTISE_HOST_CHECK=1` — the gate's only deduction dead, the tortoise
+        # half skipping green. So the reachability scan covers the WHOLE body up
+        # to the export, and an exit is step-level when its indent is the body's
+        # BASE indent (the arms' `exit 0`/`exit 1` sit inside `if`/`case`, one
+        # level deeper, and are untouched).
+        # ⛔ THE INDENT IS THE COMPARE'S, NOT THE SLICE'S MINIMUM. `_deploy_
+        # preflight_body()` keeps the step's `- name:` line, whose indent is FOUR
+        # SHALLOWER than the body's statements; taking `min(...)` read the
+        # step-level indent as 6 and matched nothing at 10 — the pin was still
+        # blind and reported 10 passed over all three placements (measured on the
+        # first cut of this very fix, which is why it is stated here).
         loc_indent = len(arm_lines[loc_at]) - len(arm_lines[loc_at].lstrip())
         stray = next(
-            (ln.strip() for ln in arm_lines[loc_at + 1:export_at]
-             if re.match(r"^(?:exit|return)\b", ln.strip())
+            (ln.strip() for ln in arm_lines[:export_at]
+             if re.match(r"^(?:exit|return)\b", _strip_shell_comment(ln).strip())
              and (len(ln) - len(ln.lstrip())) <= loc_indent), None)
         assert stray is None, (
-            f"a step-level `{stray}` sits between the hop-location compare and "
-            "the `TORTISE_HOST_CHECK=1` export, so the export is DEAD CODE: the "
-            "step exits 0 before enabling the tortoise half, which then skips "
-            "green while every assertion above this line stays perfect. The "
-            "export pin alone cannot see this — it reads that the line exists, "
-            "not that it is reachable.")
+            f"a step-level `{stray}` sits ABOVE the `TORTISE_HOST_CHECK=1` export "
+            "(before the hop-location compare, or between it and the export), so "
+            "the export is DEAD CODE or the compare never runs: the step exits 0 "
+            "before enabling the tortoise half or before checking the redirect "
+            "target, and that half then skips green while every assertion above "
+            "this line stays perfect. Measured: an `exit 0` above the compare let "
+            "a wrong-target 301 (`https://evil.example/tortoise`) pass with rc=0, "
+            "no `::error::`, and an empty env file. The export pin alone cannot "
+            "see this — it reads that the line exists, not that it is reachable. "
+            "(Exits nested in `if`/`case` are the arms' own verdicts and are not "
+            "matched; step-level means the body's base indent.)")
 
         # (6) The step is not the OUTERMOST layer either. `verify-legal` carries
         # no job-level `continue-on-error` today; a truthy one is a SIBLING of
@@ -4069,8 +4321,7 @@ class TestProductRootMarkerContract:
         # **7 passed** while the step-level `if:` pins red correctly — the
         # asymmetry was at the job key.
         job_if = job.get("if")
-        job_if = None if job_if is None else re.sub(
-            r"\s+#.*$", "", str(job_if)).strip()
+        job_if = None if job_if is None else _strip_shell_comment(str(job_if)).strip()
         assert job_if in ("always()", "${{ always() }}"), (
             "the `verify-legal` JOB carries `if: {job_if!r}` (or none). Without "
             "`always()` the job SKIPS whenever the `deploy` step fails after its "
@@ -4093,8 +4344,7 @@ class TestProductRootMarkerContract:
             "would report green over a generation that never reached the host "
             "contract this poll exists to certify.")
         poll_if = poll.get("if")
-        poll_if = None if poll_if is None else re.sub(
-            r"\s+#.*$", "", str(poll_if)).strip()
+        poll_if = None if poll_if is None else _strip_shell_comment(str(poll_if)).strip()
         assert poll_if in (None, "always()", "${{ always() }}"), (
             "the `Poll deploy completion` step carries an `if:` narrower than "
             f"`always()` ({poll_if!r}); a condition that can skip the poll "
@@ -4175,6 +4425,41 @@ class TestProductRootMarkerContract:
             "That exits on attempt 1 whatever the hosts answered, so the poll "
             "certifies every deploy — including a retired-direction one and a "
             "total network failure — while printing 'deploy complete'.")
+        # ⛔ `break` IS NOT THE ONLY WAY OUT OF THE LOOP (measured, review round 4
+        # of this change). Refusing extra `break`s left the SIBLING keywords free:
+        # inserting `continue` — or `exit 0` — as the loop body's FIRST statement
+        # kept all ten pins green (`10 passed`, and the whole file `260 passed`),
+        # and DRIVEN on the real step body under `bash -e` (stubbed `curl`, 20
+        # attempts, a host contract that never resolves) it issued **0 probes, 0
+        # waits, printed nothing and exited 0** — where the committed body issues
+        # 60 probes, waits 19 times and exits 1 with `::error::`. So `verify-legal`
+        # certified a deploy it never looked at. The guard is therefore on the
+        # CLASS — any early exit from the loop — not on the keyword.
+        early_exits = [
+            _strip_shell_comment(ln).strip()
+            for ln in poll_lines[loop_at + 1:cond_at]
+            if re.match(r"^(?:exit|return)\b", _strip_shell_comment(ln).strip())
+        ]
+        assert not early_exits, (
+            "the `Poll deploy completion` loop exits BEFORE its success condition "
+            f"({early_exits}) — a `break` under another keyword. `continue` skips "
+            "the probes and re-loops, `exit 0` ends the step outright; measured, "
+            "either one as the loop body's first statement left every other pin "
+            "green while the driven step issued zero probes and exited 0, so an "
+            "unconfirmed deploy reported 'complete'. The only exit from this loop "
+            "is the success branch's `break` or the exhaustion guard's `exit 1`.")
+        continues = [
+            _strip_shell_comment(ln).strip()
+            for ln in poll_lines
+            if re.match(r"^continue\b", _strip_shell_comment(ln).strip())
+        ]
+        assert not continues, (
+            "the `Poll deploy completion` loop carries a bare `continue` "
+            f"({continues}). Nothing in the committed step needs one, and each is "
+            "a way to reach the loop's end (and so its exit 0) without the host "
+            "contract having been confirmed: the probes are skipped and the "
+            "exhaustion guard — which lives at the END of the body — is never "
+            "reached.")
         probes = [i for i, ln in enumerate(poll_lines) if ln.strip().startswith("C=")]
         assert probes and probes[0] > loop_at and probes[0] < cond_at, (
             "the `Poll deploy completion` step reads `$C` in its success "
@@ -4191,7 +4476,7 @@ class TestProductRootMarkerContract:
         # whole pin suite green, and the loop then ENDS after 20 failed attempts
         # without ever reaching the `::error::`/`exit 1` (now unreachable), so the
         # step exits 0 having certified a deploy it never confirmed — a silent
-        # false PASS on a REQUIRED check, and the mirror of the `break` hole (8b)
+        # false PASS on a post-merge check, and the mirror of the `break` hole (8b)
         # closes. The asymmetry mattered: the preflight got its equivalent pin and
         # the poll — the step this change rewrote — did not.
         guard_at = next(
@@ -4272,7 +4557,13 @@ class TestProductRootMarkerContract:
         # Each is one line in the guarded file, none touches a message or an
         # `exit`, and each restores the #8605 false PASS — the same argument as
         # every pin above, so they are pinned the same way: by the literal.
-        attempts = re.search(r"^\s*MAX_ATTEMPTS=(\d+)\s*$", poll_code, re.M)
+        # A trailing `# …` is a COMMENT and a trailing `;` is a SEPARATOR, not part
+        # of the literal (same rule as every other pin in this class): grading the
+        # raw text redded a comment-only or `;`-only edit with a message about the
+        # literal being gone (measured), which tells the next author to weaken the
+        # pin.
+        attempts = re.search(
+            r"^\s*MAX_ATTEMPTS=(\d+)\s*;?\s*(?:#.*)?$", poll_code, re.M)
         assert attempts and int(attempts.group(1)) > 0, (
             "the `Poll deploy completion` step's `MAX_ATTEMPTS` is not a positive "
             f"integer literal (found {attempts.group(1) if attempts else None!r})."
@@ -4306,9 +4597,16 @@ class TestProductRootMarkerContract:
         # A trailing `# …` is a COMMENT, not part of the pattern (same rule as the
         # warn-label pin below): grading the raw text redded a comment-only edit
         # as a widening (measured).
-        _pre_labels = [re.sub(r"\s+#.*$", "", ln).rstrip() for ln in _pre]
-        assert ('            200|5??)' in _pre_labels
-                or '        200|5??)' in _pre_labels), (
+        _pre_labels = [_strip_shell_comment(ln).strip() for ln in _pre]
+        # ⛔ Tolerate SPACE around the pattern, the same rule the arm-set pin in
+        # `test_the_preflight_asserts_the_product_page_before_any_skip_arm`
+        # applies: `200|5?? )` AND `200 | 5??)` are the same label to the shell
+        # (bash-verified), and grading the exact string redded them (measured)
+        # while that pin accepted the first and — until it was fixed in the same
+        # commit — refused the second, i.e. contradictory verdicts inside one
+        # test for one cosmetic space. Both pins now normalise the same way.
+        assert any(re.fullmatch(r"200\s*\|\s*5\?\?\s*\)", ln)
+                   for ln in _pre_labels), (
             "the `Host preflight` step's warn arm no longer has the status set it "
             "was measured against — `200|5??` and nothing else. Widening it "
             "(`200|5??|*` or a bare `*)`) makes the arm swallow EVERY status, so "
@@ -4342,13 +4640,17 @@ class TestProductRootMarkerContract:
         assert case_at is not None, (
             'the `Host preflight` step no longer switches on `case "$HOP_CODE" '
             'in` — the hop-status classification this pin pairs with is gone')
+        # ⛔ SPACE BEFORE THE `)` IS FORMATTING: `301 )` is the same arm as`301)`
+        # to the shell, and requiring the paren to abut the pattern redded it
+        # (measured 1 failed, 9 passed) — the same false RED the label-set pin
+        # was already fixed for.
         arm_at = next(
             (i for i in range(case_at, len(pre_lines))
-             if re.fullmatch(r"\s*301\).*", pre_lines[i])), None)
+             if re.fullmatch(r"\s*301\s*\).*", pre_lines[i])), None)
         assert arm_at is not None, (
             "the `Host preflight` step's `case` has no `301` arm — the one status "
             "it certifies")
-        arm_body = re.sub(r"\s+#.*$", "", pre_lines[arm_at].strip())
+        arm_body = _strip_shell_comment(pre_lines[arm_at].strip())
         assert not re.search(r"\bexit\b", arm_body), (
             "the `case` `301` arm runs `" + arm_body + "`. A 301 is the fixture "
             "this step certifies, so that arm must FALL THROUGH to the Location "
@@ -4396,11 +4698,125 @@ class TestProductRootMarkerContract:
         initialiser), so the count is the pin.
         """
         code_lines = [
-            ln.strip() for ln in _deploy_preflight_body().splitlines()
+            _strip_shell_comment(ln).strip()
+            for ln in _deploy_preflight_body().splitlines()
             if not ln.lstrip().startswith("#")]
         poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
-        poll_lines = [ln.strip() for ln in poll_run.splitlines()
+        poll_lines = [_strip_shell_comment(ln).strip()
+                      for ln in poll_run.splitlines()
                       if not ln.lstrip().startswith("#")]
+
+        # ⛔ `read` WRITES VARS WITHOUT EVER NAMING AN ASSIGNMENT. Measured on the
+        # committed step, every pin in this class green: `read -r HOP_CODE HOP_LOC
+        # <<< "301 $CANONICAL_PRODUCT_URL"` above the hop compare drove the step
+        # to `exit 0` with `TORTISE_HOST_CHECK=1` over a wrong-target 301
+        # (`https://evil.example/`); `read -r TARGET_CODE <<< 200` certified a
+        # product URL that answers 301; `read -r GITHUB_ENV <<< /dev/null`
+        # rebound the destination and left the env file EMPTY; in the poll,
+        # `read -r C <<< "301 …"` made every deploy certify on attempt 1. `read`
+        # is a builtin whose argument list IS an assignment, so the name-bearing
+        # patterns above cannot see it — refuse it against every guarded name.
+        _guarded = ("TARGET_CODE", "HOP", "HOP_CODE", "HOP_LOC", "C", "P",
+                    "T", "GITHUB_ENV", "TORTISE_HOST_CHECK")
+        # ⛔ THE WHOLE BUILTIN FAMILY, AT COMMAND POSITION, NAME-FREE. `read`,
+        # `readarray` and `mapfile` write their argument NAMES with no `=` and no
+        # listed assignment builtin, so no name-bearing pattern here can see a
+        # write they make. Chasing the guarded NAMES was wrong in both
+        # directions, and a review measured both: `readarray -t P <<< 200` and
+        # `read -r "$X" <<< 200` (the name inside a variable — the same
+        # indirection the `declare ${X}=` pin refuses) wrote the operand with
+        # every pin GREEN, while a LOG LINE — `echo "preflight read HOP_CODE from
+        # the hop"` — matched the name list and was reported as an assignment
+        # that does not exist (a false RED whose cheapest fix is to weaken the
+        # pin). These two steps use NO read-builtin at all, so the honest pin is
+        # the invocation itself: adding one means the operand pins above cannot
+        # grade the write, and it must be re-measured then.
+        # ⛔ POSITION-INDEPENDENT, because "command position" is itself a
+        # spelling. A `{ … }` group, an `if …; then`, a `while …; do` and an
+        # `until …; do` all put the builtin after a `{`/`if`/`while`/`until` that
+        # the command-position alternation did not list, so SIX measured forms
+        # stayed GREEN — `{ read -r HOP_CODE HOP_LOC <<< "301
+        # $CANONICAL_PRODUCT_URL"; }` forced both hop operands with all ten pins
+        # passing, and the driven step then exited 0 writing
+        # `TORTISE_HOST_CHECK=1` over a host answering 200 (the #8605 false
+        # PASS); `if read -r P <<< 200; then :; fi` certified a 404 deploy on
+        # attempt 1. The rule the pin's own message states is the right one and
+        # needs no position: these two bodies contain NO read-builtin, so any
+        # occurrence is refused. Quoted spans are blanked first, so a LOG line
+        # that merely says the word (`echo "preflight read HOP_CODE from the
+        # hop"`) is not an assignment — that false RED is what the name list
+        # produced originally.
+        def _unquoted(line: str) -> str:
+            return re.sub(r"'[^']*'|\"[^\"]*\"", "''", line)
+
+        read_invocation = re.compile(r"\b(?:read|readarray|mapfile)\b")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            hits = [ln for ln in lines
+                    if read_invocation.search(_unquoted(ln))]
+            assert hits == [], (
+                f"the `{where}` step invokes a read-builtin "
+                f"(`read`/`readarray`/`mapfile`): {hits}. It writes its "
+                "argument names with no `=` and no listed assignment builtin, so "
+                "the assignment pins above cannot see the write — measured: "
+                "`read -r HOP_CODE HOP_LOC <<< …` forced the hop target, "
+                "`read -r GITHUB_ENV <<< /dev/null` emptied the env file, and "
+                "`readarray -t P <<< 200` / `read -r \"$X\" <<< 200` forced an "
+                "operand, each with every pin in this class green. Neither step "
+                "uses a read-builtin: write the value literally.")
+
+        # ⛔ A `for` LOOP TARGET IS AN ASSIGNMENT TOO, and it is the one spelling
+        # with no `=`, no builtin and no expansion for the patterns above to
+        # read: measured, `for P in 200; do :; done` inserted above the success
+        # condition left all 10 pins GREEN with `P` forced.
+        # ⛔ `read`/`readarray`/`mapfile` are only the NAMED members of the
+        # family. `for P;` and `for P do` bind the operand too — the implicit
+        # `"$@"` spelling, which needs no `in` — so a pattern that requires `in`
+        # left `set -- 200; for P; do :; done` GREEN with the operand forced to
+        # 200 (measured: the poll's success condition then passed while the real
+        # probe answered 404). Both forms are refused, and the committed
+        # `for attempt in 1 2 3` / `for i in $(seq …)` do not match it.
+        # Graded on the JOINED body too, because a `for` whose list starts on the
+        # NEXT line
+        # (`for P` ⏎ `in 200; do :; done`) is valid shell and forced the operand
+        # with every pin green as well (measured).
+        for_write = re.compile(
+            r"(?<![\w$])for\s+(?:" + "|".join(_guarded)
+            + r")(?:\s+in\b|\s*;|\s+do\b)")
+        # ⛔ A NAMEREF WRITES ITS TARGET with no `=` on the guarded name and no
+        # `$`-expanded declaration target: measured on the committed step,
+        # `declare -n REF=P; REF=200` left ALL ten pins GREEN and forced the
+        # operand, and the same shape on `HOP_LOC`/`HOP_CODE` certifies a
+        # wrong-target 301. The guarded name is either the nameref's alias or its
+        # target, and neither spelling is visible to `assignments()`. These two
+        # steps declare NO nameref at all, so — the same rule as the read-builtin
+        # pin above — refuse the DECLARATION itself rather than chase the name.
+        # `-n` is matched inside a combined flag string (`-rn`, `-nr`) too, and
+        # the position-free form covers `declare -n` at any point in a line.
+        nameref = re.compile(
+            r"(?<![\w$])(?:declare|typeset|local)\s+(?:-\w+\s+)*-\w*n\w*\b")
+        for lines, where in ((code_lines, "Host preflight"),
+                             (poll_lines, "Poll deploy completion")):
+            # Joined body: a `for P` whose list starts on the NEXT line
+            # (`for P` ⏎ `in 200; do :; done`) is valid shell and forced the
+            # operand with every pin green (measured).
+            hits = [m.group(0) for m in for_write.finditer(" ".join(lines))]
+            assert hits == [], (
+                f"the `{where}` step binds a guarded operand as a `for` loop "
+                f"target: {hits}. A loop target is written by the shell with no "
+                "`=`, no builtin and no expansion, so no pattern above can see "
+                "it (measured: `for P in 200; do :; done` left all 10 pins green "
+                "with the operand forced, and so did the same loop with `in 200` "
+                "on the next line).")
+            namerefs = [ln for ln in lines if nameref.search(_unquoted(ln))]
+            assert namerefs == [], (
+                f"the `{where}` step declares a NAMEREF: {namerefs}. A nameref "
+                "writes its target (or the guarded name becomes an alias for "
+                "something else) with no `=` on the guarded name, no listed "
+                "assignment builtin and no `$`-expanded target, so no pattern "
+                "above can see the write (measured: `declare -n REF=P; "
+                "REF=200` left every pin in this class green with the operand "
+                "forced). Neither step uses a nameref: assign literally.")
 
         # ⛔ A WRITE CAN BE SPELLED WITH THE NAME INSIDE A VARIABLE, and then no
         # `NAME=` pattern in this class can see it. Measured: `X=HOP_LOC;
@@ -4446,8 +4862,26 @@ class TestProductRootMarkerContract:
             `'${TARGET_CODE:-no answer}'`, and treating a read as a write would
             false-red the committed file.
             """
-            write = re.compile(rf"(?<![\w$]){name}(?::=|=)")
-            printf_v = re.compile(rf"printf\s+-v\s+{name}\b")
+            write = re.compile(
+                rf"(?<![\w$]){name}(?:\[[^\]]*\])?(?::=|=)")
+            # ⛔ A SUBSCRIPT IS THE SAME ASSIGNMENT: `HOP_LOC[0]=…` writes element 0
+            # of `HOP_LOC` and leaves the scalar read of the bare name returning
+            # that element — so it forces the operand exactly like `HOP_LOC=…`.
+            # The bare-name pattern above (`{name}(?::=|=)`) cannot see the `[`,
+            # and a review measured the hole on the committed step: measured GREEN
+            # on all ten pins, `HOP_LOC[0]="$CANONICAL_PRODUCT_URL"` certifies a
+            # wrong-target 301 with `TORTISE_HOST_CHECK=1` exported, `HOP_CODE[0]`
+            # takes the certifying arm, and `P[0]=200` / `C[0]=…` certify any deploy
+            # on attempt 1. So the subscript is optional between the name and the
+            # operator, never a way around it.
+            # ⛔ The `-v` TARGET may be QUOTED: `printf -v 'P' 200` writes `P`
+            # exactly like the bare form, and the unquoted-only pattern left it
+            # GREEN (measured, all 10 pins passed) while forcing the operand.
+            # ⛔ The `-v` TARGET may be QUOTED **or ATTACHED**: `printf -v 'P' 200`
+            # and `printf -vP 200` both write `P` (measured in bash), and the
+            # unquoted-space-only pattern left both GREEN while forcing the
+            # operand.
+            printf_v = re.compile(rf"printf\s+-v\s*[\"']?{name}[\"']?\b")
             return [ln for ln in lines
                     if write.search(ln) or printf_v.search(ln)]
 
@@ -4499,6 +4933,32 @@ class TestProductRootMarkerContract:
                 "(measured: `C=…; P=\"200\"` inserted above the condition was "
                 "green with every other pin in this class).")
 
+        # ⛔ THE FILE THE DECISIVE ASSERTION READS IS PART OF THE ASSERTION.
+        # `TARGET_CODE` is only half of the product-URL guard: the other half is
+        # `grep -qF 'data-page="product"' "$ROOT_MARKER_FILE"`, and a line that
+        # WRITES that file with a known-good payload defeats the pair without
+        # touching a single guarded operand. Measured on the committed step:
+        # inserting `echo 'data-page="product"' > "$ROOT_MARKER_FILE"` after the
+        # probe left ALL ten pins GREEN while the fetched body was overwritten,
+        # so the arm that exists to red a deploy shipping a marker-less product
+        # page could never fire — the inert-enforcer false PASS.
+        # A REDIRECT is the spelling to refuse (`>`, `>>`, `tee`); the probe's own
+        # `-o "$ROOT_MARKER_FILE"` and the grep's READ are not redirections and
+        # must stay legal, which is why this grades the operator and not the
+        # name.
+        marker_writes = [
+            ln for ln in code_lines
+            if re.search(r">>?\s*\"?\$\{?ROOT_MARKER_FILE\b", ln)
+            or re.search(r"\btee\b[^\n]*\$\{?ROOT_MARKER_FILE\b", ln)]
+        assert marker_writes == [], (
+            "the `Host preflight` step WRITES `$ROOT_MARKER_FILE` with a "
+            f"redirection: {marker_writes}. The marker assertion reads THAT "
+            "file, so a writer can replace the fetched body with a known-good "
+            "marker and the product-page arm can never fire — the marker miss "
+            "this step exists to catch (measured: all ten pins green with the "
+            "fetched body replaced). The probe's `-o \"$ROOT_MARKER_FILE\"` is "
+            "the one legitimate writer.")
+
     def test_the_effective_date_fetch_keeps_its_own_time_bound(self):
         """The warn-only date step's `curl` carries `--max-time`, and it stays.
 
@@ -4544,63 +5004,10 @@ class TestProductRootMarkerContract:
             f"`SERVED_DATE=$(curl …` assignment (found {len(fetch)}: {fetch}). "
             "More than one is a second answer deciding whether the comparison "
             "runs at all.")
-        # Grade the SHELL-EFFECTIVE bound, not a literal token.
-        #
-        # Three spellings defeated the earlier versions of this pin, each with a
-        # SINGLE one-line edit and the pin still GREEN (measured):
-        #   - `--max-time 20 --max-time 0` — curl's LAST occurrence wins, so
-        #     `re.search` (which grades the first) read healthy while the
-        #     timeout was off;
-        #   - `--max-time 20 -m 0` — `-m` IS `--max-time`, and the short form was
-        #     not counted at all (`curl -s --max-time 1 -m 0` against a
-        #     never-answering socket was still running at 4 s, where
-        #     `--max-time 1` alone returned in 1.0 s);
-        #   - the flag deleted, `--max-time 20` surviving in a trailing `#`
-        #     comment or inside the single-quoted `grep -oP` pattern — a literal
-        #     curl never reads, counted as the bound (curl unbounded, pin GREEN).
-        # So: drop quoted spans and a trailing comment the shell never passes to
-        # curl, then count BOTH spellings and require exactly one, in range.
-        # `--max-time` REQUIRES its separator (curl rejects `--max-time20`);
-        # `-m0` is valid, so the short form's is optional. The separator class is
-        # `[=\s]+`/`[=\s]*`, NOT `[= ]`: `-m  0` and `-m<TAB>0` are the same
-        # duplicate as `-m 0` to curl (measured: `--max-time 1 -m  0` ran 4005 ms
-        # against a blackholed socket where `--max-time 1` returned in 1021 ms),
-        # and a one-space class was also false-REDDING a cosmetic `-m  20`.
-        #
-        # A quoted span is CONCATENATED, not dropped, when it abuts a word: the
-        # shell turns `-m"0"` into `-m0`, so the span's CONTENT is what curl
-        # reads (measured: pin GREEN while `--max-time 1 -m"0"` ran 4006 ms).
-        # A whitespace-delimited span is its own argument and is blanked, which
-        # is what keeps the quoted `grep -oP '…'` pattern out of the count.
-        def _unwrap(match: re.Match[str]) -> str:
-            start, end = match.start(), match.end()
-            prev = fetch[0][start - 1] if start else " "
-            nxt = fetch[0][end] if end < len(fetch[0]) else " "
-            if prev.isspace() and nxt.isspace():
-                inner = match.group(0)[1:-1]
-                # A QUOTED NUMBER is a cosmetic spelling of the same argument:
-                # `set -- --max-time "20" url` expands exactly like
-                # `--max-time 20 url`. Blanking it red-flagged a correct line
-                # (the class this pin was already fixed once for, on the
-                # separator side: a one-space class false-REDDED `-m  20`).
-                # Anything that is not a bare number stays blanked, which is
-                # what keeps the quoted `grep -oP '…'` pattern out of the count.
-                return inner if re.fullmatch(r"\d+(?:\.\d+)?", inner) else " "
-            return match.group(0)[1:-1]
-
-        argv = re.sub(r"'[^']*'|\"[^\"]*\"", _unwrap, fetch[0])
-        argv = re.sub(r"(?:^|\s)#.*$", " ", argv)
-        # Capture the whole VALUE token, not just a leading run of digits, then
-        # require it to be a plain number. `(\d+)` on its own reads a value that
-        # the shell has not finished resolving as absent: `-m$'0'` arrives at
-        # curl as the single word `-m0` (measured `rc=124` at 6005 ms against a
-        # blackholed socket, where `--max-time 1` returned in 1027 ms) but the
-        # capture saw `20` from the earlier `--max-time 20` and stopped, leaving
-        # the pin GREEN. A `$`-led or otherwise non-numeric token now reds instead
-        # of disappearing, and `|`/`)` are excluded so a cosmetic `20 | grep`
-        # stays a bound rather than becoming part of it. Decimals are allowed —
-        # `--max-time 20.5` is a real bound.
-        bounds = re.findall(r"(?:--max-time[=\s]+|-m[=\s]*)([^\s|)]*)", argv)
+        # The bound is graded by `_curl_time_bounds` — the ONE implementation,
+        # shared with the probe pins below so the two cannot drift apart (its
+        # docstring carries the measured defeats it refuses).
+        bounds = _curl_time_bounds(fetch[0])
         at_most = (
             float(bounds[0])
             if len(bounds) == 1 and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0])
@@ -4619,6 +5026,275 @@ class TestProductRootMarkerContract:
             "`|| true` cannot release it, because it only runs once curl "
             "RETURNS. The step is warn-only, so nothing else in this repo "
             "notices the flag is gone.")
+    def test_the_retry_budgets_and_probe_flags_are_what_the_comments_promise(self):
+        """The loops must WAIT, and the probes must not follow the fixture.
+
+        Every pin above grades reachability and operands: that the probes are
+        issued, that the guard is reachable, that the arms exist, that nothing
+        re-forces a guarded value. None of them grades the FLAGS the probes carry
+        or HOW LONG the loops are willing to wait, so both can be narrowed to a
+        single instant with all of them green. Measured on the committed steps,
+        each **8 passed**:
+
+          * `-L` added to the `/docs` probe: curl follows the fixture's 301 and
+            reports the TARGET's status (verified live: plain →
+            `301 https://premiselabs.co/tortoise/docs`, with `-L` → `200 `), so
+            `$C` can never equal the pinned literal — 19 attempts, `::error::`,
+            and a CORRECT deploy reds. That is the "assertion that cannot pass
+            on a correct deploy" class this PR removes.
+          * `--max-time` removed from a probe: the poll's own comment says it
+            "bounds the WAIT, so a blackholed connect or a stalled transfer
+            cannot hold the retry loop", and this step runs in a
+            `cancel-in-progress: false` concurrency group with no
+            `timeout-minutes` anywhere in the workflow — one stalled transfer
+            then holds the post-merge `verify-legal` job until GitHub's
+            360-minute default. (`verify-legal` is NOT a required check on
+            `main`; it runs post-merge on push, so the cost is a burned runner
+            and a stalled run, not a blocked PR.)
+          * `MAX_ATTEMPTS=20` → `1` / `2`, `sleep 30` → `sleep 1`,
+            `for attempt in 1 2 3` → `for attempt in 1`, `sleep 5` → `sleep 0`:
+            the retry budget the step comments promise is gone, and a deploy
+            that is merely still propagating reds.
+        """
+        poll_run = str(_deploy_step("Poll deploy completion").get("run") or "")
+
+        def _statements(body: str) -> list[str]:
+            """Continuations JOINED, trailing comments stripped, comments dropped.
+
+            A `\\`-continuation is exactly where a cosmetic rewrap lands
+            (`C=$(curl -s \\` + newline + `--max-time 20 …` is the same argv to
+            the shell), and a pin that reds on a rewrap tells the next author to
+            weaken the pin rather than fix the step — the rule `code` and
+            `poll_flat` above already follow. Trailing comments are stripped so
+            a commented-out `sleep 30` cannot satisfy a literal.
+            """
+            flat = re.sub(r"[ \t]*\\\n[ \t]*", " ", body)
+            return [
+                _strip_shell_comment(ln).strip()
+                for ln in flat.splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+
+        poll_lines = _statements(poll_run)
+        pre_lines = _statements(_deploy_preflight_body())
+
+        # ⛔ EVERY PROBE THAT DECIDES SOMETHING, not only the ones the poll reads.
+        # `TARGET_CODE` is the product-URL fetch — the preflight's PRIMARY
+        # assertion — and it was the one probe with no flag pin: deleting its
+        # `--max-time` left every pin green (measured). `-L` there is worse in the
+        # other direction: curl follows a 301 and reports the target's 200, so a
+        # URL that does not answer 200 at all passes.
+        for name, lines, where in (
+                ("C", poll_lines, "poll's"),
+                ("P", poll_lines, "poll's"),
+                ("T", poll_lines, "poll's"),
+                ("HOP", pre_lines, "preflight's hop"),
+                ("TARGET_CODE", pre_lines, "preflight's product-URL")):
+            probes = [ln for ln in lines
+                      if re.search(rf"(?:^|\s){name}=\$\(curl", ln)]
+            assert len(probes) == 1, (
+                f"the {where} `{name}` probe is not exactly one curl "
+                f"assignment: {probes}")
+            probe = probes[0]
+            assert not _follows_redirects(probe.split()), (
+                f"the {where} `{name}` probe follows redirects "
+                f"(`-L`/`--location`/`--location-trusted`): {probe!r}. curl then "
+                "reports the "
+                "redirect TARGET's status instead of the fixture's own, so a "
+                "status this step decides on is read from somewhere else: in "
+                "the poll the success condition can never match and a CORRECT "
+                "deploy reds after exhausting the attempts, and on the "
+                "product-URL probe it passes for a URL that does not answer 200 "
+                "at all.")
+            bounds = _curl_time_bounds(probe)
+            at_most = (
+                float(bounds[0])
+                if len(bounds) == 1
+                and re.fullmatch(r"\d+(?:\.\d+)?", bounds[0]) else None)
+            assert at_most is not None and 0 < at_most <= 60, (
+                f"the {where} `{name}` probe has no usable time bound: "
+                f"{probe!r} (found {len(bounds)}: {bounds}). The step's own "
+                "comment says `--max-time` bounds the WAIT so a blackholed "
+                "connect cannot hold the loop, and the poll step runs in a "
+                "`cancel-in-progress: false` concurrency group with no "
+                "`timeout-minutes` anywhere in the workflow — one stalled "
+                "transfer then holds the post-merge `verify-legal` job until "
+                "GitHub's 360-minute default. The BOUND is graded, not the "
+                "token: `--max-time 0` DISABLES it and `--max-time 9999` "
+                "outlives the job (both measured GREEN on a `\"--max-time\" in "
+                "line` pin), and `-m` is the same flag in its short spelling.")
+
+        # ⛔ Quoting is cosmetic: `sleep "30"` and `for attempt in "1" "2" "3"`
+        # are the same words to the shell, so the token comparison below runs on
+        # the words the shell SEES — the same class as the quoted
+        # `--max-time "20"` that `_curl_time_bounds` already accepts (measured:
+        # both quoted forms were RED on the raw-text comparison).
+        def _spoken(line: str) -> str:
+            return re.sub(r"([\"'])(\d+(?:\.\d+)?)\1", r"\2", line)
+
+        said = [_spoken(ln) for ln in pre_lines + poll_lines]
+
+        def _carries(literal: str, lines: list[str]) -> bool:
+            """Does some line carry `literal` as WHOLE tokens?
+
+            A raw substring match accepts a SUPERSET as the same budget:
+            `sleep 30` → `sleep 300` reads GREEN on `literal in ln` (measured),
+            and a tenfold longer wait is not the budget the comment promises
+            either. `;` is folded to a separator so `for attempt in 1 2 3; do`
+            still carries the tokens `1 2 3`.
+            """
+            want = literal.replace(";", " ").split()
+            for ln in lines:
+                have = ln.replace(";", " ").split()
+                for i in range(len(have) - len(want) + 1):
+                    if have[i:i + len(want)] == want:
+                        return True
+            return False
+
+        for literals, why in (
+                (("for i in $(seq 1 $MAX_ATTEMPTS); do",),
+                 "the poll's attempt loop. Pinning `MAX_ATTEMPTS=20` alone left "
+                 "the LOOP free, and narrowing it is a false PASS rather than a "
+                 "false RED: `for i in 1; do` means `$i` can never reach "
+                 "`$MAX_ATTEMPTS`, so the exhaustion arm never fires and the "
+                 "step exits 0 with no `::error::` after one attempt (measured: "
+                 "404 everywhere, exit 0, no annotation, all 10 pins green)"),
+                (("MAX_ATTEMPTS=20",),
+                 "the poll's attempt budget. A `1`/`2` budget checks one or two "
+                 "instants and reds a deploy that is still propagating, while "
+                 "the step comment still promises ~10 minutes"),
+                (("for attempt in 1 2 3", "for attempt in {1..3}"),
+                 "the preflight's 3 bounded attempts. One attempt reds a correct "
+                 "deploy on a single blip — the class this PR removes. "
+                 "`{1..3}` is the same three attempts in a different spelling, "
+                 "so it is accepted rather than redded"),
+                (("sleep 5",),
+                 "the preflight's inter-attempt wait, whose comment promises "
+                 "'3 attempts, 5s'")):
+            assert any(_carries(lit, said) for lit in literals), (
+                f"the retry loops no longer carry `{literals[0]}` — {why}. The "
+                "pins above grade reachability only, so the wait can be narrowed "
+                "to a single instant with every one of them green (measured: 8 "
+                "passed with this literal changed). Lines are compared as WHOLE "
+                "tokens after joining continuations and stripping a trailing "
+                "`# …`, so a comment or a re-spacing of the same loop is not a "
+                "budget change, and `sleep 300` is not `sleep 30`.")
+
+        # ⛔ ANCHORED, NOT SEARCHED (measured, and reproduced here). The literals
+        # above are only as good as WHERE they are found, and a body-wide search
+        # is satisfied by a decoy: narrow the poll's loop to `for i in 1; do` AND
+        # insert `for i in $(seq 1 $MAX_ATTEMPTS); do :; done` into the preflight
+        # (or into a dead `if false` branch INSIDE the poll), and the search above
+        # stays GREEN over exactly the false PASS it exists to refuse — driven,
+        # the step exited 0 after ONE attempt with no `::error::`.
+        # So each literal is graded on the ONE line that SPENDS it, and that line
+        # must be unique in its own step: a second copy anywhere is a decoy.
+        def _spoken_line(ln: str) -> str:
+            """One canonical spelling for token comparison (`;` as a separator)."""
+            return " ".join(_spoken(ln).replace(";", " ").split())
+
+        def _only_index(lines: list[str], pattern: str, what: str) -> int:
+            hits = [i for i, ln in enumerate(lines) if re.search(pattern, ln)]
+            assert len(hits) == 1, (
+                f"the {what} is not exactly one line of its own step "
+                f"(found {len(hits)}: {[lines[i] for i in hits]}). A second "
+                "line — a decoy in this step, or the same statement copied into "
+                "the sibling step — satisfies a body-wide search while the REAL "
+                "statement is narrowed: the inert-enforcer false PASS these "
+                "pins refuse.")
+            return hits[0]
+
+        _poll_loop_at = _only_index(
+            poll_lines, r"^for\s+i\s+in\b", "poll's attempt loop")
+        assert _carries("for i in $(seq 1 $MAX_ATTEMPTS); do",
+                        [_spoken_line(poll_lines[_poll_loop_at])]), (
+            "the poll's attempt loop is not "
+            f"`for i in $(seq 1 $MAX_ATTEMPTS); do` "
+            f"(found {poll_lines[_poll_loop_at]!r}). Narrowing it (e.g. "
+            "`for i in 1; do`) leaves `MAX_ATTEMPTS=20` intact and makes `$i` "
+            "unable to REACH it, so the only fail-closed arm never fires and the "
+            "step exits 0 with no `::error::` — measured: exit 0 after one "
+            "attempt, no annotation, every other pin green.")
+        _budget_at = _only_index(
+            poll_lines, r"^MAX_ATTEMPTS=", "poll's `MAX_ATTEMPTS` budget")
+        assert _carries("MAX_ATTEMPTS=20",
+                        [_spoken_line(poll_lines[_budget_at])]), (
+            "the poll's attempt budget is not `MAX_ATTEMPTS=20` "
+            f"(found {poll_lines[_budget_at]!r}). A `1`/`2` budget checks one or "
+            "two instants and reds a deploy that is still propagating, while "
+            "the step comment still promises ~10 minutes.")
+        # The WAIT is graded by POSITION, not by the tokens appearing somewhere:
+        # `sleep 30 &` keeps both tokens and returns immediately — measured wall
+        # 1.0 s against the committed 570.7 s, with every pin green — and the
+        # body's last statement is the only place the wait does its job.
+        _done_at = _only_index(poll_lines, r"^done$", "poll's loop terminator")
+        _wait = _spoken_line(poll_lines[_done_at - 1])
+        assert _wait == "sleep 30", (
+            "the poll's inter-attempt wait is not the loop body's last statement, "
+            f"as a plain blocking `sleep 30` (found {poll_lines[_done_at - 1]!r}). "
+            "A shorter or BACKGROUNDED wait (`sleep 30 &`, `timeout 1 sleep 30`, "
+            "or the sleep moved after `done`) turns the documented ~10-minute "
+            "budget into seconds while the step comment still promises it — "
+            "measured: `sleep 30 &` spent 1.0 s where the committed step spent "
+            "570.7 s.")
+        _pre_loop_at = _only_index(
+            pre_lines, r"^for\s+attempt\s+in\b", "preflight's attempt loop")
+        _pre_loop = _spoken_line(pre_lines[_pre_loop_at])
+        assert any(_carries(lit, [_pre_loop])
+                   for lit in ("for attempt in 1 2 3",
+                               "for attempt in {1..3}")), (
+            "the preflight's attempt loop is not three attempts "
+            f"(found {pre_lines[_pre_loop_at]!r}; `{{1..3}}` is the same three "
+            "and is accepted). One attempt reds a correct deploy on a single "
+            "blip — the class this PR removes.")
+        _pre_spoken = [_spoken_line(ln) for ln in pre_lines]
+        _only_index(
+            _pre_spoken, r"\bsleep\s+5\b", "preflight's inter-attempt wait")
+        # ⛔ ANCHORED TOO, and this one was not: `\bsleep\s+5\b` matches ANY
+        # line carrying the tokens, so one decoy (`if false; then sleep 5; fi`)
+        # became the graded line while the real wait was narrowed to `sleep 1` —
+        # measured GREEN. The wait that matters is the loop body's LAST
+        # STATEMENT, so grade that: the tail before `done` is JOINED (a
+        # `\`-rewrap or a three-line `if` is the same statement to bash —
+        # measured: grading the literal previous line redded a correct wait with
+        # "found 'fi'") and matched WHOLE, which is what refuses the spend-nothing
+        # spellings `sleep 5 &`, `timeout 1 sleep 5` and a `-lt 0` guard that is
+        # never true (all three measured GREEN under a token carry).
+        _pre_done_at = _only_index(
+            _pre_spoken, r"^done$", "preflight's loop terminator")
+        _pre_tail = " ".join(_pre_spoken[max(0, _pre_done_at - 3):_pre_done_at])
+        # ⛔ `_spoken_line` strips the `;` SEPARATORS (they are formatting to the
+        # shell), so the canonical body is `if [ "$attempt" -lt 3 ] then sleep 5
+        # fi` — one line or three, it normalises to the same statement.
+        _PRE_WAIT = r'(?:if \[ "\$attempt" -lt 3 \] then )?sleep 5(?: fi)?'
+        assert re.search(_PRE_WAIT + r"$", _pre_tail), (
+            "the preflight's inter-attempt wait is not `sleep 5` as the loop "
+            f"body's last statement (found {_pre_tail!r}), which is what its "
+            "comment promises ('3 attempts, 5s'). A decoy `sleep 5` elsewhere "
+            "in the step is not the wait, and `sleep 5 &` / `timeout 1 sleep 5` "
+            "/ a `-lt 0` guard spend nothing.")
+        assert [ln for ln in _pre_spoken
+                if re.search(r"\bsleep\b", ln)
+                and not re.fullmatch(_PRE_WAIT, ln)] == [], (
+            "the preflight step invokes `sleep` somewhere other than its "
+            "inter-attempt wait — a decoy the position pin would not reach.")
+        # ⛔ A SHADOWING DEFINITION SPENDS NOTHING WHILE THE LINE STILL READS
+        # RIGHT. `sleep() { :; }` inserted in either body leaves `sleep 30` / the
+        # wait textually intact and the retries run back-to-back (measured:
+        # GREEN). Same family as the `read`-builtin pin: the step invokes no
+        # shell function of its own, so any `sleep`/`read` definition is
+        # refused.
+        _shadowed = [
+            ln for ln in pre_lines + poll_lines
+            if re.search(
+                r"\b(?:function\s+(?:sleep|read|curl)\b"
+                r"|(?:sleep|read|curl)\s*\(\s*\)"
+                r"|alias\s+(?:sleep|read|curl)\b)", ln)]
+        assert _shadowed == [], (
+            "a step DEFINES `sleep`/`read`/`curl` as a shell function or alias: "
+            f"{_shadowed}. The pinned statements still read right while spending "
+            "nothing — `sleep() { :; }` runs the retry loop back-to-back, so the "
+            "documented ~10-minute budget is zero and a deploy that is merely "
+            "propagating reds (measured GREEN on every pin in this class).")
 
     def test_the_marker_is_an_attribute_on_the_root_element(self):
         """Structural, not prose: a copy edit must not be able to move it."""
@@ -18273,3 +18949,1185 @@ class TestCssDesktopReachAndSpecificity:
                 f"`{mutant}` applies at 1440x900 but the reach reader did not "
                 "see `.pricing-card .btn { margin-top: 0 }`, so the CTA rows "
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
+
+
+class TestTheDeployGateStepsAreDrivenNotJustRead:
+    """Grade the two step bodies' EFFECT, not the text a pin can read.
+
+    ⛔ WHY THIS CLASS EXISTS (measured, review round 6 of PR #14999). Everything
+    in `TestProductRootMarkerContract` grades TEXT: a line's opening keyword, its
+    indent, whether a window of lines contains a statement. The shell grades
+    something else — statements and process lifetime — and the gap is not
+    theoretical. Each of these kept every text pin GREEN over a `Poll deploy
+    completion` / `Host preflight` body that no longer enforced anything
+    (`pytest -k "ProductRootMarker or preflight"` = 10 passed, whole file 260
+    passed), and each was DRIVEN to show the effect:
+
+      * `true; exit 0` (or `{ :; exit 0; }`, `false || exit 0`) as the poll
+        loop's first statement — the pin matched `^exit\\b`, the line starts with
+        `true` — driven: rc=0, ZERO probes, no `::error::`;
+      * `exit 0` written ONE SPACE deeper than the compare — the pin treated
+        indent as meaning, the shell does not — driven: a wrong-target 301
+        (`https://evil.example/tortoise`) accepted, rc=0, no `::error::`, and
+        `TORTISE_HOST_CHECK=1` never written;
+      * `trap 'exit 0' EXIT` — the body runs IN FULL (probes, messages,
+        `::error::` and all) and only the process status flips — driven: rc=0
+        with 60 probes and an `::error::` in the log;
+      * `exec /bin/true` — driven: rc=0, 0 probes, not one assertion reached;
+      * `exit 0` immediately after the success branch's `fi` — outside the pin's
+        window — driven: rc=0 after 3 probes, the exhaustion guard dead code.
+
+    No enumeration of spellings closes that set: every round of this PR has added
+    one more and the next round found another (the durable form is filed as
+    #14995). What DOES close it is the property this class asserts — run the real
+    `run:` body and check what the PROCESS did. A defusal of any spelling flips
+    one of: the exit status, the number of probes issued, or whether
+    `TORTISE_HOST_CHECK=1` reached `$GITHUB_ENV`.
+
+    The stubs are the bound, and they are named here so the class cannot be read
+    as more than it is: `curl` answers from a table keyed by URL and honours
+    `-o`/`-w` exactly as these two bodies use them (a URL absent from the table
+    is a harness ERROR, exit 99, never a plausible status), and `sleep` returns
+    immediately so 20 attempts cost nothing. What is NOT modelled: TLS, real
+    redirect chains, `--max-time` expiry, and any curl flag these bodies do not
+    pass. The bodies are run under `bash -e`, which is the shell the job's own
+    logs record (`/usr/bin/bash -e {0}`).
+    """
+
+    CURL_STUB = """#!/usr/bin/env bash
+    # Answer from $STUB_FILE (`<url> <code> <location|->`) and log every probe.
+    # An unstubbed URL is a HARNESS error: a step that starts fetching somewhere
+    # else must not be graded green by a stub that guessed.
+    args=("$@")
+    fmt=""; out=""; i=0
+    while [ "$i" -lt "${#args[@]}" ]; do
+      case "${args[$i]}" in
+        -w) i=$((i + 1)); fmt="${args[$i]}" ;;
+        -o) i=$((i + 1)); out="${args[$i]}" ;;
+      esac
+      i=$((i + 1))
+    done
+    url="${args[$((${#args[@]} - 1))]}"
+    printf '%s\\n' "$url" >> "$PROBE_LOG"
+    code=""; loc=""
+    while read -r u c l; do
+      if [ "$u" = "$url" ]; then code="$c"; loc="$l"; fi
+    done < "$STUB_FILE"
+    if [ -z "$code" ]; then
+      echo "harness-error: unstubbed url $url" >&2
+      exit 99
+    fi
+    if [ -n "$out" ] && [ "$out" != "/dev/null" ] && [ "$loc" = "-" ]; then
+      printf '<html><body data-page="product">stub</body></html>' > "$out"
+    fi
+    case "$fmt" in
+      *redirect_url*)
+        if [ "$loc" = "-" ]; then printf '%s ' "$code"; else printf '%s %s' "$code" "$loc"; fi ;;
+      *) printf '%s' "$code" ;;
+    esac
+    """
+
+    def _run_step(
+        self,
+        run_body: str,
+        contract: dict[str, tuple[str, str]],
+        tmp_path: Path,
+    ) -> tuple[int, str, str, list[str]]:
+        """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes)."""
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        curl = bin_dir / "curl"
+        curl.write_text(textwrap.dedent(self.CURL_STUB))
+        curl.chmod(0o755)
+        # A real `sleep 30` x 19 would make this test a 10-minute one.
+        sleep_stub = bin_dir / "sleep"
+        sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+        sleep_stub.chmod(0o755)
+
+        stub_file = tmp_path / "stub.txt"
+        stub_file.write_text(
+            "".join(f"{url} {code} {loc}\n" for url, (code, loc) in contract.items()))
+        probe_log = tmp_path / "probes.txt"
+        probe_log.write_text("")
+        env_file = tmp_path / "github_env.txt"
+        env_file.write_text("")
+
+        script = tmp_path / "step.sh"
+        script.write_text(run_body)
+        environ = dict(os.environ)
+        environ.update(PATH=f"{bin_dir}{os.pathsep}{environ.get('PATH', '')}",
+                       STUB_FILE=str(stub_file), PROBE_LOG=str(probe_log),
+                       GITHUB_ENV=str(env_file), RUNNER_TEMP=str(tmp_path))
+        done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
+            ["bash", "-e", str(script)], capture_output=True, text=True,
+            env=environ, timeout=120, check=False)
+        probes = [ln for ln in probe_log.read_text().splitlines() if ln]
+        return (done.returncode, done.stdout + done.stderr,
+                env_file.read_text(), probes)
+
+    # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
+    PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+        "https://premiselabs.co/tortoise": ("200", "-"),
+        "https://tortoise.premiselabs.co/": ("301", "https://premiselabs.co/tortoise"),
+    }
+    POLL_CONTRACT: ClassVar[dict[str, tuple[str, str]]] = {
+        "https://premiselabs.co/docs": ("301", "https://premiselabs.co/tortoise/docs"),
+        "https://premiselabs.co/privacy": ("200", "-"),
+        "https://tortoise.premiselabs.co/privacy": ("301", "https://premiselabs.co/privacy"),
+    }
+
+    def test_the_preflight_enables_the_tortoise_half_only_on_a_healthy_map(
+        self, tmp_path: Path,
+    ) -> None:
+        """Healthy: rc=0 AND the export written. Wrong target: rc!=0, no export."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        assert "TORTISE_HOST_CHECK=1" in body, (
+            "the `Host preflight` step no longer writes TORTISE_HOST_CHECK — "
+            "this driver has lost its subject")
+
+        rc, out, env_text, probes = self._run_step(body, self.PREFLIGHT_CONTRACT, tmp_path / "ok")
+        assert (rc, "TORTISE_HOST_CHECK=1" in env_text) == (0, True), (
+            "driving the committed `Host preflight` body against a HEALTHY host "
+            f"map did not enable the tortoise half (rc={rc}, "
+            f"export={'TORTISE_HOST_CHECK=1' in env_text}, out={out[-400:]!r}). "
+            "Those five tests then SKIP green, so the host map is graded by "
+            "nothing — the #8605 false PASS this step exists to retire.")
+        assert probes, "the driven preflight issued no probe at all"
+
+        wrong = dict(self.PREFLIGHT_CONTRACT)
+        wrong["https://tortoise.premiselabs.co/"] = ("301", "https://evil.example/tortoise")
+        (tmp_path / "wrong").mkdir()
+        rc, out, env_text, _ = self._run_step(body, wrong, tmp_path / "wrong")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a 301 onto the "
+            "WRONG target exited 0 — the step's only deduction (the "
+            f"`$HOP_LOC` compare) did not fire: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "the wrong-target 301 still enabled the tortoise half, so a host map "
+            "landing anywhere at all passes")
+
+    def test_the_preflight_warns_and_skips_on_a_stale_map(self, tmp_path: Path) -> None:
+        """#677: a stale subdomain must never red the job — and must not enable."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        stale = dict(self.PREFLIGHT_CONTRACT)
+        stale["https://tortoise.premiselabs.co/"] = ("200", "-")
+        (tmp_path / "stale").mkdir()
+        rc, out, env_text, _ = self._run_step(body, stale, tmp_path / "stale")
+        assert rc == 0, (
+            "driving the committed `Host preflight` body against a STALE map "
+            f"(a 200 from the retired site) red the job (rc={rc}) — #677 rules "
+            f"that a stale subdomain must not: out={out[-400:]!r}")
+        assert "::warning::" in out, (
+            "the stale map did not produce the `::warning::` #677 requires, so "
+            f"the skip is silent: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "a STALE map enabled the tortoise half — the tests then run against "
+            "whatever the retired site serves")
+
+    def test_the_preflight_reds_on_a_missing_marker(self, tmp_path: Path) -> None:
+        """A 200 with no product marker is a deploy that shipped no product page."""
+        body = _deploy_step("Host preflight").get("run") or ""
+        markerless = dict(self.PREFLIGHT_CONTRACT)
+        markerless["https://premiselabs.co/tortoise"] = ("404", "-")
+        (tmp_path / "missing").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body, markerless, tmp_path / "missing")
+        assert rc != 0, (
+            "driving the committed `Host preflight` body against a product URL "
+            f"that answers 404 exited 0: out={out[-400:]!r} — a deploy without "
+            "its product page would report green")
+        assert "TORTISE_HOST_CHECK=1" not in env_text
+
+    def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
+        self, tmp_path: Path,
+    ) -> None:
+        """The poll's two verdicts, from the process: break on success, rc=1 at exhaustion."""
+        body = _deploy_step("Poll deploy completion").get("run") or ""
+        assert "MAX_ATTEMPTS" in body, (
+            "the `Poll deploy completion` step no longer carries MAX_ATTEMPTS — "
+            "this driver has lost its subject")
+
+        (tmp_path / "healthy").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, self.POLL_CONTRACT, tmp_path / "healthy")
+        assert rc == 0 and "deploy complete" in out, (
+            "driving the committed poll against a HEALTHY deploy did not report "
+            f"completion (rc={rc}, out={out[-400:]!r}) — a correct deploy would "
+            "red the job")
+        assert len(probes) == 3 * 1, (
+            f"the healthy poll issued {len(probes)} probes; a first-attempt "
+            "success issues three (the `/docs`, `/privacy` and tortoise probes) "
+            "and then BREAKS. More means it kept polling a live deploy; fewer "
+            "means it certified without looking.")
+
+        unsatisfiable = dict(self.POLL_CONTRACT)
+        unsatisfiable["https://premiselabs.co/docs"] = ("200", "-")
+        (tmp_path / "dead").mkdir()
+        rc, out, _env_text, probes = self._run_step(
+            body, unsatisfiable, tmp_path / "dead")
+        assert rc != 0, (
+            "driving the committed poll against a host contract that NEVER "
+            f"resolves exited 0: out={out[-400:]!r} — the step certified a "
+            "deploy it never confirmed (an inert fail-closed guard)")
+        assert "::error::" in out, (
+            f"the exhausted poll said nothing: out={out[-400:]!r}")
+        assert len(probes) == 3 * 20, (
+            f"the exhausted poll issued {len(probes)} probes, not 3 x 20 = 60: "
+            "the retry budget or the loop changed, and a shorter budget reds a "
+            "deploy that is still propagating while the comment promises ~10 min")
+
+
+# Bash is tokenised, not searched: `ex"it" 0`, `e\xit 0`, `{ exit 0; }` and
+# `"exit" 0` all run an exit, and a `#` inside a QUOTED message does not begin a
+# comment. A substring regex gets each of those wrong in both directions, so the
+# pins below walk shlex tokens instead — with TWO of shlex's own rules replaced
+# by bash's, because shlex's both hide a same-line `exit 0` (a false PASS):
+# `_strip_bash_comment` drops a comment only where a bash WORD begins (`$#`,
+# `${X#pat}`, `$((8#17))` are text, so the line keeps running), and
+# `_split_punctuation` splits shlex's punctuation RUNS so the `;` in `));` is a
+# statement separator again. Both were measured GREEN before they were fixed.
+_REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "&"}
+_REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
+_REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
+# Command-prefix words that run the exit they prefix (`time exit 0` exits).
+_REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
+# bash drops a leading `NAME=value` before the command word, so `X=1 exit 0`
+# runs the exit; shlex already hands back `X=1` and `exit` as separate tokens.
+_REACH_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+
+
+# Characters a bash WORD can begin after: a `#` right after one of these starts
+# a comment, while the `#` in `$#`, `${X#pat}` or `X=#v` does not.
+#
+# ⛔ `{` and `}` are NOT in this set, and that is load-bearing. Bash's manual
+# (3.1.3 Comments, and the Metacharacter definition) makes a word begin at the
+# line start, after unquoted whitespace, or after an OPERATOR — and a
+# metacharacter is one of `| & ; ( ) < >`. Braces are neither, so `{#x}` is a
+# single literal word: `bash -c 'echo {#x}; echo AFTER'` prints `{#x}` AND
+# `AFTER`. Listing the braces here stripped the rest of the line at that `#` and
+# reported no disarm for `echo {#x}; exit 0` (measured), so the pin read the
+# step as REACHABLE while bash had already left it — the fail-OPEN direction
+# this class exists to close. `${X}#y` is the same shape (a `#` after an
+# expansion's closing brace is text), which is why the brace is wrong in BOTH
+# positions rather than merely unnecessary.
+_REACH_WORD_START = set(" \t\n;|&()<>")
+# The characters shlex's `punctuation_chars` groups into RUNS (`));`, `((`).
+_REACH_PUNCTUATION = ";&|()"
+_REACH_PUNCTUATION_PAIRS = {";;", "&&", "||"}
+
+
+def _strip_bash_comment(line: str) -> str:
+    r"""`line` with a bash comment removed — only a `#` that BEGINS a word.
+
+    bash starts a comment where a WORD begins (`#` after whitespace or a
+    metacharacter), never mid-word: `$#`, `${X#pat}`, `${##pat}`, `${#arr[@]}`,
+    `$((8#17))` and `X=#v` are all TEXT, and everything after them on the same
+    line still runs. `shlex`'s `commenters="#"` ends the line at ANY unquoted
+    `#`, which silently DROPS a same-line `exit 0` after an expansion — the
+    fail-OPEN direction, measured: `echo ${#arr[@]}; exit 0` reported no disarm
+    while bash exits. Quotes, backslash escapes and `${…}`/`$(…)` spans are
+    tracked so their `#` is never read as a comment; a comment ends at the
+    newline, so a trailing `\` inside one does not continue the line (bash's own
+    behaviour, measured).
+    """
+    quote: str | None = None
+    closers: list[str] = []
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if char == "\\":
+                i += 2
+                continue
+            if char == '"':
+                quote = None
+            i += 1
+            continue
+        if char == "\\":
+            i += 2
+            continue
+        if char in "'\"":
+            quote = char
+            i += 1
+            continue
+        if closers:
+            if char in "({":
+                closers.append(")" if char == "(" else "}")
+            elif char == closers[-1]:
+                closers.pop()
+            i += 1
+            continue
+        if char == "$" and i + 1 < len(line) and line[i + 1] in "{(":
+            closers.append("}" if line[i + 1] == "{" else ")")
+            i += 2
+            continue
+        if char == "#" and (i == 0 or line[i - 1] in _REACH_WORD_START):
+            return line[:i]
+        i += 1
+    return line
+
+
+def _split_punctuation(tokens: list[str]) -> list[str]:
+    """Split shlex's punctuation RUNS into the operators and single characters.
+
+    shlex groups ADJACENT punctuation, so a statement separator glues onto the
+    closers before it: `x=$(echo hi); exit 0` tokenised as `);` — one token that
+    is neither `;` nor `)`. The walk then read the whole line as ONE statement
+    and a same-line `exit 0` after a subshell was invisible (measured: `[]` for
+    `x=$(echo hi); exit 0` and `( echo hi ); exit 0`, both of which bash exits
+    from). A false PASS of exactly the class these pins exist for, and the same
+    root as the comment rule above: shlex's tokenisation is not bash's. The
+    multi-char operators the walk looks for (`;;`, `&&`, `||`) are re-joined, so
+    `false || exit 0` is still graded.
+    """
+    out: list[str] = []
+    for token in tokens:
+        if len(token) > 1 and all(c in _REACH_PUNCTUATION for c in token):
+            i = 0
+            while i < len(token):
+                pair = token[i:i + 2]
+                if pair in _REACH_PUNCTUATION_PAIRS:
+                    out.append(pair)
+                    i += 2
+                else:
+                    out.append(token[i])
+                    i += 1
+            continue
+        out.append(token)
+    return out
+
+
+def _reach_tokens(code: str) -> list[str]:
+    """A bash line as tokens, or its raw words when the line will not tokenise.
+
+    shlex in POSIX mode resolves `ex"it" 0`, `e\\xit 0` and `{ exit 0; }` the way
+    bash does, keeps a `#` inside a quoted span as text (bash's own rule), and
+    separates `;`/`&&`/`||`/parentheses so statement boundaries are visible.
+    An unbalanced quote raises: there the raw words are returned, which is
+    FAIL-CLOSED for the disarm test below (a literal `exit` word still counts)
+    and plainly visible to a reader as unstructured text.
+
+    ⛔ `commenters` is EMPTY on purpose: this walker would otherwise inherit
+    shlex's comment rule (a comment at ANY unquoted `#`), which is not bash's
+    (a comment only where a WORD begins) and which fails OPEN — it drops every
+    statement after a `$#`/`${X#pat}` expansion on the same line. Comments are
+    stripped by `_strip_bash_comment` in `_run_code_lines`, before tokenising, so
+    the `exit#x` divergence is gone rather than noted.
+    """
+    try:
+        lexer = shlex.shlex(code, posix=True, punctuation_chars=";&|()")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return _split_punctuation(list(lexer))
+    except ValueError:
+        return code.split()
+
+
+class _ReachBlock:
+    """One open bash block, as the token walk sees it.
+
+    `body_graded` says a statement in this body can run before the anchor: a
+    `do` body runs on the first pass, a `{` group runs as written, and a
+    `then`/`else`/`case` body runs only if a condition holds. `all_statements`
+    is True for the bodies whose EVERY statement runs (`{`, and a `then` whose
+    condition is the literal `true`/`:`) and False for a loop body, of which
+    only the FIRST statement is graded — the declared residual.
+    `reached` says the block was opened in a position that runs unconditionally,
+    and `consumed_first` records that this level's first statement has been
+    seen, so a `do` body's second statement is not graded.
+    """
+
+    __slots__ = ("all_statements", "body_graded", "consumed_first", "kind",
+                 "reached")
+
+    def __init__(self, kind: str, body_graded: bool, reached: bool,
+                 all_statements: bool = False) -> None:
+        self.kind = kind
+        self.body_graded = body_graded
+        self.all_statements = all_statements
+        self.reached = reached
+        self.consumed_first = False
+
+
+def _reach_graded_here(stack: list[_ReachBlock]) -> bool:
+    """Whether a statement starting HERE runs unconditionally before the anchor."""
+    if not stack:
+        return True
+    top = stack[-1]
+    if not (top.reached and top.body_graded):
+        return False
+    return top.all_statements or not top.consumed_first
+
+
+def _reach_constant_true(tokens: list[str]) -> bool:
+    """True for the conditions bash cannot make false: `true` and `:`.
+
+    A `then` body whose whole condition is one of these runs unconditionally, so
+    `if true; then exit 0; fi` kills the step and must red the pin. Every other
+    condition is UNKNOWN to a token walk (it is not a shell), and grading an
+    unknown one is the false-RED direction — a legitimate fail-closed arm
+    (`if [ -z "$X" ]; then exit 1; fi`) sits exactly there. `if ! true` is NOT
+    constant-true (it can never run), so the `!` is kept in the token list.
+    """
+    return tokens in (["true"], [":"])
+
+
+def _reach_constant_false(tokens: list[str]) -> bool:
+    """True for the operand that makes `||` unconditional: the literal `false`.
+
+    `A && exit 0` runs the exit only if `A` SUCCEEDS and `A || exit 0` only if it
+    FAILS, so neither is unconditional unless the left operand is a constant:
+    `true && exit 0` and `false || exit 0` always reach the exit, while
+    `false && exit 0` and `[ -z "$X" ] || exit 1` never do so on a correct run.
+    Grading the non-constant forms was a measured false RED: it told a
+    maintainer to delete the `cmd || exit 1` guard this file's own steps write,
+    and the rationale for never grading a `then` body ("bash runs it only if a
+    condition holds") applies to a short-circuit operand verbatim.
+    """
+    return tokens in (["false"],)
+
+
+def _reach_next_statement_unconditional(
+        previous: list[str], separator: str) -> bool:
+    """Whether the statement AFTER `separator` runs on every path.
+
+    `;`, `;;` and `&` run the next statement whatever the previous one did. The
+    short-circuit operators do not: they run it for ONE outcome of the previous
+    statement, which is unconditional only when that outcome is fixed by a
+    literal. This is the boundary the walk already draws for a `then` arm,
+    applied to `&&`/`||`: it keeps both shapes the controls pin (`false || exit
+    0`, `true && exit 0`) while un-grading the fail-closed guards
+    (`[ -z "$X" ] || exit 1`).
+    """
+    if separator == "&&":
+        return _reach_constant_true(previous)
+    if separator == "||":
+        return _reach_constant_false(previous)
+    return True
+
+
+def _reach_statement_disarms(tokens: list[str]) -> bool:
+    """True when this one STATEMENT starts with `exit`/`break`.
+
+    The tokens are one segment, already split at `;`/`&&`/`||` AND at the block
+    tokens (`then`/`do`/`else`/`fi`/…), so `true; exit 0`, `{ exit 0; }` and a
+    body written on its opener's own line (`then exit 0`) each yield a segment
+    starting at `exit` — the verdict does not depend on where a `;` was typed.
+    A command PREFIX is looked past, because it runs what it prefixes:
+    `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, the
+    option-bearing `time -p exit 0`, and a leading ASSIGNMENT before any of them
+    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `exec` is
+    graded although it does NOT reach the builtin (`exec exit 7` is
+    `bash: exec: exit: not found`, rc 127): the missing command ends the shell
+    just the same, so the anchor is equally unreached. `env`, `nohup` and
+    `setsid` are listed for the same reason (over-catch: `nohup exit 0` prints
+    `failed to run command 'exit'`; in a plain shell the script continues, while
+    under the step's `set -e` the 127 aborts it — grading is right in that case
+    and merely conservative in the other). Two shapes deliberately do NOT
+    count because neither can end the step: an exit inside a subshell
+    (`( exit 0 )`, where the first token is `(`) and one spelled as a command
+    substitution (`x=$(exit 0)`, whose first token is the assignment), both of
+    which only set a variable or a child's status.
+    """
+    if tokens and tokens[0] == "(":
+        return False
+    i = 0
+    saw_prefix = False
+    while i < len(tokens):
+        token = tokens[i]
+        if token in {"{", "}", "!", "$"}:
+            i += 1
+            continue
+        if _REACH_ASSIGNMENT.fullmatch(token):
+            i += 1
+            continue
+        if token in _REACH_PREFIX_WORDS:
+            saw_prefix = True
+            i += 1
+            continue
+        if saw_prefix and token.startswith("-"):
+            i += 1
+            continue
+        break
+    return i < len(tokens) and tokens[i] in ("exit", "break")
+
+
+def _run_code_lines(body: str) -> list[tuple[int, str]]:
+    r"""`(first physical line, code)` for a `run:` body's code lines only.
+
+    Comments are dropped and backslash continuations are joined. Both matter for
+    the ANCHOR: a comment that QUOTES the pinned statement would otherwise be
+    found first, and the pin would then grade that comment's position instead of
+    the statement's. Measured: a one-line decoy comment above the body turned a
+    pin green with an `exit 0` inserted directly below the marker check.
+
+    The comment rule is BASH's (`_strip_bash_comment`), not shlex's: only a `#`
+    that begins a word comments out the rest of the line, so `$#` / `${X#pat}`
+    keep the statements that follow them on the same line. The strip runs per
+    PHYSICAL line and before the continuation test, which reproduces bash's own
+    two-sided behaviour — a `\` inside a comment does not continue the line
+    (measured: `echo a # b \` then `echo c` runs both commands), while a
+    continuation typed BEFORE the `#` still joins first (`echo ${V\` + `#pre};
+    exit 0` is one line, and its `#` is inside `${...}` so it is not a comment).
+    """
+    out: list[tuple[int, str]] = []
+    pending: tuple[int, str] | None = None
+    for i, ln in enumerate(body.splitlines()):
+        stripped = _strip_bash_comment(ln.strip())
+        if pending is None and not stripped:
+            continue
+        if pending is not None:
+            start, text = pending
+            joined = text[:-1] + stripped
+        else:
+            start, joined = i, stripped
+        pending = None
+        if joined.endswith("\\"):
+            pending = (start, joined)
+            continue
+        if joined.strip():
+            out.append((start, joined))
+    if pending is not None:
+        out.append(pending)
+    return out
+
+
+def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str]]:
+    """Every statement that runs an `exit`/`break` unconditionally before `anchor`.
+
+    `anchor` names the statement the pin needs to stay REACHABLE; `body` must be
+    the PARSED step body (`_deploy_step(…)["run"]` or
+    `_deploy_preflight_step()["run"]`), whose accessors also enforce a single step
+    of that name, so a decoy copy cannot be graded in place of the real one.
+
+    What is graded, each measured to be load-bearing:
+
+    1. **The anchor is resolved on code lines only**, by an ANCHORED match that
+       must be UNIQUE; the helper FAILS CLOSED otherwise. A comment quoting the
+       anchor used to win the lookup and silently disable the pin.
+    2. **Statements are graded by BLOCK STRUCTURE, walked from tokens** — never
+       by an indentation column and never by counting a line's openers against
+       its closers. A statement runs unconditionally when it is at depth 0, or
+       is the first statement of a `do` body / any statement of a `{` group or a
+       `then` whose condition is the literal `true`/`:`. A `then`/`else`/`case`
+       body is CONDITIONAL: bash runs it only if a condition holds, so grading
+       it is the false-RED direction, and the message would then tell a
+       maintainer to delete a fail-closed guard that is already inside an `if`.
+       Measured with the earlier column rule: an `exit 0` at one stray space, at
+       a tab, or pasted from a neighbouring arm at four extra spaces was
+       invisible (suite green, warn-half dead). All three are red here.
+    3. **Every spelling bash resolves at TOKENISATION level**, because the line is
+       tokenised rather than searched: `\\exit 0`, `{ exit 0; }`, `true; exit 0`,
+       `"exit" 0`, `ex"it" 0`, `e\\xit 0`, and a `#` inside a quoted message
+       before a `; exit 0` (`echo "… #677"; exit 0`). ⛔ NOT "any spelling bash
+       resolves to the word": a spelling resolved by EXPANSION is outside this
+       walk, and the earlier wording claimed it — measured FALSE. `$'\x65xit' 0`
+       (ANSI-C quoting) inserted as the poll's first statement runs `exit 0` under
+       `bash -e` (anchor never reached) while this helper returns `[]` and both
+       pins stay GREEN; `$'ex'it 0` is the same. They are named in the
+       out-of-scope list below and pinned in
+       `test_the_declared_residuals_stay_green`, and the DRIVEN class
+       (`TestTheDeployGateStepsAreDrivenNotJustRead`) reds them — measured. A
+       claim wider than the walk is worse than a narrow one: it tells a reviewer
+       the gap is closed when it is open.
+    4. **A block body written on its OPENER's line**, because the walk splits
+       statements at the block tokens as well as at `;`/`&&`/`||`: `then exit 0`,
+       `do exit 0`, `{ exit 0; }`. Measured before this rule: `if true; then exit
+       0; fi` and `while true; do exit 0; done` as a step's first statement left
+       the pin GREEN (the `if`/`while` prefix made the segment not start at
+       `exit`), so a one-line edit still killed the step.
+    5. **A `&&`/`||` operand only when the LEFT side fixes the outcome**, i.e. a
+       literal: `true && exit 0` and `false || exit 0` always reach the exit and
+       are graded, while `false && exit 0` and `[ -z "$X" ] || exit 1` never do
+       on a correct run and are NOT. Grading every right-hand side was a
+       measured false RED — it flagged the `cmd || exit 1` fail-closed guard this
+       file's own steps write, and prescribed deleting it. This is the same rule
+       already applied to a `then` arm (item 2), extended to the short-circuit
+       operators; `;`, `;;` and `&` keep grading the next statement
+       unconditionally, which is what bash does.
+
+    Out of scope, stated plainly — a static token walk is not a shell:
+
+    - `return`, a `set -e` abort, and an `if false; then … fi` wrapper around a
+      preserved region;
+    - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
+      green, deliberately);
+    - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
+      `done` is measured green) — only a `do` body's first statement is graded
+      (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
+      since nothing in those bodies can skip the next one). This one is LIVE on
+      the real poll step, not hypothetical: measured at this head, an `exit 0`
+      inserted after the loop body's first `curl` gives `[]` — the poll can no
+      longer complete while the pin stays green. It STAYS declared, and the
+      reason is NOT a false RED: grading every statement of a loop body does not
+      red either real pin (measured — the preflight's `break`/`sleep` arms are
+      `then` bodies, already ungraded by item 2, so a wider `do` scope leaves
+      both pins green and only the synthetic residual row below disagrees). It
+      stays declared because a `break` written as a loop body's SECOND statement
+      is a legitimate shape (`while read -r line; do … ; break; done` is a
+      single-iteration loop), so grading every statement would trade this gap for
+      a false RED on correct shell — and the live shape is backstopped by
+      `#14999`'s driven class, which reds it (measured);
+    - a `#` inside a `$( … )` or `${ … }` span is kept as TEXT rather than read
+      as a comment: bash's word-start rule is applied outside those spans only.
+      `exit 0` in such a span cannot end the step anyway (it runs in a
+      subshell/expansion), so the direction is the harmless one;
+    - a `then`/`else` arm whose condition is not the literal `true`/`:`: the arm
+      runs only when its condition holds, so `if false; then …; else exit 0; fi`
+      is green (declared, not claimed);
+    - `case` arms: the `case … in` / `esac` pair is one ungraded body, so
+      `case "$X" in *) exit 0 ;; esac` is green (declared, not claimed).
+    - `eval "exit 0"`, and a function that is DEFINED and then called
+      (`w() { exit 0; }; w`) — neither is a statement this walk can follow. A
+      definition's `{ … }` body is NOT graded (a `name() {` / `function name {`
+      head opens an ungraded block), because nothing in it runs until a call;
+    - a command word built by EXPANSION (`exit$IFS 0`, `ex$'it' 0`): resolving
+      it means expanding parameters, i.e. being a shell. It is in the residual
+      control, so it cannot drift silently — but it is NOT graded;
+    - a whole-word ANSI-C quote: `$'\x65xit' 0` and `$'ex'it 0` DO run an exit
+      (measured under `bash -e`) and are GREEN here, because shlex performs no
+      expansion. Both are in the residual control. This is the spelling that
+      falsified the old "any spelling bash resolves to the word" claim, so it is
+      named rather than left to be re-discovered;
+    - a function definition's body, as above, whenever the call is what runs it;
+    - a disarm that is not one of these words: a zero-iteration or narrowed loop
+      (`for i in $(seq 1 0); do`) makes the poll dead and is measured green here —
+      the loop BOUND is pinned by presence elsewhere, not by this class.
+    The older window scan elsewhere in this file grades a line RANGE — a
+    different question, what is textually inside a slice — so it deliberately
+    keeps its own rule set.
+    """
+    lines = _run_code_lines(body)
+    anchor_pattern = re.compile(r"\s*" + re.escape(anchor))
+    candidates = [k for k, (_i, code) in enumerate(lines) if anchor_pattern.match(code)]
+    assert len(candidates) == 1, (
+        f"expected exactly one code line anchored by {anchor!r} in this step's "
+        f"`run:` body, found {len(candidates)}. Zero means the statement this pin "
+        "needs to stay reachable moved, was renamed, or is reached by a different "
+        "spelling (e.g. an `exit 0` prefixed onto the same line) — the pin fails "
+        "closed rather than grading nothing. More than one means the anchor is "
+        "ambiguous and the pin would grade whichever came first.")
+    k = candidates[0]
+    stack: list[_ReachBlock] = []
+    # A `name() { … }` / `function name { … }` head opens an UNGRADED block: a
+    # definition's body does not run until something calls it, so grading it is
+    # the false-RED direction, and the message would tell a maintainer to delete
+    # a `die() { … exit 1; }` helper that is never called.
+    pending: dict | None = None
+    stmt: list[str] = []
+    stmt_graded = False
+    # Whether THIS statement is reached on every path. Set by the separator that
+    # ENDED the previous one (`_reach_next_statement_unconditional`), so a
+    # short-circuit with a non-constant operand marks its right-hand side
+    # conditional rather than unconditional.
+    stmt_unconditional = True
+    stmt_line = 0
+    disarms: dict[tuple[int, str], None] = {}
+
+    last_head: list[str] = []
+
+    def finish() -> None:
+        nonlocal stmt, last_head
+        if (stmt and stmt_graded and stmt_unconditional
+                and _reach_statement_disarms(stmt)):
+            disarms[(lines[stmt_line][0], lines[stmt_line][1])] = None
+        if stmt:
+            # Kept so `die()` written on its own line, with its `{ … }` starting
+            # the next one, can still be recognised as a definition head.
+            last_head = list(stmt)
+        stmt = []
+
+    def pop_arm() -> _ReachBlock | None:
+        if stack and stack[-1].kind in ("then", "else"):
+            return stack.pop()
+        return None
+
+    for line_idx in range(k):
+        for token in _reach_tokens(lines[line_idx][1]):
+            if token in _REACH_SEGMENT_SEPARATORS:
+                previous = list(stmt)
+                finish()
+                stmt_unconditional = _reach_next_statement_unconditional(
+                    previous, token)
+                continue
+            if token == "elif" or token == "else":
+                # Same depth as the `if` it belongs to, so replace its arm
+                # rather than nesting under it.
+                finish()
+                arm = pop_arm()
+                reached = arm.reached if arm is not None else _reach_graded_here(stack)
+                if token == "else":
+                    pending = None
+                    stack.append(_ReachBlock("else", False, reached))
+                else:
+                    pending = {"graded": reached, "cond": [], "case": False}
+                continue
+            if token == "case":
+                finish()
+                pending = {"graded": _reach_graded_here(stack), "cond": [],
+                           "case": True}
+                if stack:
+                    stack[-1].consumed_first = True
+                continue
+            if token in _REACH_HEADER_KEYWORDS:
+                finish()
+                pending = {"graded": _reach_graded_here(stack), "cond": [],
+                           "case": False}
+                if stack:
+                    stack[-1].consumed_first = True
+                continue
+            if token == "then":
+                finish()
+                cond = pending["cond"] if pending is not None else []
+                reached = (pending["graded"] if pending is not None
+                           else _reach_graded_here(stack))
+                stack.append(_ReachBlock("then", _reach_constant_true(cond),
+                                         reached, all_statements=True))
+                pending = None
+                continue
+            if token == "do":
+                # A loop body's FIRST statement runs on the first pass through
+                # it, which is the shape the retry-loop mutant needs.
+                finish()
+                reached = (pending["graded"] if pending is not None
+                           else _reach_graded_here(stack))
+                stack.append(_ReachBlock("do", True, reached))
+                pending = None
+                continue
+            if token == "{":
+                # BEFORE finish() clears it; an empty statement means the head
+                # was written on the previous line (`die()` / `{ … }`).
+                head = list(stmt) or list(last_head)
+                finish()
+                # The tokens of the statement being closed — NOT a rolling
+                # buffer: an unbounded buffer let `echo function now` + a `{`
+                # group be read as a definition, which silently ungraded the
+                # group. shlex groups a punctuation RUN, so `name()` arrives as
+                # ["name", "()"]; the split ["name", "(", ")"] is accepted too.
+                name_like = r"[A-Za-z_][\w-]*"
+                parens = (len(head) == 2 and head[1] == "()") or (
+                    len(head) == 3 and head[1] == "(" and head[2] == ")")
+                function_head = (
+                    (parens and re.fullmatch(name_like, head[0]) is not None)
+                    or (parens and len(head) == 3 and head[0] == "function"
+                        and re.fullmatch(name_like, head[1]) is not None)
+                    # `function name()` arrives as ["function", name, "()"].
+                    or (len(head) == 3 and head[0] == "function" and head[2] == "()"
+                        and re.fullmatch(name_like, head[1]) is not None)
+                    or (len(head) == 4 and head[0] == "function" and head[2] == "("
+                        and head[3] == ")"
+                        and re.fullmatch(name_like, head[1]) is not None)
+                    or (len(head) == 2 and head[0] == "function"
+                        and re.fullmatch(name_like, head[1]) is not None))
+                stack.append(_ReachBlock("definition" if function_head else "group",
+                                         not function_head,
+                                         _reach_graded_here(stack)
+                                         and not function_head
+                                         and stmt_unconditional,
+                                         all_statements=not function_head))
+                continue
+            if token == "in" and pending is not None and pending["case"]:
+                finish()
+                stack.append(_ReachBlock("case", False, pending["graded"]))
+                pending = None
+                continue
+            if token in _REACH_BLOCK_CLOSERS:
+                finish()
+                pending = None
+                if token == "esac":
+                    while stack and stack[-1].kind != "case":
+                        stack.pop()
+                    if stack:
+                        stack.pop()
+                elif token == "fi":
+                    pop_arm()
+                elif stack and stack[-1].kind in ("do", "group", "definition"):
+                    stack.pop()
+                continue
+            if not stmt:
+                stmt_line = line_idx
+                stmt_graded = (pending["graded"] if pending is not None
+                               else _reach_graded_here(stack))
+                if stack:
+                    stack[-1].consumed_first = True
+            stmt.append(token)
+            if pending is not None:
+                pending["cond"].append(token)
+        # A newline ends a statement in bash too, so a line's last statement is
+        # finished here rather than merging into the next line's first one.
+        finish()
+    finish()
+    return sorted(disarms, key=lambda item: item[0])
+
+
+class TestGatedStepsAreReachable:
+    """PRESENCE IS NOT REACHABILITY: the gated steps can be killed above the arms.
+
+    The pins in `TestProductRootMarkerContract` and its siblings grade WHAT the
+    `Host preflight` and `Poll deploy completion` steps SAY — the marker, the
+    two-hop compare, the attempt bound, the arm ordering. Every one of them
+    stays green if a statement is inserted ABOVE the arms that makes the rest of
+    the step unreachable, because the graded text is then still present in the
+    file, just never executed. That is a false PASS of exactly the class those
+    pins exist to rule out: the deploy reports green while the poll never polls.
+
+    Scope: this asserts reachability of the LAST statement each step needs — the
+    poll's acceptance compare, and the host-map half's `TORTISE_HOST_CHECK`
+    export — against a statement that runs `exit`/`break` at block depth 0, as
+    the first statement of a `do` body, in every statement of a `{` group or a
+    `then` whose condition is the literal `true`/`:`, or in any spelling bash
+    resolves at TOKENISATION level — including a body written on its opener's own
+    line (`then exit 0`). A spelling resolved by EXPANSION (`$'\x65xit' 0`,
+    `$'ex'it 0`, `exit$IFS 0`) is OUT of scope, named in the helper's list and
+    pinned green below; the driven class reds those. A `then`/`else`/`case` body
+    is CONDITIONAL and is never
+    graded: it runs only if a condition holds, and the pin's message would then
+    tell a maintainer to delete a fail-closed guard that is already inside an
+    `if`. `_unconditional_disarms_before` lists what it declares out of scope
+    (`return`, `set -e`, `if false; then … fi`, `x=$(exit 0)`, `( exit 0 )`, a
+    `do` body's second-or-later statement, and `case` arms).
+
+    Both directions are pinned by control bodies below, so a future tightening
+    cannot reintroduce the one-line false PASS and a future loosening cannot
+    reintroduce the false RED: a legitimate `if [ -z "$X" ]; then exit 1; fi`
+    (multi-line or one-line), the retry loop's own `break` reformatted onto its
+    own line, and a nested arm closed before a conditional `exit` must all stay
+    GREEN — while `if true; then exit 0; fi` and `while true; do exit 0; done`
+    must be RED (both measured GREEN before this revision, i.e. a one-line edit
+    that reads as conditional still killed the step).
+
+    Measured, mutants applied to `.github/workflows/deploy-pages.yml` in scratch
+    worktrees of the main this was FIRST measured on (`2f1a3dd52e3`, 259 collected
+    — it is NOT the merge base at this head, which is `bfbea512f5`); the branch's
+    first commit `e3ad63bd7e5` is its child and already carries the two new
+    pins: `exit 0` right after the marker check's `fi`, and `exit 0` as the poll
+    step's first statement, each gave **259 passed, zero red** — the gap this
+    class closes.
+
+    ⛔ **THE DRIVEN CLASS IS PRIMARY; THIS IS A TEXT-LEVEL BACKSTOP.** #14999 has
+    since landed `TestTheDeployGateStepsAreDrivenNotJustRead`, which EXECUTES
+    these two `run:` bodies against stubbed `curl`/`sleep` and asserts what the
+    PROCESS did — the durable form #14995 asked for. It reds every mutant this
+    class reds (measured at `0190f94b2d`: `exit 0` after the marker check -> 2 of
+    its tests; as the poll's first statement -> 1; as the loop body's first
+    statement -> 1) AND the shapes this class declares out of scope (measured:
+    `eval 'exit 0'` and `$'\x65xit' 0` are GREEN here, RED there). So where the
+    two disagree the driven class governs, and this class adds no reachability
+    coverage the driven class lacks. What it does add is a fast, stub-free,
+    subprocess-free check that reds the same three mutants without executing
+    bash — defence in depth, not the grader of record. Stated this plainly so no
+    reader takes the pins for more than they are.
+
+    At this head (274 collected, 10 in this class — RE-MEASURE before quoting:
+    this branch lands other lanes' pins, so the totals move) each shape below
+    reds the pin it targets, measured here: `exit 0` as the poll step's first
+    statement, and `true; exit 0` in the same place → `2 failed, 272 passed`;
+    as the poll loop body's first statement → `3 failed, 271 passed`; right
+    after the marker check's `fi` → `4 failed, 270 passed`; and as the
+    preflight retry loop's first body statement → `5 failed, 269 passed`. Each
+    mutant reds this class's pin AND the newer driven-step pins that land
+    alongside it — depth, not a double count: the numbers are suite totals.
+    Every spelling in the tokenisation rows (item 3 above) reds too: `{ exit
+    0; }`, `\\exit 0`, `"exit" 0`, `ex"it" 0`, `e\\xit 0`, `echo "… #677"`
+    followed by `exit 0`, and the two shapes that defeated the earlier column
+    rule — one stray space, a tab, and a four-space paste. Controls that must
+    stay green, and do: a format-only backslash continuation wrap (274 passed),
+    a full re-indent of the step's `run:` block, the workflow's own `if …; then
+    break; fi` reformatted onto three lines, and ordinary prose containing `}`
+    or `do` — a substring rule reds the last one on a CORRECT workflow
+    (measured), which is why the tokens are parsed instead of searched.
+    """
+
+    def test_the_poll_cannot_be_exited_before_it_polls(self):
+        """Nothing unconditional may run before the poll's acceptance compare.
+
+        The compare is the step's whole verdict: `company /docs` must 301 onto
+        the product URL and `/privacy` must answer 200, per attempt, up to the
+        bound. An `exit 0` above it — or as the first statement of the loop it
+        sits in — makes the step succeed without a single request, so a deploy
+        that never completed is certified complete, while the compare, the bound
+        and the sleep all stay in the file for every content pin to grade.
+        """
+        body = _deploy_step("Poll deploy completion")["run"]
+        disarms = _unconditional_disarms_before(
+            body, 'if [ "$C" = "301 https://premiselabs.co/tortoise/docs" ]')
+        assert not disarms, (
+            "an unconditional exit/break runs BEFORE the poll's acceptance "
+            f"compare: {[s for _i, s in disarms]!r} at body lines "
+            f"{[i for i, _s in disarms]!r}. The step would report success "
+            "without polling, so the deploy-completion gate this whole check "
+            "exists for is dead while every content pin stays green. Delete the "
+            "statement, or make it conditional (inside an `if`) if it is a "
+            "genuine early-out — the compare must be reachable from line 1.")
+
+    def test_the_tortoise_warn_half_is_reachable_from_the_product_assertion(self):
+        """Nothing unconditional may kill the half that writes TORTISE_HOST_CHECK.
+
+        The product assertion is deliberately FIRST (a stale subdomain must not
+        skip it), and everything below it — the `HOP` probe, the `case` whose
+        `200|5??)` arm is the warn shorthand, whose `301)` arm is the certified
+        fixture and whose `*` arm fails closed, the host-map compare, the
+        `TORTISE_HOST_CHECK=1` export — is the warn-only propagation half.
+        Putting an `exit 0` between the assertion and that export removes the
+        half while leaving the assertion intact: `verify-legal` keeps reding on
+        the product page exactly as designed, so nothing looks wrong, and the
+        tortoise-host suite is silently switched off (`TORTISE_HOST_CHECK` never
+        written) — the same disarm the export pin guards against, reached from
+        the line above instead of by deleting it.
+
+        Reads the PARSED step body on purpose: `_deploy_preflight_step()` is the
+        one accessor that also enforces a single `Host preflight` step, so a
+        decoy copy cannot be graded in place of the real one.
+        """
+        body = _deploy_preflight_step()["run"]
+        disarms = _unconditional_disarms_before(
+            body, 'echo "TORTISE_HOST_CHECK=1" >> "$GITHUB_ENV"')
+        assert not disarms, (
+            "an unconditional exit/break runs BEFORE the host-map half's "
+            f"`TORTISE_HOST_CHECK` export: {[s for _i, s in disarms]!r} at body "
+            f"lines {[i for i, _s in disarms]!r}. Everything below it — the "
+            "`HOP` probe, the `case`, the compare, the export — is dead, so the "
+            "tortoise-host 301 comparison stops running and `TORTISE_HOST_CHECK` "
+            "is never set, silently disabling the tortoise-host suite. Delete the "
+            "statement or make it conditional; the warn-half must be reachable "
+            "after the product assertion.")
+
+    # Control bodies for `_unconditional_disarms_before`, which the two pins
+    # above exercise only over the REAL workflow. These grade the helper
+    # directly, so a shape the workflow happens not to contain is still covered.
+    _REACH_ANCHOR = "POLL"
+
+    def _reach_disarms(self, before: str) -> list[tuple[int, str]]:
+        """`_unconditional_disarms_before` over a control body anchored at POLL."""
+        return _unconditional_disarms_before(
+            before + "\n" + self._REACH_ANCHOR + "\n", self._REACH_ANCHOR)
+
+    def test_a_base_level_early_exit_is_still_graded(self):
+        """Non-vacuity control: the helper still sees the disarm the pins exist for."""
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nexit 0") == [(1, "exit 0")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\ntrue; exit 0") == [
+            (1, "true; exit 0")]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\n{ exit 0; }") == [
+            (1, "{ exit 0; }")]
+        # A command PREFIX still runs the exit it prefixes, option included.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\ntime -p exit 0") == [
+            (1, "time -p exit 0")]
+        # A continuation joins with NO separator, as bash does: `ex\` + `it 0`.
+        assert self._reach_disarms("MAX_ATTEMPTS=3\nex\\\nit 0") == [
+            (1, "exit 0")]
+
+    def test_a_hash_inside_an_expansion_never_hides_the_rest_of_the_line(self):
+        """`$#` / `${X#pat}` / `${#arr[@]}` are TEXT, so the line keeps running.
+
+        A `#` begins a comment only where a bash WORD begins. Inside a parameter
+        expansion — `$#`, `${X#pat}`, `${X##pat}`, `${#arr[@]}`, `$((8#17))` —
+        it is an operator, so a statement after it on the SAME physical line
+        still runs. Measured before this rule: the tokeniser ended the line at
+        that `#`, so `if [ $# -eq 0 ]; then :; fi; exit 0` and
+        `echo ${#arr[@]}; exit 0` reported NO disarm — the step died
+        unconditionally while both pins stayed green, the exact one-line false
+        PASS this class exists to close. The quoted assignment is the control:
+        it was caught before, so the miss was the comment rule and nothing else.
+        """
+        for before in (
+                "if [ $# -eq 0 ]; then :; fi; exit 0",
+                "echo ${#arr[@]}; exit 0",
+                "HOP_LOC=${HOP#*/}; exit 0",
+                "x=$((8#17)); exit 0",
+                # A `#` right after `{`/`}` is TEXT too: braces are neither
+                # metacharacters nor operators, so no bash WORD begins there
+                # (`bash -c 'echo {#x}; echo AFTER'` prints both). Listing the
+                # braces as word starts stripped the rest of the line and read
+                # a dead step as reachable — measured on the previous head.
+                "echo {#x}; exit 0",
+                "X=1; echo ${X}#y; exit 0",
+                'HOP_CODE="${HOP%% *}"; exit 0',   # control: caught before
+        ):
+            disarms = self._reach_disarms(before)
+            assert disarms, (
+                f"{before!r} runs `exit 0` on the same line as an expansion whose "
+                "`#` is NOT a comment, so the step dies unconditionally — but the "
+                "helper reported no disarm. A tokeniser that ends the line at any "
+                "unquoted `#` hides every statement after it: the fail-OPEN "
+                "direction of shlex's comment rule.")
+
+    def test_a_close_paren_does_not_swallow_the_separator_after_it(self):
+        """`));` is `)` `)` `;`, so a same-line exit after a subshell still runs.
+
+        shlex groups adjacent punctuation into one token, which glued a statement
+        separator onto the closers before it. Measured before this rule: both
+        bodies below reported NO disarm, so `x=$(probe); exit 0` killed the step
+        with every pin green — the same one-line false PASS as the comment
+        divergence, and the same root (shlex's tokenisation is not bash's).
+        """
+        for before in (
+                "x=$(echo hi); exit 0",
+                "( echo hi ); exit 0",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} exits unconditionally AFTER the subshell closes, but "
+                "the helper reported no disarm: a punctuation run glued the `;` "
+                "to the closers, so the exit never began a statement.")
+        # The split must not dismember the operators the walk relies on.
+        assert self._reach_disarms("false || exit 0") == [(0, "false || exit 0")]
+        assert self._reach_disarms("true && exit 0") == [(0, "true && exit 0")]
+
+    def test_a_real_hash_comment_is_still_dropped(self):
+        """The control for the row above: a WORD-START `#` still comments out.
+
+        bash does not run `; exit 0` after `echo hi #`, so neither may the walk:
+        grading it would be a false RED on a correct step. Both the bare and the
+        quoted `#677` spellings must stay green.
+        """
+        for before in (
+                "echo hi # ; exit 0",
+                'echo "...#677"; exit 0',   # NOT commented: past the `;`
+        ):
+            disarms = self._reach_disarms(before)
+            if before.startswith('echo "'):
+                assert disarms, (
+                    f"{before!r} runs `exit 0` after a QUOTED `#`, which bash "
+                    "does not treat as a comment — the helper missed it: "
+                    f"{disarms!r}.")
+            else:
+                assert not disarms, (
+                    f"{before!r} comments out `; exit 0` (a word-start `#`), so "
+                    "it cannot kill the step — but the helper graded it: "
+                    f"{disarms!r}. That is a false RED on a correct step.")
+
+    def test_a_conditional_arm_is_never_graded(self):
+        """A legitimate fail-closed arm runs only if its condition holds.
+
+        Every body here is a correct, fail-closed guard placed above the anchor.
+        Grading any of them is a false RED whose only remedies are "delete the
+        guard" or "make it conditional" — already true of each. Measured on an
+        earlier revision: the two `exit 1` arms were listed as disarms (the
+        `then` body was treated as first-pass-unconditional and the depth
+        counter dropped its leading `fi`), and the retry loop redded the moment
+        its inline `…; then break; fi` was reformatted onto its own line. The
+        short-circuit rows were the NEXT measured false RED: `A && exit` runs
+        the exit only if `A` succeeds and `A || exit` only if it fails, so a
+        non-literal left side is conditional exactly like a `then` arm — the
+        `cmd || exit 1` idiom this file's own steps write was being graded.
+        """
+        for before in (
+                'if [ -z "$CANONICAL_PRODUCT_URL" ]; then\n  exit 1\nfi',
+                'if [ -z "$CANONICAL_PRODUCT_URL" ]; then exit 1; fi',
+                'for attempt in 1 2 3; do\n'
+                '  if [ "$TARGET_CODE" = "200" ]; then\n'
+                '    break\n'
+                '  fi\n'
+                '  sleep 5\n'
+                'done',
+                # A short-circuit's right-hand side runs only for ONE outcome of
+                # its left side. A literal fixes that outcome (`true &&`,
+                # `false ||`) and stays graded in the control below; anything
+                # else is the `cmd || exit 1` fail-closed idiom and must NOT be
+                # graded, or the pin tells a maintainer to delete a correct guard.
+                "false && exit 0",
+                '[ -z "$CANONICAL_PRODUCT_URL" ] || exit 1',
+                'command -v jq >/dev/null || exit 1',
+                'false && { exit 0; }',
+                '[ -z "$CANONICAL_PRODUCT_URL" ] || { exit 1; }',
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} is a CONDITIONAL early-out above the anchor, so it "
+                "cannot kill the step unconditionally — but the helper graded "
+                f"it: {self._reach_disarms(before)!r}. A pin that cannot pass "
+                "on a correct deploy, whose message prescribes deleting a "
+                "fail-closed guard, is the false-RED class this file's history "
+                "is made of.")
+
+    def test_an_arm_bash_cannot_skip_is_graded(self):
+        """`if true` / `while true` cannot be skipped, so an `exit` there kills it.
+
+        Measured on the previous revision: every body below was GREEN. The walk
+        only inspected `;`/`&&`/`||`-separated segments whose FIRST token was
+        `exit`/`break`, so the arm's own `then exit 0` was one segment starting
+        at `if`/`while` and the disarm was invisible — a one-line edit that
+        reads as conditional while killing the whole step (the #14965/#14966
+        class). `if :` is included because bash's no-op is `true` in every way
+        that matters here.
+        """
+        for before in (
+                "if true; then exit 0; fi",
+                "while true; do exit 0; done",
+                "if :; then\n  exit 0\nfi",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` unconditionally when the step starts "
+                "(its condition cannot be false), but the helper reported no "
+                "disarm — the step would report success without ever reaching "
+                "the anchor, while every content pin stays green.")
+
+    def test_a_closed_nested_block_does_not_collapse_the_enclosing_depth(self):
+        """A line-leading `fi` must not turn the enclosing arm into depth 0.
+
+        Both bodies are semantically identical and both `exit` inside the outer
+        `if`, i.e. conditionally. Measured on the previous revision: the body
+        with the inner `if` closed on its own line listed `[(4, 'exit 1')]`, and
+        the same body with the inner `if` closed inline stayed `[]` — the depth
+        counter subtracted a leading `fi` twice (`depth_before` and `closes`),
+        so a nested block collapsed to depth 0 and formatting decided the
+        verdict. Only correct bookkeeping keeps both GREEN.
+        """
+        for before in (
+                'if [ -n "$A" ]; then\n'
+                '  if [ "$A" = "x" ]; then\n'
+                '    echo nested\n'
+                '  fi\n'
+                '  exit 1\n'
+                'fi',
+                'if [ -n "$A" ]; then\n'
+                '  if [ "$A" = "x" ]; then echo nested; fi\n'
+                '  exit 1\n'
+                'fi',
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} exits only inside `if [ -n \"$A\" ]`, so it is not "
+                "an unconditional disarm — but the helper graded it: "
+                f"{self._reach_disarms(before)!r}. A leading close token must "
+                "not be subtracted twice; the enclosing arm's depth survives it.")
+
+    def test_the_declared_residuals_stay_green(self):
+        """Declared, not claimed: the shapes the docstring puts out of scope.
+
+        Green here is the HONEST boundary, not an oversight — each is named in
+        `_unconditional_disarms_before`'s docstring, which is the authority (the
+        PR body carries a scope summary, not this list). Pinned so a future
+        widening is a deliberate change with this control updated, never a
+        silent extra false RED on a correct workflow.
+        """
+        for before in (
+                "for junk in 1; do\n  echo start\n  exit 0\ndone",  # 2nd do stmt
+                "x=$(exit 0)",                       # cannot end the step
+                "( exit 0 )",                        # subshell
+                'case "$JUNK" in *) exit 0 ;; esac',  # case arms not tracked
+                "if false; then :; else exit 0; fi",  # else arm is conditional
+                # A DEFINITION is not an execution: `die()` is idiomatic at the
+                # top of these steps and harmless while nothing calls it — it was
+                # graded until a review measured the false RED.
+                'die() { echo "::error::boom" >&2; exit 1; }',
+                "function die { exit 1; }",
+                "function die() { exit 1; }",
+                "die()\n{ exit 1; }",
+                "w() { exit 0; }; w",                # defined AND called
+                'exit$IFS 0',                        # built by expansion
+                # ANSI-C quoting: `bash -e` runs these as `exit 0`, shlex does
+                # not expand, so they are GREEN here and graded by the driven
+                # class. This is the pair that falsified "any spelling".
+                "$'\\x65xit' 0",
+                "$'ex'it 0",
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} is declared OUT OF SCOPE by the helper's docstring "
+                "but was graded. Widen the scope deliberately (and update this "
+                "control and the docstring) rather than by accident — an arm "
+                "that only runs under a condition must never red a correct "
+                "workflow.")
