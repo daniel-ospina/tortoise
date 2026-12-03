@@ -1852,12 +1852,11 @@ def test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool(monkeypatch, tmp_path
     WRITER's branch and not the WIRING — the row FURTHER DOWN,
     `test_a_SPOOL_half_RAISE_survives_the_next_pass` (defined at :2076) — exactly the gap
     `test_the_hold_is_WIRED_to_a_REAL_receipt` closes for `attempted`, and
-    `test_the_PRODUCTION_spool_call_site_is_wired` for the call site. Measured, two
-    separate runs: on the PRE-FIX tree (this row absent, so the four-file battery collects
-    352) dropping `, "raised": True` left it entirely green; on THIS tree the same
-    mutation reds exactly one row — this one — `1 failed, 353 passed` — while the raise's
-    verdict dies on the very next pass either way. The #15064 bug was restored by a
-    one-token revert with a clean suite.
+    `test_the_PRODUCTION_spool_call_site_is_wired` for the call site. Measured over
+    `tests/test_store_sync_worker.py tests/test_capture_spool.py` (237 passed clean):
+    dropping `, "raised": True` from the `except` arm reds exactly one row — this one —
+    `1 failed, 236 passed`, while the raise's verdict dies on the very next pass either
+    way. The #15064 bug was restored by a one-token revert with a clean suite.
 
     MUTATION THAT REDS THIS: drop `"raised": True` from the `except` arm -> the
     receipt's spool half carries only `error`, `spool_raised` persists False, and the
