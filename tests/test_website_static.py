@@ -18961,7 +18961,7 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"the row RED a correct page whose holding sheet says "
                     f"`media=\"{benign_value}\"` — that value leaves the sheet "
                     "unconditional for a screen visitor, so this is the false "
-                    f"BLOCK a presence-check predicate reintroduces: {exc}")
+                    f"BLOCK a presence-check predicate reintroduces: {exc}") from exc
             finally:
                 monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [benign])
 
