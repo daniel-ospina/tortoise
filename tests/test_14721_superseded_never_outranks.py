@@ -715,9 +715,12 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
         keys = seen[-1]
         assert len(keys) == n, keys
         assert len(set(keys)) == n, (
-            f"two rows share an order key with the successor at {hub_at} — a tail "
-            "insertion read tag[-1] instead of adding SPACE (duplicates: "
-            f"{sorted(k for k in set(keys) if keys.count(k) > 1)})")
+            f"two rows share an order key with the successor at {hub_at} — either "
+            "a tail insertion read tag[-1] instead of adding SPACE, or the "
+            "relabel re-spaced in ARRAY order instead of list order (measured: "
+            "the array-order relabel is what reds THIS row at hub_at = n - 1; "
+            "the tail mutant alone reds it by raising in the exhausted retry "
+            f"). Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
         if hub_at == n - 1:
             assert at_tail, (
                 "the tail branch was never entered even with the successor LAST — "
