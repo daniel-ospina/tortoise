@@ -572,9 +572,84 @@ _RESOLVE_HELPER_RE = re.compile(r"\bresolve_ledger\b(?!\s*[:=])")
 #: qualified by `resolve` because the same dispatcher also runs `file`, the SAFE arm.
 _LIBRARY_ROUTE_RE = re.compile(
     r"(?:\b(?:af_resolve|af_close_issue)\b|\baf_main\s+resolve\b)(?!\s*[:=])")
+#: A simple `NAME=value` binding, with an optional `local`/`export`/`declare`/`readonly`
+#: prefix (the step uses `local rc=0 errf line`). `(?![=])` keeps `==` comparisons out, and
+#: the leading boundary keeps `[ "$x" = "y" ]` (a SPACE before `=`) out.
+_ASSIGNMENT_RE = re.compile(
+    r"(?:^|(?<=[;|&(\s]))(?:local|export|declare|readonly)\s+([A-Za-z_][A-Za-z0-9_]*)=([^\s;|&)]*)"
+    r"|(?:^|(?<=[;|&(\s]))([A-Za-z_][A-Za-z0-9_]*)=(?!=)([^\s;|&)]*)")
+#: `$NAME` / `${NAME}` — the reference forms bash expands. `$1`, `$@`, `$?` are NOT
+#: matched: they are positionals/parameters, not bindings this scan can resolve.
+_VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+#: A command substitution whose whole body is `echo <literal>` — the one substitution
+#: shape whose OUTPUT is decidable without running it.
+_ECHO_SUBST_RE = re.compile(
+    r"\$\(\s*(?:echo|printf\s+'%s')\s+([A-Za-z0-9_.\-/]+)\s*\)")
 
 
-def _is_ledger_resolve(norm: str) -> bool:
+def _collect_bindings(norm: str, env: dict[str, str]) -> None:
+    """Record the SIMPLE literal bindings on one logical line into ``env``.
+
+    ⛔ THIS CLOSES A DECLARED RESIDUAL, IT DOES NOT RE-OPEN ONE (#15023). #15022 closed
+    every spelling written with literal characters and DECLARED the remaining class here:
+    *"a verb or path held in a VARIABLE needs dataflow analysis, which is #15023's scope"*
+    (`_is_ledger_resolve`). The gap was live, not theoretical — MEASURED against
+    `origin/main` AND against this branch's own library-route cut: a `verb_probe=resolve`
+    binding followed by `bash .github/scripts/auto-file-issue.sh "$verb_probe"` in the RED
+    arm left the whole pin GREEN (40 passed, then 52) while the substrate really resolved
+    the ledger on the reading that says the drift is real. That is the #2140 hazard this
+    file exists to refuse, arriving through the one spelling class it declared out of scope.
+
+    Only LITERAL values are recorded. A value carrying a further expansion (`v=$other`) is
+    resolved transitively by `_expand_bindings` when both are known, and is left alone
+    (unresolved, hence no match) when it is not — the conservative direction for a spelling
+    the artifact may genuinely contain.
+
+    Comments bind nothing: a `#` line is not shell, so a `# v=resolve` note must not
+    manufacture a hazard (the same false-BLOCK class row (i) closes for entry points).
+    """
+    if norm.startswith("#"):
+        return
+    for m in _ASSIGNMENT_RE.finditer(norm):
+        name = m.group(1) or m.group(3)
+        value = m.group(2) if m.group(1) else m.group(4)
+        if name and value is not None:
+            # ⛔ FLATTEN THE VALUE EXACTLY AS `_is_ledger_resolve` FLATTENS THE CALL LINE
+            # (#15023). Collecting `w="$v"` WITH its quotes left a `"` glued to the token
+            # after expansion, so the chain `v=resolve` + `w="$v"` + `"$w"` read GREEN
+            # while bash resolves the ledger — MEASURED, and the row that caught it is in
+            # `test_the_red_arm_scan_is_graded_on_crafted_inputs`. Keep a leading `$`
+            # intact, though: that is what lets a chain resolve on the next pass.
+            env[name] = _QUOTES_AND_ESCAPES_RE.sub("", _DOLLAR_QUOTE_RE.sub(r"\1", value))
+
+
+def _expand_bindings(flat: str, env: dict[str, str]) -> str:
+    """Substitute the bindings this scan resolved, plus decidable command substitutions.
+
+    Transitive on purpose: `v=resolve` + `w="$v"` + `bash … "$w"` is one resolve to bash,
+    and a depth-1 expansion would read it GREEN. The bound is small because the step's real
+    chains are one or two links; a cycle simply stops substituting.
+
+    ⛔ `$(echo resolve)` IS THE OTHER HALF OF THE SAME DECLARED RESIDUAL (#15023). #15022
+    named *"a verb built by COMMAND SUBSTITUTION (`$(echo resolve)`)"* alongside the variable
+    class, and it is the same kind of hole: bash passes `resolve` to the substrate while no
+    literal verb reaches the file. Only the DECIDABLE shape is folded here — a substitution
+    whose entire body is `echo <literal>` (or `printf '%s' <literal>`); anything needing
+    execution stays a `$(` token and matches nothing, so nothing is guessed.
+    """
+    flat = _ECHO_SUBST_RE.sub(r"\1", flat)
+    if not env:
+        return flat
+    for _ in range(4):
+        expanded = _VAR_REF_RE.sub(
+            lambda m: env.get(m.group(1) or m.group(2), m.group(0)), flat)
+        if expanded == flat:
+            break
+        flat = expanded
+    return flat
+
+
+def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
     """Is this logical line a ledger-RESOLVE entry point?
 
     ⛔ EVERY invocation on the line is judged, and the TEXT is flattened first
@@ -588,11 +663,33 @@ def _is_ledger_resolve(norm: str) -> bool:
       flattened (quotes and escapes removed) before the path is matched, which is also how
       `resolve_"ledger"` is recognised.
 
-    Declared residuals, not claimed closed: a verb built by COMMAND SUBSTITUTION
-    (`$(echo resolve)`, which needs the substituted output) and a verb or path held in a
-    VARIABLE need dataflow analysis, which is #15023's scope. `$'resolve'` IS caught — and
-    so is the MID-TOKEN spelling `re$'solve'`, which is `resolve` to bash and read GREEN
-    until the `$`-prefixed quote was normalised away before the strip (#15022 review cycle
+    ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION RESIDUALS ARE NOW CLOSED (#15023 — MEASURED,
+    not carried). This docstring used to declare them out of scope:
+
+        "a verb built by COMMAND SUBSTITUTION (`$(echo resolve)` …) and a verb or path
+         held in a VARIABLE need dataflow analysis, which is #15023's scope"
+
+    Both were LIVE. MEASURED on two bases — `origin/main` (`40 passed`) and this branch's
+    own library-route cut (`52 passed`) — with the mutant planted on the RED arm, every row
+    below read GREEN while the substrate really resolved the ledger:
+
+        verb_probe=resolve; bash …/auto-file-issue.sh "$verb_probe"    # earlier line
+        verb_probe=resolve; bash …/auto-file-issue.sh "$verb_probe"    # same line
+        path_probe=…/auto-file-issue.sh; bash "$path_probe" resolve
+        helper_probe=resolve_ledger; "$helper_probe" "t" "w"
+        bash …/auto-file-issue.sh $(echo resolve)
+
+    They are now resolved: `_collect_bindings` reads the step's simple literal bindings,
+    `_expand_bindings` folds them (transitively, to a bounded fixpoint) plus the one
+    decidable substitution shape, and the verb and path are judged on what bash will
+    actually pass. An UNRESOLVED name stays a `$name` token and matches nothing, so this
+    adds detection without inventing a false BLOCK. Declared residual that REMAINS: a
+    substitution needing execution to evaluate (`$(printf 'res%s' olve)`, a function call)
+    is not modelled and still reads GREEN — that genuinely needs an interpreter, not a
+    better regex, and inventing a guess there would be a fabricated reading.
+
+    The decidable spellings stay caught, and were not weakened by any of the above:
+    `$'resolve'` IS caught — and so is the MID-TOKEN spelling `re$'solve'`, which is `resolve` to bash and read GREEN    until the `$`-prefixed quote was normalised away before the strip (#15022 review cycle
     17, P3 — MEASURED; `origin/main`'s literal needle misses it too, so this is a live
     fail-open closed here rather than a regression). A quoted prose MENTION that flattens
     into `auto-file-issue.sh resolve` (e.g. inside a `file --why "…"` argument) is counted —
@@ -605,6 +702,14 @@ def _is_ledger_resolve(norm: str) -> bool:
     irrelevant to them.
     """
     flat = _QUOTES_AND_ESCAPES_RE.sub("", _DOLLAR_QUOTE_RE.sub(r"\1", norm))
+    # ⛔ THE VARIABLE AND TRIVIAL-SUBSTITUTION CLASSES ARE RESOLVED HERE, NOT DECLARED AWAY
+    # (#15023). `"$v"` flattens to `$v` above and read GREEN even with `v=resolve` bound one
+    # line up (MEASURED: 40 passed on `origin/main`, 52 on this branch's library-route cut,
+    # for a live red-arm resolve). `env` carries the literal bindings `_collect_bindings`
+    # found, so the verb and the path are judged on what bash will actually pass, not on the
+    # spelling in the file. An UNKNOWN variable stays a `$name` token and still matches
+    # nothing — no new false BLOCK from an unresolved name.
+    flat = _expand_bindings(flat, env or {})
     if _RESOLVE_HELPER_RE.search(flat) or _LIBRARY_ROUTE_RE.search(flat):
         return True
     for m in _SUBSTRATE_CALL_RE.finditer(flat):
@@ -746,6 +851,22 @@ def _hardcoded_span_calls(source: str) -> list[tuple[int, str]]:
     return calls
 
 
+def _any_ledger_resolve_in_order(pairs) -> bool:
+    """Does any line of this slice resolve the ledger, with bindings threaded IN ORDER?
+
+    The bindings must advance line by line: a definition whose body binds `v=resolve` and
+    invokes `"$v"` is a resolver to bash, and judging each line against an EMPTY
+    environment read it GREEN — the same fail-open class the main scan closes for the
+    top-level step (#15023).
+    """
+    env: dict[str, str] = {}
+    for _i, text in pairs:
+        _collect_bindings(" ".join(text.split()), env)
+        if _is_ledger_resolve(text, env):
+            return True
+    return False
+
+
 def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str]]]:
     r"""(inside, outside) ledger-resolve ENTRY POINTS relative to the green arm.
 
@@ -851,13 +972,21 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         for _name, _body in _defs:
             if _name in resolver_names:
                 continue
-            if (any(_is_ledger_resolve(t) for _i, t in _body)
+            if (_any_ledger_resolve_in_order(_body)
                     or any(_calls_any(t, resolver_names) for _i, t in _body)):
                 resolver_names.add(_name)
                 _changed = True
     calls: list[tuple[int, str]] = []
+    # ⛔ THE BINDINGS ADVANCE WITH THE SCAN, THEY ARE NOT A WHOLE-STEP DICTIONARY (#15023).
+    # A dictionary built from the entire step would resolve `"$v"` against an assignment
+    # written AFTER it, which bash would run as an empty string — a false BLOCK, the
+    # direction this file names as the acceptable one only when it cannot be avoided. Each
+    # line's own bindings are applied before the line is judged, which is what makes the
+    # same-line spelling (`v=resolve; bash … "$v"`) read as the resolve it is.
+    _env: dict[str, str] = {}
     for i, text in _step_logical_lines(lines):
         norm = " ".join(text.split())
+        _collect_bindings(norm, _env)
         # ⛔ A COMMENT RESOLVES NOTHING (#15022 review cycle 6, P2 — MEASURED). Counting a
         # `#` line as an entry point is a false BLOCK on a semantics-free edit (adding a
         # doc comment), with a diagnosis asserting a live hazard that does not exist — this
@@ -878,7 +1007,7 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # A word SPLIT across a continuation (`resolve_le\` newline `dger`) is NOT a
         # residual: the joiner deletes the pair exactly as bash does, so the reconstructed
         # token reaches this needle. Row (m4) grades it.
-        if not (_is_ledger_resolve(norm)
+        if not (_is_ledger_resolve(norm, _env)
                 or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])(?!\s*[:=])",
                                  norm)
                        for nm in resolver_names)):
@@ -4051,6 +4180,92 @@ class TestARedReadingStillFailsLoudly:
         assert m4c_outside, (
             "the step's OWN wrapped substrate spelling is no longer read as a resolve "
             f"entry point — the joiner over-corrected. Got: {m4c_outside!r}")
+
+        # ---- (v) a VERB or PATH held in a VARIABLE / a `$(echo …)` verb -----------------
+        # #15022 closed every spelling written with LITERAL characters and declared what was
+        # left at `_is_ledger_resolve`: *"a verb built by COMMAND SUBSTITUTION (`$(echo
+        # resolve)`) and a verb or path held in a VARIABLE need dataflow analysis, which is
+        # #15023's scope"*. The gap was LIVE, not theoretical — MEASURED on BOTH bases this
+        # branch has had: at `origin/main` the first row below left the whole pin GREEN
+        # (**40 passed**), and on this branch's own library-route cut it was STILL GREEN
+        # (**52 passed**), while bash really resolved the ledger on the reading that says the
+        # drift is real. Two independent residual classes lived in the same docstring; row
+        # (s) closes the library routes and this row closes the dataflow half.
+        #
+        # ⛔ THE NAMES ARE CHOSEN NOT TO COLLIDE WITH THE ARTIFACT (#15022 review cycle 11,
+        # P2 — the `bookkeep` lesson). A binding this row invents could already exist in the
+        # step, and the crafted input would then grade a shape it does not describe.
+        for _n in ("verb_probe", "path_probe", "chain_probe", "link_probe",
+                   "helper_probe", "benign_probe", "prose_probe"):
+            assert not re.search(rf"\b{_n}\b", script), (
+                f"the crafted variable name {_n!r} already occurs in the step — the input "
+                "this row grades would not be the shape it claims")
+        for var_mutant in (
+            # the verb bound on an EARLIER line — the shape an ordinary edit produces
+            'verb_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # …and on the SAME line, the other half of the same class
+            'verb_probe=resolve; '
+            'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # a CHAIN of two links, so a depth-1 expansion is not enough
+            'link_probe=resolve\nchain_probe="$link_probe"\n'
+            'bash .github/scripts/auto-file-issue.sh "$chain_probe" --title x --why y',
+            # the braced reference form
+            'verb_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe}" --title x --why y',
+            # the PATH in a variable — the other half of #15022's residual wording
+            'path_probe=.github/scripts/auto-file-issue.sh\n'
+            'bash "$path_probe" resolve --title x --why y',
+            # the HELPER name in a variable
+            'helper_probe=resolve_ledger\n"$helper_probe" "t" "w"',
+            # the verb produced by the one DECIDABLE substitution shape
+            'bash .github/scripts/auto-file-issue.sh $(echo resolve) --title x --why y',
+        ):
+            _, v_outside = _ledger_resolve_scan(script + "\n" + var_mutant + "\n")
+            assert v_outside, (
+                "a ledger resolve whose verb or path is held in a VARIABLE, or produced by "
+                "a decidable `$(echo …)`, went ungraded — bash passes `resolve` to the "
+                f"substrate, so a red-arm call is live (#2140). Got: {v_outside!r} for "
+                f"{var_mutant!r}")
+            # …and the input DISCRIMINATES: the pre-fix reading (no bindings threaded, no
+            # substitution folded) cannot see the verb, which is exactly why #15022
+            # declared it out of scope. Restoring either half reds HERE.
+            #
+            # ⛔ THE PRE-FIX READING IS RECONSTRUCTED, NOT CALLED (#15023). The substitution
+            # fold is unconditional (it needs no environment), so `_is_ledger_resolve`
+            # itself can no longer stand in for the pre-fix derivation — asserting on it
+            # failed on the `$(echo resolve)` row for exactly that reason, MEASURED. The
+            # predicate below is the shipped-before derivation spelled out: flatten, three
+            # literal needles, no expansion.
+            def _prefix_reads_as_resolve(line: str) -> bool:
+                _flat = _QUOTES_AND_ESCAPES_RE.sub(
+                    "", _DOLLAR_QUOTE_RE.sub(r"\1", " ".join(line.split())))
+                if _RESOLVE_HELPER_RE.search(_flat) or _LIBRARY_ROUTE_RE.search(_flat):
+                    return True
+                return any(m.group(1).lstrip("$").rstrip(";|&)") == "resolve"
+                           for m in _SUBSTRATE_CALL_RE.finditer(_flat))
+
+            _last_line = (script + "\n" + var_mutant + "\n").splitlines()[-1]
+            assert not _prefix_reads_as_resolve(_last_line), (
+                f"the pre-fix reading also sees {var_mutant!r} — this row grades nothing")
+
+        # …and the NEGATIVE side, so the dataflow cannot manufacture a false BLOCK (the
+        # direction this file names as the unacceptable one): a variable that is NOT the
+        # verb, a prose mention reached THROUGH a variable, a binding that exists only in a
+        # comment, and a substitution whose body is NOT a literal verb.
+        for benign in (
+            'benign_probe=file\n'
+            'bash .github/scripts/auto-file-issue.sh "$benign_probe" --title x',
+            'prose_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh file --title "$prose_probe"',
+            '# verb_probe=resolve\n'
+            'bash .github/scripts/auto-file-issue.sh "$unbound_probe" --title x',
+            'bash .github/scripts/auto-file-issue.sh $(cat /tmp/verb) --title x',
+        ):
+            _, benign_outside = _ledger_resolve_scan(script + "\n" + benign + "\n")
+            assert benign_outside == [], (
+                "resolving the step's bindings turned a variable that is NOT a ledger "
+                f"resolve into one — a false BLOCK: {benign!r} → {benign_outside!r}")
 
         # ---- (n) a DOC COMMENT spelling the signature is not the definition ------------
         # `# resolve_ledger() { } wraps the substrate call` is the natural way to document a
