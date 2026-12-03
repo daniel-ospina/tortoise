@@ -2730,6 +2730,17 @@ def _declared_verdict(spec: Any, a: str, b: str,
             return None
         if "period" in scope and not _period_ok(a, b)[0]:
             return None
+        # THE MISMATCH HALF IS ARITHMETIC, whatever the pack declared or omitted: two
+        # DIFFERENT periods are different denominators, and `_period_ok` returning
+        # False for a mismatch is the same answer the implicit leg computes at 2117.
+        # Gating it on the declared scope made a pack that omits `scope:` (the shape
+        # `packs/_template/manifest.yaml`'s capacity example declares) sum 60 % of
+        # Q1 with 70 % of Q2 — the pair `test_two_different_periods_never_add` pins
+        # as NOT a conflict. The ONE-SIDED abstention stays on the declared scope:
+        # it is a recall cost with a real owner, not arithmetic.
+        _pa, _pb = period_tokens(a), period_tokens(b)
+        if (_pa and _pb) and not _period_ok(a, b)[0]:
+            return None
         # ⛔ THE DECLARED LEG READS THE SAME ROLE EVIDENCE AS THE IMPLICIT ONE (#14978
         # review round 6, finding 1). It did not, so *"revenue is running at 60% of the
         # budget"* beside *"costs are running at 70% of the budget"* — two attainments —
@@ -2800,6 +2811,17 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # declaring "these are comparable only in the same period" on a capacity got
         # Q1 compared against Q2 and a NAND written across them.
         if "period" in scope and not _period_ok(a, b)[0]:
+            return None
+        # THE MISMATCH HALF IS ARITHMETIC, whatever the pack declared or omitted: two
+        # DIFFERENT periods are different denominators, and `_period_ok` returning
+        # False for a mismatch is the same answer the implicit leg computes at 2117.
+        # Gating it on the declared scope made a pack that omits `scope:` (the shape
+        # `packs/_template/manifest.yaml`'s capacity example declares) sum 60 % of
+        # Q1 with 70 % of Q2 — the pair `test_two_different_periods_never_add` pins
+        # as NOT a conflict. The ONE-SIDED abstention stays on the declared scope:
+        # it is a recall cost with a real owner, not arithmetic.
+        _pa, _pb = period_tokens(a), period_tokens(b)
+        if (_pa and _pb) and not _period_ok(a, b)[0]:
             return None
         mapped = dict(getattr(spec, "capacity_by_unit", {}) or {})
         # ⛔ KEY is the CAPACITY's unit, VALUE is the demand unit that counts against
