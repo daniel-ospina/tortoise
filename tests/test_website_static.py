@@ -16009,18 +16009,23 @@ def _names_spelling(selector: str, pseudo: str) -> bool:
 _FUNCTIONAL_PSEUDO_RE = re.compile(r":(?:not|has|is|where)\(", re.IGNORECASE)
 
 
-def _functional_pseudos_blanked(selector: str) -> str:
-    """`selector` with every functional pseudo-class removed WHOLE.
+def _functional_pseudos_blanked(selector: str, names: tuple[str, ...],
+                               ) -> str:
+    """`selector` with the named functional pseudo-classes removed WHOLE.
 
     Name, parentheses and arguments, replaced by spaces so positions survive.
     Removing only the arguments leaves the `:not(` token behind, which would
     then read as a state qualifier — and `#video:fullscreen:not(.paused)` is a
-    correct fix that must stay accepted.
+    correct fix that must stay accepted. Only the caller's `names` are blanked:
+    `:not()` carries a NEGATIVE condition (safe to drop), while `:is()`/`:has()`
+    carry positive ones (see `_has_only_fullscreen_state`).
     """
     out: list[str] = []
     i = 0
+    pattern = re.compile(
+        r":(?:" + "|".join(names) + r")\(", re.IGNORECASE)
     while i < len(selector):
-        m = _FUNCTIONAL_PSEUDO_RE.match(selector, i)
+        m = pattern.match(selector, i)
         if not m:
             out.append(selector[i])
             i += 1
@@ -16046,13 +16051,31 @@ def _has_only_fullscreen_state(selector: str) -> bool:
     Blanks the modelled spellings, then asks whether ANY pseudo-class is left.
     `#video:fullscreen` → yes; `#video:fullscreen:hover` → no (a browser applies
     it only on hover, so crediting it is a false PASS — #15049 review 14,
-    finding 1, measured); `#video:fullscreen:not(.paused)` → yes, because the
-    functional pseudo-class is blanked whole.
+    finding 1, measured).
+
+    ⛔ ONLY `:not()` IS BLANKED, because its argument is a NEGATIVE condition:
+    blanking it is safe, and `#video:fullscreen:not(.paused)` is a correct fix
+    that must stay accepted. `:is()` / `:where()` are blanked ONLY when what
+    they hold is another spelling of the state — `:is(:fullscreen,
+    :-webkit-full-screen)` — because their other contents are POSITIVE
+    conditions: `#video:fullscreen:has(.played)` and
+    `#video:fullscreen:is(.paused)` can never match (the hero has no element
+    children and no class), so blanking them wholesale read a dead rule as
+    unconditional coverage (#15049 review 15, finding 2, measured). `:has()`
+    is never blanked for that reason.
     """
-    stripped = _functional_pseudos_blanked(selector)
+    stripped = _functional_pseudos_blanked(selector, names=("not",))
     for pseudo in FULLSCREEN_PSEUDO_CLASSES:
         stripped = re.sub(re.escape(pseudo) + r"(?![\w-])", " " * len(pseudo),
                           stripped, flags=re.IGNORECASE)
+    # `:is()`/`:where()` survive only if their contents are a state spelling;
+    # blank those, so `:is(:fullscreen, :-webkit-full-screen)` reads as clean.
+    for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+        if re.search(r":(?:is|where)\([^)]*" + re.escape(pseudo),
+                     selector, re.IGNORECASE):
+            stripped = _functional_pseudos_blanked(stripped,
+                                                   names=("is", "where"))
+            break
     if "[" in stripped:
         # ⛔ AN ATTRIBUTE QUALIFIER IS A CONDITION TOO (#15049 review 14,
         # finding 1, measured): `#video[data-letterbox]:fullscreen` applies only
@@ -17999,6 +18022,42 @@ class TestHeroVideoFullscreenLetterboxes:
             "\u00a73.9), so it is coverage for neither spelling — counting it "
             "suppresses the conditional-scope verdict this helper exists to "
             "emit.")
+
+    def test_a_state_qualifier_is_not_fullscreen_coverage(self):
+        """`_has_only_fullscreen_state`, pinned in the SILENT direction.
+
+        A helper no row can vary is a fix nothing protects: patching this one to
+        `lambda s: True` left the whole class GREEN while
+        `#video:fullscreen:hover { object-fit: contain }` went back to being read
+        as coverage (#15049 review 15, finding 1, measured) — a rule a browser
+        applies only while the pointer is over the video, so the 64.8%-height
+        crop is live and every row agrees. The assertions call the READER, not
+        the helper, so a simplification of the helper reds them.
+
+        The green rows are as load-bearing: a guard that rejected
+        `:not(.paused)` or the `:is()` form would block a correct fix.
+        """
+        inert = ".video .frame video { object-fit: cover }"
+        for qualifier in ("#video:fullscreen:hover",
+                          "#video:fullscreen:focus",
+                          "#video[data-letterbox]:fullscreen",
+                          "#video:-webkit-full-screen:hover"):
+            found = _fullscreen_object_fit_declarations(
+                inert + "\n" + qualifier
+                + " { object-fit: contain; background: #000 }")
+            assert found.get(":fullscreen", (None, None))[0] != "contain", (
+                f"`{qualifier}` was credited as fullscreen coverage. The hero "
+                "is not hovered/focused and carries no such attribute, so a "
+                "browser never applies the rule and `cover` stays. "
+                "#15049 review 14, finding 1.")
+        for accepted in ("#video:fullscreen",
+                         "#video:fullscreen:not(.paused)",
+                         "#video:is(:fullscreen, :-webkit-full-screen)"):
+            found = _fullscreen_object_fit_declarations(
+                accepted + " { object-fit: contain }")
+            assert found.get(":fullscreen", (None, None))[0] == "contain", (
+                f"`{accepted}` is a correct way to scope the override and was "
+                "rejected — a false block.")
 
     def test_the_hero_video_population_is_pinned(self):
         """`HERO_VIDEO_PAGES` must be every page that carries the component.
