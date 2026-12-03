@@ -1,4 +1,4 @@
-// tortoise-hook-version: 35
+// tortoise-hook-version: 36
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -7447,11 +7447,16 @@ function appendStatusLog(line: string): void {
  * normal console channel applies.
  *
  * Three distinct facts, deliberately kept apart (review finding 2 on #15019):
- *  - a REPEAT (`text === _lastProducedText`) is neither logged nor shown;
+ *  - a REPEAT (`text === _lastProducedText`) is neither logged nor shown — and it
+ *    does NOT disarm a held-back line: a repeat is not a change, so the footer
+ *    still shows an OLDER text and the held line is still the current state;
  *  - every other CHANGE reaches the durable record, always;
- *  - the FOOTER is rate-limited, and a line held back is **pending**, not lost —
- *    it is shown when the interval elapses. Treating "not shown yet" as "shown"
- *    is how the footer ends up permanently displaying an unrelated one-off line
+ *  - the FOOTER is rate-limited, and a line held back is **pending**, not lost
+ *    FROM THE DURABLE RECORD — it reaches the footer when the interval elapses
+ *    UNLESS a later production made it stale: re-producing the text the footer
+ *    already shows (`A` → `B` held → `A`) SUPERSEDES the held `B`, and a newer
+ *    SHOWN line clears it (`showStatus`). Treating "not shown yet" as "shown" is
+ *    how the footer ends up permanently displaying an unrelated one-off line
  *    while the box is DRAINING.
  */
 function reportStatus(
@@ -7466,7 +7471,20 @@ function reportStatus(
   _lastProducedText = text;
   // The durable record takes EVERY change: a file cannot pollute a pane.
   if (!alreadyLogged) appendStatusLog(`[${kind}] ${text}`);
-  if (text === _lastShownText) return true; // already on the footer
+  if (text === _lastShownText) {
+    // ⛔ THE FOOTER ALREADY HOLDS THE LATEST STATE, so anything held back is
+    // SUPERSEDED: without clearing it here, `A` (shown) → `B` (held) → `A` leaves
+    // `B` pending with its timer armed, and the timer fires LATER on top of the
+    // newer `A` — the footer settling on a superseded line while the durable
+    // record says `A, B, A`. The dedupe arm returns before `showStatus()`, so the
+    // unconditional clear there never runs for this path (review finding on #15026).
+    _pendingText = null;
+    if (_pendingTimer) {
+      clearTimeout(_pendingTimer);
+      _pendingTimer = null;
+    }
+    return true; // already on the footer
+  }
   const now = Date.now();
   // A failure is never held back: it is the one line worth interrupting for —
   // and it must not ARM the timer either, or the health line that follows it

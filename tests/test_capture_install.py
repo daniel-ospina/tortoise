@@ -7111,7 +7111,7 @@ def test_every_capture_artifact_ships_in_the_wheel():
 # either side alone would pin `pi` to a generation main has already passed and
 # leave the shell seams accepting an interpreter they cannot run.
 _EXPECTED_INSTALL_CONTRACT = {"claude": 12, "codex": 4, "cursor": 5,
-                             "pi": 35}
+                             "pi": 36}
 
 
 @pytest.mark.parametrize("harness", sorted(_EXPECTED_INSTALL_CONTRACT))
@@ -7233,7 +7233,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
     artifact, move the generation, update this pair — all three in one commit").
     What is never rewritten is a SHIPPED entry in ``_GENERATION_DIGESTS``.
     """
-    assert hook_install.read_hook_version(_PI_SRC) == 35
+    assert hook_install.read_hook_version(_PI_SRC) == 36
     assert hook_install.count_canonical_markers(_PI_SRC) == 1, (
         "the Pi seam must carry exactly ONE column-0 marker (a second one is a "
         "site marker that would be mistaken for the contract)")
@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "cc698302953b1c290ba53964c1f2d0b74d2e99e5e6d325f75791c0aaca461d84")
+    36, "346905d89f90d165bcb23f82ef01cf71c5898256032e357f923154dec4ff3d9a")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7642,21 +7642,24 @@ _GENERATION_DIGESTS = {
     # recording `cli_missing` forever. Behaviour moved on shipped bytes and 34 has
     # SHIPPED, so a generation-34 copy must read STALE ("reinstall"), never
     # `modified-artifact` ("local edit").
-    # Re-cut IN PLACE, and the reason is measured rather than assumed: generation 35
-    # has never shipped ON MAIN (`origin/main` carries marker 34 and digest 90af077e…),
-    # so no install MADE FROM MAIN can be carrying "marker 35, different bytes" and no
-    # `modified-artifact` grading can be tripped by re-cutting it. The scope matters:
-    # a copy installed from an earlier head of this branch DOES carry them
-    # (`c623458ade`, capture digest b4854c9f…) and reads `modified-artifact` until it
-    # is reinstalled — which is this file's grading doing its job, not a defect. The byte change is
+    # Re-cut IN PLACE — while 35 was UNSHIPPED. At the time, `origin/main` carried
+    # marker 34 and digest 90af077e…, so no install made from main could be carrying
+    # "marker 35, different bytes" and no `modified-artifact` grading could be tripped
+    # by re-cutting it. ⛔ THAT WINDOW IS CLOSED: 35 SHIPPED on main with #15026
+    # (`dea739e1ec`, digest cc698302…), so the entry below is FROZEN and re-cutting it
+    # now grades every install made from main as a blocking `modified-artifact` —
+    # a "local edit" the operator never made. A further byte edit MOVES the
+    # generation (that is what 36 is). A copy installed from an earlier head of this
+    # branch (`c623458ade`, capture digest b4854c9f…) reads `modified-artifact` while
+    # 35 is current and `stale-artifact` now that 36 is — either way it is
+    # reinstalled, which is this file's grading doing its job, not a defect. The byte change is
     # the #15026 review's comment corrections — the inverted `takeOverStdout` causal
     # claim (it runs only when `appMode != "interactive"`, so an interactive session
     # is polluted because NOTHING redirects `console.log`), the `hook-src-dir`
     # record's real owner (a shell-hook install; a Pi install writes none, #4680), and
     # the sweep's "nothing resolved" warning now naming `$TORTOISE_SRC_DIR`, the one
-    # route a Pi-only box can act on. Behaviour otherwise untouched. If generation 35
-    # ever ships, this entry is frozen and a further comment edit must move the
-    # generation.
+    # route a Pi-only box can act on. Behaviour otherwise untouched. 35 has since
+    # SHIPPED, so its entry is frozen and this narrative is history.
     #
     # SECOND re-cut of the same generation (same #15026 review, after the three
     # corrections above): the byte change is the `_liveSweepChildren` tracker plus
@@ -7675,7 +7678,9 @@ _GENERATION_DIGESTS = {
     # REGRESSION, not a pre-existing gap. The platform now decides what a console
     # script is (`_cliNames`, `.venv/Scripts/`, existence instead of an exec bit),
     # with `platform`/`delimiter` seams so the Windows shape is testable on POSIX.
-    # Still never shipped on main, so still a re-cut and not a bump.
+    # 35 was UNSHIPPED at the time, so that was a re-cut and not a bump — 35 has
+    # since SHIPPED (#15026, dea739e1ec), so the entry is frozen (see the note beside
+    # the `35:` digest below).
     #
     # FOURTH re-cut (same #15026 review, on the win32 fix itself): probing `.cmd`/
     # `.bat` while spawning them DIRECTLY is not a fix — Node's `process_wrap.cc`
@@ -7709,8 +7714,11 @@ _GENERATION_DIGESTS = {
     # added (the `cross-spawn` shape). The same byte set also stops `_wrapBatch`
     # reading `process.env.ComSpec` a second time — the resolver is a seam and must
     # see only the `env` it was handed, which is what made one suite row green on
-    # POSIX and red on every Windows host. Generation 35 has never shipped on `main`
-    # (main's marker is 34), so this re-cuts 35 in place under the entry's own rule.
+    # POSIX and red on every Windows host. Generation 35 was UNSHIPPED at the time
+    # (main's marker was then 34), so that in-place re-cut was legitimate under the
+    # entry's own rule — ⛔ 35 has since SHIPPED on main (#15026, dea739e1ec, digest
+    # cc698302…), so its entry is FROZEN and a further byte edit MOVES the generation
+    # (that is what 36 is).
     # Re-cut again here (#15026): `sweepSpawnArgs` returned `tail` for a NON-batch
     # CLI, which silently dropped the module rung's `-m tortoise` prefix — spawning
     # `python store-sync …`, inert forever on the checkout-only box #15002 was filed
@@ -7732,7 +7740,26 @@ _GENERATION_DIGESTS = {
     # Re-cut to the review's last point: an EMPTY token is unrepresentable too (it joins
     # to nothing, so `--cursor-dir` would swallow the following flag) and is refused —
     # a shorter line than intended is still a different parse.
+    # ⚠️ Generation 35 SHIPPED on `main` (#15026, commit dea739e1ec). Its bytes are
+    # frozen here at what main actually carries, and the follow-up moves to 36: a byte
+    # change under the SAME number makes `detect_artifact_install` grade every install
+    # made from main as `modified-artifact` — a BLOCKING "local edit" the operator never
+    # made. (Every in-place re-cut of 35 before the merge was legitimate precisely
+    # because 35 was unshipped then; that window closed when the PR merged.)
     35: "cc698302953b1c290ba53964c1f2d0b74d2e99e5e6d325f75791c0aaca461d84",
+    # Generation 36 (#15026 follow-up): the `text === _lastShownText` dedupe arm of
+    # `reportStatus()` returned WITHOUT disarming the held-back line, so a re-produced
+    # footer line left an older pending text whose timer then fired on top of the newer
+    # one — the footer settling on a superseded verdict while the durable record read
+    # `A, B, A`. Cleared there now, and the row that covered the sequence (which asserted
+    # the INVERTED expectation) is corrected. The read half moves with it (marker only).
+    # Re-cut IN PLACE (36 has NOT shipped), and the byte change is the `reportStatus()`
+    # docstring: it still promised that a held-back line is "pending, not lost — shown
+    # when the interval elapses", which this change makes false. A held line is pending
+    # in the DURABLE record, but it reaches the footer only unless a later production
+    # made it stale (the re-produced-shown-text supersession above, or a newer shown
+    # line). Comment-only on the behaviour; the bytes still move, so the digest does.
+    36: "346905d89f90d165bcb23f82ef01cf71c5898256032e357f923154dec4ff3d9a",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
@@ -7972,18 +7999,20 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # the PAIR as one contract and answers None when the two markers disagree, so
     # the read half carries the same number (the generation-24 precedent).
     34: "469eb352af535d6803f20917f6ab11d1f65b396aec838802fc1a086c7c5211b2",
-    # Generation 35 (#15002): NO behaviour change on the read half — the behaviour
-    # lives in the capture half — but `contract_version_for("pi")` grades the PAIR
-    # as one contract and answers None when the markers disagree. Its bytes move
-    # for the marker plus comment corrections from the #15026 review.
+    # Generation 35 (#15002) SHIPPED on `main` (#15026) — frozen at what main carries.
     35: "4e767754ec0e5b222724e52b2d1913f7d08501697a501f58415182e48409d38a",
+    # Generation 36 (#15026 follow-up): the read half has NO behaviour change — the
+    # behaviour lives in the capture half — but `contract_version_for("pi")` grades
+    # the PAIR as one contract and answers None when the markers disagree, so the
+    # read marker moves with it (marker-only bytes).
+    36: "9069cc23eba031492177bece2bd51c11d78dae57ea1c69da6e2c1f6f30891bf0",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    35, "4e767754ec0e5b222724e52b2d1913f7d08501697a501f58415182e48409d38a")
+    36, "9069cc23eba031492177bece2bd51c11d78dae57ea1c69da6e2c1f6f30891bf0")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():
@@ -8966,14 +8995,18 @@ def test_a_SHIPPED_generation_is_frozen_and_the_bump_is_why():
     # 33 is `main`'s, not this branch's: the markers moved past it and the entry is
     # the digest `main` ships. Both halves are asserted because either one alone is
     # satisfiable by a re-cut that blocks installs.
-    assert hook_install.read_hook_version(_PI_SRC) == 35, (
-        "the capture artifact must be a NEW generation, because 34 already shipped")
-    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 35, (
+    assert hook_install.read_hook_version(_PI_SRC) == 36, (
+        "the capture artifact must be a NEW generation, because 34 AND 35 already shipped")
+    assert hook_install.read_hook_version(_PI_READ_SEAM_SRC) == 36, (
         "the read seam moved with it")
-    assert _GENERATION_DIGESTS[34] != _GENERATION_DIGESTS[35], (
+    assert _GENERATION_DIGESTS[34] != _GENERATION_DIGESTS[36], (
         "generation 34 must NOT carry this branch's bytes — that is the re-cut that "
         "reads as modified-artifact for an install made from main")
-    assert _READ_SEAM_GENERATION_DIGESTS[34] != _READ_SEAM_GENERATION_DIGESTS[35]
+    assert _GENERATION_DIGESTS[35] != _GENERATION_DIGESTS[36], (
+        "nor may 35: it SHIPPED on main (#15026), so a byte change under its number "
+        "grades every install made from main as a blocking `modified-artifact`")
+    assert _READ_SEAM_GENERATION_DIGESTS[34] != _READ_SEAM_GENERATION_DIGESTS[36]
+    assert _READ_SEAM_GENERATION_DIGESTS[35] != _READ_SEAM_GENERATION_DIGESTS[36]
 
 
 def test_pi_symlink_refusal_receipt_states_the_seam_it_installed(home):
