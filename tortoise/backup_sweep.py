@@ -3405,8 +3405,18 @@ def run_backup_sweep(
         # stale value and write it" — the exact lowering this max exists to
         # prevent, and the rule the start-of-run read already enforces. Nothing
         # has been written at this point, so the run answers 503 and retries.
-        if accepted_peak is None and not definition_reseeded:
-            census_peak = max(census_peak, _census_peak(read_ops_state(storage)))
+        if accepted_peak is None:
+            # ⛔ A RE-SEED may only lower the mark while the on-disk value is
+            # still the OTHER definition's — the same rule `_noop_ops_state`
+            # applies to its own re-seed. Skipping the max outright on a re-seed
+            # would let a peer that already re-seeded and finished first (writing
+            # a peak stamped with THIS definition) have it lowered to our own
+            # `len(org_ids)` with no comparison at all, in the SILENT direction.
+            on_disk = read_ops_state(storage)
+            disk_stamp = (on_disk.get(_CENSUS_PEAK_SOURCE_KEY)
+                          if isinstance(on_disk, dict) else None)
+            if not definition_reseeded or disk_stamp == this_source:
+                census_peak = max(census_peak, _census_peak(on_disk))
         _write_json(
             storage, OPS_STATE_KEY,
             {
