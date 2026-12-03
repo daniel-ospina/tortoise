@@ -330,14 +330,20 @@ verdict never implies data loss and never blocks a retry; it only stops the
   and a MIXED pass, one raising entry beside one deferred entry, is a crash verdict
   from the spool rule ONLY when the raise happens before the attempt is counted
   (turn read, digest). ⛔ A raise FROM the POST is counted as an attempt, so with
-  `filed == 0` the relation is `attempted - capacity_refusals = raises +
-  NON-capacity deferrals`, and the rule `failures >= attempted - capacity_refusals`
-  therefore cannot fire only when a **non-capacity** deferral coexists (a capacity
-  refusal bumps `attempted`, `deferred` AND `capacity_refusals`, so it cancels out —
+  `filed == 0` every attempt contributes one `attempted` (a capacity refusal
+  re-attempts the same entry) and the relation is `attempted - capacity_refusals =
+  raises + NON-capacity deferrals + attempts that are NEITHER` — a quarantine for a
+  non-keepable status, or a body a concurrent flush filed. The rule `failures >=
+  attempted - capacity_refusals` therefore cannot fire while **any** of those
+  coexists, and ⛔ not only a non-capacity deferral: those last attempts are not
+  deferrals (`deferred` stays flat) and suppress it identically. What cancels out is
+  a capacity refusal — it bumps `attempted`, `deferred` AND `capacity_refusals` —
   measured: `attempted=5, deferred=5, capacity_refusals=4, failures=1` is still
-  `filing_crashed=True`). Measured for the transport case: 1 raise + 1 transport
+  `filing_crashed=True`. Measured for the transport case: 1 raise + 1 transport
   deferral persisted `{ok: true, reason: null}` with the crashed entry still
-  unfiled. That residual is `#15053`'s (its denominator includes failures that
+  unfiled, and 1 raise + 1 permanent rejection -> `attempted=2, deferred=1,
+  discarded=[entry_failed, http_rejected]` -> `filing_crashed=False`. That residual
+  is `#15053`'s (its denominator includes failures that
   never raised) and is recorded there; the spool rule's own docstring now states the
   qualifier instead of claiming every mixed pass.)
 
