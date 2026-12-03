@@ -965,12 +965,24 @@ def _superseded_below_successor(ann: list[dict], *,
     prv = [-1, *range(n - 1)]
     head = 0
     tag = [i * _TAG_SPACE for i in range(n)]
-    if page_limit is None or page_limit >= n:
+    if page_limit is None:
         edge = None          # no page is being cut: the guard never fires
-    elif page_limit <= 0:
-        edge = -2            # nothing served: the guard always fires
     else:
-        edge = page_limit - 1
+        # ⛔ ``ceil``, and the comparison is on the CEILING: ``page_limit`` may
+        # be a FLOAT (the MCP door passes ``limit`` straight through and the
+        # caller's only gate is a range check, so ``"limit": 2.0`` arrives as
+        # ``2.0``). The shipped guard compared a POSITION against it, so for
+        # ``2.5`` the last SERVED position is 2 — not 1 (truncation) and not the
+        # row at 2.5 (an index). And when the ceiling reaches ``n`` the whole
+        # page is served, which is ``None``: leaving ``edge`` at ``n - 1`` there
+        # lets the pop-step advance it to ``-1`` and silently alias ``tag[-1]``.
+        last_served = math.ceil(page_limit) - 1
+        if last_served < 0:
+            edge = -2        # nothing served: the guard always fires
+        elif last_served >= n - 1:
+            edge = None      # the last row is served: no page is being cut
+        else:
+            edge = last_served
     for depth in sorted(by_depth):
         for k in by_depth[depth]:
             s = where[succ_of[k]]

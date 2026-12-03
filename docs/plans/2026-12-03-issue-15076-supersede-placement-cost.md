@@ -108,19 +108,29 @@ row index k : a position in ``ann``; its successor's row index is ``s = where[su
               ⛔ never re-derived by a positional scan — that would restore the quadratic term
 ```
 
-⛔ **`edge`'s INITIALISATION is load-bearing, and so is the `None` gate on both mutations.** Exactly as
-the validated prototype (stated here in full, with its clamp and both gates — a `/tmp` path is not an
-authority a dispatched builder can read, since the child's `/tmp` did not contain it):
+⛔ **`edge`'s INITIALISATION is load-bearing, and so are the gates on both mutations.** The shipped
+form is stated here in full, WITH the real-valued fix the code review added — a `/tmp` path is not an
+authority a dispatched builder can read, and the pre-review form below it (an `int` comparison) is the
+one that raised `TypeError` on a float limit:
 
 ```text
-if page_limit is None or page_limit >= n:  edge = None   # no page is being cut
-elif page_limit <= 0:                     edge = -2      # nothing served: guard always fires
-else:                                     edge = page_limit - 1
+if page_limit is None:                 edge = None   # no page is being cut
+else:
+    last_served = math.ceil(page_limit) - 1           # page_limit may be a FLOAT
+    if last_served < 0:                edge = -2      # nothing served: guard always fires
+    elif last_served >= n - 1:         edge = None   # the whole page is served
+    else:                              edge = last_served
 ```
+
+⛔ `ceil`, and the comparison is on the CEILING, not on `page_limit`: the shipped guard compared a
+POSITION against the limit (`there >= page_limit`), which accepted any real, so `2.5` means positions
+`0..2` are served and the edge is 2 — truncating would serve one row fewer. And when the ceiling reaches
+`n` the whole page is served, which is `None`: leaving `edge` at `n - 1` there lets the pop-step advance
+it to `-1` and silently alias `tag[-1]`/`prv[-1]`.
 
 Both edge mutations in steps 3–4 are gated `if edge is not None and edge != -2:` (the `-2` case is
 already `continue`d by step 2). ⛔ Skipping the clamp is not a simplification: with `page_limit == n`
-(equivalently `page_limit >= n`) `edge` starts at the LAST row and the pop-step advances it to `-1`,
+`edge` starts at the LAST row and the pop-step advances it to `-1`,
 after which `tag[edge]` / `prv[edge]` silently alias the LAST array element — measured **3 248 order
 mismatches over 60 000 random pages forced to `page_limit == n`** (and on the mixed generator with the
 clamp removed: **1 541 mismatches + 1 329 `IndexError`s** at `page_limit = n+1`). With the clamp and the
