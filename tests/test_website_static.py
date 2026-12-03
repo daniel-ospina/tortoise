@@ -15797,13 +15797,43 @@ _HERO_VIDEO_ID_RE = re.compile(r"#video(?![\w-])")
 #: keeps `.video` (the component's CLASS) out.
 _HERO_VIDEO_TYPE_RE = re.compile(r"(?<![\w.#-])video(?![\w-])")
 
-#: The FOUR legacy one-colon pseudo-elements CSS still accepts (`::before` and
-#: `:before` are the same thing). A rule whose subject ends in one styles a
-#: GENERATED box, not the element, so `object-fit` on it is inert — measured
-#: GREEN for `#video:fullscreen:before` before this existed (#15049 review
-#: cycle 6, finding 3).
+#: The legal `object-fit` keywords. A value outside this set is DROPPED by the
+#: UA, so it never competes with the sheet (#15049 review 16, finding 4).
+_OBJECT_FIT_KEYWORDS = ("fill", "contain", "cover", "none", "scale-down")
+
+
+#: The FOUR legacy one-colon pseudo-elements CSS still accepts — kept because
+#: `_selector_subject` and the docstrings refer to them. ⛔ THE REJECTION THAT
+#: USED TO SIT ON THIS (in `_targets_hero_video`) WAS DELETED: `_has_only_
+#: fullscreen_state` already refuses any residual pseudo-class, so
+#: `#video:fullscreen:before` is caught there, and keeping a second owner left a
+#: predicate whose removal changed NO row (#15049 review 16, finding 2,
+#: measured: removing the branch kept 8/8 GREEN while the `:before` page still
+#: reddened). One owner per predicate, no dead reader.
 _LEGACY_PSEUDO_ELEMENT_RE = re.compile(
     r":(?:before|after|first-line|first-letter)(?![\w-])", re.IGNORECASE)
+
+
+def _names_no_element(selector: str) -> bool:
+    """Does `selector`'s subject name NO type, id or class — only `*`, attributes
+    and pseudo-classes?
+
+    ⛔ SUCH A SUBJECT CAN MATCH THE HERO, so it is a CANDIDATE rather than "not
+    the hero" (#15049 review 16, finding 1, measured). `#video-frame >
+    *:fullscreen` matches the video — it IS a child of `#video-frame` and IS the
+    fullscreen element — at specificity `(1,1,0)`, TYING `#video:fullscreen` and
+    winning on order of appearance, so `cover` comes back and every row
+    certified the letterbox while `_targets_hero_video` discarded the rule. A
+    subject that DOES name a type/id/class keeps the narrow rules in
+    `_targets_hero_video`, so nothing that fails closed today starts failing
+    open.
+    """
+    stripped = re.sub(r"\[[^\]]*\]", " ", selector)
+    stripped = _functional_pseudos_blanked(
+        stripped, ("not", "is", "where", "has", "matches"))
+    stripped = re.sub(r"::?[\w-]+", " ", stripped)
+    stripped = stripped.replace("*", " ")
+    return not re.search(r"[A-Za-z0-9_.#-]", stripped)
 
 
 def _selector_subject(selector: str) -> str:
@@ -15867,7 +15897,12 @@ def _targets_hero_video(selector: str) -> bool:
     if _HERO_VIDEO_ID_RE.search(subject):
         return True
     if not _HERO_VIDEO_TYPE_RE.search(subject):
-        return False
+        # ⛔ A SUBJECT THAT NAMES NO ELEMENT IS A CANDIDATE, NOT "NOT THE HERO"
+        # (#15049 review 16, finding 1, measured): `#video-frame >
+        # *:fullscreen` matches the video at a tie with `#video:fullscreen` and
+        # wins on order, restoring the crop — invisible while it was discarded
+        # here. Anything that names a type/id/class keeps the narrow rules below.
+        return _names_no_element(subject)
     # ⛔ A CLASS-QUALIFIED TYPE IS NOT THE HERO (#15049 review 9, finding 1,
     # measured). `video.thumb` names SOME video on the page; crediting it let a
     # `contain` on an unrelated element satisfy the page's `blocked_by`, so a
@@ -17772,8 +17807,16 @@ class TestHeroVideoFullscreenLetterboxes:
                 # check. `cover` is also not `object-fit`'s initial value (`fill`
                 # is), so it is not "the inline default" either.
                 inline_fit = _hero_video_inline_object_fit(css)
-                if (inline_fit is not None
-                        and inline_fit.strip().lower() not in ("", "contain")):
+                # ⛔ AN INVALID VALUE IS DROPPED, SO IT NEVER COMPETES (#15049
+                # review 16, finding 4, measured). `style="object-fit: bogus"`
+                # is not a declaration a UA keeps, so the sheet's `contain`
+                # applies and the page is correct — yet this branch REDded it
+                # with a message asserting the crop comes back. Grade the
+                # COMPUTED EFFECT: only a legal keyword competes.
+                _inline_legal = (inline_fit or "").strip().lower() in (
+                    _OBJECT_FIT_KEYWORDS)
+                if (_inline_legal
+                        and inline_fit.strip().lower() != "contain"):
                     # ⛔ AN ELEMENT-ATTACHED `!important` IS UNBEATABLE (#15049
                     # review 15, finding 1, measured). The message below used to
                     # tell the maintainer to add `contain !important` to the
@@ -17959,10 +18002,14 @@ class TestHeroVideoFullscreenLetterboxes:
             # owner's ruling, the one a false block must never touch.
             assert (inline_style or "").strip().lower() in ("", "cover"), (
                 f"{name}: the hero `<video>` tag carries "
-                f"`style=\"object-fit: {inline_style}\"`. An inline declaration "
-                "out-ranks every rule in the sheet, so this letterboxes the "
-                "224px-wide 9/16 frame — the appearance the owner ruled on "
-                "2026-11-26 must not change.")
+                f"`style=\"object-fit: {inline_style}\"`. This row pins the "
+                "DECLARATION, not the pixels: the owner ruled on 2026-11-26 "
+                "that this inline appearance is correct, so any edit to it is "
+                "refused — `contain` would visibly change the 224px-wide 9/16 "
+                "frame, and even a value a UA would DROP (`object-fit: bogus`) "
+                "is refused, because the point of the pin is to make an "
+                "accidental edit visible rather than to model what the "
+                "engine would compute from it.")
             # ⛔ NO `is not None` GUARD HERE (#15049 review 11, finding 6,
             # measured). `declaring` was asserted non-empty above, and every
             # rule in it satisfies this reader's own member filter (a bare
@@ -18025,7 +18072,22 @@ class TestHeroVideoFullscreenLetterboxes:
             "video.thumb:fullscreen { object-fit: contain }") == {}, (
             "`video.thumb` names SOME video, not the hero — crediting it let "
             "an unrelated element satisfy the page's coverage.")
-        # 3. A near-miss spelling is not a spelling (review 11, f2).
+        # 3. A near-miss spelling is not a spelling (review 11, f2) — graded on
+        # the HELPER, because the page-level shapes are refused one predicate
+        # earlier (`_has_only_fullscreen_state`), so a page pin would not vary
+        # with this predicate (#15049 review 16, finding 3, measured).
+        assert _names_spelling("#video:fullscreen", ":fullscreen")
+        assert not _names_spelling("#video:fullscreenx", ":fullscreen"), (
+            "`#video:fullscreenx` parses in NO engine; a substring test credits "
+            "it as the state.")
+        assert not _names_spelling(
+            "#video:-webkit-fullscreen", ":-webkit-full-screen"), (
+            "`:-webkit-fullscreen` (no second hyphen) is a plausible typo of "
+            "the spelling this PR mandates and parses nowhere.")
+        assert not _names_spelling("#video:-webkit-full-screen",
+                                   ":fullscreen"), (
+            "the prefixed spelling is not the unprefixed one.")
+        # …and the reader-level shape stays refused.
         for near_miss in ("#video:-webkit-fullscreen",
                           "#video:full-screen",
                           "#video:fullscreenx"):
@@ -18074,6 +18136,38 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"this row cannot find the fullscreen rule in {rewrite!r}. "
                 "A literal `#video:...` regex misses it, which is the "
                 "false RED (#15049 review 12, finding 2).")
+
+        # ⛔ THREE MORE PREDICATES THAT CITED A MEASURED FALSE PASS AND WERE
+        # STILL UNPINNED (#15049 review 16, finding 2). Each revert kept 8/8
+        # GREEN while the shape it protects went back to reading as coverage —
+        # so each is graded on the VALUE it returns, not on a page shape another
+        # predicate already refuses.
+        #   * `:not()`/`:has()` take their argument's specificity (Selectors 4
+        #     §4.3, §4.5), and ranking them unmodellable-MAXIMAL hides the case
+        #     that matters: `#video:not(.paused):fullscreen` (1,2,0) LOSES to a
+        #     later `.video .frame #video:fullscreen` (1,3,0) `cover` in a
+        #     browser. Dropping `not|has` from the forgiving set makes this
+        #     `None` (rank MAXIMAL), which read the losing `contain` as the fix.
+        assert _fullscreen_specificity("#video:not(.paused):fullscreen") == (
+            1, 2, 0), (
+            "`:not()`/`:has()` must contribute their most specific argument's "
+            "specificity — otherwise a `contain` that a stronger `cover` beats "
+            "is read as the page's answer.")
+        assert _fullscreen_specificity(
+            "#video:fullscreen:has(.played)") == (1, 2, 0), (
+            "`:has(.played)` is (1,2,0) too, and the hero has no element "
+            "children — it can never match, so it is not coverage.")
+        #   * `:is()`/`:where()` are blanked ONLY when they hold a spelling;
+        #     blanking them wholesale reads `:fullscreen:is(.paused)` — a rule
+        #     that can never match the hero (no class) — as coverage.
+        assert not _has_only_fullscreen_state("#video:fullscreen:is(.paused)"), (
+            "`:is(.paused)` is a POSITIVE condition the hero never satisfies; "
+            "only a state spelling inside `:is()`/`:where()` may be blanked.")
+        assert _has_only_fullscreen_state(
+            "#video:is(:fullscreen, :-webkit-full-screen)"), (
+            "a spelling INSIDE `:is()` is still the state — that rule matches.")
+        assert _has_only_fullscreen_state("#video:fullscreen:not(.paused)"), (
+            "`:not()` is a NEGATIVE condition, safe to blank: it stays the fix.")
 
     def test_the_base_scope_questions_answer_the_cascade_and_not_presence(
             self):
