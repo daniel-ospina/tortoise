@@ -1464,17 +1464,37 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     #: `else`/`elif` runs on a RED reading. Found once, by `if`/`fi` DEPTH from the guard's
     #: line, so a nested `if`'s own `else` is not mistaken for the guard's.
     def _guard_else_start() -> int | None:
+        # ⛔ THE SAME GRAMMAR `_green_arm_line_span` READS, NOT A SECOND ONE (#15023 review,
+        # P2 — MEASURED). Counting `^if`/`^fi` at COLUMN 0 only, with no comment or
+        # quoted-span blanking, is a weaker lexer than the authoritative span reader, and the
+        # mismatch silently DISABLES this rule: bash's ordinary one-line
+        # `if true; then :; fi` inside the arm bumped the depth and never decremented it, so
+        # the guard's real `else` was read at depth 2, `_else_start` came back None, and the
+        # guard's negative branch — where a resolve runs on a RED reading — was classified
+        # INSIDE again (MEASURED: real pin PASSED, `bash -n` rc=0 on the mutant).
+        #
+        # So: blank `#` comments and quoted spans with `_bash_code_text`, count `if`/`fi` PER
+        # LINE with the same `_IF_OPENER_RE`/`_FI_CLOSER_TAIL_RE` the span reader uses (a
+        # balanced one-liner is therefore neutral), and match `else`/`elif` as a RESERVED
+        # WORD at ANY column — requiring whitespace or `;` after it, so a `case` arm spelled
+        # `else)` is a pattern and not the guard's branch (that shape was MEASURED as a false
+        # BLOCK under the column-0 rule).
         _depth = 0
         for _i in range(guard_start, guard_end + 1):
-            _s = lines[_i].strip()
-            if re.match(r"^if\b", _s):
-                _depth += 1
+            _code = _bash_code_text(lines[_i])
+            if _code is None:
+                return None                     # unmatched quote: unreadable, do not guess
+            if _i == guard_start:
+                _depth = 1                      # the guard line opens the arm's own `if`
                 continue
-            if re.match(r"^fi\b", _s):
-                _depth -= 1
-                continue
-            if _depth == 1 and re.match(r"^(?:else|elif)\b", _s):
+            if _depth == 1 and re.search(r"(?<![\w.])e(?:lse|li(?:f)?)(?=[\s;]|$)", _code):
                 return _i
+            _opens = len(_IF_OPENER_RE.findall(_code))
+            _closers = sum(1 for _m in re.finditer(r"\bfi\b", _code)
+                           if _FI_CLOSER_TAIL_RE.match(_code, _m.end()))
+            _depth += _opens - _closers
+            if _depth <= 0:
+                return None                     # the arm already closed — no branch
         return None
 
     _else_start = _guard_else_start()
@@ -5468,7 +5488,21 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # NON-VACUITY: the branch really is inside the `if … fi` span, so a scan that only
         # asks "is this line between the guard and its `fi`" MUST accept it. If it does not,
         # this row is grading the wrong thing.
+        #
+        # ⛔ ASSERT THE INSERTED LINE'S POSITION, NOT `_s < _e` (#15023 review, P3 —
+        # MEASURED). `_green_arm_line_span` only ever returns `(start, j)` with `j >= start + 1`,
+        # so `assert _s < _e` is a TAUTOLOGY — it was measured still passing with the branch
+        # inserted AFTER the span, where the row is green for the unrelated reason that the
+        # resolve is simply outside the block. The position of the branch is what makes the
+        # row mean what its name says.
         _s, _e = _green_arm_line_span(mutated.read_text(encoding="utf-8").splitlines())
-        assert _s < _e, "the mutated step no longer yields an arm span"
+        _else_at = next(
+            _i for _i, _ln in enumerate(
+                mutated.read_text(encoding="utf-8").splitlines())
+            if _ln.strip() == "else")
+        assert _s < _else_at < _e, (
+            "the crafted `else` is NOT inside the guard's `if … fi` span, so this row is "
+            f"grading a resolve that is merely outside the block: span=({_s}, {_e}), "
+            f"else at {_else_at}")
         with pytest.raises(AssertionError, match="RED reading"):
             TestARedReadingStillFailsLoudly().test_no_ledger_resolve_is_reachable_from_a_red_reading()
