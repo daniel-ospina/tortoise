@@ -5423,6 +5423,35 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
         assert check_pair("Marketing takes 0.5% of the advertising budget.",
                           "Sales takes 99.9% of the advertising budget.") is not None
 
+    def test_a_trailing_stop_run_is_not_a_decimal_point(self) -> None:
+        """#15045 re-review, P1 — the SAME wrong-number class, one character to the left.
+
+        The leading-dot arm guarded only the LEFT-INTERIOR case (`\d[.,]`), so the LAST dot
+        of a stop run was read as a decimal point and the share was typed ten times too
+        SMALL. Both forms below are silent on base `de39a8bba55` reading `5`, and the second
+        is the module's forbidden outcome in BOTH directions at once: a wrong number on the
+        public `extract_quantities` entry point (`1/2` where the text says `5`) and a REAL
+        over-allocation (`99.4 + 5 = 104.4`) recorded nowhere.
+
+        ⛔ MUTANT: restore `(?P<leaddot>\.(?=\d))?` (drop the `(?<![\w.])`) and every row here
+        reddens while the `.5%` rows above stay green — which is why the two spellings need
+        two pins: the decimal point and the stop run are the same character.
+        """
+        for spelling in ("Sales takes...5% of the budget.",
+                         "Sales takes..5% of the budget."):
+            assert [(str(q.value), q.unit) for q in extract_quantities(spelling)] == [
+                ("5", "pct:budget")], f"a stop run was read as a decimal point: {spelling!r}"
+            # …and the real conflict it had silenced fires again.
+            assert check_pair("Engineering takes 99.4% of the budget.", spelling) is not None
+        # ⛔ AND THE FIX IS NARROW ON PURPOSE — IT DOES NOT TOUCH A DOT ATTACHED TO A WORD.
+        # `takes.50%` reading **0.50 %** is a RECORDED DECISION of this change (an #14978 test
+        # pinned the opposite and was corrected; see the PR body and
+        # `test_a_punctuation_neighbour_does_not_hide_a_share`, which the full suite reddens if
+        # this lookbehind is widened to `[\w.]`). Pinned here so a later reader cannot "tighten"
+        # the guard by widening it and take that decision with it.
+        assert [(str(q.value), q.unit) for q in extract_quantities(
+            "Sales takes.50% of the budget.")] == [("1/2", "pct:budget")]
+
     def test_an_over_long_run_yields_no_quantity_rather_than_a_truncated_one(self) -> None:
         # The wrong answer round 43 closed: the interior match typed 19 digits of a 20.
         assert check_pair("Engineering takes 60% of the budget.",
@@ -5655,6 +5684,69 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
                         "The Acme licence has 30 seats reserved (as the ceiling on headcount)."):
             assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
                 f"the exemption stopped working for its own shape: {ceiling!r}")
+
+    #: ⛔ A QUALIFIER OPENED BY AN ADJECTIVE NAMES NO VALUE, SO THE FIGURE IS THE CEILING
+    #: (#15045 re-review, P2). `subject to …`, `net of …`, `pro rata` are not in the closed
+    #: `-ed` participle list because they are not verbs, so the postmodifier test refused them
+    #: and a REAL `35 > 30` that base `de39a8bba55` recorded was lost — the fail-closed
+    #: direction this file calls worse than a fabrication, because `held_pairs` then vetoes the
+    #: extraction arm's own NAND and the conflict is recorded NOWHERE.
+    #: ⛔ `plus` / `save` are deliberately ABSENT: they are CONJUNCTIONS, and a conjunction
+    #: after the marker is refused on purpose (the rule stated above `_CEILING_POSTMODIFIER`).
+    ADJECTIVAL_QUALIFIER = (
+        ", subject to review.",
+        ", subject to the terms below.",
+        ", net of fees.",
+        ", net of any rebate.",
+        ", pro rata.",
+    )
+
+    def test_an_adjectival_qualifier_still_states_the_ceiling(self) -> None:
+        """⛔ MUTANT: drop `subject|net|pro` from `_CEILING_POSTMODIFIER` and every row here
+        goes silent while the `as amended` rows keep firing — a recall hole with a green suite.
+
+        Measured on `dae097c1cc` before this fix: all five rows `base=FIRES / head=silent`.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in self.ADJECTIVAL_QUALIFIER:
+            ceiling = "The Acme licence has 30 seats reserved as the ceiling" + tail
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"an adjectival qualifier was refused, so a real 35 > 30 is recorded nowhere: "
+                f"{ceiling!r}")
+
+    #: ⛔ A FIGURE STATED IN THE NEXT SENTENCE IS STILL THIS MARKER'S FIGURE (#15045 re-review,
+    #: P1). A contract states the ceiling in one sentence and its figure in the next, and the
+    #: value test read only the marker's OWN sentence — so the smaller figure was promoted to a
+    #: capacity. Silent on base `de39a8bba55` (its punctuation lookahead refused every
+    #: postmodifier), it minted `12 > 8` on `dae097c1cc` (8 + 12 = 20 <= 20).
+    #: ⚠️ The last row is a PRE-EXISTING fabrication — base `de39a8bba55` writes `12 > 8` for the
+    #: terminal spelling — which this rule closes as well.
+    NEXT_SENTENCE_VALUE = (
+        "The Acme licence has 8 seats reserved as the ceiling on headcount. The contract sets it at 20.",
+        "The Acme licence has 8 seats reserved as the ceiling agreed in the contract. Its maximum is 20.",
+        "The Acme licence has 8 seats reserved as the ceiling for contractors. It is capped at 20.",
+        # …and with NO postmodifier at all — the arm was already wrong on base.
+        "The Acme licence has 8 seats reserved as the ceiling. The contract sets it at 20.",
+    )
+
+    def test_a_figure_stated_in_the_next_sentence_is_not_replaced(self) -> None:
+        """⛔ MUTANT: delete the `_CEILING_VALUE_ANAPHOR` lookahead in `_ceiling_marker_governs`
+        and all four rows mint `12 > 8` again, while every other row in this file stays green.
+
+        ⛔ AND THE LOOKAHEAD MUST STAY ANAPHOR-BOUND: widening it to "any value in the next
+        sentence" silences a ceiling whose follow-up merely mentions a number, which the second
+        half of this test pins.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for ceiling in self.NEXT_SENTENCE_VALUE:
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"the declared bound of 20 was replaced by 8: {ceiling!r}")
+        # A follow-up sentence that is NOT about this figure must not cost the ceiling — this is
+        # a real `35 > 30` and it stays recorded.
+        assert check_pair(
+            "The Acme licence has 30 seats reserved as the ceiling on headcount. We have 3 sites.",
+            "Thirty-five people need access to the Acme licence.",
+            constraints=[self.CAP]) is not None
 
     def test_a_marker_that_a_following_clause_subjects_never_promotes_an_allocation(self) -> None:
         demand = "Twelve people need access to the Acme licence."
@@ -5932,6 +6024,21 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             "agreed in Acme v. Beta, which set it at 20.",
             "in Art. VI, which sets it at 20.",
             "per Sched. A, which states 20 seats.",
+            # ⛔ THE DESIGNATOR CLASS IS CLOSED BY `_ABBREVIATIONS`, SO EVERY COMMON MEMBER
+            # NEEDS ITS ENTRY (#15045 re-review, P1). `_statement_prefix` ends a statement at a
+            # stop followed by a capitalised word, so `per Exh. Alpha, which sets 20 seats` split
+            # at `per Exh` and the value stated in the marker's OWN sentence was cut away. All
+            # nine were silent on base `de39a8bba55` and minted `12 > 8` on `dae097c1cc`:
+            #     Exh. / Ch. / Annex. / App. / Tab. / Vol. / Cl. / Reg. / Co.
+            "per Exh. Alpha, which sets 20 seats.",
+            "per Ch. Alpha, which sets 20 seats.",
+            "per Annex. Alpha, which sets 20 seats.",
+            "per App. Alpha, which sets 20 seats.",
+            "per Tab. Alpha, which sets 20 seats.",
+            "per Vol. Alpha, which sets 20 seats.",
+            "per Cl. Alpha, which sets 20 seats.",
+            "per Reg. Alpha, which sets 20 seats.",
+            "per Co. Alpha, which sets 20 seats.",
             "agreed by J. Smith, who set it at 20.",
         ):
             row = f"The Acme licence has 8 seats reserved as the ceiling {tail}"
@@ -6079,6 +6186,16 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         dot = extract_quantities("Between .5% and 2% of the budget.")
         zero = extract_quantities("Between 0.5% and 2% of the budget.")
         assert [(q.value, q.unit) for q in dot] == [(q.value, q.unit) for q in zero]
+        # ⛔ THE `N to .5` SPELLING IS THE SAME FACT AND WAS STILL TWO TYPINGS (#15045
+        # re-review, P2): `_RANGE_BEFORE` was made leading-dot aware and `_RANGE_AFTER` was
+        # left spelling its own `\d[\d.,]*`, so the `.5` END of a range was invisible to the
+        # after-test. Measured on `dae097c1cc`: `3% to .5%` kept `3` as an EXACT share with its
+        # partner dropped while `3% to 0.5%` refused the range — a wrong reading of a range on
+        # the spelling that lost the dot. The two ends are one rule via `_RANGE_DIGITS`.
+        for spelling in ("Marketing takes 3% to .5% of the budget.",
+                         "Marketing takes 3% to 0.5% of the budget."):
+            assert [(str(q.value), q.unit) for q in extract_quantities(spelling)] == [], (
+                f"the two ends of a range type differently: {spelling!r}")
 
     #: ⛔ A KNOWN FAIL-OPEN, PINNED AS `xfail` RATHER THAN ASSERTED AWAY (#15045 re-review, P1).
     #:

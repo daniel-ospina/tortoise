@@ -577,7 +577,22 @@ _CEILING_POSTMODIFIER = re.compile(
     # loss on the class this file calls worse than a fabrication (the conflict is then recorded
     # NOWHERE, because `held_pairs` vetoes the extraction arm's own NAND).
     r"(?:on|for|of|in|under|per|at|to|by|with|from|across|within|about|over|between"
-    r"|during|through|throughout|as)\b"
+    r"|during|through|throughout|as"
+    # ⛔ A QUALIFIER INTRODUCED BY AN ADJECTIVE IS STILL A POSTMODIFIER (#15045 re-review, P2).
+    # `subject to review` / `net of fees` / `pro rata` name no value and keep the figure as the
+    # HEAD of `as the ceiling`, so the figure IS the ceiling — and refusing them LOST a real
+    # `35 > 30` that base `de39a8bba55` recorded, which is the fail-closed direction this file
+    # calls worse than a fabrication (`held_pairs` then vetoes the extraction arm's own NAND, so
+    # the conflict is recorded NOWHERE). Measured on `dae097c1cc`:
+    #
+    #     "…30 seats reserved as the ceiling, subject to review."      base=FIRES head=silent
+    #     "…30 seats reserved as the ceiling, subject to the terms below."           head=silent
+    #     "…30 seats reserved as the ceiling, net of fees."                        head=silent
+    #
+    # These three are NOT the `-ed` finite-verb hole above: none is a verb, and each opens a
+    # phrase about the noun. `plus`/`save` are deliberately NOT added — they are CONJUNCTIONS,
+    # and the rule stated above refuses a conjunction after the marker on purpose.
+    r"|subject|net|pro)\b"
     # …or a reduced relative: a PARTICIPLE FROM A CLOSED LIST (#15045 review, P1). `-ed` was
     # open (`\w+(?:ed|ing)\b`), so it admitted a FINITE PAST-TENSE verb wherever the `as` was
     # TEMPORAL rather than a complement — measured, `as the ceiling increased with the team` /
@@ -665,6 +680,31 @@ _CEILING_ADJECTIVAL = re.compile(
 #: it is not: ANY reference carrying a number loses the ceiling, so `as the ceiling in section 2`,
 #: `for the 3 sites`, `for the 2027 contract`, `in Q3 2027`, `for the 12-month term` are all
 #: refused. A lost conflict, never a wrong one.
+#: ⛔ A VALUE STATED ONE SENTENCE LATER IS STILL A VALUE FOR THE MARKER (#15045 re-review, P1).
+#: `_statement_prefix` bounds the marker's statement at its sentence end, and the value test then
+#: reads only that statement. A sentence that states a ceiling in one sentence and its FIGURE in
+#: the next is ordinary contract prose, and the marker was promoted to a capacity on the smaller
+#: figure:
+#:
+#:     "The Acme licence has 8 seats reserved as the ceiling on headcount.
+#:      The contract sets it at 20."        beside "Twelve people need access"
+#:     base `de39a8bba55` -> silent (the punctuation lookahead refused any postmodifier)
+#:     `dae097c1cc`        -> writes `12 > 8`   (8 + 12 = 20 <= 20 is satisfiable)
+#:
+#: ⛔ THE LOOKAHEAD IS ANAPHOR-BOUND ON PURPOSE. Extending the value test to "the next sentence"
+#: unconditionally would silence every ceiling whose follow-up sentence mentions a number
+#: (`… as the ceiling on headcount. We have five teams.`) — a large recall loss to close one
+#: fabrication. What makes the next sentence a statement ABOUT this figure is a BACK-REFERENCE
+#: (`it`, `this`, `the same`, `the ceiling`, `the cap`, …) carrying a value; an English pronoun
+#: and the marker's own noun are both CLOSED classes, which is the difference between this rule
+#: and the open-ended verb list `_CEILING_PREDICATE` that this file twice refused to grow.
+#: ⚠️ RESIDUAL, fail-closed: an unrelated sentence that happens to back-reference a pronoun and
+#: carry a number costs that ceiling (silence, the direction this module prefers).
+_CEILING_VALUE_ANAPHOR = re.compile(
+    r"\b(?:it|its|this|that|these|those"
+    r"|the\s+(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum))\b",
+    re.IGNORECASE)
+
 _CEILING_CARRIES_A_VALUE = re.compile(
     r"\d"
     # a quantity determiner or a number noun: `a hundred`, `half`, `a dozen`, `a score`.
@@ -873,6 +913,13 @@ def _ceiling_marker_governs(after: str) -> bool:
     # sentence: it cannot cut a statement short, and a value stated late in its own sentence is
     # still its own value.
     tail = _statement_prefix(rest)
+    # ⛔ AND THE STATEMENT DOES NOT ALWAYS END AT ITS FIRST STOP (#15045 re-review, P1): a figure
+    # stated in the NEXT sentence is a value FOR THIS MARKER, and reading only the marker's own
+    # sentence promoted the smaller figure to a capacity. See `_CEILING_VALUE_ANAPHOR`.
+    continuation = _statement_prefix(rest[len(tail):].lstrip(" .!?;:,\t"))
+    if (continuation and _CEILING_VALUE_ANAPHOR.search(continuation)
+            and _CEILING_CARRIES_A_VALUE.search(continuation)):
+        return False
     # ⛔ THE VALUE TEST READS THAT SAME SENTENCE-BOUNDED TAIL, NOT A CHARACTER WINDOW AND NOT AN
     # UNSLIT SLICE (#15045 review, P1 — and the earlier comment here claimed "one unsplit
     # window" while the code read the split product, which is the kind of doc/code divergence
@@ -1405,6 +1452,16 @@ _ABBREVIATIONS = frozenset({
     # lexicon already carried. Adding them HERE rather than in the marker seam is the point:
     # the clause splitter had the identical hole, so both seams are fixed by one entry.
     "sched", "ex", "art", "para", "v",
+    # ⛔ THE DESIGNATOR CLASS IS CLOSED BY THIS LEXICON, SO IT MUST CARRY THE COMMON ONES
+    # (#15045 re-review, P1). `_statement_prefix` splits a statement at a stop followed by a
+    # capitalised word, so `per Exh. Alpha, which sets 20 seats` split at `per Exh` and the
+    # value stated in the marker's OWN sentence was cut away — the extent bound then found a
+    # two-token tail and granted the exemption. All NINE below are silent on base
+    # `de39a8bba55` and MINT `12 > 8` on this branch (8 + 12 = 20 <= 20):
+    #     Exh. / Ch. / Annex. / App. / Tab. / Vol. / Cl. / Reg. / Co.
+    # The lexicon is where the fix belongs for the reason the `Sched.` entry above records: the
+    # clause splitter has the identical hole, so BOTH seams are closed by one entry.
+    "exh", "ch", "annex", "app", "tab", "vol", "cl", "reg", "co",
 })
 #: A token at most this long that starts capitalised is an abbreviation (`Dept.`, `Inc.`).
 _ABBREV_MAX_CAPITALISED = 4
@@ -1554,7 +1611,27 @@ _SHARE = re.compile(
     # A full stop IS the decimal point in English, so `.5` is 0.5 and the group is read as
     # `0.5`. ⛔ A LEADING COMMA IS NOT: no convention writes a decimal that way, so `,50%`
     # keeps its separator reading (`50`) and the round-44 recovery of that spelling stands.
-    r"(?<!\d)(?<!\d[.,])(?P<leaddot>\.(?=\d))?(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
+    # ⛔ AND A FULL STOP THAT IS ALREADY THE END OF A STOP RUN IS NOT A DECIMAL POINT (#15045
+    # re-review, P1). The first cut guarded only the LEFT-INTERIOR case (`\d[.,]`), so the LAST
+    # dot of a trailing stop — an ellipsis, or a sentence stop with the space lost to OCR — was
+    # read as a decimal point and the share was typed TEN TIMES TOO SMALL:
+    #
+    #     extract_quantities("Sales takes...5% of the budget.")   # base `de39a8bba55` -> 5
+    #         -> Fraction(1, 2)                                  # this branch -> 1/2. WRONG
+    #     check_pair("Engineering takes 99.4% of the budget.",
+    #                "Sales takes...5% of the budget.")
+    #         base -> FIRES (99.4 + 5 = 104.4 > 100, a REAL over-allocation)
+    #         this branch -> None            # the real conflict recorded NOWHERE
+    #
+    # `(?<!\.)` is the fix and it is deliberately NARROW — the stop run only. A dot that is
+    # itself the END of a stop run cannot be a decimal point; every other position is left
+    # exactly as this PR decided it. ⛔ THAT INCLUDES A DOT ATTACHED TO A WORD: `takes.50%`
+    # reads as **0.50 %**, which is a RECORDED DECISION of this change (an #14978 test pinned
+    # the opposite and was corrected, see the PR body) and is pinned by
+    # `test_a_punctuation_neighbour_does_not_hide_a_share`. Widening this lookbehind to
+    # `[\w.]` reverses that decision, and the full suite catches it — measured, that is how
+    # this arm was cut back.
+    r"(?<!\d)(?<!\d[.,])(?P<leaddot>(?<!\.)\.(?=\d))?(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
     r"(?:%|percent\b|per\s?cent\b)"
     r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
     # ⛔ UP TO FOUR WORDS (#14978 review round 8, finding 4): at three, *"the sales and
@@ -2046,8 +2123,19 @@ _RANGE_BEFORE = re.compile(
     rf"(?:{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s*(?:-|–|—|to)\s*|"
     rf"\bbetween\s+{_RANGE_DIGITS}\s*{_RANGE_UNIT}\s+and\s*)$",
     re.IGNORECASE)
+#: ⛔ THE SAME DIGIT RUN AS `_RANGE_BEFORE`, OR THE TWO ENDS OF ONE RANGE TYPE DIFFERENTLY
+#: (#15045 re-review, P2). `_RANGE_BEFORE` was made leading-dot aware and `_RANGE_AFTER` was
+#: left spelling its own `\d[\d.,]*`, so the `.5` end of a range was invisible to the AFTER
+#: test while the `0.5` end was seen — one fact, two typings, on the same public entry point:
+#:
+#:     extract_quantities("Marketing takes 3% to .5% of the budget.")   -> [3]  (share kept)
+#:     extract_quantities("Marketing takes 3% to 0.5% of the budget.")  -> []   (range refused)
+#:
+#: The `.5` spelling therefore left `3` as an EXACT share with its partner dropped, which is a
+#: wrong reading of a range rather than the abstention the other spelling gives. Sharing
+#: `_RANGE_DIGITS` is what makes the two ends one rule instead of two that can drift again.
 _RANGE_AFTER = re.compile(
-    rf"^\s*(?:-|–|—|to)\s+\d[\d.,]*\s*{_RANGE_UNIT}", re.IGNORECASE)
+    rf"^\s*(?:-|–|—|to)\s+{_RANGE_DIGITS}\s*{_RANGE_UNIT}", re.IGNORECASE)
 
 #: An UPPER-BOUND or APPROXIMATING modifier makes a number a CAP, not an allocation
 #: (#14978 review round 13, finding 2). *"the fund may take up to 60%"* beside *"the
