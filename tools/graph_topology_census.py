@@ -57,8 +57,7 @@ from typing import Any
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tools.reap_empty_test_graphs import (  # noqa: E402
-    _mb,
-    _namespace_index,
+    _mb,    _namespace_index,
     _node_count,
     _owns_namespace,
     _read_handle,
@@ -74,14 +73,12 @@ SWEEP_UNREADABLE = "sweep-unreadable"
 
 BUCKETS = (SWEPT, BLIND_SPOT, UNRESOLVED, SWEEP_UNREADABLE)
 
-#: A FalkorDB graph name that is actually a CONTROL-PLANE GRAPH ID. The id is the
-#: durable identity (`public.graphs.id`, the record tenant, `api_keys.graph_id`);
-#: the NAMESPACE is the locator (`graphs.namespace`). A graph on disk named by an
-#: id means an id was passed where a name was expected — the shape #15138's table
-#: read as a "third naming scheme". It is never a legal namespace, so a graph
-#: found here is residue, and it is unmetered by construction: no sweep row can
-#: declare it.
-GRAPH_ID_SHAPE = re.compile(r"g_[0-9a-z]{8,32}\Z")
+#: A FalkorDB graph name that is actually a CONTROL-PLANE GRAPH ID — the shape
+#: `#15138` read as a "third naming scheme". Defined ONCE, in `graph_identity`,
+#: because the census must classify by exactly the predicate the open seams
+#: refuse by: a row that is a blind spot for this tool and illegal for the writer
+#: (or vice versa) would make the report argue with the code.
+from tortoise.graph_identity import is_graph_id_shaped  # noqa: E402
 
 #: Test/verification naming, used only to LABEL a row (never to authorise
 #: anything). These are the names this repo's own lanes mint on shared instances.
@@ -89,11 +86,6 @@ TEST_NAME_MARKERS = re.compile(
     r"(?:^|_)(?:live-v\d+|acl-verify(?:-\d+)?|e2e|agent|probe|scratch)\b|\btest\b",
     re.IGNORECASE,
 )
-
-
-def is_graph_id_shaped(graph_name: str) -> bool:
-    """Is this a control-plane graph ID being used as a graph NAME?"""
-    return bool(GRAPH_ID_SHAPE.match(graph_name or ""))
 
 
 def is_legacy_org_namespace(graph_name: str) -> bool:

@@ -228,15 +228,43 @@ def _username_for(graph_id: str) -> str:
     return f"tenant_{graph_id}"
 
 
-def _graph_namespace(org_id: str, graph_id: str) -> str:
-    """The FalkorDB graph name the ACL pattern must match — the exact
-    namespace both control-plane modes derive (registry _graph_create +
-    supabase _provision_graph): org_{org_id}_{graph_id}."""
+def _graph_namespace(org_id: str, graph_id: str, *,
+                    declared: str | None = None) -> str:
+    """The FalkorDB graph name the ACL pattern must match.
+
+    ONE derivation (`tortoise.graph_identity`), shared with the write path, the
+    backup sweep and the storage meter (#15138). Before this, the ACL DERIVED
+    `org_{org_id}_{graph_id}` while the write path READ `graphs.namespace` — the
+    two agree on every row this repo mints and disagree on a stored pre-#3543
+    `team_{org_id}_{gid}` row, which `moved_default_namespace` states is still
+    live for older graphs. On such a row the tenant's ACL user was confined to a
+    graph holding nothing while the graph holding the data was ungoverned by it.
+
+    ``declared`` is the row's own `namespace` when the caller already has it (the
+    provisioning mint, `create_acl_user`): it WINS, because the writer opens the
+    row's value and the ACL must govern the graph the writer opens. When it is
+    absent or is not a legal locator for this tenant, the derivation is the
+    historical `org_{org_id}_{graph_id}`.
+
+    An id-shaped name is REFUSED at both ends (`graph_identity`'s guard): the
+    pattern would otherwise grant a tenant access to a graph named by a
+    control-plane ID, which is never a graph the product opens.
+    """
+    from tortoise.graph_identity import GraphIdentityError, namespace_for
+
     if not re.fullmatch(r"[0-9A-Za-z_-]+", org_id):
         raise AclLayerError(
             f"refusing to build an ACL pattern from unsafe team id "
             f"{org_id!r} — ids must be [0-9A-Za-z_-].")
-    return f"org_{org_id}_{graph_id}"
+    if not re.fullmatch(r"[0-9A-Za-z_-]+", graph_id or ""):
+        raise AclLayerError(
+            f"refusing to build an ACL username from unsafe graph id "
+            f"{graph_id!r} — ids must be [0-9A-Za-z_-].")
+    try:
+        return namespace_for(org_id, graph_id, declared,
+                             where="acl_graph_users")
+    except GraphIdentityError as exc:
+        raise AclLayerError(str(exc)) from exc
 
 
 def _admin_client():
@@ -492,7 +520,8 @@ def _user_exists_on(client, username: str) -> bool:
         return False
 
 
-def create_acl_user(graph_id: str, org_id: str) -> AclProvisionResult:
+def create_acl_user(graph_id: str, org_id: str, *,
+                    namespace: str | None = None) -> AclProvisionResult:
     """Create/upsert the per-graph ACL user (hardened recipe, D1).
 
     Returns an :class:`AclProvisionResult` — ``provisioned`` /
@@ -526,7 +555,11 @@ def create_acl_user(graph_id: str, org_id: str) -> AclProvisionResult:
     # The id guards run FIRST: they are fail-closed whatever the declared
     # posture (a rule-injection primitive is refused, not silently skipped).
     username = _username_for(graph_id)
-    graph_name = _graph_namespace(org_id, graph_id)
+    # `namespace` is the graph row's OWN `graphs.namespace` when the caller has
+    # it (the provisioning mint does) — see `_graph_namespace`. Passing it is what
+    # makes the ACL govern the graph the WRITER opens rather than one derived from
+    # the ids (#15138); omitting it keeps every existing call site's behaviour.
+    graph_name = _graph_namespace(org_id, graph_id, declared=namespace)
     if not layer_provisionable():
         return AclProvisionResult(
             status=AclStatus.ABSENT_BY_DESIGN, username=username,

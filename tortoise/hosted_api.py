@@ -1686,7 +1686,26 @@ def _data_graph_name(org: dict) -> str | None:
     of every real graph's bucket — fail closed, never widen.
     """
     if org.get("graph_id"):
-        return org.get("graph_namespace") or None
+        name = org.get("graph_namespace") or None
+        if name is None:
+            return None
+        # #15138: the one guard. A graph-bound credential's `graph_namespace`
+        # comes from `graphs.namespace`; if that row carries an ID instead of a
+        # locator, opening it would read/write a graph named by a control-plane
+        # id — the phantom "third naming scheme" this issue measured. Refusing it
+        # here fails CLOSED (the caller raises 403 GRAPH_NOT_FOUND) instead of
+        # widening onto a graph no other surface can name.
+        from tortoise.graph_identity import (
+            GraphIdentityError,
+            assert_openable_graph_name,
+        )
+
+        try:
+            return assert_openable_graph_name(name, where="_data_graph_name")
+        except GraphIdentityError as exc:
+            _logger.error("bound credential resolves an unopenable graph name: %s",
+                          exc)
+            return None
     # Org-wide key / session auth: the org's DEFAULT graph. #10180: that is the
     # promoted graph's namespace when the org has promoted one (see
     # `_default_graph_name`, which `_data_sdk` opens with — the two MUST agree,
@@ -1698,7 +1717,6 @@ def _data_graph_name(org: dict) -> str | None:
     # opened (#2023) — `_default_graph_name` returns None there for exactly that
     # reason, so this cannot bucket a request by a graph it does not write.
     return _default_graph_name(org) or _graph_name_for_namespace(org.get("org_id"))
-
 
 def _capture_session_key(org: dict, session_id: str | None) -> str | None:
     """Scope an in-flight session key to its tenant AND its graph — #3129/#3365.
@@ -21325,6 +21343,32 @@ def _announce_acl_absence_once(status: str, reason: str, graph_id: str,
             status, graph_id, detail)
 
 
+def _declared_graph_namespace(org_id: str, graph_id: str) -> str | None:
+    """The graph ROW's own `graphs.namespace`, or ``None`` when unreadable.
+
+    The ACL must govern the graph the WRITER opens (#15138), and the writer opens
+    `graphs.namespace` — so the mint reads the same row through the same resolver
+    (`supabase_control._graph_namespace_for`) instead of deriving a name from the
+    ids. ``None`` (registry lane, one migration behind, a control-plane blip)
+    degrades to the derivation, which is the pre-#15138 behaviour and never worse
+    than it.
+    """
+    try:
+        from tortoise.supabase_control import (
+            _graph_namespace_for,
+            get_control_plane,
+            is_supabase_enabled,
+        )
+
+        if not is_supabase_enabled():
+            return None
+        return _graph_namespace_for(get_control_plane(), org_id, graph_id, None)
+    except Exception:  # noqa: BLE001 — the derivation is the stated fallback
+        _logger.debug("declared graph namespace unreadable for %s/%s",
+                      org_id, graph_id, exc_info=True)
+        return None
+
+
 def _acl_user_create_hook(graph_id: str, org_id: str, *,
                           strict: bool = False) -> None:
     """C4 seam — create the per-graph ACL user (defense-in-depth).
@@ -21353,7 +21397,9 @@ def _acl_user_create_hook(graph_id: str, org_id: str, *,
     except ImportError:
         return  # C4 not shipped — seam dormant
     try:
-        result = create_acl_user(graph_id, org_id)
+        result = create_acl_user(graph_id, org_id,
+                                 namespace=_declared_graph_namespace(org_id,
+                                                                    graph_id))
     except AclLayerError as e:
         if strict and _acl_layer_declared_strict():
             raise  # provisioning rollback (no graph without its ACL user)
@@ -51526,7 +51572,8 @@ def _reconcile_acl_users_sync() -> dict:
                 defaults += 1
                 continue
             try:
-                r = create_acl_user(row["graph_id"], org_id)
+                r = create_acl_user(row["graph_id"], org_id,
+                                    namespace=row.get("graph_name"))
             except Exception as e:
                 # A RAISED failure (server-reachable AclLayerError class) is
                 # surfaced in the summary — never silently swallowed.

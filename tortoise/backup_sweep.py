@@ -1273,8 +1273,30 @@ def org_graph_name(source, org_id: str) -> str:
             raise RuntimeError(
                 f"team {org_id} has no graph_name in the control plane"
             )
-        return str(graph_name)
-    return f"org_{org_id}"
+        # #15138: the sweep dumps and meters THIS name, so it must be a name the
+        # write path could open — otherwise the backup archives a graph nobody
+        # reads (or, worse, is refused for a graph the fleet does read). Fail
+        # closed: a control-plane value that is a graph ID is a row defect for a
+        # human, never a dump target.
+        return _assert_dumpable_namespace(str(graph_name), org_id=org_id)
+    return _assert_dumpable_namespace(f"org_{org_id}", org_id=org_id)
+
+
+def _assert_dumpable_namespace(name: str, *, org_id: str) -> str:
+    """Refuse to dump/meter a graph name that is a control-plane ID (#15138).
+
+    The sweep, the storage meter and the ACL must all name the SAME graph for a
+    tenant (`graph_identity`). A control-plane value shaped like a graph id is a
+    row defect, and dumping it would publish an archive of a graph the product
+    never opens as if it were the tenant's data — the "backup of nothing"
+    direction that is worse than no backup, because it looks like one.
+    """
+    from tortoise.graph_identity import GraphIdentityError, assert_openable_graph_name
+
+    try:
+        return assert_openable_graph_name(name, where=f"backup_sweep({org_id})")
+    except GraphIdentityError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def enumerate_org_graphs(source, org_id: str) -> list[dict[str, Any]]:
@@ -1681,6 +1703,25 @@ def _sweep_graph_list(source, org_id: str) -> list[dict[str, Any]]:
             graphs.append({
                 "graph_id": gid or f"custom_{len(graphs)}",
                 "kind": r.get("kind", "custom"),
+                "namespace": "", "graph_name": "", "_invalid": True,
+            })
+            continue
+        # #15138: the row's namespace must be a NAME, not a graph ID. An id-shaped
+        # namespace is a row defect (an id stored where a locator belongs) and is
+        # the phantom third scheme this issue measured — fail THIS graph closed so
+        # the sweep never publishes an archive of a graph the writer cannot open,
+        # and never starts metering a name nothing else resolves.
+        from tortoise.graph_identity import GraphIdentityError, assert_openable_graph_name
+
+        try:
+            ns = assert_openable_graph_name(ns, where=f"sweep({org_id}/{gid})")
+        except GraphIdentityError:
+            logger.warning(
+                "sweep: graph %s/%s declares an id-shaped namespace %r — "
+                "refused (per-graph error, never a guessed name)",
+                org_id, gid, ns, exc_info=True)
+            graphs.append({
+                "graph_id": gid, "kind": r.get("kind", "custom"),
                 "namespace": "", "graph_name": "", "_invalid": True,
             })
             continue

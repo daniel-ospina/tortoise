@@ -1,0 +1,209 @@
+"""#15138 — every reader must resolve the graph the WRITER opens, for one tenant.
+
+THE FAILURE THIS FILE PINS
+--------------------------
+`#15138` measured a tenant where the credential, the discovery surface and the
+report each named a different thing, because "which graph" was answered in six
+places: the write path READ `graphs.namespace`; the ACL DERIVED
+`org_{org_id}_{graph_id}`; the backup sweep (and therefore the storage meter)
+read `organizations.graph_name` for the default and the row's namespace for
+customs; and the "third naming scheme" the issue recorded (`g_311d…`) was a graph
+**ID** read as a graph **name**.
+
+They agree on every row this repo mints. They DISAGREE on a stored pre-`#3543`
+`team_{org_id}_{gid}` row, which `supabase_control.moved_default_namespace`
+states is still live for older graphs — and there the ACL governed a graph
+holding nothing while the graph holding the data was not governed by it.
+
+So the contract, tested here in both directions:
+
+1. for one `(org_id, graph_id)`, the sweep's dump/meter name, the ACL pattern and
+   the REST data-path name are the SAME string;
+2. a name shaped like a graph ID is REFUSED at every one of those seams (and at
+   the MCP open), because opening one creates a graph no resolver can address.
+
+⛔ A test that only asserted (1) on freshly-minted rows would pass against the
+un-fixed code — every mint is `org_{org}_{gid}`. The discriminating cases are the
+LEGACY row (1) and the ID-SHAPED row (2), and each is marked below.
+"""
+from __future__ import annotations
+
+import pytest
+
+from tortoise import acl_graph_users, graph_identity, mcp_auth
+from tortoise.graph_identity import GraphIdentityError
+
+ORG = "3326a01ea34ae595d84de5d8f9"
+GID = "g_311d79c684de4d0e8953d189ed"
+
+
+# ── the resolver itself ────────────────────────────────────────────────────
+def test_an_id_is_never_a_name_and_a_name_is_never_an_id():
+    assert graph_identity.is_graph_id_shaped(GID)
+    assert graph_identity.is_graph_id_shaped("g_2b7e4c9d1a6f8035")  # 16 hex
+    # The prefixed forms are NAMES even when they embed an id.
+    assert not graph_identity.is_graph_id_shaped(f"org_{ORG}_{GID}")
+    assert not graph_identity.is_graph_id_shaped(f"team_{ORG}_{GID}")
+    assert not graph_identity.is_graph_id_shaped("org_x_g_backup")
+    assert not graph_identity.is_graph_id_shaped("tortoise")
+
+
+def test_the_guard_refuses_an_id_and_says_what_to_use_instead():
+    with pytest.raises(GraphIdentityError) as excinfo:
+        graph_identity.assert_openable_graph_name(GID)
+    message = str(excinfo.value)
+    assert GID in message
+    # The message must name the REPAIR, not just the refusal: an operator who
+    # only learns "no" edits the guard instead of the row.
+    assert "namespace" in message.lower()
+
+
+def test_the_declared_row_wins_over_the_derivation():
+    """The writer reads the row; every reader must too — including a legacy row."""
+    legacy = f"team_{ORG}_{GID}"
+    assert graph_identity.namespace_for(ORG, GID, legacy) == legacy
+    # …and with nothing declared, the historical derivation is unchanged.
+    assert graph_identity.namespace_for(ORG, GID) == f"org_{ORG}_{GID}"
+    assert graph_identity.namespace_for(ORG, None) == f"org_{ORG}"
+
+
+def test_a_row_that_declares_its_own_id_is_refused_not_quietly_replaced():
+    # DISCriminating: falling back to the derived name here would hide the
+    # defect while the data stayed in the unmetered graph.
+    with pytest.raises(GraphIdentityError):
+        graph_identity.namespace_for(ORG, GID, GID)
+
+
+def test_a_namespace_for_a_different_graph_id_is_not_accepted():
+    other = "g_0000aaaa1111bbbb"
+    assert not graph_identity.accepts_as_namespace(ORG, GID, f"org_{ORG}_{other}")
+    assert graph_identity.accepts_as_namespace(ORG, GID, f"org_{ORG}_{GID}")
+    assert graph_identity.accepts_as_namespace(ORG, None, f"org_{ORG}_{GID}")
+
+
+# ── the seams agree with each other ────────────────────────────────────────
+def test_the_acl_resolves_the_name_the_writer_opens_for_a_legacy_row():
+    """DISCRIMINATING: this is the row where deriving and reading disagreed.
+
+    Before #15138 the ACL always returned `org_{org}_{gid}` — a graph that, for a
+    pre-#3543 row, holds nothing — while the writer opened `team_{org}_{gid}`.
+    """
+    legacy = f"team_{ORG}_{GID}"
+    assert acl_graph_users._graph_namespace(ORG, GID, declared=legacy) == legacy
+    # …and the mint of a NEW graph is byte-identical to before this change.
+    assert acl_graph_users._graph_namespace(ORG, GID) == f"org_{ORG}_{GID}"
+
+
+def test_the_acl_refuses_an_id_shaped_pattern():
+    with pytest.raises(acl_graph_users.AclLayerError):
+        acl_graph_users._graph_namespace(ORG, GID, declared=GID)
+
+
+def test_the_rest_data_path_refuses_an_id_shaped_namespace():
+    """Fail CLOSED (403 via a falsy name), never widened onto another graph."""
+    from tortoise.hosted_api import _data_graph_name
+
+    assert _data_graph_name({"org_id": ORG, "graph_id": GID,
+                             "graph_namespace": GID}) is None
+    # The legal row still resolves, unchanged.
+    assert _data_graph_name({"org_id": ORG, "graph_id": GID,
+                             "graph_namespace": f"org_{ORG}_{GID}"}) \
+        == f"org_{ORG}_{GID}"
+
+
+def test_the_mcp_open_refuses_an_id_shaped_namespace(monkeypatch):
+    """The MCP lane must fail like the REST lane, not open a graph REST refuses."""
+    monkeypatch.setattr(mcp_auth, "_current_org_id", _Const(ORG))
+    monkeypatch.setattr(mcp_auth, "_current_graph_id", _Const(GID))
+    monkeypatch.setattr(mcp_auth, "_current_graph_namespace", _Const(GID))
+    with pytest.raises(mcp_auth.AuthorizationError):
+        mcp_auth._get_org_sdk()
+
+
+def test_the_sweep_names_and_meters_what_the_writer_opens():
+    """The sweep row for a tenant graph carries the writer's own namespace."""
+    from tortoise.backup_sweep import _sweep_graph_list
+
+    namespace = f"org_{ORG}_{GID}"
+    source = _FakeSource(org_graph_name=f"org_{ORG}",
+                         graphs=[{"graph_id": GID, "kind": "custom",
+                                  "namespace": namespace}])
+    rows = _sweep_graph_list(source, ORG)
+    custom = [r for r in rows if r.get("graph_id") == GID]
+    assert custom and custom[0]["graph_name"] == namespace
+    # The default slot is the org namespace the writer derives for an
+    # unpromoted org — the same value `_data_graph_name` returns for an
+    # org-wide credential.
+    assert rows[0]["graph_name"] == f"org_{ORG}"
+
+
+def test_the_sweep_fails_closed_on_an_id_shaped_custom_namespace():
+    """A row declaring an ID is a per-graph error, never a guessed dump target."""
+    from tortoise.backup_sweep import _sweep_graph_list
+
+    source = _FakeSource(org_graph_name=f"org_{ORG}",
+                         graphs=[{"graph_id": GID, "kind": "custom",
+                                  "namespace": GID}])
+    rows = _sweep_graph_list(source, ORG)
+    custom = [r for r in rows if r.get("graph_id") == GID]
+    assert custom and custom[0].get("_invalid") is True
+    assert custom[0]["graph_name"] == ""
+
+
+def test_the_sweep_refuses_an_id_shaped_org_pointer():
+    from tortoise.backup_sweep import org_graph_name
+
+    with pytest.raises(RuntimeError):
+        org_graph_name(_FakeSource(org_graph_name=GID, graphs=[]), ORG)
+
+
+# ── helpers ────────────────────────────────────────────────────────────────
+class _Const:
+    """A one-value stand-in for a ContextVar (`.get()` only)."""
+
+    def __init__(self, value):
+        self._value = value
+
+    def get(self, default=None):
+        return self._value
+
+
+class _FakeSource:
+    """A Supabase-dialect control-plane source, just enough for the sweep seams.
+
+    `_is_supabase_source` keys on the query signature, so this mirrors the shape
+    `supabase_control.get_control_plane()` exposes: `query(table, select=…,
+    filters=…)` returning dict rows.
+    """
+
+    def __init__(self, *, org_graph_name: str, graphs: list[dict]):
+        self._org_graph_name = org_graph_name
+        # `graph_metadata` reads a `public.graphs` row by its COLUMN names —
+        # `id`, not `graph_id` — so the fixture stores rows in that shape and
+        # the sweep converts them to registry shape (`graph_id`) itself.
+        self._graphs = [
+            {"id": g["graph_id"], "org_id": ORG, "name": g.get("name", "x"),
+             "kind": g.get("kind", "custom"),
+             "namespace": g.get("namespace"), "status": "active",
+             "recording": None}
+            for g in graphs
+        ]
+
+    def query(self, table, *, select=None, filters=None, **kwargs):
+        if table == "organizations":
+            return [{"id": ORG, "graph_name": self._org_graph_name}]
+        if table == "graphs":
+            wanted_kind = None
+            for f in filters or ():
+                if f[0] == "kind":
+                    wanted_kind = f[2]
+            rows = list(self._graphs)
+            if wanted_kind == "custom":
+                rows = [r for r in rows if r["kind"] == "custom"]
+            return rows
+        return []
+
+    # supabase_control's dialect probe looks for these; a PostgREST-shaped
+    # source has neither, which is what makes it the Supabase dialect.
+    def rpc(self, *args, **kwargs):  # pragma: no cover - not reached
+        raise AssertionError("rpc not expected")
