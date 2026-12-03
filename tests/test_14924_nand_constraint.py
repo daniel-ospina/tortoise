@@ -2600,24 +2600,39 @@ class TestTheVerbMustOwnTheNumber:
             "quantity restores the quadratic scan")
 
         widest: list[int] = []
+        keeps: list[int] = []
         original = ci._content_window
 
         def spy(text: str, start_at: int, end_at: int, *, keep: int) -> str:
+            keeps.append(keep)
             widest.append(max(0, end_at - start_at))
             return original(text, start_at, end_at, keep=keep)
 
-        def widest_window(call) -> int:
+        def observed(call) -> tuple[int, int, int]:
+            """(widest characters requested, look-behind calls, tail calls)."""
             widest.clear()
+            keeps.clear()
             ci._content_window = spy
             try:
                 call()
             finally:
                 ci._content_window = original
-            return max(widest or [0])
+            # ⛔ NO `or [0]` DEFAULT (#15075 review, P2). `max(widest or [0])` turned
+            # "the helper was never called" into the number 0, which is ≤ every bound
+            # below — a refactor that stops calling `_content_window` read as "bounded".
+            assert widest, (
+                "`_content_window` was never called at all, so this pin measured nothing "
+                "and every bound below would have passed vacuously")
+            return max(widest), keeps.count(ci._RANGE_LOOKBEHIND), keeps.count(
+                ci._TAIL_LOOKAHEAD)
 
         def extract(n: int) -> None:
-            extract_quantities(",".join(str(i * 1000) for i in range(n))
-                               + " of the budget")
+            # ⛔ THE ROWS MUST BE MATCHED BY THE EXTRACTOR (#15075 review, P2). The
+            # previous spelling was a bare comma-separated integer list with no `%` and
+            # no count unit, so `_SHARE`/`_COUNT` matched NOTHING and `_imprecise` — the
+            # only caller of `_content_window` — never ran: this half of the pin was
+            # vacuous on the pre-fix code AND on the fixed code.
+            extract_quantities(", ".join(f"{i}% of the budget" for i in range(n)))
 
         def pair(n: int) -> None:
             row = " ".join(f"Fund {i} takes {i}% of the 2027 budget." for i in range(n))
@@ -2627,10 +2642,32 @@ class TestTheVerbMustOwnTheNumber:
         # has less text left after its last match, so its widest request is smaller for
         # a reason that has nothing to do with complexity (measured 716 at 20 sentences
         # vs 1024 at 80). Both sizes below are long enough to reach the cap.
-        small_extract = widest_window(lambda: extract(800))
-        large_extract = widest_window(lambda: extract(3200))
-        small_pair = widest_window(lambda: pair(80))
-        large_pair = widest_window(lambda: pair(320))
+        small_extract = observed(lambda: extract(800))
+        large_extract = observed(lambda: extract(3200))
+        small_pair = observed(lambda: pair(80))
+        large_pair = observed(lambda: pair(320))
+
+        # ⛔ **BOTH CALL SITES MUST HAVE BEEN WALKED** (#15075 review, P2). `_imprecise`
+        # has exactly two callers of `_content_window` (`:2695` look-behind, `:2707`
+        # tail) and an UNBOUNDED slice calls NEITHER — it slices `text` directly. So a
+        # size-only assertion is satisfied by whichever site survived: restoring the
+        # unbounded tail leaves the look-behind reporting its own 1024 at both sizes, and
+        # the pin stays green on the very regression it replaces the wall-clock budget
+        # for. Counting the `keep=` each site asks for is what makes each single-site
+        # revert red, and it stays load-proof because nothing here reads a clock.
+        for shape, (_, look_behind_calls, tail_calls), need in (
+                ("extract", small_extract, 800), ("extract", large_extract, 3200),
+                ("pair", small_pair, 80), ("pair", large_pair, 320)):
+            assert look_behind_calls >= need and tail_calls >= need, (
+                f"{shape}({need}) reached the look-behind window {look_behind_calls} "
+                f"time(s) and the tail window {tail_calls} time(s) — a call site that "
+                f"stopped calling `_content_window` has gone UNBOUNDED, and the sizes "
+                f"below would then report only the surviving site's own cap")
+
+        small_extract = small_extract[0]
+        large_extract = large_extract[0]
+        small_pair = small_pair[0]
+        large_pair = large_pair[0]
         # ⛔ INDEPENDENT OF THE ROW: a 4x row must not widen a single window by a
         # character. An unbounded slice grows by the row's whole delta.
         assert large_extract == small_extract, (
@@ -7076,3 +7113,105 @@ class TestASingleValuedSlotIsNotATwoValueStore:
             [edge("i1", "dev:indicator", "g1"), edge("i1", "dev:indicator", "g2")], [], index)
         assert len(kept) == 1 and len(drops) == 1, "the kind-pair rule did not apply"
         assert "many_to_one" in drops[0].reason
+
+    def test_two_IMPL_verbs_out_of_one_source_are_not_one_slot(self) -> None:
+        """⛔ THE MECHANISM IS NOT THE RELATION (#15075 review, P1).
+
+        On the DIRECT arm `create_direct_edge` writes `predicate="IMPL"` and the story's
+        verb rides `stated_predicate` alone. Keying the single-valued slot on
+        `edge.predicate` therefore gave EVERY IMPL-bound verb out of one source ONE slot,
+        so two independent true facts collapsed into a disagreement — and the refusal
+        named a declaration that does not exist ("the packs declare 'IMPL' many_to_one").
+
+        `protects` and `producedBy` are two rows of `packs/venture/manifest.yaml`
+        (`venture:asset → venture:program`, both `mechanism: IMPL`, both `many_to_one`),
+        so neither is in `_VALID_EDGE_PREDICATES` and both take the direct arm.
+
+        ⛔ MUTANT: key the slot on `edge.predicate` again — the second edge is dropped
+        with a DISAGREEMENT against the first, and the reason names 'IMPL'.
+        """
+        from tortoise.relation_write import plan_relation_edges
+
+        index = {"Asset A": [("a1", "venture:asset")],
+                 "Program P": [("p1", "venture:program")],
+                 "Program Q": [("q1", "venture:program")]}
+        edges, drops = plan_relation_edges([
+            {"src": "Asset A", "dst": "Program P", "predicate": "protects"},
+            {"src": "Asset A", "dst": "Program Q", "predicate": "producedBy"},
+        ], index)
+        assert [(e.stated_predicate, e.dst_name) for e in edges] == [
+            ("protects", "Program P"), ("producedBy", "Program Q")], (
+            f"two true facts out of one source were collapsed into one slot: {drops}")
+        assert drops == [], [d.reason for d in drops]
+
+    def test_the_refusal_names_the_DECLARED_verb_not_the_mechanism(self) -> None:
+        """…and when a real single-valued violation DOES fire on the direct arm, the
+        reason must name the pack's own relation, not the written mechanism.
+
+        The merged review's mutation table recorded this as a gap: nothing red.
+        A refusal that names `'IMPL'` sends the pack author to fix a declaration that no
+        pack makes (`relation_write.py:1029-1047`, round-14 note), which is the same
+        false-record failure the guard exists to remove.
+
+        ⛔ MUTANT: render the reason from `edge.predicate` — `'IMPL'` appears and
+        `'protects'` does not.
+        """
+        from tortoise.relation_write import plan_relation_edges
+
+        index = {"Asset A": [("a1", "venture:asset")],
+                 "Program P": [("p1", "venture:program")],
+                 "Program Q": [("q1", "venture:program")]}
+        edges, drops = plan_relation_edges([
+            {"src": "Asset A", "dst": "Program P", "predicate": "protects"},
+            {"src": "Asset A", "dst": "Program Q", "predicate": "protects"},
+        ], index)
+        assert len(edges) == 1 and len(drops) == 1, (
+            f"a genuine second value of one IMPL verb must still be refused: "
+            f"{[e.dst_name for e in edges]}")
+        reason = drops[0].reason
+        assert "'protects'" in reason and "many_to_one" in reason, reason
+        assert "IMPL" not in reason, (
+            f"the refusal names the WRITTEN mechanism instead of the pack's relation, so "
+            f"it sends the reader to a declaration made by no pack: {reason!r}")
+
+    def test_an_edge_no_declaration_covers_cannot_be_the_first_that_refuses(
+            self, monkeypatch) -> None:
+        """⛔ ONLY A GUARDED EDGE MAY OCCUPY A SLOT (#15075 review, P1).
+
+        Every kept edge used to be registered in `seen_src`/`seen_dst`, including ones
+        no declaration spoke about (`many_to_many`, or a kind pair the catalog does not
+        cover). Such an edge then became the `first` that a LATER, genuinely
+        single-valued edge was said to DISAGREE with — a conflict invented against an
+        edge that carries no rule at all.
+
+        ⛔ MUTANT: register unconditionally — the second (covered) edge is refused, and
+        the reason claims a disagreement with the first, which no declaration reaches.
+        """
+        from tortoise import declared_relations as dr
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        # ONE declaration, for ONE kind pair: `core:account -> core:subject`.
+        monkeypatch.setattr(dr, "declared_relations", lambda *a, **k: [
+            dr.RelationDeclaration(predicate="ownedBy", from_kind="core:account",
+                                   to_kind="core:subject", cardinality="many_to_one")])
+
+        def edge(dst: str, dst_name: str):
+            return RelationEdge(src_id="acc", dst_id=dst, predicate="ownedBy",
+                                write_path=RELATION_STRUCTURAL, declared_by=None,
+                                stated_predicate="ownedBy", src_name="Acme account",
+                                dst_name=dst_name)
+
+        index = {"Acme account": [("acc", "core:account")],
+                 "Goal": [("g1", "core:goal")],
+                 "Priya": [("priya", "core:subject")]}
+        # The FIRST edge goes to a kind the declaration does not cover, so this guard has
+        # NO answer for it; the SECOND is the one the declaration really constrains.
+        kept, drops = _single_valued_violations(
+            [edge("g1", "Goal"), edge("priya", "Priya")], [], index)
+        assert len(kept) == 2 and drops == [], (
+            f"an edge no declaration covers occupied the slot and refused a true one: "
+            f"{[d.reason for d in drops]}")

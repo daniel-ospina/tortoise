@@ -772,6 +772,11 @@ def _single_valued_violations(edges: list[RelationEdge],
        means each B has ONE A, so a second edge into the same B is; `one_to_one` is
        BOTH — an `elif` ordering that claimed `one_to_one` in the first branch left the
        target end unguarded (measured).
+    4. **The slot's identity is the DECLARED RELATION, and only a guarded edge fills
+       it.** The direct arm writes `predicate="IMPL"`, so keying on the written
+       predicate made one slot out of every IMPL verb sharing a source, and an edge no
+       declaration covered could be the `first` a later one disagreed with (#15075
+       review, P1).
 
     ⛔ WHY A NAMED DROP AND NOT A SILENT REPLACE OR A CONFLICT EDGE. The first value is
     kept and every later one is reported through the channel this path already uses for
@@ -803,12 +808,35 @@ def _single_valued_violations(edges: list[RelationEdge],
                     out.add(_bare(kind))
         return out
 
-    def _cardinality_for(edge: RelationEdge) -> str:
-        """The agreed cardinality for THIS edge's predicate and kind pair, or ''."""
+    def _declared_relation(edge: RelationEdge) -> str:
+        """The predicate a PACK declares the cardinality on — never the mechanism.
+
+        ⛔ THE MECHANISM IS NOT THE RELATION (#15075 review, P1). On the direct arm
+        `create_direct_edge` writes `predicate="IMPL"` (or `"NAND"`) and the story's
+        own verb rides `stated_predicate` alone — so keying the slot on
+        `edge.predicate` gave EVERY IMPL-bound verb out of one source ONE slot. Two
+        independent true facts (`A protects P`, `A is produced by Q`, both
+        `venture:asset → venture:program`, both `many_to_one` in
+        `packs/venture/manifest.yaml`) then collapsed into a disagreement, and the
+        refusal named a declaration that does not exist ("the packs declare 'IMPL'").
+
+        The declared relation is the identity on BOTH arms, but it lives in different
+        fields: the direct arm's `predicate` is the MECHANISM (`IMPL`/`NAND`) and its
+        `stated_predicate` is the pack's verb, while a structural edge writes its own
+        predicate. So the field is chosen by the WRITE PATH, never by guessing which
+        one “looks like” a verb — and `or` keeps an edge that carries no stated verb
+        from keying a slot on the empty string.
+        """
+        if edge.write_path == RELATION_DIRECT:
+            return edge.stated_predicate or edge.predicate
+        return edge.predicate or edge.stated_predicate
+
+    def _cardinality_for(edge: RelationEdge, declared_relation: str) -> str:
+        """The agreed cardinality for THIS edge's relation and kind pair, or ''."""
         src_kinds, dst_kinds = _kinds_of(edge.src_id), _kinds_of(edge.dst_id)
         found: set[str] = set()
         for decl in declarations:
-            if decl.predicate not in (edge.predicate, edge.stated_predicate):
+            if decl.predicate != declared_relation:
                 continue
             if not decl.cardinality:
                 continue
@@ -828,28 +856,36 @@ def _single_valued_violations(edges: list[RelationEdge],
     seen_src: dict[tuple[str, str], RelationEdge] = {}
     seen_dst: dict[tuple[str, str], RelationEdge] = {}
     for edge in edges:
-        card = _cardinality_for(edge)
+        declared_relation = _declared_relation(edge)
+        card = _cardinality_for(edge, declared_relation)
         guard_src = card in ("many_to_one", "one_to_one")
         guard_dst = card in ("one_to_many", "one_to_one")
         refused = None
         if guard_src:
-            first = seen_src.get((edge.predicate, edge.src_id))
+            first = seen_src.get((declared_relation, edge.src_id))
             if first is not None and first.dst_id != edge.dst_id:
                 refused = first
         if refused is None and guard_dst:
-            first = seen_dst.get((edge.predicate, edge.dst_id))
+            first = seen_dst.get((declared_relation, edge.dst_id))
             if first is not None and first.src_id != edge.src_id:
                 refused = first
         if refused is not None:
             drops.append(RelationDrop(
                 edge.src_name, edge.dst_name, edge.stated_predicate,
-                f"the packs declare {edge.predicate!r} {card} for this kind pair — one "
-                f"value per slot — so this is a DISAGREEMENT with {refused.src_name!r} → "
-                f"{refused.dst_name!r}, not a second fact; the first stands and this one "
-                "is recorded rather than written"))
+                f"the packs declare {declared_relation!r} {card} for this kind pair — "
+                f"one value per slot — so this is a DISAGREEMENT with "
+                f"{refused.src_name!r} → {refused.dst_name!r}, not a second fact; the "
+                "first stands and this one is recorded rather than written"))
             continue
-        seen_src.setdefault((edge.predicate, edge.src_id), edge)
-        seen_dst.setdefault((edge.predicate, edge.dst_id), edge)
+        # ⛔ ONLY AN EDGE ITS OWN RULE GUARDS MAY OCCUPY A SLOT (#15075 review, P1).
+        # Registering EVERY kept edge let one this guard could not decide (no
+        # declaration for its kind pair, or `many_to_many`) be the `first` that
+        # refused a later, genuinely single-valued one — a disagreement invented
+        # against an edge no pack rule spoke about.
+        if guard_src:
+            seen_src.setdefault((declared_relation, edge.src_id), edge)
+        if guard_dst:
+            seen_dst.setdefault((declared_relation, edge.dst_id), edge)
         kept.append(edge)
     return kept, drops
 
