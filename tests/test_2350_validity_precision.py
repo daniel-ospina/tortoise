@@ -2228,12 +2228,21 @@ def test_embedded_fallback_decorates_the_position_axis_too(lane):
     hits2 = _decorate_fallback_hits([{"id": slotted["id"]}], sdk._get_proj().g)
     assert hits2[0].get("pipelineSlot") == "terminal", hits2[0]
 
-    # control — neither key appears on a hit that carries neither marker, which
-    # is the additive rule `to_dict` states.
+    # control — a hit with neither marker is reported NOT ENDED, which on this
+    # tier means `isClosed` PRESENT-and-False with no slot. ⛔ The earlier cut of
+    # this control asserted BOTH keys ABSENT and red on the rebase over
+    # `origin/main`: `fetch_point_epistemic_state` projects
+    # `coalesce(n.isClosed, false)`, so the marker is always a bool once the
+    # state map was read (absent only when the read failed), while
+    # `n.pipelineSlot` is NULL here and so is genuinely omitted. That is the
+    # contract `origin/main`'s own sdk comment states ("``isClosed`` always in
+    # the map, defaulting to false") and the one the manifest records. The
+    # assertion is on the ANSWER the D8 gate consumes — absence and False ask
+    # the same question — so it holds either way the key is spelled.
     plain = sdk._create_point("statement", "no markers")
     hits3 = _decorate_fallback_hits([{"id": plain["id"]}], sdk._get_proj().g)
-    for key in ("isClosed", "pipelineSlot"):
-        assert key not in hits3[0], (key, hits3[0])
+    assert hits3[0].get("isClosed") is False, hits3[0]
+    assert not hits3[0].get("pipelineSlot"), hits3[0]
 
 
 def test_assembly_window_rows_carry_the_precision_block(lane):
