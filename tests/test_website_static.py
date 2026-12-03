@@ -16334,13 +16334,19 @@ _FULLSCREEN_ISH_RE = re.compile(r":-?[\w-]*full-?screen", re.IGNORECASE)
 #: `_bang_is_fatal` asks the same question from the other side, and two
 #: hand-maintained copies had already drifted — the frozenset listed
 #: `:matches()`. §16.1 names `:is()` and `:where()` as the ONLY forgiving lists,
-#: and §4.2 permits `:matches()` merely as an OPTIONAL legacy alias `:is()`
-#: (measured: Chrome builds no rule for it), so a frozenset meant to describe
-#: `§16.1` had no business listing it. The regex is DERIVED from the frozenset so
-#: the two cannot drift apart again. (Removing `matches` is behaviour-NEUTRAL
-#: today — a `:matches(` residue is already refused by
-#: `_has_only_fullscreen_state`, measured — so this fixes the OWNERSHIP, not a
-#: live credential.)
+#: and §4.2 permits `:matches()` merely as an OPTIONAL legacy alias `:is()`, so
+#: a frozenset meant to describe `§16.1` had no business listing it. The regex is
+#: DERIVED from the frozenset so the two cannot drift apart again. (Removing
+#: `matches` is behaviour-NEUTRAL today — a `:matches(` residue is already
+#: refused by `_has_only_fullscreen_state`, measured — so this fixes the
+#: OWNERSHIP, not a live credential.)
+#: ⛔ AND THE ALIAS IS REAL, SO DO NOT CALL IT DEAD (#15049 review 32, P2).
+#: Measured: CHROME builds no rule for `:matches()`, but WebKit has shipped it as
+#: a legacy alias since Safari 9 (browser-compat-data `css/selectors/is`, and
+#: §4.2: UAs "may additionally implement this obsolete name"), and §3.10 converts
+#: an alias AT PARSE TIME — so for such an engine it IS forgiving. Crediting it
+#: here would be correct on WebKit and wrong on Chrome, which is exactly why the
+#: frozenset stays at §16.1's two names rather than at "whatever parses".
 _FORGIVING_ARGUMENT_FNS = frozenset({"is", "where"})
 _FORGIVING_SELECTOR_FN_RE = re.compile(
     ":(?:" + "|".join(sorted(_FORGIVING_ARGUMENT_FNS)) + r")\(",
@@ -16830,6 +16836,13 @@ def _hero_video_rules(
                for match in _STYLE_ELEMENT_RE.finditer(blanked)]
     windows = [(lo, hi) for lo, hi in windows
                if not any(start <= lo < end for start, end in inert)]
+    # ⛔ THE MARKUP EXEMPTION IS ONLY HONEST ON THE FALLBACK (#15049 review 32,
+    # P3). Inside a `<style>` element the prelude IS a selector, so a `<` in it
+    # is broken CSS and the `!`-arm must judge the `!`; without a `<style>` at
+    # all, the prelude spans the document's own markup and is not a selector at
+    # all. Measured: `#video:fullscreen<!important { object-fit: contain }` was
+    # credited inside a sheet while Chrome drops that rule.
+    markup_is_markup = not windows
     if not windows:
         windows = [(0, len(blanked))]
     out: list[tuple[str, str, str | None]] = []
@@ -16979,7 +16992,8 @@ def _hero_video_rules(
             # silently dropped by this arm. It is left to the arms that already
             # speak about it.
             _structural_prelude = _css_strings_blanked(prelude)
-            if _bang_is_fatal(_structural_prelude):
+            if _bang_is_fatal(_structural_prelude,
+                              markup_exempt=markup_is_markup):
                 continue
             if not prelude or prelude.startswith("@"):
                 continue
@@ -17521,7 +17535,7 @@ def _function_name_before(blanked: str, open_index: int) -> str:
     return name.lower()
 
 
-def _bang_is_fatal(blanked: str) -> bool:
+def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
     r"""Does a RAW `!` in `blanked` invalidate the ENTIRE style rule?
 
     The POSITION does not matter (css-syntax-3 §8.1 invalidates the whole rule
@@ -17538,13 +17552,17 @@ def _bang_is_fatal(blanked: str) -> bool:
     * a `!` inside a quoted STRING is a `<string-token>` and valid CSS —
       `blanked` already has its strings replaced, so it never reaches here;
     * a `!` that BELONGS TO MARKUP (`<!doctype html>`, an unclosed `<!--`), i.e.
-      one immediately preceded by `<`. The no-`<style>` fallback walks the whole
-      document, so a page-shaped buffer arrives with markup inside its first
-      prelude, and that text is not a selector (#15049 review 29, P3). ⛔ THE
-      EXEMPTION IS PER-`!`, NOT PER-PRELUDE (#15049 review 30, P1, MEASURED):
-      refusing the whole test whenever the prelude contained a `<` disarmed it
-      for a REAL raw `!` beside the markup, so
-      `<!doctype html>#video:fullscreen!important { … }` and
+      one immediately preceded by `<` — and ONLY when `markup_exempt` is set,
+      which the caller does for the no-`<style>` FALLBACK path alone. A prelude
+      inside a real `<style>` element is a selector, so a `<` in it is broken CSS
+      and buying the exemption there only bought a false PASS (#15049 review 32,
+      P3, MEASURED: `#video:fullscreen<!important` was credited inside a sheet,
+      where Chrome drops the rule). The fallback walks the whole document, so a
+      page-shaped buffer arrives with markup in its first prelude and that text
+      is not a selector (#15049 review 29, P3). ⛔ THE EXEMPTION IS PER-`!`, NOT
+      PER-PRELUDE (#15049 review 30, P1, MEASURED): refusing the whole test
+      whenever the prelude contained a `<` disarmed it for a REAL raw `!` beside
+      the markup, so `<!doctype html>#video:fullscreen!important { … }` and
       `<!-- #video:fullscreen!important { … }` — both DROPPED by Chrome,
       `cssRules` empty — were credited;
     * a raw `!` whose OWN enclosing scope never closes is fatal, not forgiven
@@ -17571,7 +17589,7 @@ def _bang_is_fatal(blanked: str) -> bool:
             if enclosing:
                 enclosing.pop()
         elif char == "!":
-            if blanked[index - 1:index] == "<":
+            if markup_exempt and blanked[index - 1:index] == "<":
                 continue
             if not _is_raw_bang_at(blanked, index):
                 continue
@@ -17586,13 +17604,13 @@ def _bang_is_fatal(blanked: str) -> bool:
 
 
 def _is_raw_bang_at(blanked: str, index: int) -> bool:
-    """Is the `!` at `index` UNESCAPED (odd backslash run = escaped)?"""
-    backslashes = 0
-    cursor = index - 1
-    while cursor >= 0 and blanked[cursor] == "\\":
-        backslashes += 1
-        cursor -= 1
-    return backslashes % 2 == 0
+    """Is the `!` at `index` UNESCAPED (odd backslash run = escaped)?
+
+    Delegates to `_is_unescaped_at`: escape PARITY has ONE owner (#15049 review
+    32, P3 — this was a byte-identical second copy, added by the very commit that
+    removed a two-owner drift from the forgiving predicate).
+    """
+    return _is_unescaped_at(blanked, index)
 
 
 def _declarations(body: str) -> list[str]:
@@ -18994,7 +19012,14 @@ class TestHeroVideoFullscreenLetterboxes:
       buffer whose FIRST prelude contains `<!doctype>` — was credited, then
       silently dropped by this arm. ⛔ THE EXEMPTION IS PER-`!`, NOT PER-PRELUDE:
       a REAL raw `!` beside that markup (`<!doctype html>#video:fullscreen!important`)
-      IS judged, because Chrome drops that rule.
+      IS judged, because Chrome drops that rule. ⛔ AND IT APPLIES ONLY ON THE
+      FALLBACK PATH: inside a `<style>` element a `<` in a prelude is broken CSS,
+      so the `!` is judged there (`#video:fullscreen<!important` → RED). The
+      remaining residual is PRE-EXISTING and confined to markup-shaped buffers
+      with no `<style>` at all: a raw `!` whose own predecessor is a `<` is still
+      credited there (`#video:fullscreen<!important` in a fallback buffer), since
+      the arm cannot tell that `<!` from a doctype without knowing the text is
+      markup.
     * ⚠️ A FORGIVING LIST THAT LOSES **EVERY** MEMBER IS NOT COVERAGE, and this
       reader still credits it (#15049 review 30, P2, MEASURED — PRE-EXISTING,
       identical at base). Selectors 4 §4.2: "If the argument, after parsing, is
@@ -19309,6 +19334,19 @@ class TestHeroVideoFullscreenLetterboxes:
             "a prelude that still carries markup is not a selector, so the `!` "
             "arm must not drop the rule — got "
             f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
+        # ⛔ AND THE MARKUP EXEMPTION IS SCOPED TO THE FALLBACK (#15049 review 32,
+        # P3, MEASURED). Inside a `<style>` element the prelude IS a selector, so
+        # a `<` in it is broken CSS: `#video:fullscreen<!important` was CREDITED
+        # there while Chrome drops the rule. The fallback buffer above still gets
+        # the exemption, which is the only place it is honest.
+        _bang_after_markup_in_sheet = (
+            "<style>#video:fullscreen<!important "
+            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(
+            _bang_after_markup_in_sheet) == {}, (
+            "a `!` after a stray `<` INSIDE a `<style>` is broken CSS and "
+            "Chrome drops the rule — got "
+            f"{_fullscreen_object_fit_declarations(_bang_after_markup_in_sheet)}.")
         # ⛔ AND PAREN-BALANCE IS JUDGED PER SCOPE, NOT PER PRELUDE (#15049 review
         # 31, P3, MEASURED). A whole-prelude balance check made a raw `!` fatal
         # merely because ANOTHER member carried an unmatched paren — and
@@ -19326,17 +19364,23 @@ class TestHeroVideoFullscreenLetterboxes:
             f"{_fullscreen_object_fit_declarations(_escaped_paren)}.")
         # ⛔ AND THE FORGIVING SET HAS ONE OWNER (#15049 review 31, P3): the
         # frozenset and the regex the crediting arms use are derived from each
-        # other, so they cannot drift; and `:matches()` is NOT one of §16.1's
-        # lists (no engine implements it — Chrome builds no rule), so it must not
-        # be credited as forgiving.
+        # other, so they cannot drift. ⛔ THIS ASSERT — not the row below — is what
+        # DISCRIMINATES re-adding `:matches()` (#15049 review 32, P3, measured:
+        # the row stays `{}` under that mutant, because `_has_only_fullscreen_state`
+        # refuses the residue on its own).
         assert frozenset({"is", "where"}) == _FORGIVING_ARGUMENT_FNS, (
             "§16.1 names `:is()` and `:where()` as the ONLY forgiving lists — "
             f"got {sorted(_FORGIVING_ARGUMENT_FNS)}.")
+        # ⛔ AND A VERDICT PIN, not a forgivingness pin: `:matches()` is a real
+        # legacy alias on WebKit (§4.2, Safari 9+), which is why the frozenset
+        # stays at §16.1's two names instead of at "whatever parses". This row
+        # records that the READER refuses the spelling, whichever arm does it.
         assert _fullscreen_object_fit_declarations(
             "#video:matches(:fullscreen!important, :fullscreen) "
             "{ object-fit: contain }") == {}, (
-            "`:matches()` is an OPTIONAL legacy alias (§4.2) that no engine "
-            "implements, so the rule is coverage for nothing.")
+            "a `:matches(…)` rule is refused by the reader, so it is coverage "
+            "for nothing — got "
+            f"{_fullscreen_object_fit_declarations('#video:matches(:fullscreen!important, :fullscreen) { object-fit: contain }')}.")
         # ⛔ AND THE ESCAPE SIDE — THE OPPOSITE DIRECTION, AND THE BUG A
         # BLANKET `"!" in prelude` SHIPPED (#15049 review 28, finding 1). An
         # ESCAPED `!` is a VALID ident code point (css-syntax-3 §4.3.7), so the
