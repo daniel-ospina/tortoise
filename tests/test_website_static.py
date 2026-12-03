@@ -18685,8 +18685,19 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
         # claim on the skip was false. The real attributes of the opener are the
         # text between the tag name and its `>`; slicing them cannot be None.
         opener = blanked[start:content_start]
-        name = opener[1:].split(None, 1)[0].rstrip(">")
-        attrs = opener[1 + len(name):-1]
+        # ⛔ THE TAG NAME ENDS AT `/` AND `>` TOO, NOT ONLY AT WHITESPACE
+        # (#15049 review 32, finding 1, MEASURED). `str.split(None)` breaks on
+        # PYTHON whitespace only, so `<style/media="print">` — a solidus glued to
+        # the name, which HTML re-consumes as before-attribute-name — made the
+        # name the whole `style/media="print"` and the attribute list EMPTY. The
+        # `media` condition then vanished and the row certified a sheet Chrome
+        # applies print-only (and `<style=media="print">` is an UNKNOWN element
+        # with no sheet at all). Both were RED before this reader existed: the
+        # regex it replaced captured them. The tag name is taken from the same
+        # pattern that produced the region, so its end is the name's end.
+        region_match = _REGION_OPEN_RE.match(opener)
+        attrs = (opener[region_match.end(1):-1] if region_match is not None
+                 else opener[1:].split(None, 1)[0].rstrip(">"))
         if any(before <= start < after for before, after in inert + script):
             continue
         if any(content_start <= brace < content_end for brace in braces):
@@ -20524,6 +20535,26 @@ class TestHeroVideoFullscreenLetterboxes:
             f"{_style_elements_holding_hero_fullscreen(unclosed_sheet)!r} — the "
             "holder was silently dropped, so the row would report coverage it "
             "could not confirm a live sheet for.")
+        # ⛔ AND A SOLIDUS OR `=` GLUED TO THE TAG NAME STILL CARRIES ITS
+        # ATTRIBUTES (#15049 review 32, finding 1, MEASURED). HTML ends the tag
+        # name at `/` and `>` as well as at whitespace, so `<style/media="print">`
+        # is a real style element with `media="print"` and `<style=media="print">`
+        # is an UNKNOWN element with no sheet at all — both are DEAD for a screen
+        # visitor, and both were certified GREEN when the attribute list was
+        # sliced on Python whitespace: the whole `style/media="print"` became the
+        # "name" and the attributes came back EMPTY.
+        live_rule = "#video:fullscreen { object-fit: contain }"
+        for opener, expected in (
+                ('<style/media="print">', "print"),
+                ('<style=media="print">', "print"),
+                ('<style/type="text/plain">', "type=text/plain")):
+            page_text = opener + live_rule + "</style>"
+            conditional = _conditional_hero_style_holder(page_text)
+            assert conditional is not None and expected in conditional[1], (
+                f"`{opener}` holding the fix was read as an UNCONDITIONAL sheet "
+                f"({conditional!r}): the tag name must end at `/` and `=`, not "
+                "only at whitespace, or the `media`/`type` condition disappears "
+                "and a dead sheet is certified as coverage.")
 
     def test_a_quoted_attribute_does_not_move_the_sheet_window(self):
         r"""A `>` inside a quoted attribute must not start the sheet's content.
