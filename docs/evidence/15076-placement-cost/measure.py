@@ -75,8 +75,18 @@ def differential(pages: int) -> tuple[int, int]:
 def timings(n: int) -> list[tuple[str, float, bool]]:
     tmod = _test_module()
     out = []
-    for shape in ("chain", "scattered", "fan_in"):
-        rows = tmod._page(n, shape=shape)
+    # ⛔ `fan_in` is measured at BOTH successor positions: the docstring quotes
+    # "mid-page or last", and the mid-page fixture alone can never produce the
+    # last one (the script must measure what the claim says it measures).
+    shapes = [("chain", None), ("scattered", None),
+              ("fan_in (hub mid-page)", None), ("fan_in (hub last)", n - 1)]
+    for shape, hub_at in shapes:
+        rows = tmod._page(n, shape="fan_in" if shape.startswith("fan_in") else shape)
+        if hub_at is not None:
+            rows = [r for r in rows if r["id"] != "pt_hub"]
+            rows.insert(hub_at, {"id": "pt_hub", "content": "pt_hub",
+                                 "scores": {"rrf": 1.0}, "state_confidence": 0.5,
+                                 "state_has_ep": True, "state_degree": 0, "status": "live"})
         started = time.perf_counter()
         ids = [r["id"] for r in StateRanker().rerank([dict(r) for r in rows])]
         elapsed = time.perf_counter() - started
