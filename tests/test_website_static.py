@@ -19038,17 +19038,30 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # `--output/--write-out` (the long forms) and options written AFTER the URL.
     # Both are ordinary rewrites a reviewer called the kind of false RED that
     # gets a pin deleted, so the shape these bodies use is not the shape graded:
-    # short or long, `=`-joined or space-separated, in any order, with the URL
-    # recognised by its scheme and required to be present.
+    # short or long, space-separated, in any order, with the URL recognised by
+    # its scheme and required to be present. ⛔ `=`-JOINED IS NOT ON THAT LIST
+    # and must not be — curl has no such form (see the `--*=*` arm below).
     args=("$@")
     fmt=""; out=""; url=""; i=0
     while [ "$i" -lt "${#args[@]}" ]; do
       a="${args[$i]}"
       case "$a" in
         --write-out) i=$((i + 1)); fmt="${args[$i]}" ;;
-        --write-out=*) fmt="${a#*=}" ;;
         --output) i=$((i + 1)); out="${args[$i]}" ;;
-        --output=*) out="${a#*=}" ;;
+        # ⛔ CURL HAS NO `=`-JOINED LONG OPTION, SO NEITHER DOES THIS STUB, and it
+        # aborts with curl's own message. The manual: "If the option is specified
+        # with one or two dashes, there can be no colon or equals character
+        # between the option and its parameter." MEASURED on curl 8.5.0, every one
+        # of `--write-out=…`, `--output=…`, `--max-time=…`, `--referer=…` exits 2
+        # with `option …: is unknown` and sends NO request.
+        # ⛔ ACCEPTING THEM WAS A FAIL-OPEN IN THIS HARNESS (measured): with
+        # `--max-time=20` written into both gate bodies the class stayed 9 passed
+        # and the whole file 293 passed, while the same body inside
+        # `deploy-pages.yml` fetches NOTHING — `TARGET_CODE` comes back empty, the
+        # `!= 200` guard reds the deploy, and nothing pre-merge notices because
+        # that workflow is `on: push`, so `verify-legal` never runs on a PR. This
+        # is the same rule the anchor applies to `--url=<REF>`.
+        --*=*) echo "curl: option $a: is unknown" >&2; exit 2 ;;
         # Any other LONG flag is not modelled (and must NOT be walked as a
         # cluster: `--location` would hand its own `o` the rest of the word).
         --*) ;;
@@ -19683,10 +19696,11 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # below hardcodes this URL and relies on the retry loop's success guard, so
         # both are asserted on the MATCHED line — and NOT the rest of its spelling,
         # or a curl-legal re-spelling of the same request (`-oFILE`, `-soFILE`,
-        # `--output=FILE`, options after the URL, a deeper indent, `${VAR}`
-        # quoting) would red a drive that grades a CORRECT body: measured, all six
-        # of those spellings redded the exact-line pin this replaced while the body
-        # took the healthy path.
+        # options after the URL, a deeper indent, `${VAR}` quoting) would red a
+        # drive that grades a CORRECT body: measured, all six of those spellings
+        # redded the exact-line pin this replaced while the body took the healthy
+        # path. ⛔ `--output=FILE` USED TO BE LISTED HERE AND IS NOT CURL-LEGAL —
+        # curl rejects every `=`-joined long option (see the stub's `--*=*` arm).
         #
         # ⛔ AND THE SAME RULE APPLIES TO THE TWO NAMES BELOW (measured, round 3):
         # pinning the *token* refused a correct body twice more — the URL written as
@@ -21013,6 +21027,63 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             f"(rc={rc}, export={'TORTISE_HOST_CHECK=1' in env_text}) — the stub "
             "did not render the format's literal text, so the document was glued "
             f"to the status: out={out[-400:]!r}")
+
+    def test_the_stub_refuses_the_long_option_spellings_real_curl_rejects(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ CURL HAS NO `=`-JOINED LONG OPTION, so accepting one is a FAIL-OPEN.
+
+        curl's manual: "If the option is specified with one or two dashes, there
+        can be no colon or equals character between the option and its
+        parameter." MEASURED on curl 8.5.0, `--max-time=20`, `--write-out=…`,
+        `--output=…` and `--referer=…` each exit 2 with
+        `option …: is unknown` and send NO request.
+
+        ⛔ WHY THIS IS A PIN AND NOT A NIT. A stub that accepted the form graded
+        such a body GREEN: MEASURED before this witness, rewriting BOTH committed
+        gate bodies' `--max-time 20` to `--max-time=20` left the class `9 passed`
+        and the whole file `293 passed`. The same body inside `deploy-pages.yml`
+        fetches NOTHING — `TARGET_CODE` comes back empty, the `!= 200` guard reds
+        the deploy, and nothing pre-merge notices, because that workflow is
+        `on: push branches: [main]` so `verify-legal` never runs on a PR. A
+        spelling the harness accepts and curl aborts is the exact false-PASS this
+        class exists to retire.
+
+        The pair below is the discrimination: the `=`-joined spelling must abort
+        with curl's OWN message and make ZERO requests, while the space-separated
+        spelling — the one every committed body uses — must make exactly one.
+        """
+        url = "https://premiselabs.co/tortoise"
+        for index, (label, spelling) in enumerate((
+                ("--max-time=", "--max-time=20"),
+                ("--write-out=", "--write-out='%{http_code}'"),
+                ("--output=", "--output=/dev/null"),
+                ("--referer=", "--referer='https://x.example/'"),
+        )):
+            case = tmp_path / f"joined-{index}"
+            body = f"code=$(curl -s {spelling} '{url}' || true)\n"
+            rc, out, _env_text, probes = self._run_step(
+                body, self.PREFLIGHT_CONTRACT, case)
+            assert probes == [], (
+                f"`{label}…` is not a curl spelling — curl exits 2 with "
+                "`option …: is unknown` and sends NOTHING — yet the stub "
+                f"SERVED the request ({probes!r}): a body that cannot run in "
+                "production is graded green here (measured: `--max-time=20` in "
+                "both gate bodies left the class and the whole file green)")
+            assert "is unknown" in out, (
+                f"the stub did not refuse `{label}…` the way curl does: "
+                f"out={out[-400:]!r}")
+        # …and the legal spelling is still driven, so the arm above cannot be
+        # satisfied by a stub that refuses everything.
+        spaced = tmp_path / "spaced"
+        rc, out, _env_text, probes = self._run_step(
+            f"code=$(curl -s --max-time 20 --write-out '%{{http_code}}' "
+            f"'{url}' || true)\n",
+            self.PREFLIGHT_CONTRACT, spaced)
+        assert (rc, probes) == (0, [url]), (
+            "the SPACE-separated spelling — the only one curl accepts, and the "
+            "one every committed body uses — was not driven "
+            f"(rc={rc}, probes={probes!r}): out={out[-400:]!r}")
 
     def test_the_stub_renders_a_write_out_value_without_mangling_it(
         self, tmp_path: Path,
