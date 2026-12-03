@@ -75,9 +75,10 @@ version: 1
 # a head-bound figure (#14587 review cycle 15, P2: this sentence carried a numstat pair for "this
 # head", which kept moving as its own prose was rewritten, so a
 # reader checking it got a different number and distrusted the claim it supported — which is why no
-# such pair is quoted here; `git log --numstat` is the reading): the two manifests' DATA rows differ
-# by ONE added line — `tests/test_14691_structure_evidence.py`'s `durations` row, which is the row
-# the next sentence says the fold brought in — while the
+# such pair is quoted here; `git log --numstat` is the reading): the two manifests' DATA lines differ
+# by THREE added and ONE rewritten — the `core` registration entry, the
+# `tests/test_14691_structure_evidence.py` `durations` row the next sentence says the fold brought
+# in, and `tests/test_7949_capstone_measure.py`'s re-read note — while the
 # comment blocks account for the rest of the file's divergence — which is exactly why "byte-identical"
 # is the wrong test and ROW MEMBERSHIP is the right one. Measured so: the fold's own two parents
 # differ by `124/118` (a stable pair — `git diff a01675b50c 344a1c086e --
@@ -232,8 +233,9 @@ version: 1
 # rather than reading it (#14978 re-review round 43, P1). One said the forward entry was
 # `tests/test_11609_p12_query_destination.py` and that "the REVERSE difference is the FOUR suite
 # files this PR RETIRES" — that row and those four retirements are `main`'s (`#14916`), measured:
-# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` nine
-# times and the four retired files are absent from `tests/` entirely; the reverse difference is
+# `git show origin/main:config/ci-surfaces.yml` registers `test_11609_p12_query_destination` on
+# `api` and carries its `durations` row, and the four retired files are absent from `tests/`
+# entirely; the reverse difference is
 # empty, not four. The other said "EMPTY at this head, in BOTH directions: this lane adds no test
 # file", which is `main`'s reading and false here. A POSESSIVE IS NOT A MEASUREMENT: name the row
 # the set difference returns, or do not state a delta. ⚠️ An earlier cut named
@@ -442,8 +444,9 @@ version: 1
 # EMISSION STILL MOVES on this tree, and it is this lane's two added rows that move it:
 # the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
 # 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
-# ROWS either: `_row_claims` reads only the rows its own `carry` spelling names, and these two are
-# not among them (measured: `_row_claims` on this block returns sixteen files and names neither),
+# ROWS either: `_row_claims` reads FOUR shapes of row claim and names NEITHER of these two files in
+# any of them (measured — and no count of the files it returns is restated here, because that is that
+# function's own reading rather than a claim of this block),
 # while `_carry_row_claims` is blind to a row's own weight too, so a seconds figure beside them would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces`
 # differs by those two files' registrations — and `main`'s `#14858` triple
@@ -577,10 +580,12 @@ version: 1
 # restated as a fact here, and a fact that loses that test belongs on the commit/lane that measured
 # it. The derivation reads ONCE because each fold was checked on
 # its OWN commit. ⛔ THOSE FOLDS' ATTRIBUTION IS NOT CARRIED FROM THE FOLD THAT DID: a fold that is
-# NOT an ancestor of this head spliced this block on NEITHER side — it left the derivation reading
-# once — and spliced `durations` instead (measured on `ff10fb328891`, whose own commit holds the
-# reading; `git merge-base --is-ancestor ff10fb328891 HEAD` FAILS here, so the fact is cited to that
-# lane rather than claimed as this branch's fold): under the same `merge=union` driver
+# NOT an ancestor of this head (`0f1a6ba8d13`, the fold onto `ff10fb328891`) spliced this block on
+# NEITHER side — it left the derivation reading once — and spliced `durations` instead, measured on
+# that commit's parent: `git merge-base --is-ancestor 0f1a6ba8d13 HEAD` FAILS here, and
+# `ff10fb328891` itself carries NO duplicate row (it changed one `durations` row and no line of this
+# block), so the fact is cited to that lane rather than claimed as this branch's fold: under the
+# same `merge=union` driver
 # `test_14560_operator_vectors.py` and `test_13098_cypher_inventory.py` each arrived as a DUPLICATE
 # `durations` key, with no conflict marker raised. ⛔ It is the SILENT form of the same defect, and
 # the scope of "silent" is exact rather than rhetorical: plain `yaml.safe_load` keeps the LAST copy
