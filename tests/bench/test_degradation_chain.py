@@ -482,12 +482,18 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
     Pre-#10893 the ``__exit__`` join incidentally guaranteed that every leg had
     finished by the time the block closed, so a leg left running in the
     collector-failure arm (``as_completed`` itself raising) was silently ABSENT
-    from the trace. Absence is not neutral: the search surface reads a vector leg
-    missing from ``floored_legs`` as a leg FAILURE and answers from the in-memory
-    TF-IDF fallback — the #4028 leak this file's sibling pins exist to close.
+    from the trace — and absence proves nothing: ``truncation.lost_leg_owners``
+    counts the read's unanswered legs from the TRACE, and ``reason="timeout"``
+    is not one of ``_ANSWERED_REASONS``, so an absent leg could never mark the
+    read ``incomplete`` (``truncation.py``: "Key ABSENCE cannot prove that").
 
-    RED if the seeding is removed: with no rescan in that arm, the vector leg
-    contributes no ``timeout`` entry and is not in ``floored_legs``'s skip set.
+    RED if the sealing is removed: the vector leg then contributes no
+    ``timeout`` entry, so ``lost_leg_owners`` has no evidence it never answered.
+
+    ⚠️ ``floored_legs`` is UNCHANGED either way, and is asserted below only to
+    record that: a leg sealed as ``timeout`` is absent from it exactly as an
+    unsealed one is, and the search surface takes the #4028 TF-IDF fallback for
+    both. This pin is about the TRACE, not about that channel.
     """
     release = threading.Event()
     started = threading.Event()
@@ -527,8 +533,8 @@ def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
         # The leg the collector never saw finished is SEALED as a timeout, not
         # absent — that is #8450's rule holding on the second arm.
         assert [e["leg"] for e in trace if e.get("reason") == "timeout"] == ["vector"], trace
-        # …and it is therefore skipped by the floor report rather than reported
-        # as "not floored", which would read as a leg failure (#4028).
+        # …while floored_legs is unchanged by the seal (see the docstring):
+        # recorded here, not relied on, so nobody mistakes this for a #4028 fix.
         assert "vector" not in floored, floored
         # The leg that HAD finished is still collected.
         assert "structural" in results, results

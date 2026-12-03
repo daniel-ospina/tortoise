@@ -11,7 +11,7 @@ ownedBy: epistemic-team
 ---
 
 <!-- research-path: https://github.com/daniel-ospina/tortoise/issues/10893 (the `<!-- research: v1 -->` block; the governing decision is https://github.com/daniel-ospina/tortoise/issues/10893#issuecomment-7394461281) -->
-<!-- plan-review: cycles=2, status=clean, version=2.3.0 -->
+<!-- plan-review: cycles=3, status=pending, version=2.3.0 -->
 
 # #10893 — the read must not wait out a leg it already declined
 
@@ -26,7 +26,7 @@ retrieval"*.
 ## Confirmed problem
 
 `degradation_chain` gives every retrieval leg ONE collective deadline (`VECTOR_LEG_BUDGET_MS` = 500 ms,
-`search_engine.py:2432`) and abandons a leg still running at it. `cancel()` cannot stop a worker that has
+`search_engine.py:2434`) and abandons a leg still running at it. `cancel()` cannot stop a worker that has
 already started, and the `with concurrent.futures.ThreadPoolExecutor(max_workers=3)` block
 (`search_engine.py:5337` at the parent head) then runs `__exit__` → `shutdown(wait=True)`, **joining the
 very worker the call just declined to wait for**. The caller therefore pays the straggler's full latency
@@ -41,7 +41,8 @@ hosted graph's own numbers put the cost at 1.37–1.56 s of leg against a 500 ms
 **Falsification check.** If a leg could never finish after the deadline, the join would be free and this
 change would buy nothing. Falsified by measurement: with a lower cap (100 ms, 30 k points) 9/10 reads were
 classified `reason="timeout"` and the read's wall clock tracked the LEG, not the cap; at the production cap
-and 68 k points the 30-way burst maximum was 1176–1216 ms against a 500 ms cap (see §Measurement).
+and 68 k points the 30-way burst maximum was **1075–1414 ms across five runs** (median of the per-run
+maxima 1176 ms) against a 500 ms cap (see §Measurement).
 Confidence: high.
 
 ## Alternatives considered
@@ -104,9 +105,9 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 3. Keep #6851's collection semantics. Test: `test_post_deadline_rescan_collects_a_late_leg` (unchanged, green).
 4. Keep the ordinary path byte-identical. Test: `test_elevated_timeout_is_default_off` (unchanged, green).
 5. Mutation proof, in both directions plus the sealing arm.
-5. Measure before/after on a real FalkorDB at production corpus size and under constant contention.
+6. Measure before/after on a real FalkorDB at production corpus size and under constant contention.
 
-**Rounds:** 2 (verifiers: 2, class: code)
+**Rounds:** 5 (verifiers: 4 code-review rounds + 2 plan rounds, class: code)
 
 ### Review Scope Contract
 
@@ -116,7 +117,7 @@ abandoned worker can touch (a per-call SDK closed in a `finally`).
 - R2 A leg that finished by the rescan is wrongly discarded → `test_post_deadline_rescan_collects_a_late_leg` (unchanged, green; the trace merge happens inside the block, before the shutdown).
 - R3 The join decision drifts in EITHER direction → two boolean pins on `ThreadPoolExecutor.shutdown(wait=…)`: `test_the_censored_read_does_not_wait_out_a_straggler` requires `wait=False` for a read that abandoned a leg, and `test_a_read_that_abandoned_nothing_still_joins_its_workers` requires `wait=True` for one that abandoned nothing. Mutation-verified in both directions.
 - R4 A leaked thread per abandoned leg grows unboundedly under load → each abandoned worker exits when its own round trip returns, PINNED by the worker-exit assertion in the same test (not inferred from a timing run). **Declared residual:** these are non-daemon `ThreadPoolExecutor` threads and `concurrent.futures` joins them at interpreter exit, so a graceful shutdown may now wait out **one straggler per leg still running at the deadline — up to three** (the pool is `max_workers=3` and all three legs are submitted together); pre-change the request thread had already waited them out. `hosted_api.py` records the same class for the offload pools: *"ThreadPoolExecutor workers can delay interpreter exit by up to ~85 s"*. **Second declared residual:** an abandoned leg's remaining store reads still run, and the `graph_ops` metering counter is a mutable object shared by reference, so a straggler's increments can land AFTER `degradation_chain` returns — a graph-op total captured around the read is not exactly reproducible (pre-change the join made it deterministic as a side effect of paying the latency).
-- R6 A leg still running after the block is read as "not floored" (which the search surface reads as a leg FAILURE and would re-open the #4028 TF-IDF fallback) → **`_seal_uncollected` now runs in BOTH failure arms**, so a leg the collector never saw is sealed into `timed_out` and skipped by the `floored_legs` loop. Pre-change the `__exit__` join made every leg finished by that point, so the collector-failure arm's silence was harmless; without it, absence was reachable. Pinned by `test_a_leg_the_collector_never_saw_is_sealed_not_absent` (red if the seeding is removed) and `test_the_censored_read_does_not_wait_out_a_straggler` (pins the deadline arm's half).
+- R6 A leg the collector never saw could be ABSENT from the **trace** → **`_seal_uncollected` now runs in BOTH failure arms**, so such a leg is sealed `reason="timeout"`, which is not one of `_ANSWERED_REASONS`, so `truncation.lost_leg_owners` counts it LOST and the read is not published `exact`. Pre-change the `__exit__` join made every leg finished by that point, so the collector-failure arm's silence was harmless; without it, absence was reachable and "Key ABSENCE cannot prove that" (`truncation.py`). Pinned by `test_a_leg_the_collector_never_saw_is_sealed_not_absent` (red if the sealing is removed) and `test_the_censored_read_does_not_wait_out_a_straggler` (pins the deadline arm's half). ⚠️ It does **not** address the #4028 `floored_legs` channel: a sealed leg is absent from `floored_legs` exactly as an unsealed one is, and the search surface fires its TF-IDF fallback on absence either way.
 - R5 The `leg_trace` verdict changes → the new pin asserts the abandoned leg is still recorded `reason="timeout"` (not absent) and its rows are still absent from the fused result.
 
 **Out of scope — must NOT be raised** (note, file, do not chase):

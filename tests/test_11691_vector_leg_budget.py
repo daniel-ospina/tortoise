@@ -825,8 +825,8 @@ def _binds_the_read_budget(
 #: `tortoise_fts_query`'s ended arm issues, and that arm RETURNS before the
 #: retrieval machinery — so the hazard the read's budget exists to prevent (the
 #: read used to JOIN a straggler and make the caller pay its latency — #10893
-#: removed that join — cannot reach it either way:
-#: there is no sibling to straggle against, and the scan is bounded on its own
+#: removed that join) cannot reach it: there is no sibling to straggle against,
+#: and the scan is bounded on its own
 #: (`GRAPH.QUERY … TIMEOUT <ms>` terminates the statement). What 500 ms DID do
 #: there is degrade the population the arm exists for to an empty answer
 #: (measured: 50k-ended points returned `[]` + `incomplete` at a 500 ms bound;
@@ -861,10 +861,12 @@ DECLARED_LEG_BUDGETS: dict[str, tuple[str, str, tuple[str, str] | None]] = {
     "ENDED_SCAN_BUDGET_MS": (
         "tortoise.ended",
         "the ended-scope scan, which returns BEFORE the retrieval machinery, so "
-        "it is not a leg the fused read joins (#13302 review F1)",
+        "there is no sibling leg to straggle against and the read's cap has "
+        "nothing to bound here (#13302 review F1)",
         # `if ended_scope:` inside `tortoise_fts_query`, the arm that RETURNS
         # before the retrieval machinery runs. Pinned to the statement, so the
-        # same name at any joined site is an offender rather than a pass.
+        # same name at any site that reaches the retrieval machinery is an
+    # offender rather than a pass.
         # #12901 FINAL batch: `tortoise_fts_query` was PRIVATISED to
         # `_tortoise_fts_query` (body unchanged, public spelling a tombstone). The
         # ADMISSION is keyed to the enclosing `def`, so it moves with the def.

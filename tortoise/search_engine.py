@@ -5646,9 +5646,24 @@ def degradation_chain(
     # and is now GONE: both failure arms seal every not-done future into
     # ``timed_out`` (:func:`_seal_uncollected`), so ``unseen_legs`` was always a
     # SUBSET of ``timed_out`` and could never change this loop — an inert guard
-    # with a comment claiming it caught something. The real guarantee is the one
-    # below: a sealed leg is skipped, so "unknown" is never read as "not floored"
-    # (which the search surface reads as a leg FAILURE — the #4028 TF-IDF leak).
+    # whose comment claimed it caught something.
+    #
+    # What THIS skip does (pre-existing, unchanged): a leg that appended
+    # ``BELOW_RELEVANCE_FLOOR`` privately and was then DISCARDED must not be
+    # reported floored — a discarded leg is not a verdict.
+    #
+    # What it does NOT do, contrary to an earlier draft of this comment: it does
+    # not keep the search surface off the #4028 TF-IDF fallback. A sealed leg is
+    # ABSENT from ``floored_legs`` exactly as an unsealed one is, and the search
+    # surface fires the fallback on absence (``sdk``: ``if "vector" in
+    # _floored_legs`` → answer; otherwise fallback). Telling "unknown" from "not
+    # floored" would need a third channel this function does not have.
+    #
+    # The seal's actual value is #8450's TRACE entry: a sealed leg is recorded
+    # ``reason="timeout"``, which is not one of ``_ANSWERED_REASONS``, so
+    # ``truncation.lost_leg_owners`` counts it LOST and the read is not published
+    # as ``exact``. Absence could never prove that ("Key ABSENCE cannot prove
+    # that", ``truncation.py``), which is the harm the seal closes.
     if floored_legs is not None:
         for strategy_name in ("fts", "vector", "structural"):
             if strategy_name in timed_out:
