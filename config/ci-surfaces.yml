@@ -123,7 +123,8 @@ version: 1
 # rather than by a hand re-read. ⛔ THESE BINS ARE THIS PR'S OWN: registering
 # `tests/test_15097_one_walk.py` (`core`, with its own flat `durations` row) puts one more row in
 # the pool, and the greedy packer redistributes around it — the retirements described below are
-# NOT what moved them here. Re-derived with `--emit-push-matrix` on this head, never carried. ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
+# NOT what moved them here, and these bins were re-derived on this head rather than carried.
+# ⛔ RE-DERIVED with `--emit-push-matrix` on THIS tree: the pool is
 # every row named above PLUS `main`'s own later delta — the four suite files `#14916` RETIRED from
 # the pool (`tests/test_12372_entity_type_dropped.py`,
 # `tests/test_12455_text_filters_dropped.py`, `tests/test_12500_query_args_dropped.py`,
