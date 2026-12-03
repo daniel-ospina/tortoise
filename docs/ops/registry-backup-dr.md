@@ -170,8 +170,14 @@ while 73 carry an alarm the watcher raises only for eligible orgs. The
 reconciliation is eligibility DRIFT — an org's alert is resolved only after
 `ALERT_RECOVERY_STREAKS` polls that read it `not_eligible` (§`STALE` below), so a
 large cohort can hold an open `STALE` filed before a change. The 31 previously
-stated here came from a TRUNCATED `gh issue list` (its default page), which is
-exactly the short-listing class #5388 names.
+stated here is NOT reproduced by this measurement, and the explanation an earlier
+version gave for it is FALSE: it said the 31 came from a TRUNCATED `gh issue
+list` (its default page), but that page is 30 rows — `gh issue list --help`
+reports `--limit int … (default 30)`, and the default page measured 30 open
+issues against 77 at `--limit 300` — so a default-page intersection with these 77
+ids cannot reach 31. A default-page read DOES under-count, which is the
+short-listing class #5388 names; it is just not what produced 31. Treat the 31 as
+unsourced and quote the measured 73-of-77 above instead.
 
 Neither figure measures the CURRENT labels, and neither should be read as if it
 did. The direct measurement is the one the driver now takes on every run:
