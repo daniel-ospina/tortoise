@@ -70,19 +70,23 @@ The two tag helpers exist to make two **order-invisible** defects pinnable:
 
 ```text
 differential: 20000 seeded random pages
-  mismatches=0 (pages with page_limit=10961) in 2.2s
+  mismatches=0 (pages with page_limit=10961) in 1.9s
 
 cost at the widest reachable pool (n=30000), via StateRanker.rerank:
-  chain                0.309s  ok  (bound 10s)
-  scattered            0.275s  ok  (bound 10s)
-  fan_in (hub mid-page) 1.039s  ok  (bound 10s)
-  fan_in (hub last)    1.067s  ok  (bound 10s)
+  chain        0.298s  ok  (bound 10s)
+  scattered    0.230s  ok  (bound 10s)
+  fan_in (hub mid-page)   0.965s  ok  (bound 10s)
+  fan_in (hub last)   0.979s  ok  (bound 10s)
 
 deterministic work bounds (n=100 / n=200):
   _row_id calls: 100 (bound 3n = 300; shipped was 19 801)
   positional calls: 0 {'index': 0, 'pop': 0, 'insert': 0} (bound 5; shipped was 995)
+
 ALL CLAIMS HOLD
 ```
+
+Pasted literally, including the script's own column widths, from a clean run of the committed
+`measure.py` in this directory — those columns are what a reader diffing their own run will see.
 
 The generator is fixed (module-constant seed, `n <= 40`, `>= 20 000` pages asserted in-test) and covers
 chains, cycles, self-naming rows, absent successors, duplicate and empty ids, and
@@ -99,6 +103,7 @@ first design got wrong.
 | **hoist-only variant** (synced id list, positional moves kept) | **4 red:** positional count **1 393** ≠ 0 (the intended discriminator), 30 000-chain timing **24.2 s**, plus the two pins whose helpers that shape does not have. ⛔ The `_row_id` count pin is **GREEN** on it (100 ≤ 300) — measured, and exactly why the c_call bound was added. |
 | **array-order relabel** (`for i in range(len(tag))`, not `nxt` from `head`) | **2 red** after the code-review round: the new `_relabel_tags` list-order unit pin and the fan-in key-uniqueness pin (the relabel leaves duplicate keys once `head` has moved). Before that round it red **none** — see §5. |
 | **truncation** (`int(page_limit) - 1` instead of `ceil`) | **1 red:** the real-valued `page_limit` pin (`2.5` serves positions 0..2, so the edge is 2, not 1). |
+| **`±inf` normalised instead of answered** (`ceil` applied to every real — what this branch's round-2 head shipped) | **1 red:** the infinite-`page_limit` pin. The exact regression the round-3 review measured against `origin/main`: the shipped guard served the whole page for `inf` and nothing for `-inf`, while `math.ceil(inf)` raises `OverflowError`. |
 | **tail branch deleted, successor LAST** | reds the fan-in key pin — this arm did not exist before the code-review round (the mid-page fixture never reached the tail branch at all: 0 of 101 `_tag_between` calls). |
 
 ## 5. What the code-review round found (all applied, all re-measured)
@@ -125,6 +130,16 @@ first design got wrong.
    "whole page served" arm now compares the CEILING against `n` (leaving `edge` at `n - 1` lets the
    pop-step walk it to `-1` and alias `tag[-1]`). Pinned against the shipped body for
    `0.5 / 2.0 / 2.5 / 3.0 / 5.5`; the truncation mutant reds it.
+4. **P2 — that fix then narrowed `±inf`, a real the shipped guard ANSWERED** (round 3). `math.ceil(inf)`
+   raises `OverflowError` where `main` served all of `inf` (`inf >= n` → no page cut) and none of
+   `-inf` (`-inf <= 0` → nothing served), so the hunk that exists to accept any real regressed two of
+   them. `isinf` is now answered explicitly before the ceiling, and
+   `test_an_infinite_page_limit_is_served_like_the_shipped_guard` pins both arms against the shipped
+   body — measured **1 red** when the arm is removed. `nan` is unordered and is REFUSED before and
+   after: `origin/main` raised `TypeError` (`tag[nan]`), this branch raises `ValueError`. That is a
+   deliberate deviation from the pre-#15076 shipped body (the test file's reference), whose SINGLE
+   `there >= page_limit` guard falls through for `nan` and serves the whole page, identically to
+   `page_limit=None` (measured) — an accident of an unordered comparison, not a meaning anyone pinned.
 
 Two false-PASS shapes were found and closed **during** PROVE, not assumed:
 

@@ -981,13 +981,29 @@ def _superseded_below_successor(ann: list[dict], *,
         # reaches ``n`` the whole page is served, which is ``None``: leaving
         # ``edge`` at ``n - 1`` there lets the pop-step advance it to ``-1`` and
         # silently alias ``tag[-1]``.
-        last_served = math.ceil(page_limit) - 1
-        if last_served < 0:
-            edge = -2        # nothing served: the guard always fires
-        elif last_served >= n - 1:
-            edge = None      # the last row is served: no page is being cut
+        # ⛔ ``±inf`` IS a real the shipped guard answered, so it must not raise
+        # here: ``inf >= n`` served the whole page and ``-inf <= 0`` served none.
+        # ``math.ceil(inf)`` raises ``OverflowError``, a same-hunk regression the
+        # round-2 review measured against ``origin/main``; it is pinned by
+        # ``test_an_infinite_page_limit_is_served_like_the_shipped_guard``.
+        # ``nan`` is NOT ordered against ``n``. On ``origin/main`` (post-#15076) it
+        # fell through both arms and was used as an index (``TypeError`` from
+        # ``tag[nan]``); here ``math.ceil(nan)`` raises ``ValueError`` — so it is
+        # refused either way. ⚠️ That is a DEVIATION from the pre-#15076 shipped
+        # body (this repo's test reference), whose SINGLE ``there >= page_limit``
+        # guard falls through for ``nan`` and therefore serves the whole page — an
+        # accident of an unordered comparison, not an answer. Deliberately not
+        # reproduced: an unordered limit is refused, not given a meaning.
+        if math.isinf(page_limit):
+            edge = None if page_limit > 0 else -2
         else:
-            edge = last_served
+            last_served = math.ceil(page_limit) - 1
+            if last_served < 0:
+                edge = -2    # nothing served: the guard always fires
+            elif last_served >= n - 1:
+                edge = None  # the last row is served: no page is being cut
+            else:
+                edge = last_served
     for depth in sorted(by_depth):
         for k in by_depth[depth]:
             s = where[succ_of[k]]

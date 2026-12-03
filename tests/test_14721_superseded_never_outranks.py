@@ -33,6 +33,7 @@ claim's similarity 5.0 against its successor's 2.11), not a synthetic tie.
 
 from __future__ import annotations
 
+import math
 import os
 import random
 import sys
@@ -830,13 +831,47 @@ def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
     ⛔ THE ROUTE IS THE IN-PROCESS ONE, not JSON-RPC: `tortoise_recall`
     annotates `limit: int | None` and `FunctionTool.from_function` validates with
     pydantic, which coerces `2.0` to `2` and REFUSES `2.5` (`int_from_float`).
-    It is `_recall_state(limit=…)` — annotation only, and its sole gate is the
-    `1 … 10000` range check, which admits `2.5` — or a direct
-    `StateRanker.rerank(page_limit=…)` caller. Defensive on today's call sites,
-    and cheap; the alternative is a crash the shipped code did not have.
+    Its gate is the `1 … 10000` range check, which admits `2.5`, so
+    `_recall_state(limit=2.5)` REACHES this placement — but that read then cuts
+    the page with a float slice (``ranked[:limit]``, ``sdk.py``), which raises
+    the same `TypeError` ~30 lines later, so it is not a working end-to-end
+    route for a real. The route whose behaviour this fix actually changes is a
+    direct `StateRanker.rerank(page_limit=…)` caller. Defensive on today's call
+    sites, and cheap; the alternative is a crash the shipped code did not have.
     """
     rows = _page(6, shape="chain")
     for page_limit in (0.5, 2.0, 2.5, 3.0, 5.5):
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
+
+
+def test_an_infinite_page_limit_is_served_like_the_shipped_guard():
+    """`±inf` is a real the shipped guard ANSWERED, so it must not raise.
+
+    `math.ceil(inf)` raises `OverflowError` (and `math.ceil(nan)` a `ValueError`),
+    so normalising unconditionally is a regression AGAINST `origin/main` in the
+    very hunk that set out to accept any real: the shipped guard compares a
+    POSITION against the limit, so `inf >= n` served the WHOLE page and
+    `-inf <= 0` served NONE. Both arms are pinned against the shipped body, which
+    is this file's authority for the equivalence claim — a pin on our own new
+    guard would only restate it.
+
+    `nan` is NOT pinned, and that is a stated DEVIATION from this file's own
+    reference: the shipped body's SINGLE `there >= page_limit` guard falls
+    through for `nan` (measured: `_reference_placement(page_limit=nan)` does not
+    raise and returns the SAME order as `page_limit=None` — the whole page
+    served), so its "whole page" answer is an accident of an unordered
+    comparison, not a rule. `origin/main` (post-#15076)
+    raised `TypeError` there instead (`tag[nan]`), and this branch raises
+    `ValueError`: an unordered limit is REFUSED rather than given a meaning, so
+    no pin asserts one.
+    """
+    rows = _page(6, shape="chain")
+    for page_limit in (math.inf, -math.inf):
         want = [r["content"] for r in
                 _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
         got = [r["content"] for r in

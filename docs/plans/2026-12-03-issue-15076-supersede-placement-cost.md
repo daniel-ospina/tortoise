@@ -110,17 +110,30 @@ row index k : a position in ``ann``; its successor's row index is ``s = where[su
 
 ⛔ **`edge`'s INITIALISATION is load-bearing, and so are the gates on both mutations.** The shipped
 form is stated here in full, WITH the real-valued fix the code review added — a `/tmp` path is not an
-authority a dispatched builder can read, and the pre-review form below it (an `int` comparison) is the
-one that raised `TypeError` on a float limit:
+authority a dispatched builder can read, and the pre-review form (`else: edge = page_limit - 1`, a
+FLOAT handed to `tag[edge]`) is the one that raised `TypeError: list indices must be integers or
+slices, not float`:
 
 ```text
 if page_limit is None:                 edge = None   # no page is being cut
+elif math.isinf(page_limit):           edge = None if page_limit > 0 else -2
+                                                   # ±inf: the shipped guard answered
+                                                   # (inf >= n served all, -inf <= 0 none)
+                                                   # and math.ceil(inf) raises OverflowError
 else:
     last_served = math.ceil(page_limit) - 1           # page_limit may be a FLOAT
     if last_served < 0:                edge = -2      # nothing served: guard always fires
     elif last_served >= n - 1:         edge = None   # the whole page is served
     else:                              edge = last_served
 ```
+
+⛔ The `isinf` arm is NOT decoration: `ceil` normalises a finite real, and `math.ceil(inf)` raises
+`OverflowError`, so normalising unconditionally would regress `inf`/`-inf` — two reals the shipped
+guard answered — in the hunk that exists to accept any real. `nan` is unordered: the PRE-#15076 shipped
+body's single `there >= page_limit` guard falls through for it and serves the whole page, identically
+to `page_limit=None` (measured — an accident of an unordered comparison), while `origin/main` and this
+branch both refuse it (`TypeError` from `tag[nan]` there, `ValueError` from `ceil` here). It is
+deliberately given no meaning.
 
 ⛔ `ceil`, and the comparison is on the CEILING, not on `page_limit`: the shipped guard compared a
 POSITION against the limit (`there >= page_limit`), which accepted any real, so `2.5` means positions
