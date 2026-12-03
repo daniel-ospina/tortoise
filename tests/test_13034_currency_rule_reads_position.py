@@ -977,9 +977,17 @@ def _currency_comparisons(path: str) -> list[str]:
                 if isinstance(op, (ast.In, ast.NotIn)):
                     if "status" not in (left + right):
                         continue
-                    words = [w for w in
-                             [left, right, *_container_words(comp)]
-                             if _PY_COMPARISON.match(w or "")]
+                    # ⛔ DEDUPED, order preserved: BOTH suppliers can name the
+                    # same literal. `_name` learned a container arm in review
+                    # round 8 (it returns the FIRST vocabulary word of the
+                    # tuple), and `_container_words` was added beside it to name
+                    # EVERY literal — so the naive concatenation emitted the
+                    # first word twice (`status in ['retracted', 'retracted',
+                    # 'superseded']`, measured on the rebase over `origin/main`).
+                    # Keep both intents: the widest set, stated once.
+                    words = list(dict.fromkeys(
+                        w for w in [left, right, *_container_words(comp)]
+                        if _PY_COMPARISON.match(w or "")))
                     if words:
                         found.append(f"{path}:{node.lineno}: "
                                      f"{left} in {words!r}")
@@ -1039,7 +1047,8 @@ class TestNoReaderRespellsThePredicate:
             encoding="utf-8",
         )
         hits = _currency_comparisons(str(scratch))
-        assert any("status in 'retracted'" in hit for hit in hits), hits
+        assert any("status in ['retracted', 'superseded']" in hit
+                   for hit in hits), hits
 
         scratch_set = tmp_path / "scratch_membership_set.py"
         scratch_set.write_text(
@@ -1048,9 +1057,15 @@ class TestNoReaderRespellsThePredicate:
             encoding="utf-8",
         )
         set_hits = _currency_comparisons(str(scratch_set))
-        assert any("status in 'deprecated'" in hit
-                   or "status in 'retracted'" in hit
-                   for hit in set_hits), set_hits
+        # ⛔ The RENDER is the union of both suppliers, not `_name`'s first word
+        # alone: `_container_words` names EVERY literal, which is the wider and
+        # more useful report, so the assertion is on the words rather than on a
+        # one-word format that no longer exists. What the round-8 pin is FOR —
+        # the container spelling is SEEN at all — is unchanged, and now names
+        # both terminal words instead of one.
+        assert any(
+            "status in ['retracted', 'deprecated']" in hit for hit in set_hits
+        ), set_hits
 
     def test_the_hit_wire_carries_the_position_axis(self):
         """The PRODUCER half of the ask lane's D8 gate (#14796, round 8).
