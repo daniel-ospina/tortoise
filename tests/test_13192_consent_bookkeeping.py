@@ -2457,16 +2457,28 @@ class TestARedReadingStillFailsLoudly:
         A comment line therefore ends a pending join and is emitted on its own, so the
         test is decided on what bash actually executes.
 
-        ⛔ AND AN INLINE TRAILING COMMENT IS STRIPPED, NOT MATCHED (#14969 follow-up
-        review, P3 — MEASURED). Without it, the red arm's own `file` call annotated
-        `… # deliberately does NOT resolve the ledger` counted as a resolve entry point
-        and red the pin, so the skip above held only for WHOLE-LINE comments — the most
-        natural place to write that note is inline, beside the call it describes.
+        ⛔ AND AN INLINE TRAILING COMMENT IS **NOT** STRIPPED — IT REDS (#14969 follow-up
+        review, cycle 2, P2 — MEASURED, and this is the DELIBERATE side of a trade). An
+        earlier cut stripped the text after the first whitespace+`#` so that the red arm's
+        own `file` call could carry an inline note. That strip cut INSIDE QUOTED STRINGS
+        too, so `note="see #13192"; bash …/auto-file-issue.sh resolve … || true` on the
+        RED arm executed the resolve while the pin saw only `note="see` — a FALSE PASS
+        introduced by the fix for a false block. A false block is category B; a false
+        PASS in a gate is category A. So the strip is GONE: an inline note that names a
+        resolve reds the pin (fail-closed, diagnosable — the message quotes the line), and
+        the note belongs on its own `#` line above the call.
 
-        DISCLOSED RESIDUAL: a resolve spelled with no literal `resolve` token on the line
-        (e.g. `bash "$s" "${v}olve"`) is not seen. That is a deliberately obfuscated
-        edit, not the accidental/wrapped shape this pin exists to refuse, and every
-        readable spelling above is measured RED.
+        BOUNDARY OF THIS PIN, STATED SO IT IS NOT READ AS COMPLETE: it is a lexical
+        reading of the step, not a bash interpreter. It does not evaluate quoting, `$var`
+        indirection or multi-line bindings. Two classes are therefore NOT covered, and
+        both need the same deliberate obfuscation rather than an accidental edit:
+          · a resolve whose script path is bound on an EARLIER line
+            (`s=…auto-file-issue.sh` ⏎ `bash "$s" resolve …`) — disclosed residual;
+          · a verb with no literal `resolve` token at all (`"${v}olve"`) — disclosed
+            residual.
+        A full answer for those is an EXECUTION-based pin (run the red arm against a
+        logging stub and assert the ledger titles are never searched), which this diff
+        does NOT attempt; every readable single-line spelling is measured RED.
         """
         lines = _script().splitlines()
 
@@ -2538,26 +2550,34 @@ class TestARedReadingStillFailsLoudly:
                 norm = " ".join(text.split())
                 if norm.startswith("#"):
                     continue          # a COMMENT runs no command — see this pin's docstring
-                # ⛔ STRIP AN INLINE TRAILING COMMENT (#14969 follow-up review, P3 —
-                # MEASURED): `… file … # deliberately does NOT resolve the ledger` runs
-                # `file`, and matching the note red the pin it describes. Bash starts a
-                # comment at whitespace + `#`, so that is the boundary used.
-                code = re.split(r"\s#", norm, maxsplit=1)[0]
-                calls_ledger = ("resolve_ledger" in code
-                                and not code.startswith("resolve_ledger()"))
-                calls_substrate = ("auto-file-issue.sh" in code
-                                   and re.search(r"\bresolve\b", code) is not None)
+                # ⛔ NO INLINE-COMMENT STRIP (#14969 follow-up review, cycle 2, P2 —
+                # MEASURED): cutting at the first ` #` also cut inside quoted strings and
+                # hid a resolve the step really ran. See the docstring's trade note.
+                calls_ledger = ("resolve_ledger" in norm
+                                and not norm.startswith("resolve_ledger()"))
+                calls_substrate = ("auto-file-issue.sh" in norm
+                                   and re.search(r"\bresolve\b", norm) is not None)
                 if calls_ledger or calls_substrate:
                     found.append((i, norm))
             return found
 
-        # ⛔ EXCLUDE THE DEFINITION'S OWN BODY (#14969 review, P2 — a FALSE BLOCK an
-        # earlier cut shipped). The helper invokes the substrate once, INSIDE its braces;
-        # counting that line as an entry point red the pin on a behaviourally identical
-        # artifact (the hoist). A shell function resolves nothing until it is CALLED.
-        def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+        # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S OWN BODY (#14969 follow-up review, P2 and
+        # cycle 2 P3 — FALSE BLOCKS measured). None of these resolves anything until it is
+        # CALLED: the first cut excluded only `resolve_ledger` by NAME, so hoisting the
+        # inert definition above the guard, defining an uncalled helper whose body calls
+        # it, or hoisting a `resolve_all()` wrapper that is only CALLED inside the guard
+        # each red the pin on a behaviourally identical artifact. The called sites inside
+        # the guard still count, so the non-vacuity leg still holds.
+        def_spans = []
+        for i, ln in enumerate(lines):
+            if re.match(r"\s*[A-Za-z_]\w*\(\)\s*\{", ln):
+                _indent = len(ln) - len(ln.lstrip())
+                _end = next((j for j in range(i + 1, len(lines))
+                             if lines[j].strip() == "}"
+                             and len(lines[j]) - len(lines[j].lstrip()) == _indent), i)
+                def_spans.append((i, _end))
         calls = [(i, text) for i, text in _resolve_lines()
-                 if not def_first <= i <= def_last]
+                 if not any(a <= i <= b for a, b in def_spans)]
         inside = [i for i, _ in calls if start < i < end]
         outside = [(i, text) for i, text in calls if not start < i < end]
         assert inside, (
