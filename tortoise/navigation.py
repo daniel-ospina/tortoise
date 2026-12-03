@@ -8,6 +8,10 @@ from __future__ import annotations  # noqa: I001
 import re
 from typing import Any, NamedTuple
 
+import logging
+
+_logger = logging.getLogger(__name__)
+
 # #11702: the ONE Python belief reader — `belief_value`, which applies the
 # shared presence predicate AND the #2206 precedence — so this surface cannot
 # re-decide either for itself.
@@ -104,7 +108,37 @@ def _resolve_root(
         f"LIMIT 1"
         for label, prop in _ROOT_BRANCHES
     )
-    rows = g.query(union_q, params={"eid": entity_id}).result_set
+    try:
+        rows = g.query(union_q, params={"eid": entity_id}).result_set
+    except Exception:  # noqa: BLE001, RUF100
+        # ⛔ A ROOT RESOLUTION IS A LABEL-LEG SWEEP TOO (#15097). The UNION is ONE
+        # statement, so a raise on any single branch — the shape a flaky engine or
+        # an unindexed/absent label produces — killed the whole read and answered
+        # "this entity does not exist" for a node that does. That is the monotone
+        # doctrine every other id-anchored sweep in this tree already keeps
+        # ("a leg that fails can only fail to ADD", #6976): here it is honoured by
+        # falling back to the SAME branches, one statement each, so the failing
+        # leg costs only its own branch. The normal path stays ONE round trip;
+        # the per-branch walk is only reached when the union actually raised.
+        _logger.warning(
+            "root resolution: the union leg failed — retrying per branch so one "
+            "label cannot hide the entity", exc_info=True)
+        rows = []
+        for label, prop in _ROOT_BRANCHES:
+            try:
+                rows = g.query(
+                    f"MATCH (n:{label}) WHERE n.{prop} = $eid "
+                    f"RETURN '{label}' AS label, properties(n) AS props, "
+                    f"'{prop}' AS key, labels(n) AS labels LIMIT 1",
+                    params={"eid": entity_id},
+                ).result_set
+            except Exception:  # noqa: BLE001, RUF100
+                _logger.warning(
+                    "root resolution: the %s.%s branch failed — the other "
+                    "branches are still asked", label, prop, exc_info=True)
+                continue
+            if rows:
+                break
     if not rows:
         return None, {}, None, []
     row = rows[0]
@@ -334,6 +368,100 @@ def bucket_for(labels: Any, props: dict) -> str:
     """
     label = next(iter(labels or ()), "") or ""
     return bucket_for_node({**props, "type": label})
+
+
+#: The (label, identity property) branches a neighbour's facts are read through,
+#: in `_IDENTITY_KEY_ORDER` order. ONE branch per pair so every branch stays
+#: range-index backed (#7853: `:Event` carries an index on `eventId` only, so an
+#: id-bound Event branch would be an unindexed label scan; `:Source` carries
+#: `url` as its secondary identity, #4649).
+_FACT_BRANCHES: tuple[tuple[str, str], ...] = (
+    ("Point", "id"), ("Subject", "id"), ("Object", "id"),
+    ("Source", "id"), ("Source", "url"), ("Session", "id"),
+    ("Event", "eventId"),
+)
+
+
+def neighbour_facts(g: Any, ids: Any) -> dict[Any, dict]:
+    """The ONE batched neighbour read behind an expand payload (#15097).
+
+    Maps each requested identity → ``{type, labels, kind, content, status, bucket}``,
+    read once for the whole fan-out (no N+1) and passed through the SAME
+    ``#3998`` disclosure rule the profile arm publishes with
+    (``_publishable_payload``) — so a `:Source` cannot hand its stored payload to
+    the expand arm while the profile arm withholds it, and vice versa.
+
+    ``content`` is the neighbour's text under one coalesce per layer
+    (``content`` | ``name`` | its identity), the same shape
+    ``search_engine.get_relationships`` uses for ``related_content`` — and it is
+    deliberately NOT truncated here: this is the EXPAND side of the list/expand
+    split (#1353 D14), whose whole purpose is the full payload. The 200-character
+    cut belongs to the search LIST view and stays there.
+
+    ``status`` goes through ``live.status_as_reported``, so a `:Source` or a
+    `:Session` reports ``""`` (its layer has no ``status`` family) rather than a
+    fabricated ``live``, and an `:Event` reports ``""`` (#13100).
+
+    A label leg that RAISES is logged and skipped, never folded into an empty
+    answer for every neighbour: the sweep only ever adds (the same isolation
+    `_expand_relationships` applies to its status sweep, #6976's class).
+    """
+    from .live import status_as_reported
+
+    wanted: list[Any] = []
+    for ident in ids or ():
+        if ident is None:
+            continue
+        try:
+            hash(ident)
+        except TypeError:
+            # A NON-SCALAR identity (a replayed-JSONL diagnostic row reaches the
+            # expand arm as a list `related_id`, kept by design — #6976). It can
+            # never match a graph property, and it is unhashable, so it must be
+            # skipped HERE rather than raise: one corrupt row may cost that one
+            # entry its decoration, never the batch (D1).
+            continue
+        if ident not in wanted:
+            wanted.append(ident)
+    if not wanted:
+        return {}
+    out: dict[Any, dict] = {}
+    for label, key in _FACT_BRANCHES:
+        try:
+            rows = g.query(
+                f"MATCH (n:{label}) WHERE n.{key} IN $ids "
+                f"RETURN n.{key} AS k, labels(n) AS labels, "
+                "       properties(n) AS props",
+                params={"ids": wanted}, timeout=200,
+            ).result_set
+        except Exception:  # noqa: BLE001, RUF100
+            _logger.warning(
+                "neighbour facts: the %s.%s leg failed — the other labels' "
+                "neighbours are kept", label, key, exc_info=True)
+            continue
+        for row in rows:
+            ident, labels, props = row[0], list(row[1] or ()), dict(row[2] or {})
+            # FIRST label leg wins (a url-keyed `:Source` matches both its
+            # branches; the row is the same node either way).
+            if ident in out:
+                continue
+            published = _publishable_payload(props, labels)
+            content = (published.get("content") or published.get("name")
+                       or published.get("url") or published.get("eventId"))
+            kind = (published.get("pointKind") or published.get("objectKind")
+                    or published.get("subjectKind")
+                    or published.get("eventKind"))
+            first = labels[0] if labels else ""
+            out[ident] = {
+                "type": first,
+                "labels": labels,
+                "kind": "" if kind is None else str(kind),
+                "content": "" if content is None else str(content),
+                "status": status_as_reported(
+                    published.get("status"), label=first or None),
+                "bucket": bucket_for(labels, published),
+            }
+    return out
 
 
 class WalkedNode(NamedTuple):

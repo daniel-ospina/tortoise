@@ -31674,6 +31674,16 @@ class TortoiseSDK:
 
         ``hops`` bounds the BFS; the walk is the navigation module's, not a second
         traversal implementation.
+
+        ⛔ **BOTH arms walk ONE graph walk (#15097).** `include_content=False`
+        reports the neighbours categorised by ONTOLOGY bucket; `include_content=True`
+        reports the RELATIONSHIPS that reach them — the same walk, plus each
+        neighbour's text. The expand arm used to be the epistemic accessor alone,
+        so a provenance-only Point (`extractedFrom` → `:Source`, `aboutObject` →
+        `:Object`, an inbound `CONTAINS` from its `:Session`) answered `[]` in the
+        expensive mode and was read by the customer as "the knowledge is not
+        connected". Provenance, containment, entity links AND the epistemic edges
+        are all in the expand payload now; `hops` bounds both arms.
         """
         if not node_id and not query:
             raise ValueError(
@@ -31688,7 +31698,10 @@ class TortoiseSDK:
             if node_id and isinstance(node_id, dict):  # pragma: no cover - shape guard
                 node_id = node_id.get("id")
         if include_content:
-            return self._expand_relationships(node_id)
+            # #15097: `hops` reaches the expand arm too — the structural leg is
+            # bounded by it. Before this, `include_content=True` silently dropped
+            # the argument, so `hops=5` and `hops=2` answered the same thing.
+            return self._expand_relationships(node_id, hops=hops)
         from .navigation import entityProfile
         proj = self._get_proj()
         return entityProfile(
@@ -50579,7 +50592,7 @@ class TortoiseSDK:
         # one place (expansion_merge), not twice in the SDK.
         return fuse_expansion_pass(vector_hits, expanded)
 
-    def _expand_relationships(self, point_id: str) -> list[dict]:
+    def _expand_relationships(self, point_id: str, hops: int = 2) -> list[dict]:
         """Full relationship payload for a single Point, incl. related_content (#1353 D14).
 
         The expand side of the list/expand split: search list view carries bounded
@@ -50624,72 +50637,137 @@ class TortoiseSDK:
         seeds `status=$st`, derived-or-absent, never a fabricated `'live'`.
         `""` therefore stays reserved for the two meanings above, which is the
         distinction this field exists to carry.
+
+        ⛔ **TWO LEGS OVER ONE WALK (#15097).** This arm used to BE the epistemic
+        accessor (`search_engine.get_relationships`), which reads ONE relationship
+        family — so `tortoise_explore_connections(include_content=True)` returned
+        `[]`/one row for a Point wired to a `:Source` (`extractedFrom`), a
+        `:Session` (`CONTAINS`, inbound) and an `aboutObject` target, while the
+        `include_content=False` arm reported all of them. The tool's own docstring
+        promised "the full payload for one Point, every neighbour's text
+        included", so the surface was lying about a Point the customer could see
+        was connected. It is one door with dispatch by argument (#4282 row 8);
+        the ARMS are made to agree here — nothing is split, and no parameter is
+        added.
+
+          • EPISTEMIC leg — `search_engine.get_relationships`, unchanged: operator-
+            mediated and operator-less DIRECT `IMPL`/`NAND` relationships, one
+            entry per RELATIONSHIP, carrying `mechanism` (the operator's type, or
+            the direct edge's type), `predicate` (its label), `operator_id` and
+            its idx-derived `direction` (#6976's acceptance test pins this leg
+            byte-for-byte, and it is not widened).
+          • STRUCTURAL leg — `navigation.walk(..., structural_only=True)`: every
+            OTHER edge touching the root, to `hops` (provenance `extractedFrom`,
+            containment `CONTAINS`/`hasPart`, entity links `aboutObject`/
+            `aboutSubject`, `references`, `ownedBy`, `mitigated_by`, …). One entry
+            per traversed edge, with `mechanism` = the edge type, `predicate` =
+            its `r.label` when it declares one, `operator_id` = `""`, its `depth`,
+            and the edge's own `from`/`to` endpoints — orientation-exact at any
+            depth, for the #14852 reason (a bare direction token at depth >= 2
+            is relative to a node the payload does not identify).
+
+        The legs are disjoint BY CONSTRUCTION (`navigation._STRUCTURAL_ONLY_WHERE`
+        excludes the epistemic types and every operator PEER), so an edge is
+        reported exactly once and an operator is never presented as a peer
+        belief — it is the `operator_id` of the relationship it mediates.
+
+        Both legs are decorated from the SAME single batched neighbour read
+        (`navigation.neighbour_facts`), so `related_content` is the neighbour's
+        text under the shared `#3998` disclosure filter (a `:Source`'s stored
+        payload cannot leak here while the profile arm withholds it) and
+        `related_status` carries the peer layer's own lifecycle — including for
+        the peers the epistemic accessor never reached. Every entry also carries
+        `bucket`, the ONE ontology bucket for that neighbour
+        (`navigation.bucket_for`), so this payload and the `entityProfile` arm
+        cannot disagree about what a node IS.
+
+        ``hops`` bounds the structural leg (default 2, the same default the
+        profile arm walks); the epistemic leg's depth is inherent to its shape
+        (1 for a direct edge, 2 through an operator) and is reported as `depth`.
+        ⚠️ An OPERATOR anchor still reads empty on the epistemic leg: that is R4
+        on #8996 (a decision about WHICH relation this accessor promises), not a
+        predicate to widen here.
         """
+        from .navigation import is_operator_node, neighbour_facts, walk
         from .search_engine import get_relationships
+
         proj = self._get_proj()
-        entries = get_relationships(proj.g, [point_id]).get(point_id, [])
-        if not entries:
-            return entries
-        related_ids = [e.get("related_id") for e in entries if e.get("related_id")]
-        statuses: dict[str, str] = {}
-        if related_ids:
-            rows: list = []
-            for _label, _q in zip(
-                    EPISTEMIC_LABELS,
-                    epistemic_label_queries(
-                        "MATCH (n:{label}) WHERE n.id IN $ids "
-                        "RETURN n.id, n.status"),
-                    strict=True):
-                try:
-                    rows.extend(
-                        (_label, _row)
-                        for _row in proj.g.query(
-                            _q,
-                            params={"ids": related_ids},
-                            timeout=200,
-                        ).result_set)
-                except Exception:
-                    # ONE label failing must not blank every peer's status: the
-                    # sweep widens, so a leg that fails can only fail to add.
-                    _logger.warning(
-                        "related_status lookup failed for one epistemic "
-                        "label — the other labels' statuses are kept",
-                        exc_info=True)
-                    continue
-            for _label, row in rows:
-                try:
-                    # `or "live"` would be wrong HERE: it would report `live`
-                    # for an `:Event` peer, the one label with no `status`
-                    # family. `status_as_reported` carries that carve-out (#9974
-                    # R1 review P2) — an ABSENT status on the other three labels
-                    # reads live, exactly as `_terminal_excluded` reads it.
-                    statuses[row[0]] = status_as_reported(row[1], label=_label)
-                except Exception:
-                    # A malformed status row must not turn an ADVISORY
-                    # annotation into a whole-read failure on this public method
-                    # (D1: a decoration never fails the read). Per ROW, not per
-                    # comprehension: one bad row may cost exactly one peer,
-                    # never every peer — which is what a single dict-comprehension
-                    # under one handler would do (measured: rows
-                    # [("p1", "live"), (["x"], "live")] → {} → p1 loses "live").
-                    _logger.warning(
-                        "related_status row malformed — that peer's status is "
-                        "left blank, the rest are kept", exc_info=True)
-                    continue
-        for e in entries:
+        graph = proj.g
+
+        # 1. The STRUCTURAL leg — the same walk `entityProfile` reads, narrowed to
+        #    the edge families the epistemic accessor never reads. An unresolvable
+        #    root is the missing-point case: answer `[]` (the historic shape).
+        walked = walk(graph, point_id, hops, structural_only=True)
+        if not walked.found:
+            return []
+        # ⛔ An OPERATOR anchor contributes no structural entries: its own typed
+        # edges are the relationship it IS, and reporting them as operator-less
+        # structural edges would claim `operator_id: ""` for an edge whose
+        # operator is the anchor itself (the half #6976's
+        # `test_operator_anchor_...` pins). WHICH relation an operator anchor
+        # promises is R4 on #8996 — a decision, not a predicate to widen here.
+        structural = [] if is_operator_node(walked.entity) else walked.nodes
+
+        # 2. The EPISTEMIC leg — unchanged (#6976).
+        epistemic = get_relationships(graph, [point_id]).get(point_id, [])
+
+        # 3. ONE batched read for both legs' peers (no N+1, one filter rule).
+        wanted = [e.get("related_id") for e in epistemic if e.get("related_id")]
+        wanted.extend(n.identity for n in structural)
+        facts = neighbour_facts(graph, wanted)
+
+        def _fact(rid: Any) -> dict:
+            # A non-scalar `related_id` (a replayed-JSONL diagnostic) is
+            # unhashable: it must cost that one entry its decoration, never the
+            # whole read (D1 — a decoration never fails the read).
             try:
-                e["related_status"] = statuses.get(e.get("related_id"), "")
+                return facts.get(rid) or {}
             except TypeError:
-                # A NON-SCALAR `related_id` is unhashable. It is in scope by
-                # design: `get_relationships`' dedupe key is deliberately total,
-                # so a row whose `other.id` came back as a replayed/diagnostic
-                # list is KEPT and reaches here. Blanking that one peer's
-                # annotation is the whole cost — a decoration must never fail the
-                # read (D1), which is what the per-row guard above promises and
-                # what an unguarded lookup here would have broken one line later
-                # (measured: `statuses.get(['bad-id'])` → TypeError, whole read
-                # lost AFTER the sweep had logged that it succeeded).
-                e["related_status"] = ""
+                return {}
+
+        entries: list[dict] = []
+        for rel in epistemic:
+            fact = _fact(rel.get("related_id"))
+            entry = dict(rel)
+            entry["related_content"] = (fact.get("content")
+                                        or rel.get("related_content") or "")
+            entry["related_kind"] = (fact.get("kind")
+                                      or rel.get("related_kind") or "")
+            entry["related_status"] = fact.get("status", "")
+            entry["related_type"] = fact.get("type", "")
+            entry["bucket"] = fact.get("bucket") or "points"
+            entry["relationship"] = rel.get("mechanism", "")
+            # 1 hop for a direct edge, 2 through the operator that mediates it.
+            entry["depth"] = 2 if rel.get("operator_id") else 1
+            entries.append(entry)
+
+        for walked_node in structural:
+            fact = _fact(walked_node.identity)
+            endpoints = (walked_node.from_id, walked_node.to_id)
+            entries.append({
+                "predicate": walked_node.edge_label or walked_node.relationship or "",
+                "mechanism": walked_node.relationship or "",
+                "related_id": walked_node.identity,
+                "related_kind": fact.get("kind", ""),
+                "related_content": fact.get("content", ""),
+                # Relative to the ROOT only when the edge touches it; deeper
+                # hops state the edge's own endpoints (`from`/`to`) instead, as
+                # #14852 requires (a token relative to an unlisted node is
+                # unreadable at depth).
+                "direction": (
+                    None if point_id not in endpoints
+                    else ("outgoing" if walked_node.from_id == point_id
+                          else "incoming")),
+                "operator_id": "",
+                "related_status": fact.get("status", ""),
+                "related_type": fact.get("type", ""),
+                "bucket": fact.get("bucket", "other"),
+                "relationship": walked_node.relationship or "",
+                "from": walked_node.from_id,
+                "to": walked_node.to_id,
+                "depth": walked_node.depth,
+            })
+
         return entries
 
     # ── Point-in-time restore (E6 #1538, D6) ─────────────────────────
