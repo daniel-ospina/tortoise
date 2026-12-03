@@ -155,7 +155,7 @@ def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
 
 
 def _bash_fn_close_tail(lines: list[str], name: str) -> str:
-    """What follows the closing `}` on its OWN line — blank or a comment means inert.
+    r"""What follows the closing `}` on its OWN line — blank or a comment means inert.
 
     ⛔ THE CLOSE LINE IS ONLY *MOSTLY* INSIDE THE DEFINITION (#15022 review cycle 4, P2 —
     MEASURED). The definition ends AT the `}`, not at the end of its line, so the tail is
@@ -168,7 +168,13 @@ def _bash_fn_close_tail(lines: list[str], name: str) -> str:
     * drop NOTHING -> the false BLOCK returns on a trailing comment
       (`} # end resolve_ledger`), which is the shape this helper was added to accept.
 
-    So the caller drops the close line only when this tail is blank or opens a comment.
+    So the caller drops the close line only when this tail is blank or opens a comment
+    — AND the line does not continue. ⛔ A `\` AT THE END OF A COMMENT DOES NOT CONTINUE
+    THE LINE (#15022 review cycle 6, P1 — MEASURED): bash ends a `#` comment at the
+    PHYSICAL newline, so `} # note \` followed by `resolve_ledger …` on the next line RUNS
+    the resolve. Calling that close line inert dropped the continuation-joined line — a
+    live resolve outside the green arm, reported GREEN by this pin where `origin/main`
+    reports RED. That is the fail-OPEN direction, which this file forbids.
     """
     text = "\n".join(lines)
     _start, end = _bash_fn_char_span(text, name)
@@ -289,7 +295,18 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     guard_start, guard_end = _green_arm_line_span(lines)
     def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
     close_tail = _bash_fn_close_tail(lines, "resolve_ledger").strip()
-    close_line_inert = close_tail == "" or close_tail.startswith("#")
+    # ⛔ A `\` AT THE END OF A COMMENT DOES NOT CONTINUE THE LINE (#15022 review cycle 6,
+    # P1 — MEASURED). Bash terminates a `#` comment at the PHYSICAL newline, so
+    # `} # note \` + `resolve_ledger …` on the next line RUNS the resolve (verified on this
+    # box: `f() { return 0; } # note \` newline `resolve_ledger "T" "W"` prints IN-FN).
+    # Treating that close line as inert dropped the continuation-JOINED line, so a live
+    # resolve outside the green arm read GREEN here while `origin/main` reds it — a
+    # fail-open, the direction this file calls unacceptable. Counting the joined line is
+    # the fail-closed choice; a continuation that carries nothing executable contributes no
+    # token and is still not counted.
+    close_continues = lines[def_last].rstrip().endswith("\\")
+    close_line_inert = ((close_tail == "" or close_tail.startswith("#"))
+                        and not close_continues)
     calls: list[tuple[int, str]] = []
     for i, text in _step_logical_lines(lines):
         norm = " ".join(text.split())
@@ -2834,6 +2851,22 @@ class TestARedReadingStillFailsLoudly:
         assert e_comment_outside == [], (
             "a trailing COMMENT on the closing brace reds the pin — the false BLOCK "
             f"#15022 closes, back in a new spelling. Got: {e_comment_outside!r}")
+
+        # …but a comment ENDING IN A BACKSLASH does not continue the line: bash stops the
+        # comment at the PHYSICAL newline, so a resolve on the next line is LIVE. Calling
+        # the close line inert here dropped the joined line and reported GREEN on a red-arm
+        # resolve — the fail-open direction, and the one `origin/main` still catches
+        # (#15022 review cycle 6, P1 — MEASURED).
+        close_comment_cont = (c_text[:line_at] + brace_text + " # note " + chr(92)
+                              + "\nresolve_ledger \"crafted\" \"after a continued comment\""
+                              + c_text[line_end:])
+        assert close_comment_cont != hoisted, (
+            "the crafted continued-comment tail produced the original step")
+        _, ec_outside = _ledger_resolve_scan(close_comment_cont)
+        assert any("after a continued comment" in t for _, t in ec_outside), (
+            "a resolve after a COMMENT that ends in a backslash is swallowed — bash runs "
+            "that line (the comment stops at the physical newline), so the pin reports "
+            f"GREEN on a live red-arm resolve. Got: {ec_outside!r}")
 
         # ---- (g) THE BRACE WALK ITSELF, which replaced an indentation rule whose failure
         # was MEASURED in both directions (#15022 review cycle 5, P2). On the checked-in
