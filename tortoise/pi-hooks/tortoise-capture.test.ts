@@ -91,6 +91,7 @@ import {
   setStatusLogPath,
   log,
   resolveTortoiseCli,
+  sweepSpawnArgs,
   _drainRealSweep,
   STATUS_LOG_MAX_BYTES,
   STATUS_LOG_NAME,
@@ -9370,11 +9371,90 @@ test("#15002 (defect 2): a WIN32 box resolves `tortoise.exe`, where no file has 
   // An EMPTY `ComSpec` is ABSENT, not a command: with `??` the chain stopped at `""`,
   // `spawn("")` failed ENOENT, and the hard-coded default was unreachable in exactly
   // the case it exists for. MUTATION THAT REDS THIS: `||` → `??`.
+  //
+  // ⛔ AND THE ROW IS HOST-INDEPENDENT BY CONSTRUCTION (#15026 review finding 2).
+  // While `_wrapBatch` also read `process.env.ComSpec`, this row passed on POSIX and
+  // RED'd on every Windows host — there `ComSpec` is always set, so the "absent" case
+  // is unreachable and the resumed value is a full path, not `cmd.exe`. The resolver
+  // is a SEAM: it must read the `env` it was handed, never the real environment a
+  // second time, so the reference to `process.env` was removed from the seam (not
+  // merely from this assertion) and the row now exercises the same fallback
+  // everywhere. Real calls pass `{...process.env, ...deps.env}`, so the fallback is
+  // still reached on a real Windows box only when that merged view carries neither
+  // spelling — exactly what `env.ComSpec || env.COMSPEC || "cmd.exe"` says.
   const emptySpec = resolveTortoiseCli(
     { PATH: cmdOnly, ComSpec: "" },
     { home: join(dir, "home"), platform: "win32" },
   );
   assert.equal(emptySpec?.argv[0], "cmd.exe", "an empty ComSpec falls back to the default");
+});
+
+test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line — cmd /s strips that pair and nothing else", () => {
+  // ⛔ THE POINT OF THIS ROW IS THE STRING `cmd.exe` PARSES, NOT THE ARGV SHAPE.
+  // `cmd /?` rule 2 (the one `/S` forces, because rule 1 needs "no /S switch"):
+  // "if the first character is a quote character … strip the leading character
+  // and remove the LAST quote character on the command line". Node quotes ONLY
+  // the argv elements that need it, so passing the shim as its own element left
+  // `C:\Program Files\tortoise.cmd` as the first quoted token — `/s` deleted its
+  // leading quote and the LAST quote on the line, which may close a DIFFERENT
+  // token. The child then failed to start and the Windows backstop went inert,
+  // which is the exact #15002 symptom this whole rung exists to remove. The fix
+  // is one pre-quoted line + `windowsVerbatimArguments: true`, so the only pair
+  // `/s` strips is the one this seam added.
+  //
+  // MUTATION THAT REDS THIS: make `sweepSpawnArgs` return the tail unwrapped
+  // (drop the `cli.batch` arm) — the first two assertions fail. Drop only the
+  // outer `"…"` wrapper and the third fails. Stop `_cmdQuote` quoting a token
+  // with a space and the third fails again.
+  //
+  // This runs on POSIX on purpose: the defect is in the QUOTING LOGIC, which is
+  // platform-independent once `platform: "win32"` is injected — and no Windows
+  // host is available here, so asserting the built string is the strongest
+  // executable proof this suite can give (disclosed, not implied).
+  const { dir } = cliFixture();
+  const shimDir = join(dir, "Program Files");
+  mkdirSync(shimDir, { recursive: true });
+  const spacedShim = join(shimDir, "tortoise.cmd");
+  writeFileSync(spacedShim, "@echo off\r\n", { mode: 0o644 });
+  assert.ok(spacedShim.includes(" "), "the fixture must contain a space or it proves nothing");
+
+  const cli = resolveTortoiseCli(
+    { PATH: shimDir, ComSpec: "C:\\Windows\\system32\\cmd.exe" },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(cli?.batch, true, "a batch resolution is flagged for the spawn site");
+
+  // A spool under a space-containing home — the ordinary `C:\Users\John Smith` box.
+  const spacedStore = join(dir, "John Smith", ".tortoise", "store-sync");
+  const tail = ["store-sync", "--no-spool", "--cursor-dir", spacedStore];
+  const argv = sweepSpawnArgs(cli!, tail);
+
+  assert.deepEqual(argv.slice(0, 3), ["/d", "/s", "/c"],
+    "the ComSpec flags stay argv elements — only the command line is pre-quoted");
+  assert.equal(argv.length, 4,
+    `the sweep's args must live INSIDE the quoted line, not beside it: ${JSON.stringify(argv)}`);
+  const line = argv[3];
+  assert.ok(line.startsWith('"') && line.endsWith('"'),
+    `the ONE pair cmd /s strips must enclose the whole line: ${line}`);
+  const inner = line.slice(1, -1);
+  assert.ok(inner.startsWith('"'), `the shim path is quoted as one token: ${inner}`);
+  assert.ok(inner.includes(`"${spacedStore}"`),
+    `and so is the store path, or the reader and the writer disagree: ${inner}`);
+  // `/s` removes the leading quote and the LAST quote on the line, so an ODD
+  // number of inner quotes means one token's opener and another's closer are
+  // what get eaten — the mechanism the defect is made of.
+  const innerQuotes = (inner.match(/"/g) ?? []).length;
+  assert.equal(innerQuotes % 2, 0,
+    `inner quotes must pair up, or cmd /s eats a quote that closed something else: ${inner}`);
+
+  // The control: a NON-batch resolution is untouched — no wrap, no verbatim line.
+  const plain = resolveTortoiseCli(
+    { PATH: join(dir, "empty"), TORTOISE_CLI: process.execPath },
+    { home: join(dir, "home"), platform: "win32" },
+  );
+  assert.equal(plain?.batch, undefined, "a plain executable carries no batch flag");
+  assert.deepEqual(sweepSpawnArgs(plain!, tail), tail,
+    "a non-batch CLI gets its arguments verbatim, unwrapped");
 });
 
 test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {
@@ -9819,8 +9899,25 @@ test("#15002: the real-spool isolation guard fires BEFORE the log path is instal
   // MUTATION THAT REDS THIS: move `setStatusLogPath(...)` back above the guard
   // (the module state then survives the throw and the sentinel write lands), or
   // delete the guard.
+  //
+  // ⛔ COMPARE BYTES, NOT EXISTENCE (#15026 review finding 3). `before` used to be
+  // `existsSync(realLog)`, so on ANY box that has ever run this extension
+  // interactively the file already exists, `before === true`, and the mutated code
+  // APPENDS the sentinel to the existing file — leaving existence at `true` and the
+  // assertion GREEN WITH THE FIX REVERTED. The row therefore did not pin the
+  // ordering it advertises on precisely the machines where the ordering matters (a
+  // developer box, never a bare CI container). `existsSync` is kept only to say
+  // WHICH failure it is: the file vanishing or appearing is a different bug from
+  // the sentinel landing.
   const realLog = join(dirname(SPOOL_DIR), STATUS_LOG_NAME);
-  const before = existsSync(realLog);
+  const readLog = (): string | null => {
+    try {
+      return readFileSync(realLog, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const before = readLog();
   let threw: Error | null = null;
   await consoleLines(async () => {
     try {
@@ -9838,8 +9935,11 @@ test("#15002: the real-spool isolation guard fires BEFORE the log path is instal
     // and this write lands in the developer's real ~/.tortoise.
     warn("isolation-guard sentinel — must not be filed");
   });
-  assert.equal(existsSync(realLog), before,
-    `the refused instance must leave no log path behind: ${realLog}`);
+  assert.equal(existsSync(realLog), before !== null,
+    `the refused instance must leave the log's EXISTENCE untouched: ${realLog}`);
+  assert.equal(readLog(), before,
+    `the refused instance must not APPEND to the real log — a pre-existing file is
+     the case this row is for, so existence alone proves nothing: ${realLog}`);
   _resetStatusRouting();
 });
 

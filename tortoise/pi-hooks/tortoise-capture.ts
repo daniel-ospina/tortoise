@@ -671,6 +671,14 @@ export interface TortoiseCli {
   kind: "path" | "module";
   /** Which candidate won — recorded so a diagnosis names the resolution. */
   source: string;
+  /**
+   * The resolved target is a Windows batch shim and `argv` is its ComSpec wrap
+   * (`[comspec, "/d", "/s", "/c", shim]`). The spawn site MUST then build ONE
+   * pre-quoted command line and pass `windowsVerbatimArguments: true` — see
+   * `sweepSpawnArgs`. Flagged explicitly rather than sniffed from `argv`, so a
+   * future wrap shape cannot silently stop matching the spawn.
+   */
+  batch?: boolean;
 }
 
 interface ResolveCliSeams {
@@ -737,11 +745,81 @@ function _batchNames(name: string, platform: NodeJS.Platform): string[] {
 }
 
 /** Run a batch shim through `ComSpec`, which is what `spawn` demands — never
- *  `shell: true`, which would re-quote the argv we control. */
+ *  `shell: true`, which would re-quote the argv we control.
+ *
+ *  ⛔ `process.env.ComSpec` is deliberately NOT read here. The caller already
+ *  hands a `{...process.env, ...deps.env}` view, so reaching for the REAL
+ *  environment again was both redundant and unsealed: it made the resolver
+ *  read the developer's box through a seam that is supposed to be hermetic,
+ *  and it made one suite row host-dependent (green on POSIX, red on every
+ *  Windows host, where `ComSpec` is always set). */
 function _wrapBatch(file: string, platform: NodeJS.Platform, env: Env): string[] {
   if (platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return [file];
-  const comspec = String(env.ComSpec || env.COMSPEC || process.env.ComSpec || "cmd.exe");
+  const comspec = String(env.ComSpec || env.COMSPEC || "cmd.exe");
   return [comspec, "/d", "/s", "/c", file];
+}
+
+/** The resolution object for a candidate, wrapped when it is a batch shim. */
+function _resolved(
+  file: string,
+  platform: NodeJS.Platform,
+  env: Env,
+  source: string,
+  extra: { cwd?: string } = {},
+): TortoiseCli {
+  const argv = _wrapBatch(file, platform, env);
+  return {
+    argv,
+    kind: "path",
+    source,
+    ...(argv.length > 1 ? { batch: true } : {}),
+    ...extra,
+  };
+}
+
+/** One token of a verbatim Windows command line.
+ *
+ *  `cmd.exe` treats `&|<>^()` as operators OUTSIDE quotes and literally INSIDE
+ *  them, so quoting is what makes an ordinary path (`C:\Program Files\…`, a
+ *  store under `C:\Users\John Smith\…`) safe. `"` cannot appear in a Windows
+ *  path at all; it is escaped anyway so a hostile value cannot break out.
+ *  ⚠️ `%` and `!` are still expanded inside quotes — pre-existing behaviour for
+ *  every token here, and unchanged by this seam. */
+function _cmdQuote(token: string): string {
+  if (!/[\s"&|<>^()]/.test(token)) return token;
+  return `"${token.replace(/"/g, '\\"')}"`;
+}
+
+/** The batch shim's full command line, wrapped in the ONE pair of quotes that
+ *  `cmd.exe /s` is documented to strip.
+ *
+ *  ⛔ WHY NOT JUST PASS THE SHIM AS AN ARGV ELEMENT. `cmd.exe`'s quote rules
+ *  (`cmd /?`): with `/S`, rule 1 (the preservation rule) NEVER applies and rule
+ *  2 always does — "if the first character is a quote character … strip the
+ *  leading character and remove the LAST quote character on the command line".
+ *  Node quotes ONLY the elements that need it, so a shim path containing a
+ *  space becomes the first quoted token and `/s` deletes its leading quote and
+ *  whatever the last quote on the line happened to close — the child then fails
+ *  to start and the Windows backstop goes inert, the exact #15002 symptom this
+ *  rung exists to remove. `/s` is only safe when EVERYTHING below it is ONE
+ *  pre-quoted string, which is why the whole line is built here and the spawn
+ *  passes `windowsVerbatimArguments: true` so Node does not re-quote it.
+ *  (This is the shape `cross-spawn` — the de-facto implementation of this
+ *  problem — settled on; Node's own docs avoid `/s` altogether.) */
+function _verbatimCmdLine(tokens: string[]): string {
+  return `"${tokens.map(_cmdQuote).join(" ")}"`;
+}
+
+/** The argv the sweep spawn is called with, given the resolved CLI and the
+ *  sweep's own arguments (`store-sync --no-spool --cursor-dir …`).
+ *
+ *  Pure and exported so the quoting is verifiable on a POSIX host: the whole
+ *  point of the fix is the STRING `cmd.exe` will parse, which no `argv`-shape
+ *  assertion can see. */
+export function sweepSpawnArgs(cli: TortoiseCli, tail: string[]): string[] {
+  if (!cli.batch) return tail;
+  const shim = cli.argv[cli.argv.length - 1];
+  return [...cli.argv.slice(1, -1), _verbatimCmdLine([shim, ...tail])];
 }
 
 function _which(
@@ -806,7 +884,7 @@ export function resolveTortoiseCli(
       // (`UV_EINVAL`, `IsWindowsBatchFile`), so the rung a Windows operator is MOST
       // likely to use — their `npm` shim — would record `cli_unrunnable` and leave
       // the backstop inert, while the identical file on `PATH` was handled.
-      return { argv: _wrapBatch(explicit, platform, env), kind: "path", source: `$${key}` };
+      return _resolved(explicit, platform, env, `$${key}`);
     }
     // Ignored, not obeyed: say so where the operator will look.
     seams.onReject?.(key, explicit);
@@ -817,11 +895,11 @@ export function resolveTortoiseCli(
   //    and then run through ComSpec, because `spawn` refuses a batch target.
   for (const name of CANDIDATE_CLIS) {
     const found = _which(name, pathVar, isExecutable, platform, sep);
-    if (found) return { argv: _wrapBatch(found, platform, env), kind: "path", source: `PATH:${found}` };
+    if (found) return _resolved(found, platform, env, `PATH:${found}`);
   }
   for (const name of CANDIDATE_CLIS) {
     const found = _which(name, pathVar, isExecutable, platform, sep, _batchNames(name, platform));
-    if (found) return { argv: _wrapBatch(found, platform, env), kind: "path", source: `PATH:${found}` };
+    if (found) return _resolved(found, platform, env, `PATH:${found}`);
   }
 
   // 3. The checkout the installer recorded, then `$TORTOISE_SRC_DIR` LAST —
@@ -847,7 +925,7 @@ export function resolveTortoiseCli(
       for (const candidateName of [..._cliNames("tortoise", platform), ..._batchNames("tortoise", platform)]) {
         const venvBin = join(dir, ".venv", sub, candidateName);
         if (isExecutable(venvBin)) {
-          return { argv: _wrapBatch(venvBin, platform, env), kind: "path", source: `module-dir:${venvBin}` };
+          return _resolved(venvBin, platform, env, `module-dir:${venvBin}`);
         }
       }
     }
@@ -7826,11 +7904,20 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // silently disagreed (the dead-letter count read 0, the failure degraded
       // to `exit_N`). Naming it makes them agree by construction — and it is a
       // no-op under the default, where the two paths are the same.
-      const args = [...cli.argv.slice(1), "store-sync", "--no-spool", "--cursor-dir", storeDir];
-      if (excludeSessionId) args.push("--exclude-session-id", excludeSessionId);
-      const child = spawn(cli.argv[0], args, {
+      const tail = ["store-sync", "--no-spool", "--cursor-dir", storeDir];
+      if (excludeSessionId) tail.push("--exclude-session-id", excludeSessionId);
+      // A batch shim's `argv` is its ComSpec wrap, so the sweep's OWN arguments
+      // belong INSIDE the single pre-quoted command line — passing them beside it
+      // is what lets `cmd /s` strip a quote that closed something else (see
+      // `_verbatimCmdLine`). `sweepSpawnArgs` is the ONE place that decides, so
+      // the string asserted by the suite is the string spawned here.
+      const spawnArgs = sweepSpawnArgs(cli, tail);
+      const child = spawn(cli.argv[0], spawnArgs, {
         detached: true,
         stdio: "ignore",
+        // Only the batch arm needs verbatim arguments: it is the one that hands
+        // `cmd` a line this seam already quoted.
+        ...(cli.batch ? { windowsVerbatimArguments: true } : {}),
         ...(cli.cwd ? { cwd: cli.cwd } : {}),
       });
       _liveSweepChildren.add(child);

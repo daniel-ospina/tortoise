@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "a05d69c5d552487a9c9c0d4553f98fde7bc74b745d5e05f1281981109124d8fc")
+    35, "4e5748039753ca6f5d960075713f3b6a1fad59128a1df17ad89616fbca0d2af3")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7698,7 +7698,20 @@ _GENERATION_DIGESTS = {
     # `cli_unrunnable`, backstop inert, for the file the PATH rung handles. And
     # `ComSpec: ""` defeated the fallback via `??` (`spawn("")` → ENOENT), so the
     # hard-coded default was unreachable in exactly the case it exists for.
-    35: "a05d69c5d552487a9c9c0d4553f98fde7bc74b745d5e05f1281981109124d8fc",
+    #
+    # SEVENTH re-cut (#15026 review finding 1, P1): `/s` was combined with NODE's
+    # automatic argv quoting, and `cmd /?` rule 2 (which `/S` forces) strips the
+    # leading quote plus the LAST quote on the line — so a shim path containing a
+    # space had its quotes eaten, the child failed to start, and the Windows backstop
+    # went inert: the #15002 symptom, on the platform the rung exists for. The spawn
+    # now builds ONE pre-quoted command line and passes
+    # `windowsVerbatimArguments: true`, so the pair `/s` strips is the one this seam
+    # added (the `cross-spawn` shape). The same byte set also stops `_wrapBatch`
+    # reading `process.env.ComSpec` a second time — the resolver is a seam and must
+    # see only the `env` it was handed, which is what made one suite row green on
+    # POSIX and red on every Windows host. Generation 35 has never shipped on `main`
+    # (main's marker is 34), so this re-cuts 35 in place under the entry's own rule.
+    35: "4e5748039753ca6f5d960075713f3b6a1fad59128a1df17ad89616fbca0d2af3",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
