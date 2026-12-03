@@ -256,10 +256,12 @@ version: 1
 # this head — which is what the sentence above forbids (#14723 review, P2: it read as an absolute
 # and a reader could grep three counts out of the block). ⛔ Every OTHER row this tree carries is
 # `main`'s at this head — including the three #14858 pins, which landed on `main` (#14889) and are
-# therefore in BOTH pools, so no set difference can name them — and the only entry this lane adds is
-# `tests/test_14924_nand_constraint.py`: one `core` registration, ONE pool member, and NO `durations`
-# row of its own (so it takes the header default; the two `durations` maps are IDENTICAL row for row
-# — measured, zero keys differ in either direction). `tests/test_11609_p12_query_destination.py` and
+# therefore in BOTH pools, so no set difference can name them — and the single entry the
+# `#14587`/`#14916` fold added was `tests/test_14924_nand_constraint.py`: one `core` registration,
+# ONE pool member, and NO `durations` row of its own (so it took the header default). ⛔ That is that
+# fold's reading; at THIS head the pool gains THREE `core` rows (stated once, above) and none of them
+# carries a `durations` row either — the two `durations` maps are IDENTICAL row for row, measured,
+# zero keys differing in either direction. `tests/test_11609_p12_query_destination.py` and
 # the four retired suite files are `main`'s (`#14916`), and an earlier cut of this paragraph credited
 # them to this lane (`#14978` re-review round 43, P1). Reading any of `main`'s rows as this
 # lane's delta would credit the move to a row that did not cause it.
@@ -424,11 +426,12 @@ version: 1
 # `main` lacked (`tests/test_5058_provider_silent_cost.py`, at the flat `DEFAULT_FAST_WEIGHT`) and
 # `surfaces` differed by that same file's three registrations (`core` / `api` / `eval`), while its
 # `ep` key alone was identical — the row there is `main`'s
-# `tests/test_14721_superseded_never_outranks.py` on BOTH sides. On THIS tree the forward difference
-# is ONE entry (`set(fast_pool(head)) - set(fast_pool(main))`, measured —
-# `tests/test_14924_nand_constraint.py`, this lane's one `core` registration) and the reverse is
-# EMPTY — ⛔ measured, and it is neither "`test_11609_p12_query_destination.py` / reverse = four
-# retirements" (an earlier cut of this sentence, which credited `#14916`'s rows to this lane) nor
+# `tests/test_14721_superseded_never_outranks.py` on BOTH sides. The fold that produced THIS
+# paragraph measured ONE entry (`tests/test_14924_nand_constraint.py`, its one `core` registration)
+# with an EMPTY reverse difference; at THIS head the same set difference returns THREE added `core`
+# rows and an empty reverse difference, stated once above — ⛔ measured, and it is neither
+# "`test_11609_p12_query_destination.py` / reverse = four retirements" (an earlier cut of this
+# sentence, which credited `#14916`'s rows to this lane) nor
 # "BOTH differences are empty" (what this sentence carried from two other trees). Those `#14916`
 # rows and retirements ARE on `main`, so they are in BOTH pools and move no set difference at this
 # delta.
@@ -438,13 +441,14 @@ version: 1
 # suites removed), which was `#14916`'s delta and false here (`#14978` re-review round 43, P1).
 # ⛔ `tests/test_key_revocation_cascade_8694.py` is NOT one of them either: its row reads the same
 # flat default on BOTH sides, and the `#8694` sentence above already says that row is not this lane's. ⛔ THE
-# EMISSION STILL MOVES on this tree, and it is THIS lane's single added `core` row that moves it:
+# EMISSION STILL MOVES on this tree, and it is the added `core` rows that move it (one row for the
+# fold that measured this paragraph; three at THIS head, none carrying a `durations` row):
 # the pool's total weight rose, the greedy packer re-packed the bins, and the worst shard stayed at
 # 27 m — which is what the re-derived sentence above states. ⛔ NO WEIGHT IS QUOTED FOR THE ADDED
-# ROW either: `_row_claims` does read it (the file is named in the graded clause), but
+# ROWS either: `_row_claims` does read them (the files are named in the graded clause), but
 # `_carry_row_claims` is blind to the row's own weight, so a seconds figure beside it would be
 # GRADED-OR-ABSENT's failing half on that arm — stated, and read by nothing — and `surfaces`
-# differs by that one file's `core` registration — and `main`'s `#14858` triple
+# differs by those rows' `core` registrations only — and `main`'s `#14858` triple
 # is on BOTH sides, so it is not this delta. So the blanket word is the defect, and the per-key
 # reading is the durable form, because it is what settles which of the two a given head is — re-done
 # per head with a per-key parse of the two manifests, never remembered (#14587 review cycle 10, P2:
