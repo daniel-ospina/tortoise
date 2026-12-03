@@ -1363,9 +1363,18 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
             # red-arm mutants of that shape each gave `outside == []` GREEN, the RC=1 stub
             # receiving `resolve --title t --why REDARM`, and the whole suite `177 passed`.
             _prev = ln[i - 1] if i else ""
-            _prev2 = ln[i - 2] if i > 1 else ""
-            _word_open = _prev in ("<", ">") or (
-                _prev == "=" and (_prev2.isalnum() or _prev2 in "_]}"))
+            # ⛔ `=` IS THE TEST — NOT `=` AFTER A NAME (#15067 review round 43, P0/A —
+            # MEASURED, end-to-end). Requiring a name character before the `=` (or `]`/`}`)
+            # missed the APPEND compound assignment, whose `=` is preceded by `+`:
+            # `arr+=(a)#`, `arr[0]+=(a)#`, `arr[$k]+=(a)#`, `arr[${k}]+=(a)#`,
+            # `declare -A m+=([k]=v)#`, `local -a q+=(a)#`, `readonly -a q+=(a)#` are all
+            # WORDS to bash (measured with `bash -n` plus a marker file), and each was CUT as
+            # a comment by this scan. Mutants of that shape gave `outside == []` GREEN, the
+            # RC=1 run's stub receiving `resolve --title t --why REDARM`, and `179 passed`.
+            # No `=(`-preceded form is measured as a boundary, so the name-character test is
+            # gone rather than extended (it also removes its unproven `}` member).
+            _prev = ln[i - 1] if i else ""
+            _word_open = _prev in ("<", ">", "=")
             stack.append("dollar" if _word_open else "bare")
             i += 1
             mid = False
@@ -1387,6 +1396,85 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
         mid = ch not in " \t;&|"     # a separator ends the word, anything else starts it
         i += 1
     return True, None
+
+
+def _word_state_at_end(ln: str) -> bool:
+    r"""Does `ln` END inside a bash WORD? — the carried state for a `\`+newline join.
+
+    ⛔ THE LAST CHARACTER IS NOT THE WORD STATE (#15067 review round 43, P0/A — MEASURED,
+    end-to-end). Reading `body[-1]` said "separator" for an ESCAPED separator (`\ ` is a
+    quoted space, so the word continues) and for a piece whose final space sits INSIDE an
+    open quote (`echo "a \` is still inside the string). Bash keeps the next fragment in the
+    same word in both, so the next line's `#` is mid-word and is CODE — while this said it
+    was a comment and CUT it:
+
+        : a\ \                        echo "a \
+        # ; … resolve …               #$(… resolve …)
+
+    both gave `outside == []` GREEN with the RC=1 run's stub receiving `resolve`. The state
+    is therefore LEXED with `_comment_start`'s own rules: escapes and closed spans continue
+    the word, separators end it, and an UNREADABLE line (an open quote, say) counts as
+    CONTINUING — the direction that keeps text the scan might need.
+    """
+    _readable, _cut = _comment_start(ln)
+    if not _readable:
+        return True                 # an open quote / unsegmentable construct: keep, do not cut
+    if _cut is not None:
+        ln = ln[:_cut]
+    _i, _n = 0, len(ln)
+    _mid = False
+    stack: list[str] = []
+    while _i < _n:
+        ch = ln[_i]
+        if ch == "\\":
+            _i += 2
+            _mid = True
+            continue
+        if ch in "'\"":
+            _ansi = ch == "'" and _i > 0 and ln[_i - 1] == "$"
+            j = _i + 1
+            while j < _n:
+                if ln[j] == "\\" and (_ansi or ch == '"'):
+                    j += 2
+                    continue
+                if ln[j] == ch:
+                    break
+                j += 1
+            if j >= _n:
+                return True         # still inside the quote: the word continues
+            _i = j + 1
+            _mid = True
+            continue
+        if ch == "$" and ln.startswith("${", _i):
+            _end = _parameter_expansion_end(ln, _i)
+            if _end is None:
+                return True
+            _i = _end
+            _mid = True
+            continue
+        if ch == "$" and ln.startswith("$((", _i):
+            stack.extend(["dollar", "dollar"])
+            _i += 3
+            _mid = False
+            continue
+        if ch == "$" and ln.startswith("$(", _i):
+            stack.append("dollar")
+            _i += 2
+            _mid = False
+            continue
+        if ch == "(":
+            _prev = ln[_i - 1] if _i else ""
+            stack.append("dollar" if _prev in ("<", ">", "=") else "bare")
+            _i += 1
+            _mid = False
+            continue
+        if ch == ")" and stack:
+            _mid = stack.pop() == "dollar"
+            _i += 1
+            continue
+        _mid = ch not in " \t;&|"
+        _i += 1
+    return _mid
 
 
 def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bool, bool]:
@@ -1419,8 +1507,8 @@ def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bo
         # mid-word although bash joins to `: a ` — a boundary — and a following column-0
         # comment was then KEPT as code: a measured false BLOCK on a resolved RED arm.
         _body = code[:-1]
-        return _body, True, bool(_body) and _body[-1] not in " \t;&|"
-    return code, False, bool(code) and code[-1] not in " \t;&|"
+        return _body, True, _word_state_at_end(_body)
+    return code, False, _word_state_at_end(code)
 
 
 def _strip_trailing_comment(ln: str, mid_word_before: bool = False) -> str:
@@ -10067,6 +10155,17 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "a `#` after a PROCESS substitution's `)` is mid-word")
         assert _strip_trailing_comment("  arr=(a b)# ; resolve") == "  arr=(a b)# ; resolve", (
             "a `#` after an ARRAY assignment's `)` is mid-word")
+        # ⛔ THE APPEND FORM AND THE SUBSCRIPT FORM TOO (#15067 review round 43, P0/A —
+        # MEASURED, end-to-end: `arr+=(a)#` and `x[0]=(a)#` were CUT, giving `outside == []`
+        # GREEN with the RC=1 stub receiving the resolve and `179 passed`).
+        for _line in ("  arr+=(a)# ; resolve", "  arr[0]+=(a)# ; resolve",
+                      "  arr[$k]+=(a)# ; resolve", "  declare -A m+=([k]=v)# ; resolve",
+                      "  local -a q+=(a)# ; resolve", "  x[0]=(a b)# ; resolve",
+                      "  : >(true)# ; resolve"):
+            assert _strip_trailing_comment(_line) == _line, (
+                f"a `#` after this `)` is mid-word: {_line!r}")
+        assert _strip_trailing_comment("  ((i++))# ; resolve") == "  ((i++))", (
+            "an ARITHMETIC COMMAND's `))` is a boundary: bash starts a comment there")
         assert _strip_trailing_comment("  (echo hi)# x; echo AFTER") == "  (echo hi)", (
             "a BARE subshell's `)` is a word boundary — the `#` IS a comment")
         script = _script()
@@ -10115,6 +10214,14 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             f"a red-arm resolve hidden behind a column-0 comment: {outside!r}")
         # …and the state must be the text BEFORE the removed backslash (P3/B, measured:
         # `: a \` joins to `: a ` — a boundary — so the next piece's `#` IS a comment).
+        # ⛔ AND THE STATE IS LEXED, NOT READ OFF THE LAST CHARACTER (#15067 review round 43,
+        # P0/A — MEASURED: `body[-1]` reported a boundary for BOTH of these, so the following
+        # `#` was cut and a red-arm resolve vanished — `outside == []`, stub resolving,
+        # `179 passed`).
+        assert _continuation_piece("  : a\\ \\")[2] is True, (
+            "an escaped space is a QUOTED space: the word continues")
+        assert _continuation_piece('  echo "a \\')[2] is True, (
+            "the piece ends INSIDE an open quote: the word continues")
         assert _continuation_piece("  : a \\")[2] is False, (
             "the backslash-space leaves a boundary, so the word has ENDED")
         # ⛔ AND THE JOINER MUST THREAD IT (#15067 review round 42, P2/B — MEASURED: passing
