@@ -16586,6 +16586,14 @@ _INERT_CONTENT_SPAN_RE = re.compile(
 #: one is dropped by the engine and must not be credited as coverage.
 _NON_CSS_SPACE_RE = re.compile(r"[^\S \t\n\r\f]|[\x00-\x08\x0b\x0e-\x1f]")
 
+#: Any markup TAG, quote-aware (`"…"` / `'…'` before `[^>"']`, exactly the
+#: discipline `_STYLE_ELEMENT_RE` uses). Used to cut a prelude back to its CSS
+#: part: a `<` cannot appear in a CSS selector outside a string (and strings are
+#: blanked), so the LAST tag match in a contaminated prelude is the boundary.
+#: ⛔ It is a TAG walk, not `rfind('>')`: `>` is a valid child combinator and can
+#: also sit inside a quoted attribute value, so no single `>` is a safe boundary.
+_MARKUP_TAG_RE = re.compile(r"<[a-zA-Z!/](?:\"[^\"]*\"|'[^']*'|[^>\"'])*>")
+
 
 def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
     """Every style rule as `(prelude, body, blocked_by)`.
@@ -16642,7 +16650,34 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
         # SELECTOR, so a prelude that still carries a non-CSS space is REJECTED
         # rather than credited. An engine drops the entire rule, so there is no
         # coverage to read — the same all-or-nothing shape as the comma list.
-        prelude = m.group(1).strip(" \t\n\r\f")
+        # ⛔ THE PRELUDE IS CSS, NOT THE MARKUP THAT PRECEDES IT (#15049 review
+        # 26, MEASURED). `[^{}]+` begins at the character after the PREVIOUS `}`
+        # **in the document**, so for a hero rule that is the FIRST rule of its
+        # `<style>` the "prelude" is everything since the document start — MARKUP
+        # included (measured: `investors.html`'s first prelude is the whole
+        # `<!DOCTYPE html>…` prefix). The two REJECTIONS below are sound only over
+        # CSS text, and applied to markup they delete a LIVE rule: measured,
+        # `<meta content="a;b">`, an inline `style="display:none;height:0"`, or a
+        # U+00A0 in the `<title>`, each placed before a correct
+        # `#video:fullscreen{object-fit: contain}`, made this reader return `{}`
+        # where `origin/main` returns `{':fullscreen': ('contain', None)}` — a new
+        # false BLOCK, the direction this guard must not fail in, and latent only
+        # because no shipped page carries such a prefix today (all 15 measured
+        # identical). The fix is to NORMALISE the prelude rather than relax the
+        # checks: a `<` cannot appear in a selector outside a string, so a prelude
+        # carrying one is markup-contaminated and its CSS part begins after the
+        # LAST markup TAG. The cut is TAG-based and quote-aware rather than
+        # `rfind('>')` because a `>` is a valid child combinator AND can sit inside
+        # a quoted attribute value — both are `>` characters that are not a tag
+        # boundary, and the tag walk is the only form that cannot confuse them. A
+        # `;` or a non-CSS space INSIDE the CSS text is still rejected.
+        prelude = m.group(1)
+        if "<" in prelude:
+            _cut = 0
+            for _tag in _MARKUP_TAG_RE.finditer(prelude):
+                _cut = _tag.end()
+            prelude = prelude[_cut:]
+        prelude = prelude.strip(" \t\n\r\f")
         if _NON_CSS_SPACE_RE.search(prelude):
             continue
         # ⛔ A PRELUDE CARRYING A DECLARATION IS NOT A SELECTOR, and reading one
@@ -18968,6 +19003,72 @@ class TestHeroVideoFullscreenLetterboxes:
             "{ object-fit: contain }")) == set(FULLSCREEN_PSEUDO_CLASSES), (
             "a negation that does NOT name the state must not hide the rule: "
             "`:not(.paused)` is untouched by the F1b fix.")
+
+    def test_markup_before_the_first_rule_is_not_read_as_its_prelude(self):
+        r"""A `;` or a non-CSS space in HTML must not delete a live rule.
+
+        `_hero_video_rules` walks `([^{}]+)\{` over the WHOLE document, so the
+        prelude it captures begins at the character after the previous `}` — for
+        the FIRST rule of a `<style>` that is the start of the document, MARKUP
+        included. Measured on the real pages: `investors.html`'s first prelude is
+        the entire `<!DOCTYPE html>…` prefix.
+
+        The prelude rejections are sound only over CSS text, and applied to markup
+        they DELETE a live rule. Measured (#15049 review 26): each spelling below
+        makes `origin/main` read `{':fullscreen': ('contain', None)}` while the
+        head that added the rejections read `{}` — the row then REDs claiming the
+        page "declares no `object-fit` rule", about a rule it has, live and
+        correct. That is a false BLOCK, the direction this guard must not fail in.
+
+        It shipped clean because no shipped page carries such a prefix before its
+        first rule (all 15 measured identical before and after the fix), which is
+        exactly why the shape needs a pin rather than a page. The controls below
+        are REAL LIMITS, stated as measured rather than as proof: a `>` combinator
+        inside the CSS part still resolves to the hero subject, a `>` inside a
+        quoted attribute does not fool the cut, and `#video:fullscreen > span`
+        legitimately reads as NO coverage — the rule targets a span, so `{}` is
+        the correct answer and is pinned as such, not as corruption.
+        """
+        live = "#video:fullscreen { object-fit: contain }"
+        for prefix in (
+            '<meta content="a;b">',
+            '<div style="display:none;height:0"></div>',
+            "<title>Beyond the Frame\u00a0\u2014 Tortoise</title>",
+        ):
+            contaminated = f"{prefix}<style>{live}</style>"
+            read = _fullscreen_object_fit_declarations(contaminated)
+            assert read == {":fullscreen": ("contain", None)}, (
+                f"markup before the first rule ({prefix!r}) was read as that "
+                "rule's PRELUDE, so the `;` / non-CSS-space rejections fired on "
+                f"HTML and deleted a live rule: {read!r}. A `;` in markup is "
+                "not a declaration and a U+00A0 in a title is not a selector "
+                "character, so the prelude must be normalised to its CSS part "
+                "before those checks run.")
+        # …and the normalisation must not be a blanket truncation: a `>` that is
+        # a CHILD COMBINATOR inside the CSS part, and a `>` inside a QUOTED
+        # attribute value, are both `>` characters that are not a tag boundary.
+        for keeping in (
+            '<meta content="a;b"><style>'
+            ".video > #video:fullscreen { object-fit: contain }</style>",
+            '<meta content="a>b"><style>'
+            "#video:fullscreen { object-fit: contain }</style>",
+        ):
+            assert _fullscreen_object_fit_declarations(keeping) == {
+                ":fullscreen": ("contain", None)}, (
+                "the markup normalisation truncated a legitimate selector "
+                f"({keeping!r}): {_fullscreen_object_fit_declarations(keeping)!r}. "
+                "A `>` is a valid child combinator and may also sit inside a "
+                "quoted attribute, so the cut must follow TAGS, not a `>`.")
+        # …and a rule that targets a CHILD is not coverage of the video: `{}` is
+        # the correct answer here, and it is pinned so a future widening cannot
+        # read a span's `object-fit` as the video's.
+        child_target = (
+            '<meta content="a;b"><style>'
+            "#video:fullscreen > span { object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(child_target) == {}, (
+            "a rule targeting `#video:fullscreen > span` was read as coverage "
+            "of the video: "
+            f"{_fullscreen_object_fit_declarations(child_target)!r}")
 
     def test_a_rule_parked_in_an_inert_container_is_not_coverage(self):
         """A `<noscript>`/`<template>`-parked rule is DEAD, not the shipped fix.
