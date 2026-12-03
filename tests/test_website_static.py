@@ -20245,6 +20245,17 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             '`--url="$CANONICAL_PRODUCT_URL"` — curl\'s own explicit URL option, '
             "the same request as the positional form — is refused while the "
             "positional spelling is accepted")
+        # …and its SPACE-SEPARATED spelling, which is a different code path in the
+        # walk: `--url` consumes the NEXT word as the URL position rather than
+        # reading its own `=`-value. It is the same request, so it is accepted.
+        url_option_spaced = old.replace('"$CANONICAL_PRODUCT_URL"',
+                                        '"--url" "$CANONICAL_PRODUCT_URL"')
+        assert url_option_spaced != old
+        assert self._status_read_span(body.replace(old, url_option_spaced)) == (
+            url_option_spaced, indent, name), (
+            '`--url "$CANONICAL_PRODUCT_URL"` — the space-separated spelling of '
+            "the same option — is refused while `--url=` and the positional form "
+            "are accepted")
 
         # ⛔ THE URL PROPERTY ITSELF, PINNED — it had NO witness (measured, review
         # round 6): widening the reference to a bare substring left the class green
