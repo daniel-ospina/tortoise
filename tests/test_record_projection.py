@@ -2514,16 +2514,22 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     # eating `isClosed` leaves `props -> 'isClosed'` always NULL: the arm goes
     # INERT and #15116's resurrection returns, with every assertion above green.
     #
-    # So drive REAL records through BOTH doors that carry a marker onto a Point —
-    # `PointRevised` (`from_payload=None`: extras ride the flat payload verbatim,
-    # the `NodePatch` call site) and `EntityMutated op=revise` (the
-    # `update_knowledge` door, whose `drop` union is built AT ITS CALL SITE,
-    # `never_store.get(table) | {"cache_tier"}`, where a prior lane added
-    # `cache_tier` — a declaration-only loop cannot see that) — and require both
-    # props in each emitted `props` parameter. Together these cover
-    # `_RECORD_ONLY_KEYS`, `renames`, `from_payload`, `drop=effect.drop`, every
-    # call-site drop literal, `patch=True`, `_STORED_ONLY_IF_COLUMNED` and
+    # So drive REAL records through BOTH mutation shapes that carry a marker to a
+    # `public.point` row — `PointRevised` (`from_payload=None`: extras ride the
+    # flat payload verbatim; this IS the producer `update_point` uses,
+    # `sdk.py:24321-24324` `_emit_event("PointRevised", …, **emit_props)`) and `EntityMutated op=revise` (the record's op-dispatch
+    # shape, whose `drop` union is built AT ITS CALL SITE,
+    # `never_store.get(table) | {"cache_tier"}` — where a prior lane added
+    # `cache_tier`, and where the union is a declaration-level test cannot see);
+    # and require both props in each emitted `props` parameter. Together these
+    # cover `_RECORD_ONLY_KEYS`, `renames`, `from_payload`, `drop=effect.drop`,
+    # every call-site drop literal, `patch=True`, `_STORED_ONLY_IF_COLUMNED` and
     # `GENERATED_COLUMNS`.
+    # ⛔ Door 2 is the RECORD's shape, not the sdk's Point producer: for a Point,
+    # `sdk.update_knowledge` emits `PointRevised` and journals no `isClosed` at all
+    # (see the predicate docstring's "WHICH DOOR" note — a write-side residual,
+    # not this test's subject). It is here for the CALL-SITE drop union, which is
+    # keyed by table and therefore still applies to a Point row.
     marker = {"isClosed": True, "pipelineSlot": TERMINAL_STAGE_SLOT}
     doors = {
         "PointRevised": {"type": "PointRevised", "id": "01ABC",
@@ -2634,15 +2640,22 @@ def test_a_structural_repoint_moves_its_edge_one_hop_at_a_time():
         # replacement — the row left the superseded point and landed nowhere.
         assert "EXISTS (SELECT 1 FROM succ WHERE depth = 2)" in sql, sql
     # ⛔ AND THE GATE IS THE CURRENCY RULE, not a literal (#15122 review cycle 4,
-    # measured): `_terminal_point_sql("p")` enters SQL at exactly two splices in
+    # measured): `_terminal_point_sql` enters SQL at exactly TWO splices in
     # `_supersede_chain_cte` — the anchor's `terminal` column and the recursive
-    # term's — and NOTHING pinned that. Replacing the anchor's splice with `false`
-    # left the whole suite GREEN while the MOVE stopped firing for `isClosed=true`,
-    # i.e. #15116's resurrection returned with every assertion above intact. So
-    # assert the predicate is IN the statement, and that it honours its alias
-    # (comparing the function against itself cannot catch a hardcoded `p`).
+    # term's — and nothing pinned either. Replacing the anchor's splice with
+    # `false` left the whole suite GREEN while the MOVE stopped firing for
+    # `isClosed=true`, i.e. #15116's resurrection returned with every assertion
+    # above intact. So assert BOTH splices are in the statement, with the alias
+    # each splice actually uses: the anchor's is `p`, the recursive term's is `n`.
+    # ⛔ The `n` splice is not redundant (#15122 review cycle 5): with the wrong
+    # alias there (`p` where only `n`/`s` are in scope) the emitted statement
+    # fails at RUNTIME — `missing FROM-clause entry for table "p"` — while the
+    # suite stayed green, because only `succ.terminal` at `depth = 1` is read
+    # today (the recursive column is dead until a deeper hop is read, and this
+    # assertion is what keeps that change honest).
     for sql in (delete, insert):
         assert rp._terminal_point_sql("p") in sql, sql
+        assert rp._terminal_point_sql("n") in sql, sql
     for other in ("p", "n", "s"):
         assert f"{other}.props ->" in rp._terminal_point_sql(other), other
         assert f"{other}.props ->>" in rp._terminal_point_sql(other), other

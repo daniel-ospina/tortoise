@@ -4977,18 +4977,21 @@ _TERMINAL_POINT_STATUSES: tuple[str, ...] = (
 #: `test_the_position_axis_is_read_from_the_props_carrier`.
 _TERMINAL_POINT_SLOT: str = "terminal"
 
-#: The position-axis markers, as they are carried on a `public.point` row: the
-#: journal prop NAMES, which `_split_properties` tails verbatim.
+#: The position-axis prop NAMES, the ones a `public.point` row can carry in its
+#: `props` tail (the journal names `_split_properties` tails verbatim).
 #:
-#: ⛔ THE ORDER IS LOAD-BEARING and is therefore named rather than positional: the
-#: predicate pairs `_POSITION_PROP_IS_CLOSED` with the JSONB `<> 'false'::jsonb`
-#: comparison and `_POSITION_PROP_PIPELINE_SLOT` with the exact `= 'terminal'`
-#: text comparison. Reordering the tuple (or swapping which arm indexes which)
-#: makes the JSONB arm read `pipelineSlot`, so EVERY point carrying any pipeline
-#: slot would read TERMINAL and the chain MOVE would re-parent relation rows at
-#: LIVE points (#15122 review cycle 4, measured: it was 161/161 green because the
-#: pin built its expectation from the same two indexes). The arms index the NAMED
-#: constants, and the pin asserts them against the literal spellings.
+#: ⛔ THE PAIRING IS LOAD-BEARING, THE TUPLE'S ORDER IS NOT (#15122 review cycle 5,
+#: measured — an earlier revision of this comment claimed the order was
+#: load-bearing and thereby described a mechanism that does not exist): each ARM
+#: reads its own NAMED constant — `_POSITION_PROP_IS_CLOSED` with the JSONB
+#: `<> 'false'::jsonb` comparison, `_POSITION_PROP_PIPELINE_SLOT` with the exact
+#: `= 'terminal'` text comparison — and NOTHING indexes this tuple, so reordering
+#: it changes no behaviour (it reds only the pin's own literal-order assertion).
+#: The real hazards are (1) swapping the VALUES of the two constants, which makes
+#: any pipeline-slot-bearing point read TERMINAL and re-parents relation rows at
+#: LIVE points, and (2) re-pointing an arm at the other constant. Both are pinned
+#: against the literal spellings in `test_the_position_axis_is_read_from_the_
+#: props_carrier`; this tuple is the listing, kept for callers that want the set.
 _POSITION_PROP_IS_CLOSED: str = "isClosed"
 _POSITION_PROP_PIPELINE_SLOT: str = "pipelineSlot"
 _POSITION_PROPS: tuple[str, ...] = (
@@ -5052,13 +5055,31 @@ def _terminal_point_sql(alias: str) -> str:
     test_the_position_axis_is_read_from_the_props_carrier` drives a REAL
     `PointRevised` record and requires both names in the emitted `props`
     parameter; that test, not this paragraph, is what keeps the carrier live.
+
+    ⛔ WHICH DOOR PUTS THE MARKER IN THE RECORD — stated because the obvious
+    reading is WRONG and a lane that trusts it will measure #15116 still live
+    (#15122 review cycle 5, verified against the producers):
+      * `sdk.update_point(..., isClosed=True)` — `emit_props`
+        (`sdk.py:24248-24253`) reaches `_emit_event("PointRevised", **emit_props)`,
+        so the marker IS journalled and DOES land in this `props` tail;
+      * creation snapshots (`PointAdded`) carry it the same way;
+      * ⛔ `sdk.update_knowledge(point_id, isClosed=True)` does NOT: its Point arm
+        journals only `journaled_updates` (annotator dims + `mentions`,
+        `sdk.py:56047-56051`) and `_BELIEF_PROPS` (`sdk.py:8882`), so `isClosed`
+        is applied to the LIVE GRAPH and never journalled — and when nothing else
+        changes, no record is emitted at all (`sdk.py:57832-57835`). The marker is
+        then absent from `public.point.props` and this arm correctly reads the row
+        it is GIVEN (live), which is a WRITE-SIDE residual, not a defect of this
+        predicate. `live.py:519-524` makes the same statement about the GRAPH,
+        where it is true, and it is not evidence about the journal.
+
     Without these two arms the record's gate answered
     the LIFECYCLE axis only while the fold answered both, so a point ended by
-    `isClosed` (the durable marker; `sdk.update_knowledge(point_id,
-    isClosed=True)` stores it verbatim on a `:Point`) or by a `terminal`
-    pipeline slot read as **live** here and TERMINAL in the fold. The gate this
-    predicate feeds is the chain MOVE ("the row at a SUPERSEDED point"), so the
-    divergence was a resurrection the graph deleted and the record kept.
+    `isClosed` (the durable marker, when a door above journalled it) or by a
+    `terminal` pipeline slot read as **live** here and TERMINAL in the fold. The
+    gate this predicate feeds is the chain MOVE ("the row at a SUPERSEDED
+    point"), so the divergence was a resurrection the graph deleted and the
+    record kept.
     """
     literals = ", ".join(f"'{status}'" for status in _TERMINAL_POINT_STATUSES)
     return (f"({alias}.status IN ({literals}) "
@@ -5092,11 +5113,21 @@ def _terminal_point_sql(alias: str) -> str:
             # passthrough VERBATIM (`update_knowledge(id, isClosed=0)` STORES the
             # integer), so this class is REACHABLE, the residual is INHERITED
             # from #13034, and the fix is intake normalisation — not a cast
-            # here. This arm therefore follows CYPHER (the record rebuilds what
-            # the Cypher legs materialised), and the intra-layer consequence is
-            # stated rather than hidden: on that class `record_vector`'s `bool()`
-            # leg still reads LIVE, so the chain MOVE and the vector leg disagree
-            # — exactly the inherited #13034 asymmetry, not a new one.
+            # here. This arm follows the CYPHER arms rather than `bool()` because it
+            # mirrors the LIVE gate — ⛔ NOT because "the record rebuilds what the
+            # Cypher legs materialised", which is FALSE on the replay route
+            # (#15122 review cycle 5, verified: `isClosed`/`pipelineSlot` appear
+            # NOWHERE in `projection/__init__.py`, so `_revise_point`'s enumerated
+            # `set_clauses` never replays the position axis). So a point closed
+            # after creation LOSES the marker in a `rebuild_all`, while this arm
+            # (which reads the journalled props) keeps it: that fold gap is a
+            # separate residual — a WRITE/REPLAY-side defect, filed as a follow-up
+            # and out of scope here — and on this value class the intra-layer
+            # consequence is stated rather than hidden: `record_vector`'s `bool()`
+            # leg reads LIVE where this arm reads TERMINAL. Same root cause and
+            # same value class as #13034's Python/Cypher asymmetry, but NEWLY
+            # VISIBLE between these two record-side readers (before this arm
+            # existed, both of them ignored the position axis).
             # `nullif(..., 'null'::jsonb)` is what keeps a JSON `null` (and an
             # absent prop) coalescing to `false`.
             f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROP_IS_CLOSED}', "
