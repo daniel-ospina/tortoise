@@ -20761,71 +20761,59 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "body that aborts the step on the first failed attempt is graded "
             "CORRECT — a fail-OPEN. Collect only the declarations ABOVE the span")
 
-        # ⛔ AND THE QUOTING OF THAT ASSIGNMENT IS NOT PART OF ITS VALUE (measured,
-        # review round 15). `HOP="$(curl …)"` is the SAME assignment as the
-        # unquoted spelling — the very re-spelling the anchor test accepts as
-        # correct — but only the unquoted form was recognised, so the quoted one
-        # was bound non-empty and BOTH directions went wrong: `|| [ -n "$HOP" ]`
-        # graded unable-to-fail while the step exits 1, and `|| [ -z "$HOP" ]`
-        # refused while the step exits 0.
-        hop_line = next(line for line in body.splitlines()
-                        if line.strip().startswith("HOP=$("))
-        quoted_hop = hop_line.replace("HOP=$(", 'HOP="$(') + '"'
-        assert quoted_hop != hop_line
-        quoted_hop_body = body.replace(hop_line, quoted_hop)
-        assert quoted_hop_body != body
-        for label, guard, expected in (
-                ("a non-empty test", '|| [ -n "$HOP" ])', False),
-                ("an empty test", '|| [ -z "$HOP" ])', True)):
-            assert self._cannot_fail_under_e(
-                old.replace("|| true)", guard), quoted_hop_body) is expected, (
-                f"{label} over a QUOTED `$(curl …)` assignment: the quoting of the "
-                "assignment is not part of its value, so the quoted spelling is the "
-                "same empty result as the unquoted one — strip the quotes before "
-                "deciding the placeholder")
-
-        # ⛔ AND A VALUE THAT ONLY *STARTS* WITH A SUBSTITUTION IS NOT EMPTY
-        # (measured, review round 16). The rule above says "`$(curl …)` leaves the
-        # name empty"; each shape below ALSO holds a `$(curl …)`, and every one of
-        # them leaves a NON-EMPTY value in the workflow — so each must be graded
-        # able-to-fail, not unable. All four were graded EMPTY by a rule that
-        # stripped quotes of either kind and then PREFIX-matched `$(curl`:
-        #   - single quotes SUPPRESS expansion, so `HOP='$(curl …)'` is that
-        #     literal text;
+        # ⛔ AND A COMPUTED DECLARATION IS EMPTY ONLY IN ONE NARROW SHAPE (measured,
+        # review rounds 15 and 16). `curl` is stubbed to FAIL, so a substitution
+        # that runs `curl` and nothing else produces NOTHING — but each shape below
+        # ALSO holds a `$(curl …)` and each leaves a NON-EMPTY value:
+        #   - single quotes SUPPRESS expansion, so `X='$(curl …)'` is that
+        #     literal TEXT;
         #   - a trailing space inside the quotes survives (`"… "` is `" "`);
         #   - a suffix after the `)` survives (`"…-x"` is `-x`);
         #   - a second command in the substitution prints (`…; echo done` is
         #     `done`).
-        hop_prefix, hop_rhs = hop_line.split("HOP=", 1)
-        for label, rewritten in (
-                ("single-quoted, so the substitution never runs",
-                 hop_prefix + "HOP='" + hop_rhs + "'"),
-                ("a trailing space inside the quotes",
-                 hop_prefix + 'HOP="' + hop_rhs + ' "'),
-                ("a suffix after the substitution",
-                 hop_prefix + 'HOP="' + hop_rhs + '-x"'),
-                ("a second command inside the substitution",
-                 hop_prefix + "HOP="
-                 + hop_rhs.replace("|| true)", "|| true; echo done)"))):
-            variant_body = body.replace(hop_line, rewritten)
+        # A rule that stripped quotes of EITHER kind and then PREFIX-matched
+        # `$(curl` graded all four EMPTY — fail-OPEN one way, false RED the other.
+        #
+        # ⛔ EACH DECLARATION GOES ABOVE THE READ, not next to `HOP`: the binding set
+        # is the declarations that PRECEDE the span (a `||` guard reads a name's
+        # PRIOR value), and `HOP` is declared after it — reusing `HOP` would leave
+        # the name UNSET and make these cases pass for the wrong reason.
+        substitution = '$(curl -s "$CANONICAL_PRODUCT_URL" || true)'
+        shapes = (
+            ("the EMPTY control: one curl command, double-quoted",
+             '"' + substitution + '"', True),
+            ("single-quoted, so the substitution never runs",
+             "'" + substitution + "'", False),
+            ("a trailing space inside the quotes",
+             '"' + substitution + ' "', False),
+            ("a suffix after the substitution",
+             '"' + substitution + '-x"', False),
+            ("a second command inside the substitution",
+             substitution.replace("|| true)", "|| true; echo done)"), False),
+        )
+        for label, written, empty in shapes:
+            # (NOT `name`: that is the status read's own variable, used by the
+            # assertions above and below — shadowing it reds a later case.)
+            declared_name = "SHAPED_TARGET"
+            variant_body = body.replace(
+                old, f"          {declared_name}={written}\n" + old)
             assert variant_body != body, label
-            # `|| [ -n "$HOP" ]` SUCCEEDS on a non-empty value, so the span cannot
-            # fail; `|| [ -z "$HOP" ]` FAILS, so it can. Grading either the other
-            # way means the value was bound empty.
+            # `[ -n "$NAME" ]` SUCCEEDS on a non-empty value, so the span cannot
+            # fail; `[ -z "$NAME" ]` FAILS on one. An EMPTY value flips both.
             assert self._cannot_fail_under_e(
-                old.replace("|| true)", '|| [ -n "$HOP" ])'),
-                variant_body) is True, (
-                f"`{label}` ({rewritten}) was graded as an EMPTY HOP, so a guard "
-                "that SUCCEEDS on it was called able-to-fail — a false RED. The "
-                "rule strips quotes of either kind and then prefix-matches "
-                "`$(curl`; only a DOUBLE-quoted, whole substitution is empty")
+                old.replace("|| true)", f'|| [ -n "${declared_name}" ])'),
+                variant_body) is not empty, (
+                f"{label}: `{declared_name}={written}` was graded as an EMPTY-value "
+                "declaration, so a guard that SUCCEEDS on a non-empty value was "
+                "called able-to-fail — a false RED. Only a double-quoted, whole, "
+                "single-command substitution is empty")
             assert self._cannot_fail_under_e(
-                old.replace("|| true)", '|| [ -z "$HOP" ])'),
-                variant_body) is False, (
-                f"`{label}` ({rewritten}) was graded as an EMPTY HOP, so a guard "
-                "that FAILS on it was called unable-to-fail — a fail-OPEN. The "
-                "rule strips quotes of either kind and then prefix-matches "
-                "`$(curl`; only a DOUBLE-quoted, whole substitution is empty")
+                old.replace("|| true)", f'|| [ -z "${declared_name}" ])'),
+                variant_body) is empty, (
+                f"{label}: `{declared_name}={written}` was graded as an EMPTY-value "
+                "declaration, so a guard that FAILS on it was called "
+                "unable-to-fail — a fail-OPEN. Only a double-quoted, whole, "
+                "single-command substitution is empty")
 
         # ⛔ …AND THE SPAN IS NOT EXECUTED IN THE CHECKOUT. It is a line lifted
         # from a workflow, so a literal redirect in it (`> out.html`) creates that
