@@ -19153,16 +19153,29 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
       printf '%s' "$document"
       record
     fi
+    # curl prints an EMPTY `%{redirect_url}` when the response is not a redirect;
+    # `-` is this contract's spelling of that, never a literal dash.
+    location_for_fmt=""
+    if [ "$loc" != "-" ]; then location_for_fmt="$loc"; fi
     if [ -z "$fmt" ]; then
       exit 0
     fi
     # (the write-out below appends to whatever was already printed — a body with
-    # `-w` AND no `-o` gets the document and then the code, as real curl does)
-    case "$fmt" in
-      *redirect_url*)
-        if [ "$loc" = "-" ]; then printf '%s ' "$code"; else printf '%s %s' "$code" "$loc"; fi ;;
-      *) printf '%s' "$code" ;;
-    esac
+    # `-w` AND no `-o` gets the document and then the format, as real curl does)
+    # ⛔ THE FORMAT IS RENDERED, NOT GUESSED FROM (round 14, MEASURED against
+    # curl 8.5.0). This used to print the code (or code+location) and DROP
+    # everything else the format carries — its literal text and its escapes — so a
+    # body written the way this repo already writes one (a leading-newline
+    # write-out, as `.github/workflows/deploy-pages.yml:598` spells it) got the
+    # document GLUED to the code where curl separates them, and the arm false-REDed
+    # a CORRECT body: measured, a body splitting on that newline read
+    # the whole document as the status and red the healthy AND the stale arm.
+    # %{http_code} and %{redirect_url} are curl's whole surface HERE, so both are
+    # substituted and the result is printed with printf %b so the format's escapes
+    # behave as curl's do. A missing location is curl's EMPTY redirect_url, not a
+    # literal dash.
+    printf '%b' "$(printf '%s' "$fmt" \
+      | sed -e "s|%{http_code}|$code|g" -e "s|%{redirect_url}|$location_for_fmt|g")"
     """
 
     def _run_step(
@@ -19489,6 +19502,28 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "deferred past the warn-only `#677` skip arm, which exits 0 before it "
             "exports TORTISE_HOST_CHECK, so the deploy's own product page was "
             f"never asserted: out={out[-400:]!r}")
+        # ⛔ AND THE OTHER DIRECTION, or `rc != 0` above cannot tell WHICH branch
+        # refused (round 14, MEASURED: a body that reds on an unreachable tortoise
+        # host — the #677 false RED — satisfies every assertion in this class).
+        # A MARKED product page cannot red at the marker, so with the tortoise host
+        # still answering nothing the only correct answer is #677's warn+skip:
+        # rc == 0, a `::warning::` in the output, and no export. Together the two
+        # drives discriminate "refused at the marker" from "refused at the hop".
+        marked_silent = dict(self.PREFLIGHT_CONTRACT)
+        marked_silent["https://tortoise.premiselabs.co/"] = ("000", "-")
+        (tmp_path / "marked-silent").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body, marked_silent, tmp_path / "marked-silent")
+        assert rc == 0, (
+            "a HEALTHY product page whose tortoise host did not answer red the "
+            f"job (rc={rc}) — #677 rules that a stale subdomain must never red "
+            f"this job: out={out[-400:]!r}")
+        assert "::warning::" in out, (
+            "the skipped host-map comparison was SILENT — #677 requires a "
+            f"`::warning::` so the skip is visible: out={out[-400:]!r}")
+        assert "TORTISE_HOST_CHECK=1" not in env_text, (
+            "the tortoise half was enabled off a host map that was never "
+            "compared (no answer from the subdomain)")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
