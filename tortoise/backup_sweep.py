@@ -3408,8 +3408,12 @@ def sweep_resolutions(result: dict[str, Any]) -> list[tuple[str, str]]:
     #
     # Counting either as "healthy" would be a FALSE RECOVERY: since #8040 the
     # kind carries `DR_RECOVERY_STREAK`, so ONE blind hour plus ONE healthy run
-    # would clear a live `<1/2`-of-peak alarm while most of the fleet is still
-    # missing — the exact silent-loss class this guard exists to end.
+    # would clear a live collapse alarm (half or more of the peak GONE, i.e. half
+    # or less REMAINING — INCLUSIVE at exactly half) while most of the fleet is
+    # still missing — the exact silent-loss class this guard exists to end. The
+    # bound is written out rather than abbreviated because `<1/2` reads as
+    # EXCLUSIVE, the opposite side from `_enumeration_collapse`'s
+    # `current <= peak * _ENUM_COLLAPSE_RATIO`.
     census_blind = (bool(result.get("census_baseline_unparsable"))
                     or bool(result.get("census_definition_reseeded")))
     cleared: list[tuple[str, str]] = []

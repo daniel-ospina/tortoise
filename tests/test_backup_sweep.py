@@ -5487,8 +5487,9 @@ def test_sweep_resolutions_blind_census_run_is_not_recovery_evidence():
 
     Both blind arms are the run's own admission, and both carry
     `DR_RECOVERY_STREAK` (2), so counting one of them as "healthy" means ONE
-    blind hour plus ONE healthy run clears a live `<1/2`-of-peak alarm while most
-    of the fleet is still missing. The corrupt arm is the worse of the two:
+    blind hour plus ONE healthy run clears a live collapse alarm (half or more of
+    the peak GONE, i.e. half or less REMAINING — INCLUSIVE at exactly half) while
+    most of the fleet is still missing. The corrupt arm is the worse of the two:
     that same run re-seeds the watermark from its own (collapsed) count, so the
     collapse it could not report becomes permanently invisible.
     """
