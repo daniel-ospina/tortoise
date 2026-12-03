@@ -22,7 +22,7 @@ hermetic) grew 15 → 25 cases; no new file, so no registration home is needed.
 
 ---
 
-## 1. The defect, at file:line (shipped body, `ranking.py:930-940` at 6da99c4b8)
+## 1. The defect, at file:line (shipped body, `ranking.py:930-938` at 6da99c4b8)
 
 Per placement, the shipped loop re-derived the id list **twice** and scanned it **three times**:
 
@@ -30,7 +30,7 @@ Per placement, the shipped loop re-derived the id list **twice** and scanned it 
 now = [_row_id(r) for r in order]        # ranking.py:930  <- O(n) per placement
 here = now.index(ids[k])                 # :931
 there = now.index(succ_of[k])            # :932
-row = order.pop(here)                    # :936
+row = order.pop(here)                    # :937
 order.insert([_row_id(r) for r in order].index(succ_of[k]) + 1, row)   # :938
 ```
 
