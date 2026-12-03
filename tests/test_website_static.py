@@ -29939,6 +29939,14 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         for job_name, job in jobs.items():
             assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
             steps = job.get("steps")
+            # ⛔ A `jobs.<id>.uses:` REUSABLE-WORKFLOW JOB HAS NO STEPS (#15106 review
+            # round 9, P2). It is valid YAML and it is what the sibling classification pin
+            # tells an author to do with a new job ("decide about it") — so without this
+            # the demanded remedy led straight into "steps is not a list" with no way to
+            # satisfy it. Its bound lives at the JOB level, which this function does not
+            # grade; there is nothing here to bound.
+            if steps is None and job.get("uses"):
+                continue
             assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
             for index, step in enumerate(steps):
                 if not isinstance(step, dict):
@@ -30273,7 +30281,10 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
           the two `sleep 30` polls and 1000s on the asset-routing gate, which is why "the cap sits
           outside their combined budget" is scoped to SLEEP there and recorded as a residual on
           #15069);
-        * a NON-NUMERIC or FRACTIONAL duration is charged **0s** — `sleep "$DELAY"` and `sleep 0.5`
+        * a NON-NUMERIC, QUOTED-LITERAL or FRACTIONAL duration is charged **0s** — `sleep "$DELAY"`,
+          `sleep "15"` (measured: a quote-style rewrite of a real `sleep 15` moved `deploy`'s census
+          555 -> 420, a false RED in the over-strict direction and an UNDER-charge once relaxed) and
+          `sleep 0.5`
           both return 0 (measured), because the pattern is `\bsleep\s+(\d+)\b`. LATENT, not live:
           every `sleep` site in `deploy-pages.yml` is an integer literal (measured). Stated here
           because the guarantee below is scoped to the SHAPE this repo writes, not to a variable or

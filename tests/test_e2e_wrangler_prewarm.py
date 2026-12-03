@@ -2028,7 +2028,7 @@ def test_every_repo_package_install_step_heals_the_pip_prefix_first() -> None:
 # the fallback fired on a NETWORK failure, so the diagnostic blamed a runner
 # corrupt-distribution that the `pip-wedge` heal in the step above had just
 # reported clean (`NO-STALE-STATE`), while re-running the same doomed install took
-# another 80 s against the same dead index.
+# another 99.6 s against the same dead index (job 144557765597: 20:10:09.28 -> 20:11:48.87).
 #
 # These arms EXECUTE the step's own shell against a stub `pip`, so they grade the
 # behaviour rather than the prose: the same script is run three ways, once per
@@ -2172,6 +2172,15 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
     `uninstall-no-record-file` arm runs `pip_install --ignore-installed`, so the model
     counts `attempts + fallbacks` installs. Without that term a plausible `--retries 3`
     edit overflowed the cap while all 48 tests stayed green.
+
+    ⛔ WHAT THIS PIN DOES NOT COVER, stated with its direction (#15106 review round 9,
+    P2): the 900 s job cap is SHARED with checkout, setup-python, the `pip-wedge` heal,
+    `pricing.json present` and the parity step, and this model charges only the install
+    step. `740 + 192` (this repo's recorded worst checkout) `= 932 > 900`, so the
+    fail-closed path holds only while those other steps stay under ~2 min 20 s — against
+    a measured whole-job max of 44 s. Over-reporting the budget would be the wrong fix
+    (it would false-red a healthy step); the honest fix is a pinned allowance constant,
+    which is a decision, so it is declared instead.
     """
     run = _pricing_artifact_install_run()
     job = (_load(WORKFLOWS / "ci.yml").get("jobs") or {})[PRICING_ARTIFACT_JOB]
@@ -2219,6 +2228,22 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         r'timeout\s+--signal=TERM\s+--kill-after=(?:"\$kill_after"|\$kill_after|\d+)\s+'
         r'(?:"\$attempt_budget"|\d+)\s+pip\s+install',
         run,
+    )
+    # ⛔ THE CLOCK MUST BE PER-ATTEMPT (#15106 review round 9, P3): both SIGKILL arms
+    # exercise attempt 1 only, and BOTH stay GREEN if `started=$SECONDS` is hoisted out
+    # of the loop — after which attempt 2/3's `elapsed` includes the earlier attempts and
+    # a foreign SIGKILL is re-classified as egress, re-opening the round-8 defect for
+    # attempts 2-3 with no red. A behavioural row cannot see it (the stub's attempts are
+    # instantaneous), so the SHAPE is asserted.
+    starts = [m.start() for m in re.finditer(r"^\s*started=\$SECONDS\s*$", run, re.M)]
+    assert len(starts) == 1, (
+        f"`started=$SECONDS` must appear exactly once (it is the per-attempt clock): {run[:400]}"
+    )
+    loop_body = re.search(r"while :; do\n(.*?)\ndone", run, re.S)
+    assert loop_body, f"the retry loop is not a `while :; do ... done`: {run[:400]}"
+    assert loop_body.start(1) <= starts[0] < loop_body.end(1), (
+        "`started=$SECONDS` must be INSIDE the retry loop body — hoisted out, `elapsed` spans the "
+        f"earlier attempts and a foreign SIGKILL is re-classified as egress: {run[:400]}"
     )
     assert deadline, (
         "the install is not wrapped in a bounded `timeout --signal=… --kill-after=N` around `$attempt_budget`: "
