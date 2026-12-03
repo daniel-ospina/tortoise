@@ -470,9 +470,11 @@ def _in_command_position(prefix: str) -> bool:
             # the pin read GREEN while the stub received `resolve --title t --why w`.
             # ⛔ SO IT STAYS, AND WHAT WAS ACTUALLY MISSING WAS A ROW: the three round-29 rows
             # (`echo dodo if`, `$do`, `_else`) pass IDENTICALLY with and without this guard —
-            # they grade the recursion, not the guard. The shape the guard decides is a word
-            # that ENDS IN a reserved word as a BRANCH BODY (`else dodo if ;`), and that row now
-            # exists and reds when this branch is removed or inverted.
+            # they grade the recursion, not the guard's removal (they DO red on INVERSION, the
+            # fail-open direction — #15067 review finding 2, P3/B, measured; see the matrix
+            # comment). The shape that decides on REMOVAL is a word ENDING IN a reserved word
+            # as a BRANCH BODY (`else dodo if ;`), and that row now exists and reds when this
+            # branch is removed or inverted.
             head = s[: -len(word)]
             if head and (head[-1].isalnum() or head[-1] in "_$}"):
                 # `echo dodo`, `$do`, `else dodo` — the word is an ARGUMENT or a name tail.
@@ -8577,9 +8579,15 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 # UNGRADED (#15023 review round 29, P1/A — MEASURED): deleting it (`if head
                 # and …` -> `if False`) left `155 passed`, and INVERTING it (`return False`
                 # -> `return True`) — the fail-open direction — also left `155 passed`, while
-                # `echo dodo if` then inflated the depth exactly like the P0 spellings. These
-                # three rows exercise the `head[-1]` test itself: a reserved word GLUED to an
-                # argument (`dodo` ends in `do`, `$do`, `_else`), never a bare one.
+                # `echo dodo if` then inflated the depth exactly like the P0 spellings. ⛔ THESE
+                # THREE ROWS GRADE THE **INVERSION** DIRECTION ONLY — NOT THE DELETION (#15067
+                # review finding 2, P3/B — MEASURED at df006879d2b by deleting the branch from
+                # the shipped predicate: all three stay GREEN, because the recursion already
+                # returns False by another route — `echo do` recurses to `echo ` and then
+                # `echo`, and a bare `$`/`_` tail ends the recursion the same way). The row
+                # that reds on REMOVAL is `else dodo if ;` below. They are a reserved word
+                # GLUED to an argument (`dodo` ends in `do`, `$do`, `_else`) — which is the
+                # shape they exercise, not the mutation they detect.
                 ("if true; then echo dodo if ; fi", 1),
                 ("if true; then echo $do if ; fi", 1),
                 ("if true; then echo _else if ; fi", 1),
