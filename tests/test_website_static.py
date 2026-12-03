@@ -17006,8 +17006,7 @@ def _hero_video_rules(
             # `#video:fullscreen, foo(` were CREDITED while Chrome drops both
             # (`cssRules` empty), certifying `contain` over a live inline `cover`.
             # Escaped parens are not parens, so `[data-x=\(]` stays credited.
-            if not (markup_is_markup and "<" in _structural_prelude) and not (
-                    _blocks_balanced(_structural_prelude)):
+            if not _blocks_balanced(_structural_prelude):
                 continue
             if _bang_is_fatal(_structural_prelude,
                               markup_exempt=markup_is_markup):
@@ -17132,12 +17131,6 @@ def _names_spelling(selector: str, pseudo: str) -> bool:
     return re.search(
         re.escape(pseudo) + r"(?![\w-]|\\)",
         _negations_blanked(selector), re.IGNORECASE) is not None
-
-
-#: Functional pseudo-classes, whose arguments are conditions rather than the
-#: state the rule applies in. Blanked whole (name included) before a state
-#: question, so `:not(.paused)` does not read as a state qualifier.
-_FUNCTIONAL_PSEUDO_RE = re.compile(r":(?:not|has|is|where)\(", re.IGNORECASE)
 
 
 def _functional_pseudos_blanked(selector: str, names: tuple[str, ...],
@@ -17516,8 +17509,9 @@ def _has_raw_bang(blanked: str) -> bool:
     `blanked` must already have had its strings replaced (`_css_strings_blanked`),
     so a `!` surviving here is STRUCTURE. It is a DELIM-TOKEN — and therefore
     fatal to the `<selector-list>` (css-syntax-3 §8.1) — only when it is NOT
-    escaped. A backslash-escaped `\!` is a valid ident code point (§4.3.7), so
-    the rule parses and the ENGINE KEEPS IT.
+    escaped. A backslash-escaped `\!` that CONTINUES an ident is a valid ident
+    code point (§4.3.7), so the rule parses and the ENGINE KEEPS IT; a dangling
+    `\!` (nothing to continue) is fatal — see the loop in `_bang_is_fatal`.
 
     ⛔ THIS DISTINCTION IS THE DIFFERENCE BETWEEN A SKIP AND A FALSE PASS (#15049
     review 28, finding 1, MEASURED). Measured with Chromium at `62e5917a16`:
@@ -17617,15 +17611,17 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
     and both directions.
 
     TWO DELIM positions are deliberately not fatal — a `!` that belongs to
-    MARKUP (`<!doctype html>`, only under `markup_exempt`) and a raw `!` inside a
-    FORGIVING scope — and a THIRD case is fatal BY CONSTRUCTION: a prelude whose
-    parens do not balance is unbuildable, so nothing in it is forgiven. (A `!`
-    inside a quoted STRING never reaches here at all: `blanked` has had its
-    strings replaced.) Each is declared:
+    MARKUP (`<!doctype html>`, only under `markup_exempt`) and a `!` inside a
+    FORGIVING scope. (A `!` inside a quoted STRING never reaches here at all:
+    `blanked` has had its strings replaced.) This function does NOT decide block
+    balance: the CALL SITE in `_hero_video_rules` refuses an unbalanced prelude
+    before asking, because the answer is the same with or without a `!` and this
+    early-return could not express that. Each is declared:
 
     What counts as RAW is `_has_raw_bang`'s question, not this one: an ESCAPED
-    `\!` is a valid ident code point (§4.3.7), the rule is KEPT, and skipping it
-    would swallow a later competitor (#15049 review 28, finding 1).
+    `\!` that CONTINUES an ident is a valid ident code point (§4.3.7), the rule
+    is KEPT, and skipping it would swallow a later competitor (#15049 review 28,
+    finding 1). The DANGLING form is fatal — see the loop below.
     """
     structural = _LEADING_CDO_RE.sub(
         lambda match: " " * len(match.group(0)), blanked)
@@ -17651,6 +17647,10 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
         elif char == "!":
             if markup_exempt and structural[index - 1:index] == "<":
                 continue
+            enclosing_names = {_function_name_before(structural, open_index)
+                              for open_index in enclosing}
+            forgiving = bool(
+                _FORGIVING_ARGUMENT_FNS.intersection(enclosing_names))
             if not _is_raw_bang_at(structural, index):
                 # ⛔ A DANGLING ESCAPED `!` IS NOT AN IDENT CODE POINT (#15049
                 # reviews 34/35, MEASURED). `…:fullscreen)\!important` makes
@@ -17671,12 +17671,10 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 previous = structural[cursor:cursor + 1]
                 continues_ident = bool(previous) and (
                     previous.isalnum() or previous in "-_")
-                if brackets == 0 and not continues_ident:
+                if brackets == 0 and not continues_ident and not forgiving:
                     return True
                 continue
-            names = {_function_name_before(structural, open_index)
-                     for open_index in enclosing}
-            if _FORGIVING_ARGUMENT_FNS.intersection(names):
+            if forgiving:
                 continue
             return True
     return False
@@ -19073,8 +19071,10 @@ class TestHeroVideoFullscreenLetterboxes:
       at all, measured: `[data-x="ab"]:fullscreen`, with no `!` anywhere, is
       equally uncredited. That is a separate, pre-existing limit, and "credited"
       would overstate this arm's guarantee.
-    * an ESCAPED `!` (`\\!`) is a valid ident code point (§4.3.7), so the engine
-      KEEPS the rule — this arm therefore does NOT skip it. Skipping it was a
+    * an ESCAPED `!` (`\\!`) that CONTINUES AN IDENT is a valid ident code point
+      (§4.3.7), so the engine KEEPS the rule — this arm therefore does NOT skip
+      it (the DANGLING form, `…:fullscreen)\\!important`, IS skipped, because
+      Chrome drops that rule). Skipping the ident form was a
       live FALSE PASS caught in review (#15049 review 28, finding 1): measured
       with Chromium, `[data-x=a\\!b]:fullscreen, #video:fullscreen` is n=1, and
       skipping it certified `contain` over a later `cover` at equal specificity.
@@ -19451,6 +19451,35 @@ class TestHeroVideoFullscreenLetterboxes:
                 "`\\!` after an ident code point CONTINUES the ident, so the "
                 "selector is valid and the rule is live coverage — got "
                 f"{_fullscreen_object_fit_declarations(_escaped_ident)}.")
+        # ⛔ AND A DANGLING ESCAPE INSIDE A FORGIVING SCOPE IS NOT FATAL EITHER
+        # (#15049 review 36, P3, MEASURED): `:is(:fullscreen!important, \!x)` — the
+        # member `\!x` is the type selector `!x`, `:is()` drops it and KEEPS
+        # `:fullscreen`, so Chrome builds `#video:is(:fullscreen)` and the page
+        # letterboxes. The raw-`!` branch already consulted the enclosing scope;
+        # the escaped branch returned before it did, REDding this page.
+        _dangling_in_forgiving = (
+            "#video:is(:fullscreen!important, \\!x) { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(_dangling_in_forgiving) == {
+            ":fullscreen": ("contain", None)}, (
+            "a dangling escape inside `:is()` is a member the FORGIVING list "
+            "drops, so the rule survives and letterboxes — got "
+            f"{_fullscreen_object_fit_declarations(_dangling_in_forgiving)}.")
+        # ⛔ AND THE FALLBACK PATH REFUSES TOO (#15049 review 36, P3, MEASURED).
+        # With no `<style>` at all the prelude is not a selector, so a prose `!`
+        # or an unbalanced block in the markup makes it unbuildable — base
+        # credited these, which is the fail-OPEN direction. Refusing is the
+        # declared direction, and the doctype-only row stays credited because
+        # its `<` is markup and its text is otherwise a valid selector.
+        for _fallback_refused in (
+                "<!doctype html><p>Hello!</p>#video:fullscreen "
+                "{ object-fit: contain }",
+                "<!doctype html>#video[data-x:fullscreen "
+                "{ object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(
+                _fallback_refused) == {}, (
+                f"`{_fallback_refused[:44]}…` is not a parseable selector, so "
+                "crediting it would be a false PASS — got "
+                f"{_fullscreen_object_fit_declarations(_fallback_refused)}.")
         # ⛔ AND AN UNCLOSED `[` IS THE SIBLING OF AN UNCLOSED `(` (#15049 review
         # 35, P2, MEASURED): the `{…}` is swallowed as a simple block, Chrome
         # builds no rule, and this reader credited `contain`.
