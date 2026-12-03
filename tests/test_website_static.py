@@ -29027,9 +29027,10 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     POST_STEP_TERM_JOBS = ("deploy",)
 
     #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
-    #: than an oversight: `verify-legal` (a GATE) and `verify-blog` (`continue-on-error: true`, i.e.
-    #: "a signal, not a gate" — its own job comment records why) are the LAST thing a run does, and
-    #: nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
+    #: than an oversight: `verify-legal` (a GATE) and `verify-blog` (`continue-on-error: true` — "a
+    #: signal, not a gate", the phrase recorded in the `deploy` job's IndexNow comment, NOT in
+    #: `verify-blog`'s own comment, which says "warn-only — the deploy is already live") are the LAST
+    #: thing a run does, and nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
     #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml`'s
     #: workflow-scoped `concurrency:` block puts every job of the run in `deploy-pages`, so a park
     #: here still holds the group for the NEXT push's run (the mechanism that justifies bounding
@@ -29347,7 +29348,8 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
           * a bound on `actions/checkout@v4` is GRADED (it was invisible: `8 passed` at every value);
           * a bound on a cache-saving `actions/setup-node` below the margin REDS (the 15 withdrawn);
           * the margin does NOT apply to a setup action that saves no cache (false RED guard);
-          * a non-int, a zero, and an UNCLASSIFIED action each RED (closure).
+          * a non-int, a value below the class FLOOR (0 and 1 both), and an UNCLASSIFIED action each
+            RED (closure);
         """
 
         def jobs_with(*steps: dict) -> dict:
@@ -29531,19 +29533,19 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         line, which is the same rewrite the `&&`-guarded step bodies were rejected for at this
         class's scale. Declared, not chased.
 
-        ⛔⛔ AND A SECOND-SLEEPS-IN-ONE-LOOP LIMIT, which is MEASURED AND REACHABLE, and which this
-        docstring STATES rather than fixes (#15106 review). Each bucket takes `max`, so TWO sleeps
-        in one iteration are charged ONCE. The live case is `deploy-dashboard`'s served-onboarding
-        poll: `[ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30` inside the `if ! curl …` failure arm, and
-        the SAME line again unconditionally at the loop tail — so on a persistently failing poll the
-        shell really waits 2 x 30s per attempt (19 x 60 = 1140s for that step) while this scan
-        charges 570s. Summing the bucket instead reports `deploy-dashboard` 1940s, not 1370s — and
-        1940s is ABOVE that job's 1800s cap, i.e. the cap would fire inside the step's own retry
-        budget, which is the gate-deleting shape this class exists to prevent. ⚠️ That is a real
-        finding about the SHIPPED cap, left to the owner because closing it means raising the cap
-        past this class's recorded 30-minute ceiling or trimming the retry budget — a decision
-        (residual 2 on #15069), not a pin's business. Summing here WITHOUT that decision would only
-        turn this class red against a merged cap.
+        ⛔⛔ AND A SECOND-SLEEPS-IN-ONE-LOOP LIMIT, which is LATENT rather than live, and which this
+        docstring states instead of fixing (#15106 review). Each bucket takes `max`, so two sleeps on
+        the SAME execution path in one iteration are charged ONCE. ⚠️ It is NOT reachable in this
+        workflow today, and an earlier revision of this paragraph claimed it was: the only loop with
+        two `sleep` sites is `deploy-dashboard`'s served-onboarding poll, and those two sites are on
+        MUTUALLY EXCLUSIVE paths — the failure arm ends in `continue`, so the loop-tail sleep is
+        unreachable in that iteration and at most ONE 30s sleep runs per attempt. The shell's real
+        worst case there is 19 x 30 = 570s, which is exactly what this scan charges. (That revision
+        went on to claim 1940s against the job's 1800s cap and to route a gate-deleting defect to the
+        owner; both followed from the false premise and are DELETED rather than softened — the same
+        "a claim a reader can check against the same file" class this PR exists to fix.) Closing the
+        limit, if a same-path pair is ever added, needs STATEMENT-level matching rather than
+        line-level.
         """
         code = cls._strip_trailing_comments(code)
         # A continuation is a trailing backslash + newline. The `\r?` is BELT-AND-BRACES, and the
@@ -29646,13 +29648,17 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         # `-le` holds on the FINAL attempt, so that sleep runs there too: BARE, 20 x 30.
         assert self._step_wait_seconds(loop('[ "$i" -le 20 ] && sleep 30')) == 600
 
-        # A `#` after a space INSIDE quotes is TEXT, not a comment. The quote-blind revision deleted
+        # `#` after a space INSIDE quotes is TEXT, not a comment. The quote-blind revision deleted
         # the rest of these lines, `sleep` included, and returned 0s (measured).
         assert self._step_wait_seconds(loop('echo " #x" && sleep 30')) == 600
         assert self._step_wait_seconds(loop('echo "poll  # 2 of 20" && sleep 30')) == 600
         assert self._step_wait_seconds(loop("printf 'poll  # %s\\n' 1; sleep 30")) == 600
         # …and an escaped quote inside double quotes does not end the string.
         assert self._step_wait_seconds(loop('echo "a \\" # b" && sleep 30')) == 600
+        # …and bash's ANSI-C `$'…'` form DOES honour `\'`, so the quote does not close there. Without
+        # this row the `ansi` branch could be deleted with the whole file still green (#15106
+        # review round 2, measured: 600s -> 0s, which is how the defect arrived in the first place).
+        assert self._step_wait_seconds(loop("printf $'it\\'s # x'; sleep 30")) == 600
 
         # A CRLF checkout's continuation is still a continuation (#15069 review round 2).
         assert self._step_wait_seconds(
@@ -29733,6 +29739,16 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
         timed = self._timeouts()
+        assert set(self.POST_STEP_TERM_JOBS) <= set(self.TIMED_JOBS), (
+            f"POST_STEP_TERM_JOBS is {self.POST_STEP_TERM_JOBS}, which is not a subset of the timed "
+            f"jobs {self.TIMED_JOBS} — a tuple that no longer names a real job makes the composition "
+            "assertion below INERT for every job, which is the one-line-revert vector this class "
+            "documents and closes elsewhere with a paired literal (#15106 review: setting it to () "
+            "left all 10 pins GREEN)")
+        assert "deploy" in self.POST_STEP_TERM_JOBS, (
+            "`deploy` carries the four post-deploy gates and is the job whose 25-minute cap this "
+            "class's whole measurement is about, so it must be in POST_STEP_TERM_JOBS; removing it "
+            "silently drops the post-step term from the one job it was derived from")
         assert self.MEASURED_REAL_WORK_SECONDS == self.MEASURED_REAL_WORK_PINNED, (
             f"MEASURED_REAL_WORK_SECONDS is {self.MEASURED_REAL_WORK_SECONDS} but this pin grades "
             f"{self.MEASURED_REAL_WORK_PINNED}. These are the figures the joint assertion SUBTRACTS "
