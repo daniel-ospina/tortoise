@@ -1043,6 +1043,105 @@ def _refuse_wrong_dialect(source) -> None:
         )
 
 
+def _certified_org_rows(source, *, select: list[str],
+                        filters: list[tuple[str, str, object]] | None,
+                        census: str) -> list[dict]:
+    """Read org rows for a CENSUS — certified complete, or raise (#14984).
+
+    ``SupabaseControlPlane.query`` is a SINGLE PostgREST page, and PostgREST
+    caps a row list at the deployment's ``max_rows`` SILENTLY: a truncated read
+    arrives as a non-empty PARTIAL list with no error (#5388). Published as a
+    census, that is the worst shape this module has — every org past the page
+    is (a) invisible to the sweep, so its archive ages with nothing filing, and
+    (b) absent from ``last_team_count``, so the #8040 collapse guard measures a
+    truncation as a population loss, and (c) indistinguishable from a DEPARTED
+    org, which is the very class #15104 is deciding whether to reclaim. Every
+    remaining remedy in that issue depends on "absent from the census" meaning
+    ABSENT, so the read has to be able to say it does not know.
+
+    Three tiers, in order of what the seam can vouch for:
+
+    * ``query_all`` (the real control plane) — keyset walk, an EMPTY page as the
+      only end-of-walk signal, ``(rows, complete)``. This both CERTIFIES and
+      PAGINATES PAST the cap, so a fleet larger than one page is read in full
+      rather than refused. ``complete=False`` means the certificate could not be
+      issued — no empty page, a cursor that would not advance, or fewer distinct
+      ids than the store's own stated total — and the walk is RETRIED ONCE
+      before it raises. The retry is the discrimination the certificate cannot
+      make for us: a population that merely CHANGED while we walked (an org
+      deleted, or one that left a filtered population, between pages) fails the
+      same ``len(seen) >= total`` test a non-terminating walk does, so without
+      it a transient edit would black out every org's backup for that hour —
+      precisely the availability cliff the third tier below refuses to buy for
+      no evidence. A second failure is treated as real.
+    * ``query_with_total`` — one page plus the server's own row count. A count
+      that is absent or does not match the page is a LOWER BOUND and RAISES.
+      ``count_exact=True`` is required: without it PostgREST may state no total,
+      which would read as "nothing to compare" rather than "cannot certify".
+    * neither (a test double, or a host predating the seam) — the plain page, as
+      before. Deliberately NOT a raise: nothing here is evidence of truncation,
+      and this reads through the sweep's single seam, so refusing would turn
+      every double and rollback host into a sweep that backs up nothing.
+
+    ⚠️ RESIDUAL — the walk's certificate is scoped to the MOMENT of the walk,
+    and #5388's keyset is sound only for an IMMUTABLE predicate (the
+    ``_iter_registered_orgs`` caller filters on ``created_at``). These two
+    censuses do not: ``tier`` and ``backup_enabled`` are mutable, and the cursor
+    advances past rows already served. An org whose membership flips **behind**
+    the cursor mid-walk is therefore missed by THAT walk while the page-1 total
+    still matches, so it is published as absent from the population it just
+    joined. Bounded to ONE reading by construction: neither the watcher's
+    ``_eligible_set`` nor a sweep keeps a census between polls — each re-reads
+    the whole population — so the next poll corrects it. Closing it needs a
+    snapshot the store cannot give through PostgREST; moving the predicate into
+    Python over an unfiltered walk would trade it for the
+    literal-beside-predicate drift this repo has been burned by (#8040's own
+    ``census_peak_source`` records that hazard), so it is recorded, not
+    half-fixed. The direction is a single ``not_eligible`` reading, never a
+    permanent classification.
+    """
+    walker = getattr(source, "query_all", None)
+    if callable(walker):
+        rows: list[dict] = []
+        for attempt in (1, 2):
+            rows, complete = walker("organizations", select=list(select),
+                                    filters=filters, cursor="id")
+            if complete:
+                return list(rows)
+            if attempt == 1:
+                logger.warning(
+                    "%s walk did not certify (%d row(s) returned) — retrying "
+                    "once, because a population that changed mid-walk fails "
+                    "the same test a non-terminating walk does (#14984)",
+                    census, len(rows))
+        raise RuntimeError(
+            f"the {census} could not be CERTIFIED complete "
+            f"({len(rows)} row(s) returned as a LOWER BOUND, twice) — the "
+            "walk reached no empty page, a cursor would not advance, or it "
+            "saw fewer distinct ids than the store's own stated total; "
+            "refusing to publish a partial page as the org census "
+            "(#14984/#5388)")
+    total_aware = getattr(source, "query_with_total", None)
+    if callable(total_aware):
+        rows, total = total_aware("organizations", select=list(select),
+                                  filters=filters, order="id",
+                                  count_exact=True)
+        # An UNSTATED total is UNKNOWN, not REFUTED: it is the same tier as a
+        # seam that cannot be asked at all (no ``Content-Range``, a ``*``
+        # total, a double without the seam), and it is NOT evidence of
+        # truncation. Raising here would turn a stripped header into a sweep
+        # that backs up nothing, every hour — an availability cliff bought for
+        # no evidence. The residual is recorded in the runbook beside #14984;
+        # the other two arms cover every shape that DID state a count.
+        if total is not None and total != len(rows):
+            raise RuntimeError(
+                f"the {census} is a LOWER BOUND (the store stated "
+                f"{total!r} row(s), the page returned {len(rows)}) — refusing "
+                "to publish a partial page as the org census (#14984/#5388)")
+        return list(rows)
+    return source.query("organizations", select=list(select), filters=filters)
+
+
 def enumerate_orgs(source) -> list[str]:
     """Seam: list Org ids from the control-plane source (#669).
 
@@ -1057,12 +1156,18 @@ def enumerate_orgs(source) -> list[str]:
     (fail-closed — never chronic NO_ORGS). #2823 extends that contract to the
     source itself: a registry-dialect source under a configured Supabase lane
     is refused loudly (``_refuse_wrong_dialect``) instead of being
-    indistinguishable from an empty deployment.
+    indistinguishable from an empty deployment. #14984 extends it again to a
+    PARTIAL page, which is neither empty nor complete: the Supabase lane's
+    read must be certified (``_certified_org_rows``) or it raises, so a
+    truncated page cannot be published as the census — nor seeded into the
+    #8040 high-water mark, nor read as a population of DEPARTED orgs.
     """
     try:
         _refuse_wrong_dialect(source)
         if _is_supabase_source(source):
-            rows = source.query("organizations", select=["id", "graph_name"])
+            rows = _certified_org_rows(
+                source, select=["id", "graph_name"], filters=None,
+                census="org census")
             return [str(r["id"]) for r in rows if r.get("id")]
         rows = source.query("MATCH (t:Team) RETURN t.id").result_set
         return [str(r[0]) for r in rows if r and r[0]]
@@ -1079,15 +1184,25 @@ def enumerate_eligible_orgs(source) -> list[str]:
 
     Fail-closed: a query failure raises RuntimeError (same contract as
     ``enumerate_orgs``, including the #2823 dialect-mismatch refusal).
+
+    #14984: the Supabase read is CERTIFIED (``_certified_org_rows``) — a page
+    truncated at the deployment's ``max_rows`` raises instead of being consumed
+    as the eligible set. That matters more here than anywhere: a SHORT BUT
+    OVERLAPPING page passes the watcher's credibility check (any overlap with
+    the census), so every org it omitted is classified ``not_eligible``, and
+    ``not_eligible`` RESOLVES that org's staleness incidents rather than filing
+    them. The raise degrades exactly the way the watcher already handles a
+    failed eligibility read — ``eligible_degraded`` true, last-known-good set,
+    else the gate opens (fail open toward ALERTING), never a silent
+    classification of live orgs as out of scope.
     """
     try:
         _refuse_wrong_dialect(source)
         if _is_supabase_source(source):
-            rows = source.query(
-                "organizations",
-                select=["id", "graph_name"],
+            rows = _certified_org_rows(
+                source, select=["id", "graph_name"],
                 filters=[("tier", "neq", "free"), ("backup_enabled", "eq", True)],
-            )
+                census="eligible-org census")
             return [str(r["id"]) for r in rows if r.get("id")]
         rows = source.query(
             "MATCH (t:Team) WHERE t.tier <> 'free' AND t.backup_enabled = true RETURN t.id"
