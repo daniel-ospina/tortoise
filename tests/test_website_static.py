@@ -19662,12 +19662,21 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # `$CANONICAL_PRODUCT_URL` is valid shell for a whitespace-free URL, and the
         # refusal below PRINTS the line it is denying, so refusing one is a message
         # that contradicts its own evidence (measured, review round 5).
-        targets = (
-            "$CANONICAL_PRODUCT_URL", "${CANONICAL_PRODUCT_URL}",
-            '"$CANONICAL_PRODUCT_URL"', '"${CANONICAL_PRODUCT_URL}"')
         binding = canonical.group("q") if canonical else ""
         literal = (f'{binding}{canonical.group("url")}{binding}'
                    if canonical else None)
+        targets = [
+            "$CANONICAL_PRODUCT_URL", "${CANONICAL_PRODUCT_URL}",
+            '"$CANONICAL_PRODUCT_URL"', '"${CANONICAL_PRODUCT_URL}"',
+        ]
+        if canonical is not None:
+            # ⛔ THE LITERAL, IN ANY QUOTING — including none. The step binds it
+            # quoted and a body may fetch the identical URL unquoted or
+            # single-quoted, which is the same target; matching only the BINDING's
+            # quoting refused those, and the refusal message then printed the URL it
+            # was denying (measured, review round 6).
+            targets += [canonical.group("url"), f"'{canonical.group('url')}'",
+                        f'"{canonical.group("url")}"']
 
         def _targets(entry: tuple[re.Match[str], str, str]) -> bool:
             text = entry[1]
@@ -19685,8 +19694,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                     "the `Host preflight` status read that targets the canonical "
                     "URL has TEXT AFTER its substitution on the same line, and this "
                     "drive rewrites exactly one status read — it does not parse "
-                    "shell, so it cannot tell a success guard (`|| true`), a "
-                    "redirect (`2>/dev/null`) or a comment from a SECOND read, and "
+                    "shell, so it cannot tell a success guard (`|| true`) or a "
+                    "redirect (`2>/dev/null`) from a SECOND read, and "
                     "replacing the substitution alone would re-scope that text "
                     f"rather than grade it: {trailing[1]!r} + {trailing[2]!r}")
             raise AssertionError(
@@ -19763,8 +19772,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         here; the cheapest way to clear it is to weaken the guard, which is how the
         finding was produced in the first place.
 
-        This assertion is what keeps the anchor widened: re-pin any of the nine
-        spellings it accepts and it reds. The block below the variant table is the
+        This assertion is what keeps the anchor widened: re-pin ANY of these
+        spellings and it reds. (Deliberately no count — one written here had already
+        drifted from the table below it.) The block below the variant table is the
         complement: two more CORRECT spellings it must still SPAN, then the one
         shape it must REFUSE — and with a message about the DRIVE's limit, never
         an untrue claim about the workflow.
@@ -19841,8 +19851,12 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a `)` inside a QUOTED curl argument was taken for the substitution's "
             "closing paren: the scan is not tracking quote state, so a correct body "
             "spans a fragment")
+        # ⛔ UNQUOTED ON PURPOSE. A double-quoted nested `$( … )` is delimited by
+        # the quote state alone, so pinning THAT left the `depth` counter deletable
+        # with the class still 9/9 green (measured by mutation, review round 6). The
+        # nesting counter is only consulted for an UNQUOTED `$( … )`.
         nested = old.replace('"$CANONICAL_PRODUCT_URL"',
-                             '"$(printf %s "$CANONICAL_PRODUCT_URL")"')
+                             '$(printf %s "$CANONICAL_PRODUCT_URL")')
         assert nested != old
         assert self._status_read_span(body.replace(old, nested)) == (
             nested, indent, name), (
