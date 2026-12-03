@@ -19145,13 +19145,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 else i=$((i + 1)); fmt="${args[$i]}"; fi ;;
             esac
           done ;;
-        # ⛔ FUSED SHORT FORMS. `-o"$FILE"` and `-w'%{http_code}'` are the SAME
-        # argv as the space-separated spellings (curl accepts the value glued to
-        # the flag), and this stub used to fall through them — so the marker file
-        # was never written and a HEALTHY deploy redded (measured: 3 failed). That
-        # is the false-RED class this class exists to remove, so it is parsed.
-        -o?*) out="${a#-o}" ;;
-        -w?*) fmt="${a#-w}" ;;
+        # ⛔ THE FUSED SHORT FORMS ARE PARSED BY THE CLUSTER WALK ABOVE, not by
+        # the `-o?*`/`-w?*` arms that used to sit here: `-?*` matches every
+        # single-dash word FIRST, so those two arms were unreachable dead code
+        # (measured: replacing them with `exit 77` left the class green, so the
+        # arms guarded nothing). The walk is what retires the false RED —
+        # `-o"$FILE"` and `-w'%{http_code}'` are the SAME argv as the
+        # space-separated spellings (curl accepts the value glued to the flag),
+        # and the stub used to fall through them, so the marker file was never
+        # written and a HEALTHY deploy redded (measured: 3 failed).
         http://*|https://*) url="$a" ;;
       esac
       i=$((i + 1))
@@ -21396,16 +21398,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 ("100%% %{http_code}", "100% 301"),
                 ("%{http_code}%%", "301%"),
                 ("%%{http_code}", "%{http_code}")):
-            stub_file = tmp_path / "percent.txt"
+            # ⛔ THE CONTRACT IS `tmp_path/stub.txt`, the file the stub derives
+            # from its own path — NOT a `percent.txt` handed over as `STUB_FILE`.
+            # This round used to write `percent.txt` and export
+            # `STUB_FILE`/`PROBE_LOG`/`STUB_DELIVERED`, which the stub reads
+            # NOWHERE (see its header: those variables must never be usable, or a
+            # graded shell can branch on being graded). The loop therefore graded
+            # against the `stub.txt` LEFT BEHIND by the previous round's last
+            # sample — measured: rewriting `percent.txt` to an unrequested URL
+            # left this test green, i.e. the declared fixture was a fiction.
+            # A dict literal, never `dict()` + `.update()` — see the reason above.
+            stub_file = tmp_path / "stub.txt"
             stub_file.write_text("https://x.example/ 301 https://y.example/ -\n")
-            env = {
-                **os.environ,
-                "STUB_FILE": str(stub_file),
-                "PROBE_LOG": str(tmp_path / "probes-percent.txt"),
-                "STUB_DELIVERED": str(tmp_path / "delivered-percent.txt"),
-                "GITHUB_ENV": str(tmp_path / "env-percent.txt"),
-                "RUNNER_TEMP": str(tmp_path),
-            }
+            env = {**os.environ}
             proc = subprocess.run(
                 [str(stub), "-s", "-o", "/dev/null",
                  "-w", written, "https://x.example/"],
