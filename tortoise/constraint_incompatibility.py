@@ -508,13 +508,23 @@ _CAPACITY_NOUN_AFTER = re.compile(
     #   *"Twelve seats whilst the ceiling allows."* -> MINT  (see the guard note below)
     # So the copula is required, the negation is refused BETWEEN copula and noun, and the
     # modifiers nest INSIDE it where they cannot absorb a line break or a denial.
-    r"^[ \t]*(?:is|are|was|were)\s+"
+    # ⛔ `[ \t]` AFTER THE COPULA TOO (round-39 review, P3): `^[ \t]*` before it closed the
+    # number→copula break while `\s+` after it still crossed — *"Twelve seats is\nthe quota
+    # allows more."* minted `15 > 12` on a `15 <= 20` state. A line break is a clause
+    # boundary at EVERY junction this bridge crosses.
+    r"^[ \t]*(?:is|are|was|were)[ \t]+"
     r"(?!(?:not|never|no)\b)"
     r"(?:(?:the|a|an|our|its|their|your)\s+)?"
     r"(?:(?!(?:while|whilst|and|but|or|however|although|though|because|if|when|whenever"
     r"|unless|whereas|since|until|after|before|per|against|depending|which|who|whose|where"
     r"|that|as|with|by|from|given|so|yet|once|till|until|whereby|whereupon|provided"
-    r"|supposing|such)\b)\w+[ \t]+){0,2}"
+    r"|supposing|such"
+    # ⛔ …AND THE NEGATION, ANYWHERE IN THE WINDOW (round-39 review, P1): the denial was
+    # tested only IMMEDIATELY after the copula, so one modifier was enough to slip past it —
+    # *"Twelve seats is definitely no ceiling."* minted `15 > 12` on a `15 <= 20` state. A
+    # denial is refused wherever it sits, because the window cannot consume it and the noun
+    # then fails to match.
+    r"|not|never|no|nor|hardly|scarcely|barely)\b)\w+[ \t]+){0,2}"
     r"(?:" + "|".join(_CAPACITY_NOUN_PHRASES) + r")\b",
     re.IGNORECASE)
 #: ⛔ A FIGURE GOVERNED BY ITS SUBJECT AND NO VERB IS STILL THE CEILING (#14978 review round

@@ -4777,7 +4777,19 @@ class TestACapacityNounDecidesFromEitherSide:
                          # strongest possible statement of "this is NOT the ceiling" minted.
                          "Twelve seats is not the quota.",
                          "Twelve seats is not the ceiling.",
-                         "Twelve seats is not the cap."):
+                         "Twelve seats is not the cap.",
+                         # ⛔ …and the denial ONE MODIFIER to the right (round-39 review,
+                         # P1): the negation was tested only immediately after the copula, so
+                         # a single modifier carried it past the guard and minted `15 > 12`.
+                         "Twelve seats is definitely no ceiling.",
+                         "Twelve seats is simply no quota.",
+                         "Twelve seats is hard no ceiling.",
+                         # ⛔ …and a line break on the COPLA→clause junction (round-39, P3):
+                         # `[ \t]` is required on BOTH sides of the copula, because a break is
+                         # a clause boundary at every junction the bridge crosses.
+                         "Twelve seats is\nthe quota allows more.",
+                         "Twelve seats is\n\nthe quota allows more.",
+                         "Twelve seats is\r\nthe quota allows more."):
             assert check_pair(sentence, "Fifteen people need access to the tool.",
                               constraints=[self.CAP]) is None, (
                 f"{sentence!r} is satisfiable against a declared 20-seat licence — the noun "
