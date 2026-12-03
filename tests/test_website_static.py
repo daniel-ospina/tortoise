@@ -19847,21 +19847,37 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # succeed and graded a body that really aborts the step as unable-to-fail — the
         # same fail-OPEN as the span-derived one below, one level down (measured:
         # `bash -e` rc=1 with the step's own bindings; review round 13).
+        # ⛔ AND ONLY THE TEXT BEFORE THE READ IS VISIBLE TO IT. A `||` guard reads the
+        # variable's PRIOR value, so a name the step declares LATER is UNSET where the
+        # guard looks. Scanning the whole body bound such a name anyway, and a guard
+        # like `|| : "${LATER_NAME:?curl produced no status}"` — which genuinely aborts
+        # the step on the first failed attempt, because `LATER_NAME` is still unset at
+        # the read — was graded unable-to-fail: the same fail-OPEN as the span-derived
+        # binding, reached through POSITION rather than through the name list
+        # (measured, review round 14). Only declarations above the span are collected.
+        # The span may have been REWRITTEN by a caller (the metatests hand in a
+        # guard variant), so it is located by the ASSIGNMENT it opens on — the part
+        # every variant keeps — and never by the span text itself, which a variant
+        # is not.
+        opener = span.find("$(")
+        key = span[:opener] if opener > 0 else span[:40]
+        start = body.find(key)
+        preamble = body if start < 0 else body[:start]
         names = sorted(set(re.findall(
             r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", span)))
         declared: dict[str, str] = {}
         for name, rhs in re.findall(
                 r"(?m)^[ \t]*(?:export|declare|local|typeset|readonly)?[ \t]*"
-                r"([A-Za-z_][A-Za-z0-9_]*)=(.*)$", body):
+                r"([A-Za-z_][A-Za-z0-9_]*)=(.*)$", preamble):
             # The FIRST declaration is what a guard inside a later assignment sees.
             declared.setdefault(name, rhs.strip())
         for name in re.findall(
                 r"(?m)^[ \t]*(?:export|declare|local|typeset)?[ \t]*for[ \t]+"
-                r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b", body):
+                r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b", preamble):
             declared.setdefault(name, "stub-value")
         for name in re.findall(
                 r"(?m)^[ \t]*read[ \t]+(?:-[a-zA-Z]+[ \t]+)*"
-                r"([A-Za-z_][A-Za-z0-9_]*)", body):
+                r"([A-Za-z_][A-Za-z0-9_]*)", preamble):
             declared.setdefault(name, "stub-value")
 
         def _declared_value(rhs: str) -> str:
@@ -20715,6 +20731,29 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "the helper disagreed — it is deciding the guard from a value the "
                 "workflow never has. Replay the step's literal and "
                 "command-substitution assignments")
+
+        # ⛔ AND THE DECLARATION HAS TO BE ABOVE THE READ. A `||` guard reads the
+        # variable's PRIOR value, so a name the step declares LATER is still UNSET
+        # where the guard looks and `|| : "${LATER:?…}"` really does abort the step.
+        # Scanning the WHOLE body bound it anyway, and that body was graded
+        # unable-to-fail — the same fail-OPEN as the span-derived binding, reached
+        # through POSITION (measured, review round 14). `HOP` is the step's own
+        # witness: it is declared AFTER the status read.
+        # ⛔ THE SPAN A METATEST HANDS IN IS REWRITTEN, so the position cannot be
+        # found by looking for the span's own text (that misses, falls back to the
+        # whole body, and restores the blindness being fixed). It is located by the
+        # ASSIGNMENT the span opens on, which every variant keeps.
+        later = "AFTER_THE_READ_PAGE_CODE"
+        later_body = body + f"\n          {later}=httpbin-200\n"
+        assert later_body.index(later + "=") > later_body.index(old)
+        later_guard = old.replace(
+            "|| true)", '|| : "${' + later + ':?curl produced no status}")')
+        assert not self._cannot_fail_under_e(later_guard, later_body), (
+            "a guard over a name the step declares AFTER the read was judged unable "
+            "to fail under `bash -e`: the binding set is collected from the whole "
+            "body, so a name that is still UNSET at the guard is bound anyway and a "
+            "body that aborts the step on the first failed attempt is graded "
+            "CORRECT — a fail-OPEN. Collect only the declarations ABOVE the span")
 
         # ⛔ AND THE QUOTING OF THAT ASSIGNMENT IS NOT PART OF ITS VALUE (measured,
         # review round 15). `HOP="$(curl …)"` is the SAME assignment as the
