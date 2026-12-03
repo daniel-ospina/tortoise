@@ -819,8 +819,8 @@ def test_sweep_storage_fault_does_not_lower_the_watermark(shared_proj):
 
     `R2Storage.download` raises `KeyError` only for a MISSING object and
     `RuntimeError` for every other failure (`hosted_backup.py:1883-1888`), and
-    `_read_json` has always let that through (`:1214` catches
-    `(KeyError, ValueError)` and nothing else). A probe that folded a fault into
+    `_read_json` has always let that through (it catches `KeyError`/`ValueError`
+    and nothing else). A probe that folded a fault into
     the absent case would hand the run `({}, False)` — indistinguishable from a
     first-ever run — and the run would then WRITE today's population as
     `census_peak`, silently lowering the "monotone" high-water mark and
@@ -902,6 +902,29 @@ def test_sweep_non_numeric_last_team_count_does_not_raise(shared_proj):
     # object's syntax).
     assert res.get("census_baseline_unusable") is True, res
     assert "census_baseline_unparsable" not in res, res
+
+
+def test_a_negative_count_is_unusable_like_census_peak_reads_it():
+    """#8040 R8-P3: `_int_field_usable` must agree with `_census_peak` on NEGATIVES.
+
+    A count is never negative, and both consumers clamp with `max(0, int(...))`,
+    so `-5` READS as 0 everywhere. Grading it "usable" left exactly the silent
+    re-seed the predicate exists to make loud: `{"census_peak": -5}` set no
+    flag, logged nothing, seeded `peak = 0`, and the next real run persisted the
+    collapsed population as the new monotone mark — the damage the docstring at
+    `_int_field_usable` describes, reached through the one value class it did not
+    reject.
+    """
+    from tortoise.backup_sweep import _census_peak, _int_field_usable
+
+    for bad in (-5, "-1", -99999):
+        assert _int_field_usable(bad) is False, bad
+        assert _census_peak({"census_peak": bad}) == 0, bad
+    # …and every non-negative shape keeps its old answer, so the two predicates
+    # agree in BOTH directions (a usable value must read as itself).
+    for ok, reads_as in ((None, 0), ("", 0), (0, 0), ("0", 0), (112, 112), ("112", 112)):
+        assert _int_field_usable(ok) is True, ok
+        assert _census_peak({"census_peak": ok}) == reads_as, ok
 
 
 def test_a_bad_count_beside_a_good_peak_is_not_census_blind(shared_proj):
@@ -5677,7 +5700,8 @@ def test_sweep_resolutions_blind_census_run_is_not_recovery_evidence():
     `DR_RECOVERY_STREAK` (2), so counting one of them as "healthy" means ONE
     blind hour plus ONE healthy run clears a live collapse alarm (half or more of
     the peak GONE, i.e. half or less REMAINING — INCLUSIVE at exactly half) while
-    most of the fleet is still missing. The corrupt arm is the worse of the two:
+    the fleet is still down by at least that much. The corrupt arm is the worse of
+    the two:
     that same run re-seeds the watermark from its own (collapsed) count, so the
     collapse it could not report becomes permanently invisible.
     """

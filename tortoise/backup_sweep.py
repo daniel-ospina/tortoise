@@ -297,19 +297,23 @@ def _int_field_usable(value: Any) -> bool:
     files nothing, and PERSISTS 25 as the new monotone mark, so the real 112 is
     gone and a later collapse is measured against the wrong bar. `None`/absent is
     a legitimate "no baseline yet"; anything else that will not `int()` is a
-    finding, reported the way corruption is reported.
-
-    ⛔ A NEGATIVE count is unusable too: every reader coerces with `max(0, …)`
-    (`_census_peak`, `prev_team_count`), so `-5` reads exactly as a missing field
-    — "no baseline" — and a run that then re-seeds the mark from today's
-    population would do it silently unless this says so.
+    finding, reported the way corruption is reported. A NEGATIVE count is
+    unusable for the same reason: every reader clamps with `max(0, …)`, so `-5`
+    reads as "no baseline" and the mark would be re-seeded silently.
     """
     if value is None or value == "":
         return True
     try:
-        return int(value) >= 0
+        parsed = int(value)
     except (TypeError, ValueError, OverflowError):
         return False
+    # ⛔ A COUNT is never negative, and `_census_peak`/`prev_team_count` both
+    # clamp with `max(0, int(...))` — so a negative value reads as 0 to every
+    # consumer. Grading it "usable" here left exactly the silent re-seed this
+    # predicate exists to make loud: `{"census_peak": -5}` set no flag, logged
+    # nothing, seeded `peak = 0`, and the next real run persisted the collapsed
+    # population as the new monotone mark.
+    return parsed >= 0
 
 
 def _census_peak(ops_state: Any) -> int:
@@ -2789,9 +2793,11 @@ def _noop_ops_state(ops_state: Any, now: datetime,
         # `last_team_count` (to 0, here), so a no-op that merely reads the floor
         # and does not persist it consumes the only copy — the next run then sees
         # a peak of 0, fails to fire, and `sweep_resolutions` clears a live
-        # `ENUM_DELTA` while most of the fleet is still missing. Seeding is safe
-        # against the monotone invariant because the key is ABSENT: there is
-        # nothing on disk for it to lower (a present peak always wins, below).
+        # `ENUM_DELTA` while the fleet is still down by at least that much.
+        # Seeding is safe
+        # against the monotone invariant because a present, USABLE peak always
+        # wins: nothing is seeded over the value a reader would honour (see the
+        # gate below).
         out[_CENSUS_PEAK_KEY] = census_floor
         if census_source is not None:
             out[_CENSUS_PEAK_SOURCE_KEY] = census_source
@@ -2915,24 +2921,20 @@ def run_backup_sweep(
     # unparsable, and it was the silent one: the object parses, so no flag fired,
     # yet the coercion below re-seeds the mark from today's population. See
     # `_int_field_usable`.
-    # ⛔ Blindness is decided by the BASIS, never by a single field: an unusable
-    # `last_team_count` beside a usable peak re-seeds nothing (the peak governs),
-    # and an unusable PEAK beside a usable count rebuilds its floor from the
-    # previous run's count. Either way the run DID judge the census, so flagging
-    # it blind would suppress `ENUM_DELTA` resolution under a warning naming a
-    # re-seed that never happened (R7-P3, and its mirror below).
+    # ⛔ Blindness is decided by the BASIS, never by a single field:
+    # `census_peak = max(_census_peak(state), prev_team_count)` falls back to
+    # `last_team_count`, so an unusable PEAK beside a usable count still compares
+    # against real history (the previous run's count) — and an unusable
+    # `last_team_count` beside a usable peak re-seeds nothing, because the peak
+    # governs. Either way the run DID judge the census, so flagging it blind
+    # would suppress `ENUM_DELTA` resolution under a warning naming a re-seed
+    # that never happened (R7-P3, and its mirror). Only when BOTH fields are
+    # unusable does this run re-seed the mark from today's population and lose
+    # the collapse window.
     peak_field = ops_state.get(_CENSUS_PEAK_KEY)
     count_field = ops_state.get("last_team_count")
     peak_field_unusable = not _int_field_usable(peak_field)
     count_unusable = not _int_field_usable(count_field)
-    # ⛔ BLINDNESS IS ABOUT THE BASIS THE GUARD ACTUALLY GETS, not about one
-    # field. `census_peak = max(_census_peak(state), prev_team_count)` falls back
-    # to `last_team_count`, so a bad PEAK beside a usable count still compares
-    # against real history — the mirror of R7-P3 (a bad count beside a good peak),
-    # and the same defect: flagging that run blind suppresses `ENUM_DELTA`
-    # resolution for a run that DID judge the census, under a warning naming a
-    # re-seed that never happened. Only when BOTH fields are unusable does this
-    # run re-seed the mark from today's population and lose the collapse window.
     peak_unusable = peak_field_unusable and count_unusable
     if peak_unusable:
         logger.warning(
@@ -2963,8 +2965,7 @@ def run_backup_sweep(
             "ops state %s carries a non-numeric last_team_count=%r — it reads as "
             "0 for this run's baseline floor and for the incident detail's "
             "last_run_count, while %s=%r still governs the collapse guard",
-            OPS_STATE_KEY, ops_state.get("last_team_count"),
-            _CENSUS_PEAK_KEY, ops_state.get(_CENSUS_PEAK_KEY))
+            OPS_STATE_KEY, count_field, _CENSUS_PEAK_KEY, peak_field)
     # The blind-run flags, attached to EVERY return path: each names a different
     # operator action, so they are separate keys rather than one `_unparsable`
     # that would misdescribe two of the three.
@@ -3426,8 +3427,18 @@ def run_backup_sweep(
         # stale value and write it" — the exact lowering this max exists to
         # prevent, and the rule the start-of-run read already enforces. Nothing
         # has been written at this point, so the run answers 503 and retries.
-        if accepted_peak is None and not definition_reseeded:
-            census_peak = max(census_peak, _census_peak(read_ops_state(storage)))
+        if accepted_peak is None:
+            # ⛔ A RE-SEED may only lower the mark while the on-disk value is
+            # still the OTHER definition's — the same rule `_noop_ops_state`
+            # applies to its own re-seed. Skipping the max outright on a re-seed
+            # would let a peer that already re-seeded and finished first (writing
+            # a peak stamped with THIS definition) have it lowered to our own
+            # `len(org_ids)` with no comparison at all, in the SILENT direction.
+            on_disk = read_ops_state(storage)
+            disk_stamp = (on_disk.get(_CENSUS_PEAK_SOURCE_KEY)
+                          if isinstance(on_disk, dict) else None)
+            if not definition_reseeded or disk_stamp == this_source:
+                census_peak = max(census_peak, _census_peak(on_disk))
         _write_json(
             storage, OPS_STATE_KEY,
             {
