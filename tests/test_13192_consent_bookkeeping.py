@@ -362,36 +362,32 @@ _IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
 #: cannot attribute: none of them match here.
 _FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
 #: ⛔ AND `fi` MUST BE IN **COMMAND POSITION** — AN ARGUMENT `fi` CLOSES NOTHING (#15023
-#: review round 24, P1/A and P3/B — MEASURED, and round 23 fixed one of the THREE places this
-#: matters and left the other two). `: fi; else`, `echo fi`, `x=fi`, `printf '%s\n' fi`,
+#: review rounds 23–26, P1/A — MEASURED, and it took THREE rounds because each one fixed only
+#: the members it happened to probe). `: fi; else`, `echo fi`, `x=fi`, `printf '%s\n' fi`,
 #: `if true; then echo fi; fi` — in every one of these the first `fi` is an ARGUMENT to a
 #: command that runs and returns, and the arm does not close there. Reading it as a closer
-#: made the else-branch walk compute `_d_pre == 2` on a line whose guard `else` really sits at
-#: depth 1, so the guard's NEGATIVE branch was classified INSIDE and the pin certified GREEN
-#: while the recording stub received `resolve --title t` (rc=0) — the #2140 hazard, reopened
-#: by a line that changes no argv.
+#: made the else-branch walk compute `_d_pre` 2 (or 0) instead of 1, so the guard's `else` was
+#: never located and the pin certified GREEN while the recording stub received
+#: `resolve --title t` — the #2140 hazard, reopened by a line that changes no argv.
 #:
-#: A `fi` is in command position when it starts the line or follows a command SEPARATOR
-#: (`;` `&` `|` `(` `{`) or a compound-keyword tail (`then` `do` `else`). ONE predicate, used
-#: by the span reader AND the else-branch walk — that is the whole point: round 23 aligned
-#: their END-OF-LINE accounting and both still counted ARGUMENT `fi`s, which is what round 24
-#: measured.
-#: ⛔ `then` AND `do` ARE **NOT** IN THIS SET, AND `else` IS (#15023 review round 25, P1/A —
-#: MEASURED). An opener immediately followed by a real closer is UNGRAMMATICAL bash, so those
-#: two members could only ever match an ARGUMENT:
+#: ⛔ THE SEPARATOR SET IS **ONLY** `;` `|` `&` AND THE START OF THE LINE, and that is a
+#: MEASUREMENT, not a preference: an opener immediately followed by a REAL closer is
+#: UNGRAMMATICAL bash, so any other member could only ever match an argument:
 #:
-#:     bash -c 'if true; then fi; fi'   -> rc 2, syntax error near unexpected token `fi'
-#:     bash -c 'if true; do fi; fi'     -> rc 2, likewise
+#:     bash -c 'if true; then fi; fi'          -> rc 2   (so `then` is out)
+#:     bash -c 'if true; do fi; fi'            -> rc 2   (so `do` is out)
+#:     bash -c 'if true; then { fi; }; fi'     -> rc 2   (so `{` is out)
+#:     bash -c 'if true; then ( fi ); fi'      -> rc 2   (so `(` is out)
+#:     bash -c 'if true; then :; else fi'      -> rc 2   (so `else` is out — an EMPTY `else`
+#:                                                         branch is a syntax error too)
 #:
-#: Accepting them made `echo then fi; else …` read its ARGUMENT `fi` as a closer, which gave
-#: `_d_pre = 0` instead of 1, so the guard's `else` was never located and a resolve in the
-#: guard's NEGATIVE branch was classified INSIDE — the #2140 hazard, on a line `bash -n`
-#: accepts (rc 0) and which really closes the ledger (`STUB GOT: resolve --title t`). Same for
-#: `echo do fi; else` and `printf '%s' then fi; else`.
+#: Every one of those members was shipped at some point in rounds 23–25 and each one left a
+#: LIVE false PASS (`echo { fi; else …`, `echo .else fi; else …`, `echo then fi; else …`), all
+#: with `bash -n` rc 0 on the mutant and the whole suite green. `echo {` alone is rc 0, so the
+#: brace spelling needed no other trick.
 #:
-#: `else` stays because `else fi` IS grammatical (an empty `else` branch) — MEASURED. Dropping
-#: `then`/`do` leaves the suite green and turns all three arguments RED.
-_CMD_POSITION_RE = re.compile(r"(?:^|[;|&({]|\belse\b)\s*$")
+#: ONE predicate, used by the span reader AND both halves of the else-branch walk.
+_CMD_POSITION_RE = re.compile(r"(?:^|[;|&])\s*$")
 
 
 def _fi_closes(code: str, m: re.Match[str]) -> bool:
@@ -8161,6 +8157,21 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         ["  echo then fi; else"],
         ["  echo do fi; else"],
         ["  printf '%s' then fi; else"],
+        # ⛔ AND THE LAST THREE MEMBERS ROUNDS 24/25 LEFT IN THE SET (#15023 review round 26,
+        # P1/A — MEASURED). `{`, `(` and `else` are the SAME class as `then`/`do`: an opener
+        # immediately before a REAL closer is a syntax error in bash, so each can only ever
+        # match an ARGUMENT. Every one of them shipped and every one left a LIVE false PASS:
+        #
+        #     echo { fi; else <resolve>        -> GREEN, bash -n rc 0, stub resolve
+        #     echo .else fi; else <resolve>    -> GREEN, bash -n rc 0, stub resolve
+        #
+        # (`.else` matters because the branch detector's `(?<![\w.])` excludes it while
+        # `\belse\b` still matched — the two readers disagreed about the same word.) The
+        # separator set is now `;` `|` `&` and start-of-line, and these rows red if any
+        # member is put back.
+        ["  echo { fi; else"],
+        ["  echo ( fi; else"],
+        ["  echo .else fi; else"],
     ])
     def test_every_spelling_of_the_guards_OWN_branch_is_refused(
             self, branch, tmp_path, monkeypatch):
