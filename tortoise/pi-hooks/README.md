@@ -669,22 +669,30 @@ the chain (#15002), in order, is:
    `$TORTOISE_BIN` is deliberately not an input: the shell hooks *assign* it, so
    an ambient value is a leftover from another shell, not a request.
 2. `tortoise` on `PATH`.
-3. The checkout the installer recorded in `~/.tortoise/hook-src-dir`, then
-   `$TORTOISE_SRC_DIR` — running that checkout's `.venv/bin/tortoise` if it has
-   one, else `python -m tortoise` with the checkout as its working directory and
-   an interpreter chosen as: the checkout's `.venv/bin/python`, then
+3. The checkout a **shell-hook** install recorded in `~/.tortoise/hook-src-dir`,
+   then `$TORTOISE_SRC_DIR` — running that checkout's `.venv/bin/tortoise` if it
+   has one, else `python -m tortoise` with the checkout as its working directory
+   and an interpreter chosen as: the checkout's `.venv/bin/python`, then
    `$PYTHON_BIN` (the remedy the shell hooks' own recovery text prescribes), then
    `python3`/`python` from `PATH`.
+
+Rung 3's first source needs an owner: it is written by the **shell-hook**
+installer (Claude/Cursor/Codex), and a **Pi-only install writes no record at all**
+— `get_layout_optional("pi")` is `None` by design, so
+`hook_install.record_hook_src_dir_for_install` returns `False` without writing
+anything (#4680). On such a box the record is simply absent and
+`$TORTOISE_SRC_DIR` is the way to hand the sweep a checkout without installing
+`tortoise` on `PATH`.
 
 The resolution it chose is recorded in `~/.tortoise/capture-status.log`. Only
 when **none** of those resolve is the backstop **inert** — the SIGKILL/crash
 recovery in this document does not happen then, and the signal is one warning per
-process (``store-sync sweep: no `tortoise` CLI resolved`` — see
+process (``store-sync sweep: no `tortoise` CLI resolved …`` — see
 `tortoise-capture.ts`).
 
 This is the same SHAPE as the shell hooks' chain, not a port: `$TORTOISE_CLI` is
-an input here only (no hook reads it), and the recorded `hook-src-dir` is tried
-before `$TORTOISE_SRC_DIR` because this seam installs under
+an input here only (no hook reads it), and the recorded `hook-src-dir` — where it
+exists — is tried before `$TORTOISE_SRC_DIR` because this seam installs under
 `~/.pi/agent/extensions/`, where `$HOME` is not a checkout.
 
 It resolves a candidate that EXISTS and is EXECUTABLE; it does not run a probe (a
