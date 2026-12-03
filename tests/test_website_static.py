@@ -16438,6 +16438,28 @@ def _hero_video_tag(html: str) -> str | None:
     return None
 
 
+#: An `object-fit` assigned at RUNTIME from script. An inline declaration
+#: out-ranks the sheet whether it arrives as a `style=` ATTRIBUTE or as a
+#: property write, so `video.style.objectFit = 'contain'` in the play handler
+#: letterboxes the inline frame against the owner's 2026-11-26 ruling while
+#: `_hero_video_inline_object_fit` — which reads the attribute only — returns
+#: `None` and every row stays green. MEASURED at #15049 review 7, finding 2.
+_RUNTIME_OBJECT_FIT_RE = re.compile(
+    r"\.style\s*(?:\.objectFit|\[\s*['\"]objectFit['\"]\s*\])\s*=\s*"
+    r"([^;\n}]*)",
+    re.IGNORECASE)
+
+
+def _runtime_object_fit_assignments(html: str) -> list[str]:
+    """Every value assigned to `objectFit` from script on the page.
+
+    Read from `_live_markup` — JS comments removed — because the natural way to
+    disable such an assignment is to comment it out.
+    """
+    return [match.group(1).strip()
+            for match in _RUNTIME_OBJECT_FIT_RE.finditer(_live_markup(html))]
+
+
 def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
     """The `object-fit` the hero video RESOLVES TO while NOT in fullscreen.
 
@@ -16515,9 +16537,15 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
     the OTHER spelling outside a forgiving function is that unparseable member.
 
     Returns `{pseudo: (value, blocked_by)}`; a missing key is the failure the
-    caller reports, and a mutation that merges the spellings back into one plain
-    prelude empties BOTH keys — the fail-closed direction, because that form
-    letterboxes in Chromium only.
+    caller reports. `contain` is reported only when BOTH views agree — an
+    engine that knows ONLY this spelling, and a dual-spelling engine that also
+    applies a merged prelude. They disagree exactly where the defect lives: a
+    merged comma-list prelude is dropped whole by Firefox but applied by
+    Blink/WebKit, so the single-engine view says `cover` (from the state-inert
+    inline rule) while the dual-engine view says `contain`. Reporting the
+    dual-engine answer unconditionally was a false PASS (#15049 review 7,
+    finding 1, measured); ANDing them reports the non-`contain` one, so the
+    message names the crop.
 
     Each value is the CASCADE WINNER (`_winning_fullscreen_decl_ranked`), not the last
     rule written: an earlier, more specific `cover` out-ranks a later `contain`
@@ -16542,8 +16570,27 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
         # `cover` is the false PASS this split closes.
         resolved = _winning_fullscreen_decl_ranked(
             text, pseudo, "object-fit", include_merged=True)
-        _rank, value, blocked_by = resolved or coverage
-        found[pseudo] = (value, blocked_by)
+        coverage_value, coverage_blocked = coverage[1], coverage[2]
+        if resolved is None:
+            resolved_value, resolved_blocked = coverage_value, coverage_blocked
+        else:
+            resolved_value, resolved_blocked = resolved[1], resolved[2]
+        # ⛔ THE TWO VIEWS ARE ANDed, NOT ORed (#15049 review 7, finding 1,
+        # measured). Reporting `resolved or coverage` let the dual-engine answer
+        # win unconditionally: every shipped page carries a state-inert
+        # `.video .frame video { object-fit: cover }`, so `coverage` was never
+        # `None` and a MERGED comma-list prelude reported `contain` from the
+        # dual-engine view while Firefox — which drops that prelude WHOLE —
+        # applied the `cover` beside it. All four rows GREEN over a live crop on
+        # the largest non-Chromium engine. `contain` is now reported only when
+        # BOTH engines agree (the fail-closed direction), and the non-`contain`
+        # view supplies the failure message so it names the crop.
+        if coverage_value != "contain":
+            found[pseudo] = (coverage_value, coverage_blocked)
+        elif resolved_value != "contain":
+            found[pseudo] = (resolved_value, resolved_blocked)
+        else:
+            found[pseudo] = ("contain", resolved_blocked or coverage_blocked)
     return found
 
 
@@ -16617,6 +16664,30 @@ class TestHeroVideoFullscreenLetterboxes:
             "coverage for them. It is not: one unparseable member drops the "
             "whole rule, so Firefox keeps the inline `cover` and centre-crops "
             "the 9/16 clip. This is #15049 F1's shipped form.")
+
+        # ⛔ AND THE MERGED FORM MUST STILL RED WHEN THE PAGE'S OWN RULE
+        # COMPETES (#15049 review 7, finding 1, measured). The assertion above
+        # uses a BARE sheet, a shape no real page has: every hero page also
+        # carries the state-inert `.video .frame video { object-fit: cover }`.
+        # With the two views ORed instead of ANDed, that competitor made
+        # `coverage` non-`None` and the dual-engine `contain` was reported over
+        # the `cover` Firefox actually applies — all four rows GREEN over a
+        # live crop on the largest non-Chromium engine.
+        inert = ".video .frame video { object-fit: cover }"
+        assert _fullscreen_object_fit_declarations(inert + "\n" + combined) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None),
+        }, (
+            "with the page's own `.video .frame video { cover }` present, the "
+            "MERGED prelude reported `contain` — the dual-engine view winning "
+            "over the single-engine one Firefox applies. A merged prelude is "
+            "dropped whole by Firefox, so `cover` is what a user sees and the "
+            "crop is live. The two views must be ANDed, not ORed.")
+        assert set(_fullscreen_object_fit_declarations(
+            inert + "\n" + split)) == set(FULLSCREEN_PSEUDO_CLASSES), (
+            "the correct two-rule fix must stay green WITH the page's own "
+            "`.video .frame video { cover }` present — that is the real sheet, "
+            "and reddening it would block the fix.")
         assert set(_fullscreen_object_fit_declarations(split)) == set(
             FULLSCREEN_PSEUDO_CLASSES), (
             "two separate rules must cover both spellings — that is the fix "
@@ -17265,6 +17336,21 @@ class TestHeroVideoFullscreenLetterboxes:
                 "2026-11-26 that the inline appearance must not change. A "
                 "base-scope `#video { object-fit: contain }` is enough: "
                 "specificity (1,0,0) beats `.video .frame video` (0,2,1).")
+
+            # ⛔ AND AN `object-fit` ASSIGNED FROM SCRIPT (#15049 review 7,
+            # finding 2, measured). An inline declaration out-ranks the sheet
+            # whether it arrives as a `style=` ATTRIBUTE or as a property write,
+            # so `video.style.objectFit = 'contain'` in the play handler
+            # letterboxes the 224px frame while the attribute reader above —
+            # and so every row — stays green. The page's own handler already
+            # sets `video.controls = true`, so this is the same seam.
+            for assigned in _runtime_object_fit_assignments(html):
+                assert "contain" not in assigned.lower(), (
+                    f"{name}: the script assigns `objectFit = {assigned}` at "
+                    "runtime. An inline declaration out-ranks every rule in "
+                    "the sheet, so this letterboxes the 224px-wide 9/16 frame "
+                    "against the owner's 2026-11-26 ruling, and the `style=` "
+                    "attribute reader cannot see it.")
 
         # The two shapes, pinned on the reader with no page edit needed, so a
         # simplification back to "read the `.video .frame video` rule" reddens.
