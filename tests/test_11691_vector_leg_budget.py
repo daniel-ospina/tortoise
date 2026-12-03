@@ -5,11 +5,14 @@ branches the read's budget — ``graph.query(..., timeout=timeout_ms)``, 500 ms 
 default — while the record leg it replaced them with inherited
 ``record_serve.RECORD_STATEMENT_TIMEOUT_MS`` (15 s) plus a 10 s connect bound: a
 30x mismatch between two legs of the SAME read. And the read's own cap did not
-save the caller, because the fused read JOINS its workers on the way out
-(`degradation_chain`'s ``ThreadPoolExecutor.__exit__``, ``search_engine.py``:
-*"the caller therefore pays a straggler's own latency, never the cap"*). So one
-slow record query turned a 500 ms search into a multi-second one AND recorded
-``reason=timeout``, discarding rows it may have had.
+save the caller, because the fused read used to JOIN its workers on the way out
+(`degradation_chain`'s ``ThreadPoolExecutor.__exit__``, ``search_engine.py``: the
+caller *"pays a straggler's own latency, never the cap"*). #10893 has since
+removed that join, so the caller no longer pays — but the bound is still needed
+and this file still pins it: it bounds the ABANDONED leg's own store work, so a
+straggler cannot hold a record-door slot (and a graph worker) for 15 s after the
+read moved on. Historically: one slow record query turned a 500 ms search into a
+multi-second one AND recorded ``reason=timeout``, discarding rows it may have had.
 
 THE CONTRACT, and why it is a construction parameter rather than a call argument
 (owner decision, option A — `#11691`): the leg is a callable whose FOUR-argument

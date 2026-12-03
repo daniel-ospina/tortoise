@@ -50,7 +50,9 @@ ELEVATED_CAP_MS = 5000
 #: verdict margin — the censored gate is opened causally by the product's own
 #: sealed timeout record, so it is reached immediately (measured: the censored
 #: call returns at ~0.51s). It exists only so a harness bug (a gate that is
-#: never opened) fails loud instead of hanging the executor's join forever.
+#: never opened) fails loud instead of letting a gated leg block forever. Since
+#: #10893 the read does not JOIN a straggler, so this guard is about the harness's
+#: own worker thread, not about an executor join.
 _GATE_GUARD_S = 30.0
 
 #: When the ELEVATED call's gate opens, measured from the gated legs starting.
@@ -76,9 +78,11 @@ class _ReleaseOnTimeout(list):
     ``degradation_chain`` appends one entry per timed-out leg to the caller's
     trace *after* its post-deadline second-chance sweep has sealed every
     verdict, so opening the gate here cannot change the censored verdict — it
-    only lets the executor's join-on-exit complete. That makes the release a
-    function of the code under test's own sealed verdict rather than of a
-    wall-clock margin (#5049).
+    only RELEASES the gated stragglers (pre-#10893 it existed to let the
+    executor's join-on-exit complete; since #10893 the read does not wait for
+    them, so the release is housekeeping). That keeps the release a function of
+    the code under test's own sealed verdict rather than of a wall-clock margin
+    (#5049).
     """
 
     def __init__(self, gate: threading.Event) -> None:
@@ -375,12 +379,12 @@ def test_the_censored_read_does_not_wait_out_a_straggler(monkeypatch):
                         fast_structural)
 
     shutdowns = _ShutdownRecorder(monkeypatch)
-    discarded: list[str] = []
+    discarded: list = []
     real_discard = __import__(
         "tortoise.search_engine", fromlist=["x"])._discard_abandoned_leg_outcome
 
     def _spy(future):
-        discarded.append(repr(future))
+        discarded.append(future)
         return real_discard(future)
 
     monkeypatch.setattr("tortoise.search_engine._discard_abandoned_leg_outcome",
@@ -426,10 +430,14 @@ def test_the_censored_read_does_not_wait_out_a_straggler(monkeypatch):
         "the abandoned worker did not exit after its leg returned — abandoning "
         "the join turned a wait into a leak")
     # …and the RUNNING leg's outcome was handed to the consumer exactly once.
-    # ⛔ It must be the straggler's, not a done leg's: a done future invokes a
-    # done-callback inline, so attaching to every future would satisfy a bare
-    # count without ever observing the abandoned one.
+    # ⛔ IDENTITY, not a count: a done future invokes a done-callback INLINE, so
+    # attaching to every future — or to only the done ones — satisfies a bare
+    # count without ever observing the abandoned leg. Its own rows are what the
+    # gated leg returned, and `worker.join()` above guarantees the callback has
+    # already fired, so `result(timeout=0)` cannot block.
     assert len(discarded) == 1, discarded
+    assert discarded[0].result(timeout=0) == [("p2", 0.9)], (
+        "the outcome consumer was handed a future that is NOT the abandoned leg")
 
     # …and the abandoned leg is recorded as the verdict it is: timeout, not
     # silently absent, and its rows are not in the fused result.
@@ -466,3 +474,63 @@ def test_a_read_that_abandoned_nothing_still_joins_its_workers(monkeypatch):
 
     assert set(results) == {"fts", "vector"}
     assert shutdowns.waits == [True], shutdowns.waits
+
+
+def test_a_leg_the_collector_never_saw_is_sealed_not_absent(monkeypatch):
+    """#10893/#8450: the collector-failure arm must seal its own unfinished legs.
+
+    Pre-#10893 the ``__exit__`` join incidentally guaranteed that every leg had
+    finished by the time the block closed, so a leg left running in the
+    collector-failure arm (``as_completed`` itself raising) was silently ABSENT
+    from the trace. Absence is not neutral: the search surface reads a vector leg
+    missing from ``floored_legs`` as a leg FAILURE and answers from the in-memory
+    TF-IDF fallback — the #4028 leak this file's sibling pins exist to close.
+
+    RED if the seeding is removed: with no rescan in that arm, the vector leg
+    contributes no ``timeout`` entry and is not in ``floored_legs``'s skip set.
+    """
+    release = threading.Event()
+    started = threading.Event()
+
+    def gated_vector(graph, query_vec, limit=20, timeout_ms=DEFAULT_CAP_MS,
+                     is_embedded=True, entity_type="point",
+                     vector_index_api=None, excluded_statuses=None,
+                     leg_trace=None, **kwargs):
+        started.set()
+        assert release.wait(timeout=_GATE_GUARD_S), (
+            "the vector gate was never opened — the harness is at fault")
+        return [("p2", 0.9)]
+
+    def fast_structural(graph, kind, entity_type="point", limit=20,
+                        timeout_ms=DEFAULT_CAP_MS, excluded_statuses=None,
+                        leg_trace=None):
+        return [("p3", 0.5)]
+
+    def broken_as_completed(fs, timeout=None):
+        raise RuntimeError("collector failed — the #8450 last-resort arm")
+
+    monkeypatch.setattr("tortoise.search_engine.run_vector_query",
+                        gated_vector)
+    monkeypatch.setattr("tortoise.search_engine.run_structural_query",
+                        fast_structural)
+    monkeypatch.setattr("concurrent.futures.as_completed", broken_as_completed)
+
+    trace: list[dict] = []
+    floored: set[str] = set()
+    try:
+        results = degradation_chain(
+            graph=None, query="q", kind="claim", query_vec=[0.1, 0.2, 0.3],
+            strategies={"vector": True, "structural": True},
+            leg_trace=trace, floored_legs=floored,
+        )
+        assert started.is_set(), "the gated leg never ran — harness fault"
+        # The leg the collector never saw finished is SEALED as a timeout, not
+        # absent — that is #8450's rule holding on the second arm.
+        assert [e["leg"] for e in trace if e.get("reason") == "timeout"] == ["vector"], trace
+        # …and it is therefore skipped by the floor report rather than reported
+        # as "not floored", which would read as a leg failure (#4028).
+        assert "vector" not in floored, floored
+        # The leg that HAD finished is still collected.
+        assert "structural" in results, results
+    finally:
+        release.set()
