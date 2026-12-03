@@ -1477,22 +1477,32 @@ _ABBREVIATIONS = frozenset({
     "approx", "assn", "bros", "cf", "corp", "dept", "dr", "e.g", "esp", "est", "etc",
     "fig", "gov", "i.e", "inc", "incl", "jr", "ltd", "max", "min", "mr", "mrs", "ms",
     "no", "prof", "pty", "resp", "rev", "sen", "sr", "st", "univ", "us", "vs",
-    # ⛔ CONTRACT DESIGNATORS AND `v.` (#15045 review, P1): `per Sched. Alpha` and
-    # `Acme v. Beta` were split at the abbreviation, the value was cut away, and `12 > 8` was
-    # written on a sentence stating 20 — the same fail-open class as `Mr.`/`Dr.`, which this
-    # lexicon already carried. Adding them HERE rather than in the marker seam is the point:
-    # the clause splitter had the identical hole, so both seams are fixed by one entry.
-    "sched", "ex", "art", "para", "v",
-    # ⛔ THE DESIGNATOR CLASS IS CLOSED BY THIS LEXICON, SO IT MUST CARRY THE COMMON ONES
-    # (#15045 re-review, P1). `_statement_prefix` splits a statement at a stop followed by a
-    # capitalised word, so `per Exh. Alpha, which sets 20 seats` split at `per Exh` and the
-    # value stated in the marker's OWN sentence was cut away — the extent bound then found a
-    # two-token tail and granted the exemption. All NINE below are silent on base
-    # `de39a8bba55` and MINT `12 > 8` on this branch (8 + 12 = 20 <= 20):
-    #     Exh. / Ch. / Annex. / App. / Tab. / Vol. / Cl. / Reg. / Co.
-    # The lexicon is where the fix belongs for the reason the `Sched.` entry above records: the
-    # clause splitter has the identical hole, so BOTH seams are closed by one entry.
-    "exh", "ch", "annex", "app", "tab", "vol", "cl", "reg", "co",
+    "v",
+    # ⛔⛔ THE CONTRACT DESIGNATORS ARE DELIBERATELY **NOT** IN THIS LEXICON (#15045 re-review,
+    # P1). An earlier cut of this PR added `sched`, `ex`, `art`, `para` and then nine more
+    # (`exh`, `ch`, `annex`, `app`, `tab`, `vol`, `cl`, `reg`, `co`), on the reasoning that the
+    # clause splitter "had the identical hole, so both seams are fixed by one entry".
+    # ⛔ THAT REASONING COUNTED ONLY THE BENEFIT, AND THE COST IS A SILENCED REAL CONFLICT.
+    # `_is_boundary` refuses to end a clause at ANY token in this lexicon, whatever follows it —
+    # so once `annex` is here, a sentence that merely ENDS in the ordinary English word "annex"
+    # no longer ends a clause, and a negation in the following sentence reaches the next one's
+    # share. Measured for EVERY entry that was added (base `de39a8bba55` fires, both heads `None`):
+    #
+    #     "Marketing does not take 60% of the budget in the annex. Sales takes 70% of the budget."
+    #       beside "Legal takes 40% of the budget."       base -> 70% + 40% = 110% … (real)
+    #                                                     head -> None   (recorded NOWHERE)
+    #     (_clause_segments base -> (0, 55)   head -> (0,))
+    #
+    # The same for `in the art.` / `app.` / `tab.` / `vol.` / `co.` / `reg.` / `ch.` / `ex.` /
+    # `cl.` / `exh.` / `para.` / `sched.`; the control words `department` / `office` / `annexe`
+    # keep firing on both. `annex`/`ch`/etc. are ordinary nouns, which is exactly why they are
+    # safe HERE (a sentence may end on them) and unsafe in the SPLITTER.
+    # ⛔ AND THE LEXICON IS NO LONGER WHAT THE MARKER SEAM NEEDS: `_statement_prefix` now refuses
+    # to end a statement at a CAPITALISED token (`dai 636dfe613c`'s rule), so `per Sched. A`,
+    # `in Art. VI` and `per Exh. Alpha` are handled without any vocabulary at all — and that
+    # rule cannot silence a sentence, because a sentence does not end on a capitalised word.
+    # The designator rows stay pinned in `test_an_abbreviation_with_an_uppercase_continuation_…`
+    # so this removal is guarded in the direction that matters.
 })
 #: A token at most this long that starts capitalised is an abbreviation (`Dept.`, `Inc.`).
 _ABBREV_MAX_CAPITALISED = 4
@@ -1654,10 +1664,14 @@ _SHARE = re.compile(
     #         base -> FIRES (99.4 + 5 = 104.4 > 100, a REAL over-allocation)
     #         this branch -> None            # the real conflict recorded NOWHERE
     #
-    # `(?<!\.)` is the fix and it is deliberately NARROW: it refuses a leading dot only where
-    # the character before it is another dot, i.e. the LAST dot of a stop run. `_is_boundary`
+    # `(?<![.\u2026])` is the fix and it is deliberately NARROW: it refuses a leading dot only
+    # where the character before it is another dot, i.e. the LAST dot of a stop run. `_is_boundary`
     # states the same rule in its own words — "An ELLIPSIS is one mark, not three boundaries" —
-    # and an ellipsis is certainly not a decimal point.
+    # and an ellipsis is certainly not a decimal point. ⛔ THE CLASS IS TWO CODEPOINTS, NOT ONE
+    # (#15045 re-review, P2): `…` (U+2026) IS a stop run and is not an ASCII dot, so
+    # `"Sales takes….5% of the budget."` still typed **1/2** where base reads `5` — the same
+    # wrong-number-plus-silenced-conflict pair the ASCII spellings were fixed for. `…` is the
+    # ordinary ellipsis in extracted/OCR text, which is this module's stated input class.
     # ⛔ THE GUARD IS NOT WIDENED TO `[\w.]`, AND THAT IS A RECORDED DECISION OF THIS CHANGE,
     # NOT AN OVERSIGHT. `takes.50%` reads **0.50 %**, because this PR deliberately CORRECTED an
     # #14978 test that had pinned 50 % (see the PR body). Measured: widening the lookbehind to
@@ -1670,7 +1684,7 @@ _SHARE = re.compile(
     # That spelling and `takes.50%` are the SAME question, and it is settled in one place: the
     # recorded decision above. Reversing it is a REOPEN of that decision, not a bug fix, and it
     # must be argued in its own home rather than done here by widening a lookbehind.
-    r"(?<!\d)(?<!\d[.,])(?P<leaddot>(?<!\.)\.(?=\d))?(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
+    r"(?<!\d)(?<!\d[.,])(?P<leaddot>(?<![.\u2026])\.(?=\d))?(?P<num>\d{1,19}(?:[.,]\d{1,19})?)\s*"
     r"(?:%|percent\b|per\s?cent\b)"
     r"(?:\s+of\s+(?:the\s+|our\s+|this\s+|that\s+)?"
     # ⛔ UP TO FOUR WORDS (#14978 review round 8, finding 4): at three, *"the sales and

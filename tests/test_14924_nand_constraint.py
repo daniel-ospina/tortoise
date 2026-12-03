@@ -5443,6 +5443,14 @@ class TestALookbehindMayRefuseAnInteriorButNotAPunctuationNeighbour:
                 ("5", "pct:budget")], f"a stop run was read as a decimal point: {spelling!r}"
             # …and the real conflict it had silenced fires again.
             assert check_pair("Engineering takes 99.4% of the budget.", spelling) is not None
+        # ⛔ THE STOP-RUN CLASS IS TWO CODEPOINTS, NOT ONE (#15045 re-review, P2). `…` (U+2026)
+        # IS an ellipsis and is NOT an ASCII dot, so a class written `(?<!\.)` covered the ASCII
+        # spellings above and left the ordinary ellipsis of extracted/OCR text reading `1/2`
+        # where base reads `5` — the same wrong-number-plus-silenced-conflict pair.
+        ellipsis = "Sales takes\u2026.5% of the budget."
+        assert [(str(q.value), q.unit) for q in extract_quantities(ellipsis)] == [
+            ("5", "pct:budget")], "a Unicode ellipsis was read as a decimal point"
+        assert check_pair("Engineering takes 99.4% of the budget.", ellipsis) is not None
         # ⛔ AND THE FIX IS NARROW ON PURPOSE — IT DOES NOT TOUCH A DOT ATTACHED TO A WORD.
         # `takes.50%` reading **0.50 %** is a RECORDED DECISION of this change (an #14978 test
         # pinned the opposite and was corrected; see the PR body and
@@ -6045,6 +6053,42 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
                 f"an uppercase abbreviation split the value away: {row!r}")
 
+    #: ⛔ AN ORDINARY WORD A SENTENCE CAN END ON MUST NOT BE IN `_ABBREVIATIONS` (#15045
+    #: re-review, P1). The clause splitter (`_is_boundary`) refuses to end a clause at ANY token
+    #: in that lexicon, whatever follows it — so adding the contract designators `sched`, `ex`,
+    #: `art`, `para`, `exh`, `ch`, `annex`, `app`, `tab`, `vol`, `cl`, `reg`, `co` to buy the
+    #: marker seam a vocabulary it NO LONGER NEEDS made every sentence that merely ENDS in one of
+    #: those ordinary nouns run into the next one, and a negation in the following sentence then
+    #: reached the share after it. Measured for all thirteen: base `de39a8bba55` fires, the
+    #: lexicon-carrying head returned None.
+    SENTENCE_FINAL_DESIGNATOR_WORDS = (
+        "annex", "art", "app", "tab", "vol", "co", "reg", "ch", "ex", "cl", "exh", "para",
+        "sched",
+    )
+
+    def test_a_sentence_ending_in_an_ordinary_word_still_ends_a_clause(self) -> None:
+        """⛔ THIS IS THE COST SIDE OF THE DESIGNATOR LEXICON, AND IT IS A SILENCED REAL CONFLICT.
+
+        `Marketing does not take 60% of the budget in the annex. Sales takes 70% of the budget.`
+        beside `Legal takes 40% of the budget.` states a REAL over-allocation (70 + 40 = 110) —
+        the 60 % is the only denied share. Base records it; a lexicon that swallows the stop
+        after `annex` merges the two sentences, lets the `not` reach the next sentence's share,
+        and records the conflict NOWHERE.
+
+        ⛔ MUTANT: put `annex` (or any row's word) back into `_ABBREVIATIONS` and that row
+        returns None. The MARKER seam does not need them: `_statement_prefix` refuses to end a
+        statement at a CAPITALISED token, which covers `Sched. A` / `Art. VI` / `Exh. Alpha`
+        without any vocabulary — and a sentence cannot end on a capitalised word, so that rule
+        cannot silence anything.
+        """
+        denied = "Marketing does not take 60% of the budget in the {word}. Sales takes 70% of the budget."
+        other = "Legal takes 40% of the budget."
+        for word in self.SENTENCE_FINAL_DESIGNATOR_WORDS:
+            verdict = check_pair(denied.format(word=word), other)
+            assert verdict is not None, (
+                f"a sentence ending in the ordinary word {word!r} did not end a clause, so a "
+                f"negation in the next sentence silenced a real 70% + 40% = 110%")
+
     def test_an_as_postmodifier_still_states_the_ceiling(self) -> None:
         """⛔ `, as amended` IS THE COMMONEST QUALIFIER IN LICENSING PROSE (#15045 review, P1).
 
@@ -6205,14 +6249,26 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
     #: branch (8 + 12 = 20 <= 20), so they are a regression of the class this change exists to
     #: close — and they are pinned so the gap cannot quietly become permanent.
     #:
-    #: ⛔ CLOSING IT NEEDS PART-OF-SPEECH TAGGING. The rows are UNGRAMMATICAL as a continuation of
-    #: `as the ceiling`: a finite verb cannot directly follow a noun phrase there, so real English
-    #: always supplies a relative pronoun (`which varies`), a conjunction (`and … varies`), a comma
-    #: or a semicolon — each of which IS refused. Distinguishing `on headcount varies` (verb) from
-    #: `for the northern region` (prepositional phrase) requires knowing where the noun phrase
-    #: ends, which this module has no tagger for. A shape rule (`\w+s`) was tried and REFUSED a
-    #: pinned real ceiling (`agreed for civil works`), which is the measured reason it is not the
-    #: fix. `xfail(strict=True)` means a real fix FAILS this pin and must delete it.
+    #: ⛔ CLOSING IT NEEDS PART-OF-SPEECH TAGGING. Distinguishing `on headcount rises` (a verb)
+    #: from `for the northern region` (a prepositional phrase) requires knowing where the noun
+    #: phrase ENDS, which this module has no tagger for. A shape rule (`\w+s`) was tried and
+    #: REFUSED a pinned real ceiling (`agreed for civil works`), which is the measured reason it
+    #: is not the fix. `xfail(strict=True)` means a real fix FAILS this pin and must delete it.
+    #:
+    #: ⛔⛔ AN EARLIER CUT OF THIS PARAGRAPH CLAIMED THESE ROWS ARE **UNGRAMMATICAL**, "so real
+    #: English always supplies a relative pronoun, a conjunction, a comma or a semicolon, and each
+    #: of those IS refused". THAT IS FALSE AND A REVIEW MEASURED IT (#15045 re-review, P2). The
+    #: finite verb does not follow the NOUN PHRASE directly — it follows the POSTMODIFIER, so
+    #: `the ceiling on headcount rises each year` is a well-formed clause and `as` is the ordinary
+    #: temporal `as` ("while"). These rows are ORDINARY PROSE and they mint `12 > 8` on
+    #: satisfiable text (base `de39a8bba55` is silent):
+    #:
+    #:     "…has 8 seats reserved as the ceiling on headcount rises each year."
+    #:     "… for contractors grows." / " per the contract changes." / " in the contract increases."
+    #:
+    #: They are in the pin below so the gap is on the record as reachable, not hypothetical. A
+    #: justification that makes a gap look unreachable when ordinary prose reaches it is the same
+    #: defect as a pin that cannot fail.
     @pytest.mark.xfail(
         strict=True,
         reason="known fail-open: a clause resolving inside the 5-token extent budget whose verb "
@@ -6227,6 +6283,12 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             "The Acme licence has 8 seats reserved as the ceiling per the contract differs.",
             "The Acme licence has 8 seats reserved as the ceiling on headcount needs approval.",
             "The Acme licence has 8 seats reserved as the ceiling for contractors includes the pool.",
+            # ⛔ ORDINARY PROSE, not the ungrammatical shapes the paragraph above used to claim:
+            # a finite verb after a POSTMODIFIER, with the temporal `as` of `as the ceiling`.
+            "The Acme licence has 8 seats reserved as the ceiling on headcount rises each year.",
+            "The Acme licence has 8 seats reserved as the ceiling for contractors grows.",
+            "The Acme licence has 8 seats reserved as the ceiling per the contract changes.",
+            "The Acme licence has 8 seats reserved as the ceiling in the contract increases.",
         )
         for ceiling in gap:
             assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
