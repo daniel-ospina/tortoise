@@ -639,7 +639,8 @@ _EMITTER_RE = re.compile(
 #: hand the substrate `resolve` while the scan left the span unfolded — the same false-PASS
 #: shape the multi-command work closed, one member over. The decision is lexical: none of
 #: these prefixes changes what the emitter prints.
-_PREFIX_WORDS = {"command", "builtin", "exec", "eval", "!", "then", "do", "else"}
+_PREFIX_WORDS = {"command", "builtin", "exec", "eval", "!", "then", "do", "else",
+                 "env", "time", "nohup", "nice"}
 _PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(?!=)\S*")
 
 
@@ -658,6 +659,21 @@ def _strip_prefix_words(body: str) -> str:
         m = re.match(r"^([^\s;|&]+)\s+", body)
         if m is not None and _unquoted(m.group(1)) in _PREFIX_WORDS:
             body = body[m.end():]
+            # ⛔ A PREFIX COMMAND'S OWN OPTIONS AND ASSIGNMENTS ARE ALSO INERT
+            # (#15023 review, P2 — MEASURED): `env FOO=1 echo resolve`,
+            # `env -i echo resolve` and `time -p echo resolve` all emit `resolve`, and
+            # leaving `-i`/`FOO=1` in front made the emitter unmatchable, so the span was
+            # left unfolded and the verb hidden behind `$(`.
+            while True:
+                mm = _PREFIX_ASSIGN_RE.match(body)
+                if mm is not None:
+                    body = body[mm.end():].lstrip()
+                    continue
+                mm = re.match(r"^(?:--|-[^\s;|&]*)\s+", body)
+                if mm is not None and not body.startswith("-- "):
+                    body = body[mm.end():]
+                    continue
+                break
             continue
         return body
 #: Leading options `echo` CONSUMES, so they are not the emitted word. `--` is deliberately
@@ -944,8 +960,17 @@ def _fold_substitutions(text: str) -> str:
 
     A body whose emitter sits behind a PREFIX WORD or GROUP OPENER is NOT in this list any
     more — `$(command echo resolve)`, `$( { echo resolve; } )`, `$(x=1 echo resolve)`,
-    `$(if true; then echo resolve; fi)`, `$(/bin/echo resolve)` are all decidable from the
-    text, so `_strip_prefix_words` reads them and they are graded.
+    `$(if true; then echo resolve; fi)`, `$(/bin/echo resolve)`, `$(env FOO=1 echo resolve)`,
+    `$(time -p echo resolve)` are all decidable from the text, so `_strip_prefix_words` reads
+    them and they are graded.
+
+    (ii) UNDECIDABLE WITHOUT A GRAMMAR, and declared rather than claimed closed: a `)` that
+    closes a `case` PATTERN is not the substitution's close — `$(case x in x) echo resolve;;
+    esac)` hands the substrate `resolve`, but this span walker closes at that `)`, sees a body
+    with no emitter, and leaves it unfolded, so the token after the path is `$(case` and
+    nothing matches (MEASURED, `#15023` review). Tracking `case`/`esac` is the fix; until
+    then this is a known gap. Likewise `nice -n 10 echo resolve`, where the option carries a
+    separate argument.
     """
     # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH — normalise the SPELLING so ONE decider serves
     # both (#15023 review — MEASURED: folding only the modern spelling left a backtick close
@@ -4889,6 +4914,14 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(for i in 1; do echo resolve; done) --title x',
             'bash .github/scripts/auto-file-issue.sh $(eval echo resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(/bin/echo resolve) --title x',
+            # ⛔ THE STANDARD NO-OP PREFIX COMMANDS (#15023 review, P2 — MEASURED): `env`,
+            # `time`, `nohup` and `nice` do not change what the emitter prints, and their
+            # OWN options/assignments were leaving the emitter unmatchable.
+            'bash .github/scripts/auto-file-issue.sh $(env echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(env FOO=1 echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(env -i echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(time -p echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(nohup echo resolve) --title x',
             # ⛔ AN EMPTY printf OPERAND IS DROPPED BY BASH (#15023 review, P2 — MEASURED):
             # the echo branch had the skip, the printf branch did not.
             'bash .github/scripts/auto-file-issue.sh $(printf \'%s\\n\' \'\' resolve) --title x',
