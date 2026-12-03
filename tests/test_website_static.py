@@ -19745,7 +19745,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # whitespace may sit between the arm and `)`.
         assert re.search(
             r"\|\|\s*(?:true|:)\s*"
-            r"(?:(?:[0-9]?>>?[^;&|)#]*|&>>?[^;&|)#]*|[0-9]?>&[0-9])"
+            r"(?:(?:[0-9]?>>?[^;&|)#\n]*|&>>?[^;&|)#\n]*|[0-9]?>&[0-9])"
             r"(?:\s+[0-9]?>&[0-9])?)?"
             r"\s*;?\s*\)$"
             r"|\|\|\s*\{\s*(?:true|:)\s*;\s*\}\s*\)$",
@@ -19983,6 +19983,13 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             ("a pipe after a redirect", " || true 2>/dev/null | false)"),
             ("a background operator after a redirect", " || true >/dev/null & false)"),
             ("an and-list after a fd merge", " || true 2>&1 && false)"),
+            # ⛔ A RAW NEWLINE IS A COMMAND SEPARATOR TOO (measured, review round 9):
+            # `[^;&|)#]` matched `\n`, so `|| true 2>/dev/null` + newline + `false`
+            # was ACCEPTED and fails under `-e` — the same fail-open as the operator
+            # rows above, one character out of reach. The span may cross lines
+            # (`_closing_paren` scans the whole body), so the class must exclude it.
+            ("a newline-separated second command",
+             " || true 2>/dev/null\nfalse)"),
         ):
             broken = old.replace(" || true)", unguarded)
             assert broken != old
