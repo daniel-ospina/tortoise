@@ -1,0 +1,639 @@
+{
+  "label": "before",
+  "graph": "xv14721_search_door",
+  "probes": [
+    {
+      "query": "Did ColdPath fail its cold-chain audit, and what did we do about it?",
+      "pair": "certificate",
+      "reads": {
+        "current_view": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_86cf259665802a3abd7517cc54a0fe557c20eb330ba7863f44f7d9dff20775",
+              "status": "live",
+              "content": "Cold-chain rules forbid adding a restaurant account unless the cold chain can be held below 4 degree",
+              "superseded_by": null
+            },
+            {
+              "rank": 2,
+              "id": "pt_8e7938b2d38ecf78b6102b83ee412e5c0c1424cbbe615994c55568fb54b0d6",
+              "status": "live",
+              "content": "The chilled-goods operation was believed to be runnable on standard delivery practice, with cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "pt_5485d93d6e661200763f63ecb470ddff7c5afe68fbbdd48f5dd679cf1ed421",
+              "status": "live",
+              "content": "Marta Reyes, Operations Lead, owns the cold-chain temperature log",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "pt_7bd69d604cd4445a25e75a07586f14e80984b67f03972c19396675b8276132",
+              "status": "live",
+              "content": "The cold chain must stay below 4 degrees Celsius at all times from the loading bay to the customer's",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "doc-05_t5",
+              "status": "draft",
+              "content": "[assistant] Decision: we revert to NordicFreight as our delivery partner and we stop using ColdPath ",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+              "status": "live",
+              "content": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "doc-05_t1",
+              "status": "draft",
+              "content": "[assistant] Marta Reyes (Operations Lead): ColdPath Logistics failed its cold-chain audit last week.",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+              "status": "live",
+              "content": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": null,
+          "successor_rank": 6,
+          "stale_label": null,
+          "stale_outranks_successor": null
+        },
+        "complete_view": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_86cf259665802a3abd7517cc54a0fe557c20eb330ba7863f44f7d9dff20775",
+              "status": "live",
+              "content": "Cold-chain rules forbid adding a restaurant account unless the cold chain can be held below 4 degree",
+              "superseded_by": null
+            },
+            {
+              "rank": 2,
+              "id": "pt_8e7938b2d38ecf78b6102b83ee412e5c0c1424cbbe615994c55568fb54b0d6",
+              "status": "live",
+              "content": "The chilled-goods operation was believed to be runnable on standard delivery practice, with cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "pt_5485d93d6e661200763f63ecb470ddff7c5afe68fbbdd48f5dd679cf1ed421",
+              "status": "live",
+              "content": "Marta Reyes, Operations Lead, owns the cold-chain temperature log",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "pt_7bd69d604cd4445a25e75a07586f14e80984b67f03972c19396675b8276132",
+              "status": "live",
+              "content": "The cold chain must stay below 4 degrees Celsius at all times from the loading bay to the customer's",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "doc-05_t5",
+              "status": "draft",
+              "content": "[assistant] Decision: we revert to NordicFreight as our delivery partner and we stop using ColdPath ",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+              "status": "live",
+              "content": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "pt_e917d7b226e88eec115c228b787d60d6b10d9ed1b66da17f864f82b676a782",
+              "status": "superseded",
+              "content": "ColdPath Logistics supports the choice because it offers a 9pm cutoff that meets the morning restaur",
+              "superseded_by": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607"
+            },
+            {
+              "rank": 8,
+              "id": "doc-05_t1",
+              "status": "draft",
+              "content": "[assistant] Marta Reyes (Operations Lead): ColdPath Logistics failed its cold-chain audit last week.",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": 7,
+          "successor_rank": 6,
+          "stale_label": {
+            "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+            "content_snippet": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+            "created_at": "2026-12-03T15:19:55.461091+00:00",
+            "superseded_at": "2026-12-03T15:19:55.461091+00:00",
+            "source": "doc-05"
+          },
+          "stale_outranks_successor": false
+        },
+        "complete_view_graph_order": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_86cf259665802a3abd7517cc54a0fe557c20eb330ba7863f44f7d9dff20775",
+              "status": "live",
+              "content": "Cold-chain rules forbid adding a restaurant account unless the cold chain can be held below 4 degree",
+              "superseded_by": null
+            },
+            {
+              "rank": 2,
+              "id": "pt_8e7938b2d38ecf78b6102b83ee412e5c0c1424cbbe615994c55568fb54b0d6",
+              "status": "live",
+              "content": "The chilled-goods operation was believed to be runnable on standard delivery practice, with cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "pt_7bd69d604cd4445a25e75a07586f14e80984b67f03972c19396675b8276132",
+              "status": "live",
+              "content": "The cold chain must stay below 4 degrees Celsius at all times from the loading bay to the customer's",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+              "status": "live",
+              "content": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "pt_5485d93d6e661200763f63ecb470ddff7c5afe68fbbdd48f5dd679cf1ed421",
+              "status": "live",
+              "content": "Marta Reyes, Operations Lead, owns the cold-chain temperature log",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "pt_e917d7b226e88eec115c228b787d60d6b10d9ed1b66da17f864f82b676a782",
+              "status": "superseded",
+              "content": "ColdPath Logistics supports the choice because it offers a 9pm cutoff that meets the morning restaur",
+              "superseded_by": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607"
+            },
+            {
+              "rank": 7,
+              "id": "doc-05_t5",
+              "status": "draft",
+              "content": "[assistant] Decision: we revert to NordicFreight as our delivery partner and we stop using ColdPath ",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "doc-05_t1",
+              "status": "draft",
+              "content": "[assistant] Marta Reyes (Operations Lead): ColdPath Logistics failed its cold-chain audit last week.",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": 6,
+          "successor_rank": 4,
+          "stale_label": {
+            "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+            "content_snippet": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+            "created_at": "2026-12-03T15:19:55.461091+00:00",
+            "superseded_at": "2026-12-03T15:19:55.461091+00:00",
+            "source": "doc-05"
+          },
+          "stale_outranks_successor": false
+        }
+      },
+      "probe": "issue-question"
+    },
+    {
+      "query": "Does ColdPath hold a validated cold-chain certificate?",
+      "pair": "certificate",
+      "reads": {
+        "current_view": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_94b2d0840c239501d3d8ae75090bc92300499a7ca9abe94d585f2a6eb600ca",
+              "status": "live",
+              "content": "Our wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 2,
+              "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+              "status": "live",
+              "content": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "pt_8e7938b2d38ecf78b6102b83ee412e5c0c1424cbbe615994c55568fb54b0d6",
+              "status": "live",
+              "content": "The chilled-goods operation was believed to be runnable on standard delivery practice, with cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "1a23c7da2c1-4b6dfb7b267d",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "1a23c7da29f-20a6eeac6fa8",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "1a23c7da27d-b853cdb6bc79",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "pt_5485d93d6e661200763f63ecb470ddff7c5afe68fbbdd48f5dd679cf1ed421",
+              "status": "live",
+              "content": "Marta Reyes, Operations Lead, owns the cold-chain temperature log",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "pt_82b5f79d7bf42148b8c98a8d60edd09b064c7c9dae56626de4d864c195b800",
+              "status": "live",
+              "content": "The licence constraint restricts who can drive for us: partner selection is gated on certification, ",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": null,
+          "successor_rank": 2,
+          "stale_label": null,
+          "stale_outranks_successor": null
+        },
+        "complete_view": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_e917d7b226e88eec115c228b787d60d6b10d9ed1b66da17f864f82b676a782",
+              "status": "superseded",
+              "content": "ColdPath Logistics supports the choice because it offers a 9pm cutoff that meets the morning restaur",
+              "superseded_by": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607"
+            },
+            {
+              "rank": 2,
+              "id": "pt_94b2d0840c239501d3d8ae75090bc92300499a7ca9abe94d585f2a6eb600ca",
+              "status": "live",
+              "content": "Our wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+              "status": "live",
+              "content": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "pt_8e7938b2d38ecf78b6102b83ee412e5c0c1424cbbe615994c55568fb54b0d6",
+              "status": "live",
+              "content": "The chilled-goods operation was believed to be runnable on standard delivery practice, with cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "1a23c7da2c1-4b6dfb7b267d",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "1a23c7da29f-20a6eeac6fa8",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "1a23c7da27d-b853cdb6bc79",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "pt_5485d93d6e661200763f63ecb470ddff7c5afe68fbbdd48f5dd679cf1ed421",
+              "status": "live",
+              "content": "Marta Reyes, Operations Lead, owns the cold-chain temperature log",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": 1,
+          "successor_rank": 3,
+          "stale_label": {
+            "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+            "content_snippet": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+            "created_at": "2026-12-03T15:19:55.461091+00:00",
+            "superseded_at": "2026-12-03T15:19:55.461091+00:00",
+            "source": "doc-05"
+          },
+          "stale_outranks_successor": true
+        },
+        "complete_view_graph_order": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_e917d7b226e88eec115c228b787d60d6b10d9ed1b66da17f864f82b676a782",
+              "status": "superseded",
+              "content": "ColdPath Logistics supports the choice because it offers a 9pm cutoff that meets the morning restaur",
+              "superseded_by": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607"
+            },
+            {
+              "rank": 2,
+              "id": "pt_94b2d0840c239501d3d8ae75090bc92300499a7ca9abe94d585f2a6eb600ca",
+              "status": "live",
+              "content": "Our wholesale licence forbids subcontracting chilled goods to a partner without a validated cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+              "status": "live",
+              "content": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "pt_8e7938b2d38ecf78b6102b83ee412e5c0c1424cbbe615994c55568fb54b0d6",
+              "status": "live",
+              "content": "The chilled-goods operation was believed to be runnable on standard delivery practice, with cold-cha",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "1a23c7da2c1-4b6dfb7b267d",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "1a23c7da29f-20a6eeac6fa8",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "1a23c7da27d-b853cdb6bc79",
+              "status": "live",
+              "content": "[MITIGATION] Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPa",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "pt_5485d93d6e661200763f63ecb470ddff7c5afe68fbbdd48f5dd679cf1ed421",
+              "status": "live",
+              "content": "Marta Reyes, Operations Lead, owns the cold-chain temperature log",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": 1,
+          "successor_rank": 3,
+          "stale_label": {
+            "id": "pt_b44d17132b7b0f1a4e0a3b0b0e3892f16fe98ea53bd3a808d6363442b36607",
+            "content_snippet": "Two of ColdPath's vehicles could not show a validated cold-chain certificate, so ColdPath does not h",
+            "created_at": "2026-12-03T15:19:55.461091+00:00",
+            "superseded_at": "2026-12-03T15:19:55.461091+00:00",
+            "source": "doc-05"
+          },
+          "stale_outranks_successor": true
+        }
+      },
+      "probe": "certificate"
+    },
+    {
+      "query": "Who is our delivery partner and why?",
+      "pair": "decision",
+      "reads": {
+        "current_view": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+              "status": "live",
+              "content": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics",
+              "superseded_by": null
+            },
+            {
+              "rank": 2,
+              "id": "pt_f121025a4f2cf6a0f7b375588748acbf117e0735845938a8d01db3b98362be",
+              "status": "live",
+              "content": "We believed ColdPath Logistics was a viable chilled-delivery partner for our wholesale routes",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "doc-05_t5",
+              "status": "draft",
+              "content": "[assistant] Decision: we revert to NordicFreight as our delivery partner and we stop using ColdPath ",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "pt_3f7f8986df5b4807da37dc7bfc191209b75597e29ab83406ffec02455cbd03",
+              "status": "live",
+              "content": "The delivery partner question was initially believed to be a simple incumbent-versus-alternative cho",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "pt_aeee1af50fa3df23dd751eb1dc9b07fce43c074ad5362271d5d6fcb2bae453",
+              "status": "live",
+              "content": "The growth goal depends on the delivery partner keeping the morning slots.",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "pt_2452676a66d7cd3e9b153b07a4ad8404ca60dacb13d533ad45a67518d9b4ef",
+              "status": "live",
+              "content": "The binding limit on adding restaurant accounts is morning delivery slots \u2014 every new account needs ",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "doc-03_t3",
+              "status": "draft",
+              "content": "[assistant] Priya Nair (Sales Lead): Delivery capacity limits it. Every new restaurant account needs",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "1a23c7cf40b-95355af99bdc",
+              "status": "live",
+              "content": "[MITIGATION] Chilled goods cannot be delivered without a log entry for that delivery",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": null,
+          "successor_rank": 1,
+          "stale_label": null,
+          "stale_outranks_successor": null
+        },
+        "complete_view": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_f0a2b9650921173ef84fa14fd3756343a55e309890c4b129158ca52c60d62d",
+              "status": "superseded",
+              "content": "We choose ColdPath Logistics as our delivery partner",
+              "superseded_by": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f"
+            },
+            {
+              "rank": 2,
+              "id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+              "status": "live",
+              "content": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics",
+              "superseded_by": null
+            },
+            {
+              "rank": 3,
+              "id": "pt_f121025a4f2cf6a0f7b375588748acbf117e0735845938a8d01db3b98362be",
+              "status": "live",
+              "content": "We believed ColdPath Logistics was a viable chilled-delivery partner for our wholesale routes",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "doc-05_t5",
+              "status": "draft",
+              "content": "[assistant] Decision: we revert to NordicFreight as our delivery partner and we stop using ColdPath ",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "pt_3f7f8986df5b4807da37dc7bfc191209b75597e29ab83406ffec02455cbd03",
+              "status": "live",
+              "content": "The delivery partner question was initially believed to be a simple incumbent-versus-alternative cho",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "pt_aeee1af50fa3df23dd751eb1dc9b07fce43c074ad5362271d5d6fcb2bae453",
+              "status": "live",
+              "content": "The growth goal depends on the delivery partner keeping the morning slots.",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "pt_2452676a66d7cd3e9b153b07a4ad8404ca60dacb13d533ad45a67518d9b4ef",
+              "status": "live",
+              "content": "The binding limit on adding restaurant accounts is morning delivery slots \u2014 every new account needs ",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "doc-03_t3",
+              "status": "draft",
+              "content": "[assistant] Priya Nair (Sales Lead): Delivery capacity limits it. Every new restaurant account needs",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": 1,
+          "successor_rank": 2,
+          "stale_label": {
+            "id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+            "content_snippet": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics",
+            "created_at": "2026-12-03T15:19:55.589750+00:00",
+            "superseded_at": "2026-12-03T15:19:55.589750+00:00",
+            "source": "doc-05"
+          },
+          "stale_outranks_successor": true
+        },
+        "complete_view_graph_order": {
+          "rank_order": [
+            {
+              "rank": 1,
+              "id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+              "status": "live",
+              "content": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics",
+              "superseded_by": null
+            },
+            {
+              "rank": 2,
+              "id": "pt_f0a2b9650921173ef84fa14fd3756343a55e309890c4b129158ca52c60d62d",
+              "status": "superseded",
+              "content": "We choose ColdPath Logistics as our delivery partner",
+              "superseded_by": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f"
+            },
+            {
+              "rank": 3,
+              "id": "pt_f121025a4f2cf6a0f7b375588748acbf117e0735845938a8d01db3b98362be",
+              "status": "live",
+              "content": "We believed ColdPath Logistics was a viable chilled-delivery partner for our wholesale routes",
+              "superseded_by": null
+            },
+            {
+              "rank": 4,
+              "id": "pt_3f7f8986df5b4807da37dc7bfc191209b75597e29ab83406ffec02455cbd03",
+              "status": "live",
+              "content": "The delivery partner question was initially believed to be a simple incumbent-versus-alternative cho",
+              "superseded_by": null
+            },
+            {
+              "rank": 5,
+              "id": "doc-05_t5",
+              "status": "draft",
+              "content": "[assistant] Decision: we revert to NordicFreight as our delivery partner and we stop using ColdPath ",
+              "superseded_by": null
+            },
+            {
+              "rank": 6,
+              "id": "pt_aeee1af50fa3df23dd751eb1dc9b07fce43c074ad5362271d5d6fcb2bae453",
+              "status": "live",
+              "content": "The growth goal depends on the delivery partner keeping the morning slots.",
+              "superseded_by": null
+            },
+            {
+              "rank": 7,
+              "id": "pt_2452676a66d7cd3e9b153b07a4ad8404ca60dacb13d533ad45a67518d9b4ef",
+              "status": "live",
+              "content": "The binding limit on adding restaurant accounts is morning delivery slots \u2014 every new account needs ",
+              "superseded_by": null
+            },
+            {
+              "rank": 8,
+              "id": "doc-03_t3",
+              "status": "draft",
+              "content": "[assistant] Priya Nair (Sales Lead): Delivery capacity limits it. Every new restaurant account needs",
+              "superseded_by": null
+            }
+          ],
+          "stale_rank": 2,
+          "successor_rank": 1,
+          "stale_label": {
+            "id": "pt_9a75c36123b1c7d1c65abbaf3aa4f0e9051d87f188047559e3199a00ab878f",
+            "content_snippet": "We revert to NordicFreight as our delivery partner and stop using ColdPath Logistics",
+            "created_at": "2026-12-03T15:19:55.589750+00:00",
+            "superseded_at": "2026-12-03T15:19:55.589750+00:00",
+            "source": "doc-05"
+          },
+          "stale_outranks_successor": false
+        }
+      },
+      "probe": "decision"
+    }
+  ]
+}
