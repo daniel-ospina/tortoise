@@ -597,6 +597,33 @@ def _bash_code_text(line: str) -> str | None:
             out.append("  " if i + 1 < n else " ")
             i += 2
             continue
+        if ch == "$" and i + 1 < n and line[i + 1] == "{":
+            # ⛔ `${…}` IS PARAMETER EXPANSION, AND ITS CONTENT IS A NAME AND A PATTERN, NOT
+            # CODE (#15067 review round 37, P1/A — MEASURED, end-to-end). `${x%;fi;}` and
+            # `${x%;if }` are PATTERNS: bash tokenizes neither `if` nor `fi` there, but this
+            # function passed them through, so `_arm_line_tokens` counted them — a `+1` on an
+            # arm one-liner (`if true; then :; fi; : ${drift_title%;if }` -> net +1 against
+            # bash's 0) and a `-1` on the red arm (`: ${drift_title%;fi;}`). The arm then ran
+            # onto the RED arm: `outside == []` GREEN, `bash -n` rc 0, the RC=1 run's stub
+            # receiving `resolve --title t --why w`, and the whole suite `163 passed`.
+            # ⚠️ The blanking is deliberately TOTAL inside the braces: a `$( … )` nested in an
+            # expansion is real code this scan then cannot see, which UNDER-counts — the
+            # fail-closed direction. Declared rather than guessed.
+            _depth_b, _j = 1, i + 2
+            while _j < n and _depth_b:
+                if line[_j] == "\\":
+                    _j += 2
+                    continue
+                if line[_j] == "{":
+                    _depth_b += 1
+                elif line[_j] == "}":
+                    _depth_b -= 1
+                _j += 1
+            if _depth_b:
+                return None                 # unreadable: the expansion never closes
+            out.append(" " * (_j - i))
+            i = _j
+            continue
         if ch in "'\"":
             # `$'…'` is ANSI-C quoting: a backslash escapes INSIDE it, so `$'it\'s'` is one
             # span. `$` does not change where the span ENDS for `'` in any other case, and
@@ -9194,9 +9221,16 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         assert outside, (
             "a RED-READING resolve sharing the guard's `fi` line read INSIDE because a "
             "trailing `# note \\` joined the next line — bash ends a comment at the newline")
-        # (2) a `fi` inside a `)`-then-`#` comment must not close the arm
+        # (2) a `fi` inside a `)`-then-`#` comment must not close the arm.
+        # ⛔ THE INSERTION POINT IS DERIVED FROM THE ARM, NOT FROM A LITERAL (#15067 review
+        # round 37, P2/B — MEASURED). The round-36 cut hard-coded `b[102]`, so inserting one
+        # comment line anywhere above it silently turned this row into a DIFFERENT edit and
+        # red the suite on a semantics-free change (`1 failed, 162 passed`, with a message
+        # about a `)`-comment that the artifact did not contain).
         b = list(lines)
-        b[102] = "    fi && true"
+        _nested = [j for j in range(_start + 1, _end) if lines[j].strip() == "fi"]
+        assert _nested, "the shipped arm has no nested `fi` — this row would grade nothing"
+        b[_nested[0]] = "    fi && true"
         b.insert(_end + 1, _resolve)
         b.insert(_end + 2, "  (echo x)# ; fi")
         try:
@@ -9217,6 +9251,21 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         assert _strip_trailing_comment("  (echo x)# ; fi") == "  (echo x)", (
             "the joiners do not agree with `_bash_code_text` about where `#` starts a "
             "comment after `)` — two grammars again")
+        # ⛔ THE BLANKER TOO, AND THE PROPERTY THAT MATTERS IS THAT THE CLOSER SURVIVES
+        # (#15067 review round 37, P2/A — MEASURED: cutting at ANY `#` left the suite green
+        # and deleted a real closer). `${…}` content is blanked on purpose — it is a name and
+        # a pattern — but the `; fi` AFTER it must stay readable.
+        # ⛔ AND THE WORD-START RULE IS EXERCISED ON A SPELLING THE `${…}` BLANKING ABOVE
+        # DOES NOT MAKE UNREACHABLE (#15067 review round 37, P2/A). `#` inside `${…}` is
+        # blanked before this test can see it, so `foo#bar` is what actually grades "a `#`
+        # mid-word is not a comment": cutting there deletes the `; fi` that closes a block.
+        _blank = _bash_code_text("  echo foo#bar; fi")
+        assert _blank is not None and _blank.rstrip().endswith("; fi"), (
+            "a `#` inside `${…}` was cut as a COMMENT by the blanker, deleting the real "
+            f"closer that follows it: {_blank!r}")
+        _param = _bash_code_text("  echo ${V#x}; fi")
+        assert _param is not None and "#" not in _param, (
+            f"`${{…}}` content is not code and must be blanked: {_param!r}")
         assert _strip_trailing_comment("  echo ${V#x}; fi") == "  echo ${V#x}; fi", (
             "`#` inside `${…}` is not a comment — cutting there DELETES a real closer")
         assert _strip_trailing_comment("  echo $'it\\'s # not a comment'") == (
@@ -9234,6 +9283,45 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                     f"valid artifact: {exc}") from exc
             assert _e3 == _end + 1, (
                 f"a legal `#` spelling ({_legal!r}) moved the arm's end")
+
+    def test_a_parameter_expansion_pattern_is_not_a_keyword(self):
+        r"""⛔ `${…}` IS A NAME AND A PATTERN, NOT CODE, AND BASH TOKENIZES NEITHER `if` NOR
+        `fi` THERE (#15067 review round 37, P1/A — MEASURED, end-to-end).
+
+        `_bash_code_text` blanked `#` comments and quoted spans only, so
+        `${drift_title%;if }` and `${drift_title%;fi;}` were read as an OPENER and a CLOSER.
+        Two lines were enough, `bash -n` rc 0:
+
+            arm:  if true; then :; fi; : ${drift_title%;if }     -> scan +1, bash 0
+            RED:  bash … resolve --title t --why w
+            RED:  : ${drift_title%;fi;}                          -> scan -1, bash 0
+
+        Measured: derived end (48, 204) against a real 202, `outside == []` (GREEN), the
+        RC=1 run's stub receiving `resolve --title t --why w`, and the whole suite
+        `163 passed`. The inflation half needs no heredoc and no `case`, so #15070's declared
+        fix would not have closed it.
+
+        ⚠️ The blanking is TOTAL inside the braces, which is the fail-closed direction: a
+        `$( … )` nested in an expansion is real code this scan then cannot see, so it
+        UNDER-counts and the arm can only truncate or refuse — never widen.
+        """
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant[_start + 2] = "  if true; then :; fi; : ${drift_title%;if }"
+        mutant.insert(
+            _end + 1,
+            "  bash .github/scripts/auto-file-issue.sh resolve --title t --why w")
+        mutant.insert(_end + 2, "  : ${drift_title%;fi;}")
+        _s2, _e2 = _green_arm_line_span(mutant)
+        assert _e2 == _end, (
+            "a `${…}` PATTERN was counted as an `if`/`fi` reserved word: the arm's end is "
+            f"{_e2}, the guard's real `fi` is {_end} — bash tokenizes neither there")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            "a red-arm substrate resolve read INSIDE because `${…}` pattern text was "
+            f"counted as keywords: {outside!r}")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
