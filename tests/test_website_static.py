@@ -19381,8 +19381,9 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
     `bash: exec: exit: not found`, rc 127): the missing command ends the shell
     just the same, so the anchor is equally unreached. `env`, `nohup` and
     `setsid` are listed for the same reason (over-catch: `nohup exit 0` prints
-    `failed to run command 'exit'` and the script CONTINUES, so a workflow that
-    used it would be a false RED — no workflow does). Two shapes deliberately do NOT
+    `failed to run command 'exit'`; in a plain shell the script continues, while
+    under the step's `set -e` the 127 aborts it — grading is right in that case
+    and merely conservative in the other). Two shapes deliberately do NOT
     count because neither can end the step: an exit inside a subshell
     (`( exit 0 )`, where the first token is `(`) and one spelled as a command
     substitution (`x=$(exit 0)`, whose first token is the assignment), both of
@@ -19514,6 +19515,9 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       (`w() { exit 0; }; w`) — neither is a statement this walk can follow. A
       definition's `{ … }` body is NOT graded (a `name() {` / `function name {`
       head opens an ungraded block), because nothing in it runs until a call;
+    - a command word built by EXPANSION (`exit$IFS 0`, `ex$'it' 0`): resolving
+      it means expanding parameters, i.e. being a shell. It is in the residual
+      control, so it cannot drift silently — but it is NOT graded;
     - a disarm that is not one of these words: a zero-iteration or narrowed loop
       (`for i in $(seq 1 0); do`) makes the poll dead and is measured green here —
       the loop BOUND is pinned by presence elsewhere, not by this class.
@@ -19533,12 +19537,10 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         "ambiguous and the pin would grade whichever came first.")
     k = candidates[0]
     stack: list[_ReachBlock] = []
-    # The tokens immediately before the current one, so an opening `{` can tell a
-    # FUNCTION DEFINITION (`name() { … }`, `function name { … }`) from a bare
-    # group. A definition's body does not run until something calls it, so
-    # grading it is the false-RED direction — and the message would tell a
-    # maintainer to delete a `die() { … exit 1; }` helper that is never called.
-    recent: list[str] = []
+    # A `name() { … }` / `function name { … }` head opens an UNGRADED block: a
+    # definition's body does not run until something calls it, so grading it is
+    # the false-RED direction, and the message would tell a maintainer to delete
+    # a `die() { … exit 1; }` helper that is never called.
     pending: dict | None = None
     stmt: list[str] = []
     stmt_graded = False
@@ -19558,9 +19560,6 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
 
     for line_idx in range(k):
         for token in _reach_tokens(lines[line_idx][1]):
-            prev = list(recent)
-            recent.append(token)
-            del recent[:-4]
             if token in _REACH_SEGMENT_SEPARATORS:
                 finish()
                 continue
@@ -19609,16 +19608,21 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 pending = None
                 continue
             if token == "{":
+                head = list(stmt)   # BEFORE finish() clears it
                 finish()
-                # shlex groups a punctuation RUN, so `name()` arrives as
-                # ["name", "()"] — accept both that and a split ["name","(", ")"].
+                # The tokens of the statement being closed — NOT a rolling
+                # buffer: an unbounded buffer let `echo function now` + a `{`
+                # group be read as a definition, which silently ungraded the
+                # group. shlex groups a punctuation RUN, so `name()` arrives as
+                # ["name", "()"]; the split ["name", "(", ")"] is accepted too.
                 name_like = r"[A-Za-z_][\w-]*"
                 function_head = (
-                    (len(prev) >= 2 and prev[-1] == "()"
-                     and re.fullmatch(name_like, prev[-2]) is not None)
-                    or (len(prev) >= 3 and prev[-1] == ")" and prev[-2] == "("
-                        and re.fullmatch(name_like, prev[-3]) is not None)
-                    or (len(prev) >= 2 and prev[-2] == "function"))
+                    (len(head) == 2 and head[1] == "()"
+                     and re.fullmatch(name_like, head[0]) is not None)
+                    or (len(head) == 3 and head[1] == "(" and head[2] == ")"
+                        and re.fullmatch(name_like, head[0]) is not None)
+                    or (len(head) == 2 and head[0] == "function"
+                        and re.fullmatch(name_like, head[1]) is not None))
                 stack.append(_ReachBlock("definition" if function_head else "group",
                                          not function_head,
                                          _reach_graded_here(stack) and not function_head,
@@ -19639,7 +19643,7 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                         stack.pop()
                 elif token == "fi":
                     pop_arm()
-                elif stack and stack[-1].kind in ("do", "group"):
+                elif stack and stack[-1].kind in ("do", "group", "definition"):
                     stack.pop()
                 continue
             if not stmt:
