@@ -617,6 +617,13 @@ class FlushSummary:
     #: = never retried, `held_back` = the live session) because it is the only one
     #: that is another PROCESS's doing.
     held_by_claim: bool = False
+    #: #15054 review: this pass was TARGETED (`only_session_id` / `--file <one>`), so
+    #: it examined ONE session and silently returned for every other entry
+    #: (`_flush_one`'s first filter, which has no counter of its own). Its silence
+    #: therefore proves nothing about the rest of the spool, and a writer that read
+    #: `attempted == 0` as "nothing is due" let a targeted investigation pass ERASE a
+    #: standing crash verdict. Published as a predicate input, not as a count.
+    targeted: bool = False
     #: #14350: the pass ENDED early because the server refused a POST for CAPACITY
     #: (``capture_capacity_saturated``). Nothing was charged to the entry's
     #: ``attempts`` and no backoff was armed — that is the difference between this
@@ -630,6 +637,16 @@ class FlushSummary:
     #: stopping (``DRAIN_CAPACITY_YIELDS`` is the ceiling). Published so a busy
     #: box's drain says it politeness-waited rather than looking stuck.
     capacity_yields: int = 0
+    #: #15054 review: how many ATTEMPTS the server refused for CAPACITY. Distinct
+    #: from ``capacity_yields``, which counts only the refusals that were followed
+    #: by a retry: the refusal that STOPS the pass (the cap, or a targeted pass
+    #: that may not yield) breaks out before ``capacity_yields`` is incremented, so
+    #: ``capacity_yields`` under-counts refusals by exactly one whenever the pass
+    #: ends on one. :attr:`filing_crashed` needs the exact count — it subtracts
+    #: these from ``attempted`` to recover the number of FILING attempts, and an
+    #: off-by-one there is a false PASS (measured: `attempted=5,
+    #: capacity_yields=3, filed=0, entry_failed=1` missed the crash).
+    capacity_refusals: int = 0
     #: #14350: the operator line naming WHO holds the claim when this pass gave up
     #: (``held_by_claim``). A count alone cannot be acted on — the pid and the
     #: lease expiry are what tell a human whether to wait or investigate.
@@ -662,6 +679,79 @@ class FlushSummary:
         with a backoff, so it is a deferral, not a loss (#3971).
         """
         return [d for d in self.discarded if is_lost_discard(d)]
+
+    @property
+    def filing_crashed(self) -> bool:
+        """Every filing attempt in this pass raised an UNCLASSIFIED failure.
+
+        ``entry_failed`` is a DEFERRAL, not a loss (:attr:`lost`), so it must not
+        raise: one bad entry may not wedge the drain. But when it is the ONLY
+        thing that happened — attempts were made, nothing was filed, and every
+        attempt ended in ``entry_failed`` — the pass did not make progress, it
+        crashed on every entry it touched, and the cause is a WHOLE-PASS fact
+        (a missing dependency) that a per-entry backoff will retry forever. So it
+        is also a pass verdict, and the writer the backstop's health line reads
+        (``store_sync._record_spool_outcome``) takes it from here: without it a
+        crashed pass kept ``{ok: true}`` and the line carried NO ``store-sync
+        FAILED`` term at all. Measured on a box whose CLI resolution fell back to
+        a `python3` without the CLI's own dependencies: 3,993 attempts, 0 filed,
+        and a stored `ok: true`.
+
+        ``attempted`` counts EVENTS, not entries, and a CAPACITY refusal retries the
+        SAME entry (`continue`, same index), so every refusal adds one to
+        ``attempted`` without adding a filing attempt. Subtracting
+        ``capacity_refusals`` is what makes the two comparable — without it a pass
+        that was refused on a 429 and THEN crashed reports `failures=1,
+        attempted=2` and the crash is missed (measured).
+
+        ⛔ Subtract ``capacity_refusals``, NOT ``capacity_yields``: the refusal
+        that STOPS the pass breaks out before ``capacity_yields`` is incremented
+        (the cap check and the "targeted pass must never yield" check both precede
+        it), so the yield counter is short by one on exactly the saturated boxes
+        this verdict exists for. Measured on a real drain (one crashing entry, one
+        capacity-refused entry): `attempted=5, capacity_yields=3, filed=0,
+        entry_failed=1` — `1 >= 5-3` is false, so a pass that filed nothing and
+        crashed every entry it touched still persisted `{ok: true}`.
+
+        ⚠️ There is deliberately no ``attempted > 0`` arm: an entry can raise in
+        the steps BEFORE the POST (turn read, digest), which records
+        ``entry_failed`` without incrementing ``attempted``. Such a pass filed
+        nothing and crashed everything it touched, so it is a crash — an
+        ``attempted > 0`` guard would mask precisely that case while adding
+        nothing (``failures <= 0`` already covers a pass that attempted nothing).
+
+        ⚠️ The ``filed > 0`` arm is DEFENCE IN DEPTH against the comparison AS
+        WRITTEN: a pass with any success cannot reach the failure comparison while
+        it is ``failures >= attempted - capacity_refusals``, so removing that arm
+        alone reds no row (measured). It is the counterweight to a WIDENED
+        comparison (``failures > 0``) — the over-reporting change a future reader
+        is most likely to make — and that pair reds the partial-drain row in one
+        measurement. A partial drain is progress, never a crash verdict about the
+        box.
+
+        ⚠️ This is the RAISING case only. A transport outage does not raise —
+        `_session_post` turns every transport failure into a ``PostOutcome`` with
+        ``ok=False`` — so a pass whose ONLY failures are deferrals has no
+        ``entry_failed`` record and this flag stays false BY DESIGN; that verdict
+        belongs to the outcome-classification path, not here. ⛔ That is a statement
+        about deferrals ALONE, not about a MIXED pass: an entry can raise before the
+        POST (turn read, digest) without incrementing ``attempted``, so a pass with
+        one such entry and one transport-deferred entry is a crash (``attempted=1,
+        deferred=1, failures=1`` satisfies ``failures >= attempted -
+        capacity_refusals``) and it SHOULD be — nothing was filed, and an entry did
+        raise. The reason token then names ``entry_failed``, which is the one grep
+        that leads to the exception text; the outage half is #15053's verdict to
+        carry, not this flag's. And a pass can be both a crash and a LOSS (an unlinked
+        ``transcript_empty`` entry beside a raising one): this flag says nothing
+        about losses — ``lost`` is the axis to read for that.
+        """
+        if self.filed > 0:
+            return False
+        failures = sum(1 for d in self.discarded
+                       if d.get("reason") == DISCARD_ENTRY_FAILED)
+        if failures <= 0:
+            return False
+        return failures >= self.attempted - self.capacity_refusals
 
 
 # ── Paths ──────────────────────────────────────────────────────────────────
@@ -4497,6 +4587,7 @@ def _flush_claimed(
     sleep: Callable[[float], None],
 ) -> FlushSummary:
     """`flush_spool`'s loop, under the claim (`flush_spool` owns acquire/release)."""
+    summary.targeted = bool(only_session_id)
     metas, discards = list_spool_metas(root)
     summary.discarded.extend(discards)
     queue = sorted(metas, key=_age_key)
@@ -5032,6 +5123,7 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
         # refusal each (which `/health` counts as `capture_capacity_saturated`).
         summary.capacity = capacity
         summary.capacity_stopped = True
+        summary.capacity_refusals += 1
         summary.deferred += 1
         return
     # Re-read before the backoff write-back for the same reason as the CAS

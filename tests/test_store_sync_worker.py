@@ -888,6 +888,1316 @@ def test_the_spool_half_reports_no_credential_without_posting(monkeypatch, tmp_p
     assert receipt["ok"] is False, "a substrate that was NOT drained is not a success"
 
 
+def test_a_pass_that_CRASHED_on_every_entry_is_not_ok(monkeypatch, tmp_path):
+    """A drain that filed NOTHING because every attempt raised is a FAILED sweep.
+
+    Measured on a live box whose CLI resolution fell back to a `python3` without
+    the CLI's own dependencies: 3,993 attempts, 0 filed, every one recorded as
+    `entry_failed` with `ModuleNotFoundError("No module named
+    'prometheus_client'")`, and the persisted status read `{ok: true, reason:
+    null}` — so the health line said `capture: OK` over a drain that could not
+    file anything. That is the false PASS `write_sweep_status`'s own docstring
+    exists to prevent ("a worker that RAN AND FAILED is indistinguishable from
+    one that never ran"), and it is worse than the line it replaced: `FAILED
+    (cli_missing)` at least named a cause.
+
+    MUTATION THAT REDS THIS: delete the `summary_obj.filing_crashed` arm in
+    `_record_spool_outcome` (or make `FlushSummary.filing_crashed` return `False`
+    unconditionally — measured) → `ok` stays true and `reason` stays null.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    def post(payload):
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-crash", "sess-crash2"))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["spool"]["filed"] == 0
+    assert receipt["spool"]["discarded"] == 2, receipt["spool"]
+    # ⛔ NOT `receipt["ok"] is False` — this run's LOG half also fails
+    # (`node="/nonexistent/node"`), which sets `ok` on its own and would make the
+    # assertion pass without the fix. The discriminating fact is the SPOOL
+    # verdict: before the fix this key does not exist at all.
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+
+    # And the CALL's durable half carries it, because the extension discards
+    # `main`'s output: the status file is the ONLY thing the operator sees. The
+    # LOG half is set healthy here ON PURPOSE: `write_sweep_status` resolves its
+    # reason from the log leg FIRST, so `node="/nonexistent/node"` above would
+    # mask the spool verdict with `node_unavailable` and this assertion would
+    # never reach the arm it is pinning. Production's log half is healthy on the
+    # box this was measured on; the spool half was not.
+    cursor = tmp_path / "store-sync"
+    receipt["log"] = {"ok": True, "errors": [], "shipped": 0, "requests": 0}
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False
+    assert status["reason"] == "entry_failed", status
+
+    # ⛔ Nothing was destroyed: `entry_failed` is a DEFERRAL. Both entries are
+    # still on the spool, so the next pass can file them.
+    spool = tmp_path / "spool" / "entries"
+    assert len(list(spool.glob("*.turns.jsonl"))) == 2
+
+
+def test_a_partial_drain_is_never_a_crash(monkeypatch, tmp_path):
+    """One crashed entry out of two, one filed: the sweep is a SUCCESS with a loss-free deferral.
+
+    The counterweight to the row above. `filing_crashed` must not fire on partial
+    progress — otherwise every box with a single bad entry reports a failed sweep
+    forever, and the status file becomes noise an operator learns to ignore. The
+    entry that failed is still deferred with a backoff and still on the spool.
+
+    MUTATION THAT REDS THIS (measured, and it takes TWO lines): drop the
+    `filed > 0` guard from `filing_crashed` AND widen the comparison to
+    `failures > 0`. Either alone survives — `failures >= attempted - capacity_refusals`
+    already fails on a partial pass, and the guard alone stops the widened
+    comparison — so this row is the counterweight to the PAIR, which is what an
+    over-reporting fix would change. The `filed > 0` arm is therefore no longer
+    purely documentary once the comparison moves.
+    """
+    from tortoise.store_sync import run_sweep
+
+    def post(payload):
+        from tortoise.capture_spool import PostOutcome
+        if payload["session_id"] == "sess-okay":
+            return PostOutcome(ok=True, status=200, body={"session_id": "sess-okay"})
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-okay", "sess-crash"))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["spool"]["filed"] == 1, receipt["spool"]
+    assert receipt["spool"]["discarded"] == 1, receipt["spool"]
+    # The spool verdict is what the arm controls, and the log half fails on its
+    # own here (`node="/nonexistent/node"`), so `receipt["ok"]` cannot speak for
+    # the spool half inside this fixture.
+    assert "error" not in receipt["spool"], receipt["spool"]
+
+
+def test_the_crash_verdict_reaches_ok_with_a_HEALTHY_log_half(monkeypatch, tmp_path):
+    """The whole fix depends on ONE line, and the rows above cannot see it.
+
+    `_record_spool_outcome`'s `receipt["ok"] = False` is what makes the persisted
+    reason reach `spool.error` at all (`write_sweep_status` consults that source
+    only when `ok` is already false). Every row above passes
+    `node="/nonexistent/node"`, so the LOG half fails and sets `ok` on its own —
+    delete the line and they all stay green (measured: 202 passed). That is a
+    vacuous-pin defect of exactly the kind this file's other rows call out.
+
+    So the log half is stubbed HEALTHY here, which is production's shape on the
+    box this was found on, and the assertion is on `ok` itself.
+
+    MUTATION THAT REDS THIS: delete `receipt["ok"] = False` from
+    `_record_spool_outcome` → this row fails, the ones above do not.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    def post(payload):
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-crash",))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["log"]["ok"] is True, "the premise: the log half is healthy"
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+    assert receipt["ok"] is False, "a crashed spool leg over a healthy log leg is not a success"
+
+
+def test_a_CAPACITY_YIELD_does_not_hide_the_crash_that_followed_it(monkeypatch, tmp_path):
+    """`attempted` counts EVENTS, so a 429 yield inflates it above the failure count.
+
+    A capacity refusal does not fail the entry — the pass yields and retries the
+    SAME entry (`continue`, same index), and each yield increments `attempted`
+    without adding a filing attempt. So a pass that yielded once and THEN raised
+    reports `attempted=2, capacity_refusals=1, failures=1`, and the un-adjusted
+    comparison (`failures >= attempted`) misses a crash that crashed on every
+    entry it actually tried (measured).
+
+    MUTATION THAT REDS THIS: drop `- self.capacity_refusals` from
+    `FlushSummary.filing_crashed` → this row reports a healthy sweep.
+    """
+    from tortoise.capture_spool import PostOutcome
+    from tortoise.store_sync import run_sweep
+
+    calls: list[int] = []
+
+    def post(payload):
+        calls.append(1)
+        if len(calls) == 1:
+            # `retry_after: 0` is honoured (a finite value >= 0), so the yield is
+            # INSTANT. Without it `_capacity_yield_seconds` falls back to
+            # RETRY_BASE_SECONDS and this row really slept 30.01 s — ~19% of the
+            # suite's wall clock in a row whose subject is arithmetic. It must
+            # travel in `detail`, the JSON body string `capacity_refusal` parses,
+            # NOT in `body`, which that function never inspects.
+            return PostOutcome(ok=False, status=429, detail=json.dumps({
+                "detail": {"code": "capture_capacity_saturated", "retry_after": 0}}))
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-yield",))
+    receipt = run_sweep(spool=True, post=post, node="/nonexistent/node")
+
+    assert receipt["spool"]["filed"] == 0, receipt["spool"]
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+
+
+def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
+    """The crash is armed by one pass and the NEXT one attempts nothing at all.
+
+    The crashed entry is now inside its backoff, so the following sweep reports
+    `attempted: 0, filed: 0, failed: 0` — and used to overwrite the record with
+    `{ok: true, reason: null}`, so `store-sync FAILED (entry_failed)` survived at
+    most one sweep interval (measured: sweep #1 REASON, sweep #2 `ok: true`).
+    Silence is not evidence of health: a pass that attempted NOTHING may not clear
+    a standing failure.
+
+    MUTATION THAT REDS THIS: drop `+ int(spool_half.get("held_by_backoff") or 0)`
+    from the `waiting` sum → the second call overwrites the failure (measured; this
+    row's second pass is `filed=0, attempted=0, held_by_backoff=1`, so the `filed`
+    term is a no-op HERE and deleting it does NOT red this row — the `filed` term is
+    pinned by `test_a_pass_that_FILED_clears_a_red_even_while_others_wait`).
+    Suppressing the WRITE instead of carrying the verdict also reds it, on the `at`
+    assertion: the record must keep advancing while it holds a red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    failed = {"ok": False,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}}
+    write_sweep_status(failed, cursor)
+    first = json.loads((cursor / "sweep-status.json").read_text())
+    assert first["reason"] == "entry_failed"
+
+    # The next pass: the entry is on backoff, nothing is attempted, nothing is wrong.
+    quiet = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a pass that attempted nothing cleared a recorded failure"
+    assert status["reason"] == "entry_failed", status
+    # ⛔ AND THE RECORD IS REFRESHED, not frozen: suppressing the write left `at`
+    # and the queue counts stale for ever, which is the opposite lie (a stale
+    # backlog is as misleading as a clear one).
+    assert status["at"] > first["at"], "the held verdict froze the whole record"
+
+    # ...and a pass that DID attempt something and succeeded clears it, so a
+    # repaired box cannot inherit a permanent red.
+    healed = {"ok": True,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"filed": 1, "attempted": 1}}
+    write_sweep_status(healed, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, status
+    assert status["reason"] is None, status
+
+
+def test_an_EMPTY_spool_clears_a_held_verdict(tmp_path):
+    """The other half of the hold: `filed == 0` over an EMPTY spool is permanent.
+
+    An empty spool never files anything — for ever. If the hold keyed on
+    `filed == 0` alone, a crashed drain's red would be un-clearable on
+    exactly the box that has been repaired and has no work left: the false-BLOCK
+    direction. The hold therefore requires WORK STILL WAITING.
+
+    MUTATION THAT REDS THIS: key the hold on `filed == 0` ALONE — `if no_evidence or
+    waiting > 0:` → `if True:` → the empty-spool sweep keeps the old red (measured;
+    dropping only the `waiting > 0` term does NOT red it, because an empty-spool pass
+    has `no_evidence == False` and the hold would not fire either way).
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    empty = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 0,
+                       "terminal": 0, "deferred": 0, "skipped": 0}}
+    write_sweep_status(empty, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, status
+    assert status["reason"] is None, status
+
+
+def test_the_hold_is_WIRED_to_a_REAL_receipt(monkeypatch, tmp_path):
+    """The hold's ONLY production input must be pinned END TO END, not by hand.
+
+    Both rows above build their receipts BY HAND (`"attempted": 0` written as a
+    literal), so they pin the FUNCTION's branch and not the WIRING. The sole
+    supplier of that key is `"attempted": getattr(summary, "attempted", 0)` in
+    `_summary_dict` — delete that one line and the hold is silently disarmed in
+    production while every suite stays green (measured: **55 passed** on that
+    mutant, before this row existed).
+
+    That is the identical defect this file already calls out on the
+    `HEALTHY_log` row ("every row passed ``node="/nonexistent/node"`` … Delete
+    the line and they all stayed green"), so it is fixed the same way: drive two
+    REAL `run_sweep` passes over one spool and assert on the persisted file.
+
+    MUTATION THAT REDS THIS: delete the ``"attempted": getattr(...)`` line from
+    `_summary_dict` → the second write clears `entry_failed`.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    def post(payload):
+        raise ModuleNotFoundError("No module named 'prometheus_client'")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    # The LOG half is stubbed healthy: `write_sweep_status` resolves its reason
+    # from the log leg first, so a failing log leg would mask the spool verdict
+    # and the row would never reach the arm it pins.
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-wired",))
+    cursor = tmp_path / "store-sync"
+
+    crashed = run_sweep(spool=True, post=post, node="/nonexistent/node")
+    assert "attempted" in crashed["spool"], (
+        "the hold reads this key; absent, the hold is disarmed: "
+        f"{crashed['spool']}")
+    store_sync.write_sweep_status(crashed, cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # The very next pass: the crashed entry is inside its new backoff, so
+    # nothing is attempted and nothing is filed.
+    quiet = run_sweep(spool=True, post=post, node="/nonexistent/node")
+    assert quiet["spool"]["attempted"] == 0, quiet["spool"]
+    assert quiet["spool"]["held_by_backoff"] >= 1, quiet["spool"]
+    store_sync.write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a pass that attempted nothing cleared a recorded failure"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_TERMINAL_only_spool_clears_the_hold(tmp_path):
+    """`terminal` is NOT "work still waiting" — including it pins the red for ever.
+
+    A `terminal` entry is marked ``terminal_failure`` by a PERMANENT refusal and is
+    never retried (`_flush_one` skips it). So on a box whose crashed entries were
+    resolved but which carries ONE terminal entry — the `window_shrunk`/too-large
+    shape 55 of 292 measured session files carry — `attempted` is 0 and `terminal`
+    is 1 on every later pass, and a hold that counts `terminal` as waiting never
+    releases. The line then reads `store-sync FAILED (entry_failed)` for ever, and
+    that verdict names the CRASH, so it also mislabels the cause.
+
+    `held_by_backoff` is the honest signal: a deferred `entry_failed` entry is
+    waiting for its next attempt. `skipped` does NOT remain, contrary to the first
+    draft of this rule: it counts entries ALREADY FILED that still sit on the spool
+    until the ceiling prunes them (`prune_spool` runs on the WRITE path, so a quiet
+    box keeps them), which makes it permanent in exactly the way `terminal` is —
+    measured below by `test_a_SPOOL_of_already_filed_entries_clears_the_hold`.
+    `deferred` is deliberately NOT in that class: it is waiting work and it IS in
+    the `waiting` sum of `write_sweep_status` (the `waiting = (` expression) — an
+    outage defers every POST without
+    raising (#15053), so counting it is what keeps the crash verdict alive there.
+
+    MUTATION THAT REDS THIS: put `"terminal"` back into the `waiting` tuple → the
+    second write keeps the old red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    only_terminal = {"ok": True,
+                    "log": {"ok": True, "errors": [], "shipped": 0},
+                    "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 0,
+                              "terminal": 1, "deferred": 0, "skipped": 0}}
+    write_sweep_status(only_terminal, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, (
+        "a terminal entry is never retried, so it cannot hold a crash verdict for ever: "
+        f"{status}")
+    assert status["reason"] is None, status
+
+
+def test_a_SPOOL_of_already_filed_entries_clears_the_hold(tmp_path):
+    """`skipped` is not a per-pass event, so counting it pins the red for ever.
+
+    `skipped` counts entries ALREADY FILED that are still on the spool — they stay
+    there until the ceiling prunes them, and `prune_spool` runs on the WRITE path,
+    so a box that has stopped capturing keeps them indefinitely. `attempted` is 0
+    and `skipped` is N on every later pass, so a hold that counts `skipped` as
+    waiting work releases only when a NEW capture arrives or pruning fires. Measured
+    (review round 2): a filed-then-idle spool held `entry_failed` indefinitely, and
+    a LOG-half reason (`node_unavailable`) was held over three fully healthy passes.
+
+    MUTATION THAT REDS THIS: put `"skipped"` back into the `waiting` tuple → the
+    second write keeps the old red.
+
+    ⛔ AND THE PRIOR RECORD MUST BE `entry_failed`, or the row is VACUOUS: the hold
+    is gated on the prior reason being a spool token (the `_SPOOL_HOLD_REASONS`
+    constant in `store_sync.py`) BEFORE `waiting` is consulted, so a `node_unavailable` prior
+    cannot hold whatever `waiting` says and the `skipped` mutant would stay GREEN
+    (measured, review round 3). The log-half case this row used to carry has its own
+    row (`test_a_LOG_half_reason_is_not_carried_forward`).
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    # The LOG half is HEALTHY here on purpose: `worker_status: node_unavailable` would
+    # make the armed reason a log token, which the hold already refuses to carry
+    # (`_SPOOL_HOLD_REASONS`), so the row would pass with or without `skipped` in the
+    # `waiting` tuple (measured — it did, review round 3). The log-half case is
+    # `test_a_LOG_half_reason_is_not_carried_forward`'s job.
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 1,
+                                  "error": "entry_failed"}},
+                       cursor)
+    armed = json.loads((cursor / "sweep-status.json").read_text())
+    assert armed["ok"] is False, armed
+    assert armed["reason"] == "entry_failed", (
+        "the row must arm a SPOOL token, or it cannot exercise the hold at all: "
+        f"{armed}")
+
+    # Every entry left on the spool was already filed — nothing can ever be retried.
+    retained = {"ok": True,
+                "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 0, "attempted": 0, "skipped": 3, "deferred": 0}}
+    write_sweep_status(retained, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, (
+        "entries that can never be retried pinned the red for ever: "
+        f"{status}")
+    assert status["reason"] is None, status
+
+
+def test_a_TRANSPORT_OUTAGE_pass_cannot_erase_a_recorded_failure(tmp_path):
+    """`attempted > 0` is not evidence — only a FILING is.
+
+    A transport outage never raises: `_session_post` turns every failure into a
+    `PostOutcome(ok=False)` (#15053), so those entries land in `deferred` and the pass
+    files nothing. The hold used to be gated on `not attempted`, so this pass walked
+    past it with `attempted=4, filed=0` and replaced the standing `entry_failed` with
+    `{ok: true, reason: null}` — with the crashing entries still on the spool, and no
+    prior left for the next pass to hold. Measured with the real writer.
+
+    MUTATION THAT REDS THIS: gate the hold on `attempted` instead of `filed`
+    (`if spool_ran and not spool_half.get("attempted")`) → the outage pass clears it.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3,
+                                  "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    outage = {"ok": True,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"filed": 0, "attempted": 4, "deferred": 4,
+                        "held_by_backoff": 0, "held_back": 0}}
+    write_sweep_status(outage, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a nothing-filed outage pass erased the crash verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_TARGETED_pass_cannot_erase_a_recorded_failure_even_when_it_ATTEMPTED(tmp_path):
+    """The `--file` promise must hold when the targeted entry IS due.
+
+    `PI-CAPTURE-ARCHITECTURE.md` states a targeted pass "is treated as no evidence and
+    does not clear a recorded failure". Keying the hold on `attempted` made that true
+    only when the targeted entry was sitting in its backoff: as soon as it was due, the
+    pass attempted it (`attempted=1`), the gate skipped the `targeted` key, and the
+    recorded crash was replaced by `{ok: true}`.
+
+    MUTATION THAT REDS THIS: gate the hold on `attempted` instead of `filed` → the
+    targeted pass clears it.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2,
+                                  "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    targeted = {"ok": True,
+                "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 0, "attempted": 1, "deferred": 1,
+                          "targeted": True}}
+    write_sweep_status(targeted, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a targeted --file pass erased the crash verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_CLAIM_HELD_pass_cannot_erase_a_recorded_failure(tmp_path):
+    """Contention must not clear a crash verdict — the pass observed NOTHING.
+
+    A claim-held pass returns from `flush_spool` BEFORE it scans the spool, so
+    `attempted`, `held_by_backoff` and every other counter are zero. Keying the hold
+    on the counters alone therefore let the next routine contention sweep overwrite
+    `capture: OK (0 queued), store-sync FAILED (entry_failed)` with `capture: OK
+    (0 queued)` — the false PASS this change exists to close, on the path where the
+    manual `store-sync` verdict lives (every SessionStart backgrounds a drain).
+
+    `_flush_claimed`'s own comment states the rule from the other side: "this pass
+    observed nothing, and overwriting the holder's record with an empty one would
+    erase the last thing actually known about the box".
+
+    MUTATION THAT REDS THIS: drop the `no_evidence` arm (key the hold on `waiting`
+    alone) → the claim-held sweep clears the red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    contended = {"ok": True,
+                 "log": {"ok": True, "errors": [], "shipped": 0},
+                 "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 0,
+                           "held_back": 0, "terminal": 0, "deferred": 0,
+                           "skipped": 0, "held_by_claim": True}}
+    write_sweep_status(contended, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a claim-held pass that observed nothing cleared a red"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_pass_that_FILED_clears_a_red_even_while_others_wait(tmp_path):
+    """The hold must not survive a pass that filed a capture.
+
+    The hold's whole premise is "nothing was filed, so there is no evidence" —
+    a pass that filed a capture is evidence, whatever else is sitting in a backoff.
+    The `filed` term had no row of its own: dropping it left every row green
+    (measured, review rounds 2 and 3), so the term that keeps a real failure from
+    being held past real progress is now pinned here.
+
+    MUTATION THAT REDS THIS: drop `and not spool_half.get("filed")` → the
+    passing sweep keeps the old verdict.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    # One capture filed; two entries are still inside their backoff window.
+    progress = {"ok": True,
+                "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 1, "attempted": 1, "held_by_backoff": 2}}
+    write_sweep_status(progress, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, "a pass that filed a capture still held the old red"
+    assert status["reason"] is None, status
+
+
+def test_a_NO_SPOOL_pass_cannot_erase_a_recorded_failure(tmp_path):
+    """The AUTOMATED cadence carries no spool half, so it proves nothing about it.
+
+    The Pi extension's detached backstop spawns `store-sync --no-spool` on every
+    session start against the SAME `--cursor-dir` the health line reads, so its
+    receipt is `{"spool": None, "ok": True}`. The hold's original `isinstance(spool,
+    dict) and "attempted" in spool` test excluded exactly that shape — and the pass
+    therefore overwrote a manual sweep's `store-sync FAILED (entry_failed)` within
+    one session, with the crashing entries still on the spool. That is the false
+    PASS this change exists to close, on the cadence that runs most often.
+
+    MUTATION THAT REDS THIS: require `isinstance(spool_half, dict)` before the hold
+    may fire → the `--no-spool` receipt clears the red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    no_spool = {"ok": True, "spool": None,
+                "log": {"ok": True, "errors": [], "shipped": 0}}
+    write_sweep_status(no_spool, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "the every-session --no-spool pass erased the verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_DECLINED_spool_half_cannot_erase_a_recorded_failure(tmp_path):
+    """A consent `declined` receipt is also a spool half that did not RUN.
+
+    It carries `{"status": "declined"}` — a dict with no `attempted` key — and does
+    not flip `ok`, so the hold's `"attempted" in spool` test skipped it too and it
+    overwrote the record.
+
+    MUTATION THAT REDS THIS: require `"attempted" in spool_half` before the hold may
+    fire → the declined receipt clears the red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    declined = {"ok": True,
+                "spool": {"status": "declined", "detail": "capture is off"},
+                "log": {"ok": True, "errors": [], "shipped": 0}}
+    write_sweep_status(declined, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a declined spool half erased the verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_STALE_held_verdict_releases_itself(tmp_path):
+    """The widened hold needs a release, or it is the permanent pin it avoids.
+
+    With the `--no-spool`/`declined` shapes treated as no-evidence, a Pi box would
+    never run a whole-spool pass to clear the red — only the MANUAL invocation does.
+    So the hold is bounded: an entry's backoff never exceeds
+    `capture_spool.RETRY_MAX_SECONDS` (6 h), so after that no entry can still be
+    waiting out a window the crashed pass armed, and the next pass MUST attempt
+    something (which replaces the verdict with real evidence).
+
+    MUTATION THAT REDS THIS: drop `_hold_is_fresh` (or its age bound) → the stale
+    record is carried for ever.
+    """
+    import json as _json
+    import time as _time
+
+    from tortoise.store_sync import _HOLD_MAX_AGE_SECONDS, write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    cursor.mkdir(parents=True, exist_ok=True)
+    (cursor / "sweep-status.json").write_text(_json.dumps(
+        {"version": 1, "ok": False, "reason": "entry_failed",
+         "at": _time.time() - _HOLD_MAX_AGE_SECONDS - 60}), encoding="utf-8")
+
+    # A quiet pass with an entry still in backoff — the shape the hold exists for.
+    quiet = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = _json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, "a verdict older than the backoff ceiling was carried for ever"
+    assert status["reason"] is None, status
+
+
+def test_the_hold_RELEASES_on_a_BUSY_cadence_not_only_after_idle(monkeypatch, tmp_path):
+    """The age bound must age the VERDICT, not the spacing between two passes.
+
+    `at` is re-stamped on every write — held or not — so a bound that read it
+    measured the gap between consecutive passes and never fired on a box sweeping
+    faster than the ceiling. That is the cadence the bound exists for: the Pi
+    extension spawns a `--no-spool` sweep on every session start, so a held verdict
+    was pinned for ever while `at`-age stayed at ~0.00 h. Measured with a fake clock
+    at hourly passes: still pinned 12 h after arming.
+
+    The fix carries `held_at` (frozen from the arming record on the first held
+    write), so the age is the verdict's own. This row drives the CADENCE — the
+    previous row hand-wrote a pre-aged fixture and a single pass, so it structurally
+    could not see the refresh loop.
+
+    MUTATION THAT REDS THIS: age against `at` only (drop the `held_at` carry) → the
+    hourly passes never release.
+    """
+    import tortoise.store_sync as ss
+
+    clock = {"t": 1_000_000.0}
+    monkeypatch.setattr(ss.time, "time", lambda: clock["t"])
+
+    cursor = tmp_path / "store-sync"
+    ss.write_sweep_status({"ok": False,
+                           "log": {"ok": True, "errors": [], "shipped": 0},
+                           "spool": {"filed": 0, "attempted": 3,
+                                     "error": "entry_failed"}},
+                          cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    # Hourly no-evidence passes: an entry waiting out its backoff, every hour.
+    quiet = {"ok": True,
+             "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    seen_held = False
+    for _ in range(8):
+        clock["t"] += 3600
+        ss.write_sweep_status(quiet, cursor)
+        status = json.loads((cursor / "sweep-status.json").read_text())
+        if status["ok"] is False:
+            seen_held = True
+    assert seen_held, "the verdict was not held at all — the row proves nothing"
+    assert status["ok"] is True, (
+        "8 hourly passes later the verdict is still pinned — the bound aged the "
+        f"pass spacing, not the verdict: {status}")
+    assert status["reason"] is None, status
+
+
+def test_the_spool_hold_token_IS_the_ledger_token():
+    """The hold's reason set is spelled literally, so pin it to the real token.
+
+    `store_sync` imports `capture_spool` LAZILY everywhere (a module-level import
+    would add an edge it deliberately does not have), so `_SPOOL_HOLD_REASONS`
+    cannot be built from `DISCARD_ENTRY_FAILED` at module scope. A rename of the
+    ledger token would then silently disarm the hold — the writer would stop
+    carrying the crash verdict and nothing else would notice.
+
+    MUTATION THAT REDS THIS: change the literal in `_SPOOL_HOLD_REASONS` (or
+    rename `capture_spool.DISCARD_ENTRY_FAILED`) -> the sets stop matching.
+    """
+    from tortoise.capture_spool import DISCARD_ENTRY_FAILED
+    from tortoise.store_sync import _SPOOL_HOLD_REASONS
+
+    assert frozenset({DISCARD_ENTRY_FAILED}) == _SPOOL_HOLD_REASONS, (
+        f"the hold carries {sorted(_SPOOL_HOLD_REASONS)} but the ledger writes "
+        f"{DISCARD_ENTRY_FAILED!r}")
+
+
+def test_a_pass_that_could_not_READ_the_spool_cannot_clear_the_verdict(monkeypatch, tmp_path):
+    """An unlistable spool is a pass that read NOTHING — the definition of no evidence.
+
+    `_scan_spool` records `DISCARD_SPOOL_UNREADABLE` and returns NO metas, so the
+    summary is `attempted: 0, held_by_backoff: 0, held_back: 0` and every counter the
+    hold reads says "nothing is due". Measured (an `entries` path that became a
+    regular file -> ENOTDIR): `{discarded: 1, attempted: 0}` cleared a standing
+    `entry_failed`. The discard is not a FAILURE (`filing_crashed` cannot see it), so
+    it needs its own arm.
+
+    Driven end to end with a real `run_sweep` (not a hand-built receipt) so the
+    `_summary_dict` line that PUBLISHES the count is pinned too: with a hand-built
+    receipt that line survives mutation, which is the vacuous shape the `WIRED` row
+    exists for. Verified: dropping the publication reds this row.
+
+    MUTATION THAT REDS THIS: drop the `spool_unreadable` arm from `no_evidence`, or
+    the `_summary_dict` line that publishes it.
+    """
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep, write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    spool = _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-blind",))
+    entries = spool / "entries"
+    for path in entries.iterdir():
+        path.unlink()
+    entries.rmdir()
+    entries.write_text("not a directory")
+
+    blind = run_sweep(spool=True, api_key="k", api_url="", node="/nonexistent/node")
+    assert blind["spool"].get("spool_unreadable") == 1, (
+        "a pass that could read nothing must SAY so: " f"{blind['spool']}")
+    write_sweep_status(blind, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a pass that could not read the spool cleared the red"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_the_UNREADABLE_discard_tokens_ARE_the_ledger_tokens():
+    """`_SPOOL_UNREADABLE_DISCARDS` is spelled literally, so pin BOTH to the real tokens.
+
+    Same lazy-import reason as the hold set: a rename of
+    `capture_spool.DISCARD_SPOOL_UNREADABLE` or `DISCARD_META_UNREADABLE` would
+    silently drop the "this pass read NOTHING" arm and re-open the erasure it
+    closes. Both are pinned: `entries/` being unlistable and the entry METAS being
+    unreadable are two distinct read refusals, and covering only the first left the
+    same false PASS open one reason over (measured).
+
+    MUTATION THAT REDS THIS: change either literal, or rename either capture_spool
+    token.
+    """
+    from tortoise.capture_spool import DISCARD_META_UNREADABLE, DISCARD_SPOOL_UNREADABLE
+    from tortoise.store_sync import _SPOOL_UNREADABLE_DISCARDS
+
+    assert frozenset(
+        {DISCARD_SPOOL_UNREADABLE, DISCARD_META_UNREADABLE}) == _SPOOL_UNREADABLE_DISCARDS
+
+
+def test_a_TARGETED_pass_cannot_erase_a_recorded_failure(tmp_path):
+    """`--file <one>` examines ONE session, so its silence proves nothing.
+
+    `flush_spool` takes no claim for a targeted pass and `_flush_one` returns for
+    every other entry with NO counter (its first filter), so `attempted` and every
+    `waiting` key are zero — and a writer that read that as "nothing is due" erased
+    a standing crash. That is the pass an operator runs WHILE investigating the red,
+    and the crashing entries are untouched and still on the spool.
+
+    MUTATION THAT REDS THIS: delete the `if targeted: no_evidence = True` arm alone
+    -> the targeted sweep clears the red (measured). ⛔ Do NOT "restore" it by
+    putting `"targeted"` back in the `("held_by_claim", "lost_claim")` tuple and
+    thinking that is the same guard: the tuple is only reached when `targeted` is
+    false, so that swap silently de-protects the FILED-target pass the sibling row
+    (`test_a_TARGETED_pass_that_FILED_its_target_still_cannot_erase`) exists for.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    targeted = {"ok": True,
+                "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 0,
+                          "held_back": 0, "terminal": 0, "targeted": True}}
+    write_sweep_status(targeted, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "a one-session pass erased the spool's crash verdict"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_an_UNREADABLE_claim_does_not_pin_a_red(tmp_path):
+    """`claim_unavailable` means the pass RAN without exclusion — it still scanned.
+
+    Only `held_by_claim` returns before scanning; the unavailable arms fall through
+    to `_flush_claimed`. Counting it as "observed nothing" pinned `entry_failed` for
+    ever on a spool with nothing left to file, because the obstruction (a non-empty
+    directory at the claim path) is durable until a human clears it.
+
+    MUTATION THAT REDS THIS: put `"claim_unavailable"` back into the `no_evidence`
+    tuple -> the empty-spool pass keeps the old red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 3, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    unobstructed = {"ok": True,
+                    "log": {"ok": True, "errors": [], "shipped": 0},
+                    "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 0,
+                              "held_back": 0, "claim_unavailable": True}}
+    write_sweep_status(unobstructed, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, "an unreadable claim pinned the red for ever"
+    assert status["reason"] is None, status
+
+
+def test_a_LINGERING_probe_entry_does_not_pin_a_red(tmp_path):
+    """`held_back` also counts `session verify` probes, and a probe is never filed.
+
+    `_flush_one` increments `held_back` for a probe session id, but a drain never
+    POSTs a probe and `prune_spool` never evicts an undelivered entry, so one
+    lingering probe keeps `held_back` at 1 on every pass. Counting it as waiting
+    work pinned `entry_failed` for ever on a spool whose only content is synthetic.
+
+    MUTATION THAT REDS THIS: stop subtracting `probe_refusals` from `held_back` ->
+    the probe-only spool keeps the old red.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["ok"] is False
+
+    only_probe = {"ok": True,
+                  "log": {"ok": True, "errors": [], "shipped": 0},
+                  "spool": {"filed": 0, "attempted": 0, "held_back": 1,
+                            "probe_refusals": 1}}
+    write_sweep_status(only_probe, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, "a probe entry that is never filed pinned the red"
+    assert status["reason"] is None, status
+
+
+def test_a_LOG_half_reason_is_not_carried_forward(tmp_path):
+    """The hold must not repeat a cause THIS pass disproved.
+
+    The hold is only reachable when `receipt["ok"]` is true, and `run_sweep` sets
+    `ok` false whenever the log half failed — so a held LOG-half reason is, by
+    construction, a cause the current sweep just cleared. Repeating it tells the
+    operator to chase something fixed (`store-sync FAILED (node_unavailable)` on a
+    box whose log half is healthy, for up to RETRY_MAX = 6 h) while the condition
+    actually pending is named nowhere. Only the spool half's own crash token is
+    carried; a healthy `ok` receipt IS evidence about the log half.
+
+    MUTATION THAT REDS THIS: drop the `_SPOOL_HOLD_REASONS` test -> the
+    `node_unavailable` verdict is held over the backoff pass.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0,
+                                "worker_status": "node_unavailable"},
+                        "spool": {"filed": 0, "attempted": 1}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "node_unavailable"
+
+    # The log half is healthy this pass; an entry is merely inside its backoff.
+    log_ok = {"ok": True,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(log_ok, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, "a log-half cause the sweep disproved was carried forward"
+    assert status["reason"] is None, status
+
+    # Control: the SPOOL's own crash token is still held over the same pass.
+    cursor2 = tmp_path / "store-sync2"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor2)
+    write_sweep_status(log_ok, cursor2)
+    status = json.loads((cursor2 / "sweep-status.json").read_text())
+    assert status["ok"] is False, status
+    assert status["reason"] == "entry_failed", status
+
+
+def test_an_ACTIONABLE_needle_LATER_in_the_SAME_text_is_not_demoted():
+    """One error string can carry a benign refusal AND a real failure class.
+
+    The benign-needle skip scans the tokens in order, and `no session header id`
+    comes before `EACCES`. Stopping at the benign needle (`break`) demoted the real
+    class in the same string and returned `None`, so the chain fell through to the
+    benign token — the masking this function exists to stop, one level finer than the
+    per-ERROR case above. `continue` keeps scanning that text's remaining needles.
+
+    MUTATION THAT REDS THIS: turn the benign-needle `continue` into a `break` in
+    `_reason_token` → the token is lost (returns `None`).
+    """
+    from tortoise.store_sync import _reason_token
+
+    errors = ["/s/f.jsonl: no session header id — refused; earlier: EACCES on /s/g.jsonl"]
+    assert _reason_token(errors) == "permission_denied", _reason_token(errors)
+
+
+def test_a_TARGETED_pass_that_FILED_its_target_still_cannot_erase(tmp_path):
+    """`--file <one>` is no evidence about the REST of the spool, even when it files.
+
+    The REACH table promises the targeted shape "is treated as no evidence and does
+    not clear a recorded failure" — *whether or not the targeted entry was due*.
+    Gating the no-evidence arm on `filed` broke that promise for exactly the shape
+    an operator uses WHILE investigating a red: measured, a targeted pass that
+    FILED its one target (`{attempted: 1, filed: 1, targeted: true}`) cleared a
+    standing whole-spool `entry_failed`, with the crashed entry still unfiled on the
+    only spool the verdict is about.
+
+    MUTATION THAT REDS THIS: gate the no-evidence arm on `filed` alone (drop the
+    `targeted` disjunct) -> this row reports `ok: true`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # `tortoise store-sync --file <a DIFFERENT, due session>`: it FILED its one
+    # target, and it says nothing about the crashed entry still on the spool.
+    targeted = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+                "spool": {"filed": 1, "attempted": 1, "targeted": True}}
+    write_sweep_status(targeted, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, (
+        f"a one-session pass cleared a whole-spool crash verdict: {status}")
+    assert status["reason"] == "entry_failed", status
+
+    # Counterweight: a WHOLE-SPOOL pass that filed something still clears it, so a
+    # repaired box cannot inherit a permanent red.
+    whole = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 1, "attempted": 1}}
+    write_sweep_status(whole, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, status
+    assert status["reason"] is None, status
+
+
+def test_the_PRODUCTION_spool_call_site_is_wired(monkeypatch, tmp_path):
+    """The `api_key` branch — the only one the product actually runs — is pinned.
+
+    `_record_spool_outcome` is called from TWO sites. Every other crash row drives
+    the `post=` branch (the second site), which is what a TEST passes; the first
+    site is the manual `tortoise store-sync` with a real key, i.e. the only caller
+    the REACH table says fires. Measured: reverting THAT call site back to
+    `receipt["spool"] = _summary_dict(summary_obj)` left **77 passed** — the fix
+    could be silently disarmed on the one path the product claim is about while
+    the whole suite stayed green, the same vacuity this file calls out for the
+    `HEALTHY_log` row (202 passed) and the `WIRED` row (55 passed).
+
+    MUTATION THAT REDS THIS: revert the `api_key` call site to
+    `receipt["spool"] = _summary_dict(summary_obj)` → `spool.error` disappears and
+    the persisted reason is null.
+    """
+    import tortoise.__main__ as main_mod
+    from tortoise import store_sync
+    from tortoise.store_sync import run_sweep
+
+    def fake_session_post(api_key, api_url):
+        def post(payload):
+            raise ModuleNotFoundError("No module named 'prometheus_client'")
+        return post
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    # Log half healthy, so nothing masks the spool verdict.
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    monkeypatch.setattr(main_mod, "_session_post", fake_session_post)
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-prod",))
+    cursor = tmp_path / "store-sync"
+
+    receipt = run_sweep(spool=True, api_key="k", node="/nonexistent/node")
+    assert receipt["spool"]["error"] == "entry_failed", receipt["spool"]
+    assert receipt["log"]["ok"] is True, "the premise: the log half is healthy"
+    assert receipt["ok"] is False, "a crashed spool leg over a healthy log leg is not a success"
+
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, status
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_scan_that_could_not_READ_the_metas_is_no_evidence(tmp_path, monkeypatch):
+    """BOTH read refusals, not just the one on `entries/`.
+
+    The spool scan emits TWO read refusals: `spool_unreadable` when `entries/`
+    itself cannot be listed, and `meta_unreadable` when the listing worked but the
+    entry metas could not be decoded (the #12484 class — 1,356 entries measured).
+    Only the first was counted, so the identical false PASS stayed open one reason
+    over: measured end to end, two real entries with undecodable metas reported
+    `{filed: 0, attempted: 0, deferred: 0, spool_unreadable: 0}` -> `ok: true`, with
+    both entries still on the spool.
+
+    MUTATION THAT REDS THIS: count only `spool_unreadable` again -> the second write
+    clears the verdict.
+    """
+    from tortoise import capture_spool, store_sync
+    from tortoise.store_sync import write_sweep_status
+
+    # Pin the literals to the ledger's own tokens, so a rename cannot disarm it.
+    assert capture_spool.DISCARD_META_UNREADABLE == "meta_unreadable"
+    assert capture_spool.DISCARD_SPOOL_UNREADABLE == "spool_unreadable"
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # The scan listed nothing it could decode: `metas: 0`, one aggregate discard.
+    summary = capture_spool.FlushSummary(discarded=[{"reason": "meta_unreadable"}])
+    receipt = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+               "spool": store_sync._summary_dict(summary)}
+    assert receipt["spool"]["spool_unreadable"] == 1, receipt["spool"]
+    write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, (
+        f"a pass that could not read any entry cleared the crash verdict: {status}")
+    assert status["reason"] == "entry_failed", status
+
+
+def test_an_INTERVENING_log_failure_cannot_unseat_the_crash_token(tmp_path):
+    """The hoist only fixed the sweep that ARMS the verdict; later sweeps still lost it.
+
+    The hold block used to be gated on `receipt["ok"]`, so a sweep whose LOG half
+    failed skipped it entirely and re-resolved `reason` from the log arms — replacing
+    the arming record's `entry_failed` with `node_unavailable`. `_SPOOL_HOLD_REASONS`
+    correctly refuses to carry a log token, so once the log half healed the next
+    quiet pass wrote `{ok: true, reason: null}` over a crash-looping spool.
+
+    Measured with three real `run_sweep` passes over one spool (the shape the hoist's
+    own comment names — a box whose `node` never resolves fails the log half on EVERY
+    sweep): arm `entry_failed` -> `node_unavailable` -> `ok: true`, with the crashed
+    entry still unfiled. The rows around this one cannot see it: the hoist row stops
+    at the arming sweep, and the log-reason row only covers a log reason that is
+    ALREADY the persisted one.
+
+    MUTATION THAT REDS THIS: re-gate the hold on `receipt["ok"]`
+    (`if bool(receipt.get("ok")):` before
+    `spool_ran = isinstance(spool_half, dict) ...`) -> the middle sweep overwrites
+    the verdict and the last one reports `ok: true`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    log_ok = {"ok": True, "errors": [], "shipped": 0}
+    # pass 1 — the crash, with a healthy log half: the verdict is armed.
+    write_sweep_status({"ok": False, "log": log_ok,
+                        "spool": {"filed": 0, "attempted": 3,
+                                  "error": "entry_failed"}}, cursor)
+    armed = json.loads((cursor / "sweep-status.json").read_text())
+    assert armed["ok"] is False and armed["reason"] == "entry_failed", armed
+
+    # pass 2 — the LOG half fails on its own. The spool observed nothing (the crashed
+    # entry is inside its backoff), so it is no evidence about the crash.
+    write_sweep_status({"ok": False,
+                        "log": {"ok": False, "errors": [], "shipped": 0,
+                                "worker_status": "node_unavailable"},
+                        "spool": {"filed": 0, "attempted": 0,
+                                  "held_by_backoff": 1}}, cursor)
+    middle = json.loads((cursor / "sweep-status.json").read_text())
+    assert middle["ok"] is False, "an intervening log failure cleared the crash verdict"
+    assert middle["reason"] == "entry_failed", (
+        "the intervening sweep replaced the crash token with the log reason, so no "
+        f"later pass can hold it: {middle}")
+
+    # pass 3 — the log half heals and the entry is still in backoff. Nothing filed,
+    # so this pass is still no evidence: the verdict must survive.
+    write_sweep_status({"ok": True, "log": log_ok,
+                        "spool": {"filed": 0, "attempted": 0,
+                                  "held_by_backoff": 1}}, cursor)
+    late = json.loads((cursor / "sweep-status.json").read_text())
+    assert late["ok"] is False, f"a healed log half reported OK over a crash: {late}"
+    assert late["reason"] == "entry_failed", late
+
+
+def test_a_LOG_half_failure_does_not_DISPLACE_the_crash_token(tmp_path):
+    """A whole-pass crash outranks a log/pre-file condition on the SAME sweep.
+
+    The spool arm only ran `if not reason`, so a log-half failure replaced the
+    crash token — and `_SPOOL_HOLD_REASONS` correctly refuses to carry a log token,
+    so nothing ever RECORDED `entry_failed` and nothing could hold it. Measured: on
+    a box whose `node` never resolves the log half fails on every sweep, so the
+    spool verdict was never persisted at all; once `node` healed, the next quiet
+    pass read green over a spool that was still crash-looping.
+
+    MUTATION THAT REDS THIS: resolve the log arms before the spool crash token
+    again -> the persisted reason becomes `node_unavailable`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False,
+                        "log": {"ok": False, "worker_status": "node_unavailable",
+                                "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["reason"] == "entry_failed", (
+        f"the log half displaced the crash token, so nothing can hold it: {status}")
+
+    # ...and the next quiet pass HOLDS it, which is the whole point: before this,
+    # `entry_failed` had never been recorded, so `_SPOOL_HOLD_REASONS` had nothing
+    # to carry and the quiet pass cleared the record.
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "the crash verdict was not carried"
+    assert status["reason"] == "entry_failed", status
+
+
+def test_a_SPOOL_half_RAISE_survives_the_next_pass(tmp_path):
+    """The spool's OTHER crash path — an exception escaping `flush_spool` — is held too.
+
+    `run_sweep`'s `except Exception` arm persists `{"error": "<Type>: <msg>"}` — the
+    actionable TEXT, which can never be a TOKEN, so `_SPOOL_HOLD_REASONS` could not
+    match it and the next no-evidence pass erased it. That is the identical
+    "survives one interval" rule the rest of this hold exists to enforce, on the one
+    spool-half failure that carries the cause. Measured before the fix: pass1
+    `{ok: false, reason: 'OSError: …'}`, pass2 `{filed: 0, attempted: 0,
+    held_by_backoff: 1}` -> `{ok: true, reason: null}`, while the `entry_failed`
+    control was held.
+
+    MUTATION THAT REDS THIS: drop the `spool_raised` marker (payload key, the hold's
+    `or prior.get("spool_raised")`, or `"raised": True` on the arm) -> the second
+    write clears it.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    raised = {"ok": False,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"error": "OSError: [Errno 28] No space left on device",
+                        "raised": True}}
+    write_sweep_status(raised, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, status
+    assert status["spool_raised"] is True, status
+
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "the spool-half raise survived one interval only"
+    assert "OSError" in str(status["reason"]), status
+
+
+def test_a_FUTURE_held_at_does_not_pin_the_red(tmp_path):
+    """The age test is two-sided: a stamp from the FUTURE releases, it does not hold.
+
+    A one-sided `now - at <= MAX` is satisfied for the whole distance by a stamp in
+    the future, so a backwards clock step, a hand-edited record or one copied from
+    another box held `store-sync FAILED (entry_failed)` indefinitely on a REPAIRED
+    box — the false-BLOCK direction the bound exists to remove. The same tree already
+    guards the future side (`_flush_one`: "the safe reading of an unusable window is
+    'retry now'").
+
+    MUTATION THAT REDS THIS: `return (time.time() - at) <= _HOLD_MAX_AGE_SECONDS`
+    -> the second write keeps the red.
+    """
+    import time as _time
+
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    record = json.loads((cursor / "sweep-status.json").read_text())
+    assert record["ok"] is False
+
+    # A stamp a LONG way in the future (a backwards clock step, say).
+    record["held_at"] = _time.time() + 10 * 365 * 24 * 3600
+    (cursor / "sweep-status.json").write_text(json.dumps(record), encoding="utf-8")
+
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, (
+        f"a future stamp held the red for ever on a repaired box: {status}")
+    assert status["reason"] is None, status
+
+
+def test_a_benign_per_file_refusal_cannot_MASK_the_crash(tmp_path):
+    """`errors[0]` used to win over `spool.error` for a routine, unactionable refusal.
+
+    `no_header_id` is per-file and already counted; `_withheld_token` skips it
+    precisely so it cannot hide an actionable cause. `_reason_token` did not, so a
+    crashed spool leg on a normal box persisted `reason: "no_header_id"` and the
+    crash was dropped from the only surface the operator reads (measured).
+
+    ⛔ The benign token is not DROPPED, just demoted to LAST resort — the control
+    row below proves a box whose only problem is the header-less file still names it
+    rather than falling through to "worker exited non-zero".
+
+    MUTATION THAT REDS THIS: delete the `_NON_ACTIONABLE_REFUSALS` skip in
+    `_reason_token` → the reason becomes `no_header_id`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    receipt = {"ok": False,
+               "log": {"ok": False, "shipped": 0, "withheld": None,
+                       "errors": ["/s/f.jsonl: no session header id — refused (never invented)"]},
+               "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}}
+    write_sweep_status(receipt, cursor)
+    assert json.loads((cursor / "sweep-status.json").read_text())["reason"] == "entry_failed"
+
+    # Control: nothing actionable anywhere → the benign token is still reported.
+    cursor2 = tmp_path / "store-sync2"
+    only_benign = {"ok": False,
+                   "log": {"ok": False, "shipped": 0, "withheld": None,
+                           "errors": ["/s/f.jsonl: no session header id — refused (never invented)"]}}
+    write_sweep_status(only_benign, cursor2)
+    assert json.loads((cursor2 / "sweep-status.json").read_text())["reason"] == "no_header_id"
+
+
+def test_an_UNCLASSIFIED_error_is_not_masked_by_a_benign_refusal(tmp_path):
+    """The benign-token demotion must not become a benign-token MASK (#15054 review).
+
+    `_reason_token` returned ``None`` as soon as ANY error carried a benign token,
+    so `errors[0]` — an UNCLASSIFIED failure whose raw text is the only clue there
+    is — was discarded whenever a header-less file sat beside it. Measured at this
+    head: ``EMFILE: too many open files`` beside one `no session header id`
+    persisted ``reason: no_header_id``, i.e. the same masking class this change
+    exists to end, pointing the other way.
+
+    An unclassified error is ACTIONABLE: it is not one of the known per-file
+    refusals. So it is named, and the benign token is left to the last resort it
+    was demoted to (the control row above proves that path still works).
+
+    MUTATION THAT REDS THIS: return ``None`` when ``_non_actionable_token(errors)``
+    is not ``None`` (the previous shape) -> the reason becomes `no_header_id`.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    receipt = {"ok": False,
+               "log": {"ok": False, "shipped": 0, "withheld": None,
+                       "errors": [
+                           "Error: EMFILE: too many open files, open '/s/x.jsonl'",
+                           "/s/f.jsonl: no session header id — refused (never invented)",
+                       ]}}
+    write_sweep_status(receipt, cursor)
+    reason = json.loads((cursor / "sweep-status.json").read_text())["reason"]
+    assert "EMFILE" in reason, reason
+    assert reason != "no_header_id", reason
+
+
+def test_a_pass_that_ENDS_on_a_CAPACITY_refusal_still_reports_its_crash(monkeypatch, tmp_path):
+    """`capacity_yields` is short by one whenever the pass ENDS on a refusal.
+
+    A capacity refusal retries the SAME entry, so it inflates `attempted` without
+    adding a filing attempt — which is why the crash comparison subtracts the
+    refusals. But the refusal that STOPS the pass (the `DRAIN_CAPACITY_YIELDS` cap,
+    or a targeted pass that may not yield) breaks out BEFORE `capacity_yields` is
+    incremented, so subtracting the YIELD count over-states the denominator by one
+    on exactly the saturated boxes this verdict exists for.
+
+    Measured on a real drain (one crashing entry, one capacity-refused entry):
+    `attempted=5, capacity_yields=3, filed=0, entry_failed=1` -> `1 >= 5-3` is
+    false, so a pass that filed nothing and crashed every entry it touched still
+    persisted `{ok: true, reason: null}`. `capacity_refusals` is counted at the
+    refusal itself, so the subtraction is exact.
+
+    MUTATION THAT REDS THIS: subtract `self.capacity_yields` instead of
+    `self.capacity_refusals` in `FlushSummary.filing_crashed`.
+    """
+    from tortoise.capture_spool import PostOutcome, flush_spool
+
+    calls: list[int] = []
+
+    def post(payload):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ModuleNotFoundError("No module named 'prometheus_client'")
+        return PostOutcome(ok=False, status=429,
+                           body={"code": "capture_capacity_saturated"})
+
+    root = _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-a", "sess-b"))
+    summary = flush_spool(root, post, sleep=lambda _s: None)
+
+    assert summary.filed == 0
+    assert summary.attempted == 5, summary.attempted
+    assert summary.capacity_refusals == 4, summary.capacity_refusals
+    assert summary.capacity_yields == 3, summary.capacity_yields
+    assert summary.filing_crashed is True, "the crash was missed behind the last refusal"
+
+
 def test_a_dry_run_drains_NO_spool_entry_and_stamps_NOTHING(monkeypatch, tmp_path):
     """`--dry-run` is "Plan only — POST nothing, move no cursor" (`--help`).
 

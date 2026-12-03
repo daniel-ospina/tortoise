@@ -189,7 +189,8 @@ run", and the line read `capture: OK` over a backstop a rotated key, an exhauste
 quota or a 429/5xx outage had silently dead-ended. The turns were safe (the cursor
 did not move); the only user-visible surface was lying.
 
-So the verdict is composed from what the log half actually did:
+So the verdict is composed from what the log half actually did (the SPOOL half's
+own verdict is the section after this one):
 
 | Condition | `ok` | `withheld` token | Where it lands |
 |---|---|---|---|
@@ -211,6 +212,166 @@ still told. `--dry-run` writes **no** status (a plan is not an outcome, and
 overwriting a real failure with a plan was a bug once) and its exit code still
 follows the verdict — but a plan never POSTs, so it cannot observe a retained batch:
 its verdict covers only the structural failures (`worker_status`, `errors[]`).
+
+### The SPOOL half's verdict — a pass that FILED NOTHING is never `OK`
+
+The log half above is one of two substrates. The spool half carried the same lie
+from the other side: `_record_capture_status` marked a pass `ok` whenever it
+**attempted** anything (`summary.attempted > 0`), and `store_sync` flipped its own
+`ok` only on a missing credential or an exception escaping `flush_spool`. So a
+pass in which EVERY attempt raised an unclassified failure — and nothing was filed
+— stored `{ok: true, reason: null}` and the health line carried no `store-sync
+FAILED` term at all.
+
+Measured on a box whose CLI resolution fell back to a `python3` without the CLI's
+own dependencies (`ModuleNotFoundError: No module named 'prometheus_client'`):
+
+| | |
+|---|---|
+| attempts | 3,993 |
+| filed | 0 |
+| ledger | `discarded.jsonl` 1.23 MB, every record `entry_failed` |
+| stored status | `{ok: true, reason: null}` |
+
+| Condition | `ok` | `reason` | Where it lands |
+|---|---|---|---|
+| every attempt raised, nothing filed (`FlushSummary.filing_crashed`) | `false` | `entry_failed` | `capture: DRAINING (n queued), store-sync FAILED (entry_failed)` |
+| a pass that FILED NOTHING over a recorded failure, while work can still be filed | holds the prior verdict (`at`/counts still refresh) | prior | the failure is not erased by a pass that produced no filing |
+| a pass that did NOT RUN the spool half (`--no-spool`, consent `declined`) | holds the prior verdict | prior | not running the substrate is not evidence about it |
+| a benign per-file refusal beside an actionable one | `false` | the ACTIONABLE one (a raw read/parse error included) | `no_header_id` cannot mask a crash, and one header-less file cannot demote a real error |
+
+The rule is `filed == 0`, at least one `entry_failed` ledger record, and that count
+at least the attempt count **less `capacity_refusals`** (a capacity refusal retries
+the SAME entry and adds an attempt without adding a filing attempt, so a 429 refusal
+before a crash would otherwise hide it). It is `capacity_refusals`, not
+`capacity_yields`: the refusal that STOPS the pass breaks before the yield counter
+is incremented, so the yield count is short by one on exactly the saturated boxes
+this verdict exists for. There is deliberately **no `attempted > 0` arm** — an entry
+can raise in the steps before its POST (turn read, digest), which records
+`entry_failed` without incrementing `attempted`, and that pass filed nothing and
+crashed everything it touched. `entry_failed` is a DEFERRAL — the entry
+stays on the spool with a backoff (`FlushSummary.lost` excludes it) — so this
+verdict never implies data loss and never blocks a retry; it only stops the
+*report*. Two corollaries the code states in situ:
+
+- a pass that **filed nothing** may not CLEAR a recorded failure (the next
+  sweep after a crash sees only entries inside their backoff, and used to
+  overwrite the verdict with `ok: true`). Self-healing, not sticky: the next pass
+  that files writes `ok` again, and a spool with **nothing left to
+  file** clears the verdict — nothing left to file is not a failure. ⛔ The
+  predicate is `filed == 0`, **not** `attempted == 0`: a pass can attempt entries
+  and still produce no filing — a transport outage defers every POST without
+  raising (#15053), and a `--file` pass touches one session at most — and keying
+  on `attempted` let both of those erase a standing crash (measured: real writer,
+  `attempted=4, deferred=4, filed=0` → `{ok: true, reason: null}` with the crashing
+  entries still on the spool). The hold
+  requires work still WAITING — `deferred` (that entry is still on the spool and can
+  still be filed, however it failed), plus `held_by_backoff`, plus `held_back`
+  MINUS its `probe_refusals` — **or** a pass with no evidence either way
+  (`held_by_claim`, `lost_claim`, `targeted`). Each exclusion is one of two
+  failures and both are
+  measured:
+
+  - **not waiting, so it would pin a red for ever:** `terminal` (never retried),
+    `skipped` (already filed, and it stays on the spool until the ceiling prunes
+    it — the prune runs on the WRITE path, so a quiet box keeps them), and a
+    `probe` entry counted in `held_back` (a drain never files a probe and the prune
+    never evicts an undelivered entry). Also `claim_unavailable`, which is NOT
+    "no evidence": only `held_by_claim` returns before scanning — the unavailable
+    arms fall through to the drain — and the obstruction is durable, so keying a
+    hold on it froze `entry_failed` on an empty spool.
+  - **no evidence, so it would erase the verdict:** `held_by_claim` (returns
+    before scanning — routine contention, since every SessionStart backgrounds a
+    drain), `lost_claim` (entries existed; the pass stopped before touching them),
+    `targeted` (`--file <one>` examines one session and returns for every other
+    entry with **no counter at all** — the pass an operator runs while
+    investigating the red), and the scan's TWO read refusals — `spool_unreadable`
+    (could not LIST the spool) and `meta_unreadable` (the listing worked but the
+    entry metas could not be read). Either one records a discard and returns no
+    metas, so every counter reads "nothing is due" on a pass that examined nothing —
+    measured with `entries` as a regular file (ENOTDIR), and with two real entries
+    whose `.meta.json` were undecodable. A receipt whose spool half never ran at all
+    (`--no-spool`, a consent `declined`) is the same no-evidence case and is covered
+    by the same rule.
+    A spool half that RAISED instead of returning is carried on its own marker
+    (`spool_raised`), not a token: `run_sweep`'s `except Exception` arm persists the
+    exception TEXT (`OSError: … No space left on device`), which no token set can
+    match — without the marker that verdict was erased by the next quiet pass while
+    the `entry_failed` control was held.
+
+  `filed == 0` over an empty spool is permanent, and a red that nothing can
+  clear is the false-BLOCK direction. The write itself is never suppressed: the
+  record must keep advancing `at` and its counts while it holds a verdict, or the
+  line reports a stale backlog for ever. And the held verdict must be one THIS half
+  can vouch for: only the spool's own `entry_failed` is carried. A log-half reason
+  (`node_unavailable`, `no_header_id`) is never held — the log half reports itself on
+  every sweep, so repeating a stale one tells the operator to chase a cause already
+  fixed.
+
+  ⛔ The hold is **not** gated on `receipt["ok"]`. It used to be, on the reasoning
+  that only a successful pass can "disprove" the earlier verdict — true of the log
+  half and false of the spool half. A sweep whose log half failed skipped the hold
+  entirely and overwrote the arming record with its own reason (`node_unavailable`),
+  and since a log token is never carried the next healed sweep wrote
+  `{ok: true, reason: null}` over a crash-looping spool. Measured with three real
+  sweeps: `entry_failed` → `node_unavailable` (log half down) → `ok: true`, with the
+  crashed entry still unfiled. So the spool-token + freshness test decides on every
+  pass, and a co-occurring log failure is deliberately masked in `sweep-status.json`
+  — it survives on that sweep's stderr and in `--json`, while the crash is the thing
+  a later pass can no longer see at all.
+- a **transport outage does not raise** — `_session_post` converts every transport
+  failure into a `PostOutcome` with `ok=false` — so those entries land in
+  `deferred` and this verdict does not fire for them. ⛔ That case is **not
+  reported anywhere** as a VERDICT of its own: a spool-side outage persists
+  `{filed: 0, deferred: 2, discarded: 0}` → `ok: true`, so the spool rule must not
+  be read as covering it. It is tracked by #15053. (What a deferral DOES affect is
+  the hold: a pass that filed nothing is no evidence about a recorded crash, so an
+  outage pass carries the standing `entry_failed` forward instead of clearing it —
+  and a MIXED pass, one raising entry beside one deferred entry, IS a crash verdict
+  from the spool rule, because an entry raised.)
+
+#### REACH — which caller this verdict actually covers (measured, not assumed)
+
+This verdict rides `store_sync`'s spool half, which runs only when the sweep was
+invoked WITHOUT `--no-spool`, and only the shapes below reach it:
+
+| caller | spool half | this verdict |
+|---|---|---|
+| the Pi extension's detached backstop (`tortoise-capture.ts` spawns `store-sync --no-spool`) | **off** | cannot fire here, and — because it writes the SAME `--cursor-dir` — it must not ERASE the manual record either: a non-run spool half is treated as no evidence and the recorded failure is carried |
+| a consent `declined` pass | off | a receipt with no `attempted` key is no evidence, so the recorded failure is carried |
+| a `no_credential` pass | off — but its OWN reason wins | ⛔ NOT carried: this receipt arrives `ok: false`, and the hold is only consulted while `ok` is true, so the persisted reason becomes the credential failure. The standing crash cause is therefore REPLACED, not held |
+| a human/other `tortoise store-sync` (whole spool) | on | fires, persisted to `sweep-status.json` |
+| `tortoise store-sync --file <one session>` | on, TARGETED | computes a verdict for that session only; whether or not the targeted entry was due — **and whether or not it filed it** — it proves nothing about the rest of the spool, so the writer treats it as no evidence and does not clear a recorded failure |
+
+⛔ **The hold needs a release, or the row above is a permanent pin.** On a Pi box
+only the MANUAL invocation runs a whole-spool pass, so once a `--no-spool` sweep
+stops clearing the record, nothing routine would ever observe "nothing left to
+file". The hold is therefore BOUNDED: an entry's backoff never exceeds
+`capture_spool.RETRY_MAX_SECONDS` (6 h), so a held `entry_failed` older than that no
+longer describes anything that can be waiting out a window the crashed pass armed,
+and the next pass replaces it — with a fresh crash verdict if the crash is still
+real, or with `ok` if it is not.
+
+⚠️ The bound ages `held_at`, **not** `at`. `at` is re-stamped on every write
+(deliberately — see the stale-backlog point above), so ageing against it would
+measure the spacing between two consecutive passes rather than the age of the
+verdict, and on a box sweeping faster than the ceiling (the every-session
+`--no-spool` backstop, which is exactly the cadence this bound exists for) it would
+never fire: measured with a fake clock at hourly passes, the verdict was still
+pinned 12 h after it was armed with an `at`-age of 0.00 h at every step. The first
+held write therefore freezes the arming record's `at` into `held_at`, and every
+later held write carries it forward.
+
+The drain that runs on every Pi `SessionStart` is `tortoise session drain` →
+`flush_spool` → `capture_spool._record_capture_status`, whose `attempted > 0`
+arm still writes `state: ok` for a fully crashed pass. So on the AUTOMATED
+cadence this file's `capture: …` line does **not** yet carry a crashed-drain
+verdict — that needs a term on the line itself (the renderer `capture_health` and
+its Pi mirror, pinned together by the cross-leg parity test), which is a separate
+change. Tracked with its measurement as **#15055**. Stated here because the
+earlier claim that the health line "carried no failure term at all" was both
+true and incomplete: it was the MANUAL `store-sync` record that lied in the
+measurement below, and the automated drain's lie is the one still open.
 
 **One refusal is deliberately NOT a failure, and the skip is PER FILE.**
 `window_shrunk` refuses ONE dead file by design (shipping the shorter window would
