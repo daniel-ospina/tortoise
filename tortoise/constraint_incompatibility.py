@@ -742,11 +742,21 @@ _CEILING_NOUN_ADJUNCT = frozenset({
 #: Each of those nouns is a NAME FOR THE VALUE, so a sentence that sets one to a number is
 #: stating this marker's ceiling. The class is closed because these are the nouns a contract
 #: uses for a limit — it is a lexicon, and the residual below is the honest cost of that.
+#: ⛔ A VALUE NOUN MUST **END ITS PHRASE AND INTRODUCE THE NUMBER** (#15045 re-review, P1).
+#: Listing the nouns as "names for the value" was not enough: the regex matched the noun merely
+#: APPEARING, so `the total cost of the rollout`, `the value of the contract` and `the level of
+#: support` each read as a back-reference carrying a value, and a real `35 > 30` was recorded
+#: NOWHERE — measured, 30 of 120 numeric follow-ups that base `de39a8bba55` recorded went silent,
+#: and 12 of 17 realistic rows. The lookahead is what makes the noun the HEAD OF ITS OWN
+#: TERMINAL PHRASE: `the total at 20`, `the bound is 20`, `the level was set to 20`.
+#: ⛔ IT DOES NOT APPLY TO THE PRONOUN ARM — a pronoun needs no complement (`Its maximum is 20`).
 _CEILING_VALUE_ANAPHOR = re.compile(
     r"\b(?:it|its|this|that|these|those"
     r"|the\s+(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum"
     r"|bound|level|amount|value|total|sum|allowance|entitlement|allocation"
-    r"|headcount|count|capacity|share))\b",
+    r"|headcount|count|capacity|share)\b"
+    r"(?=\s*,?\s*(?:at|to|is|was|were|are|shall|will|would|must|should|may|might|can"
+    r"|equals|amounts|comes|stands|remains|stays|becomes|be)\b))",
     re.IGNORECASE)
 
 _CEILING_CARRIES_A_VALUE = re.compile(
@@ -822,7 +832,7 @@ def _statement_prefix_wide(text: str) -> str:
             if bare.lower() in _ABBREVIATIONS:
                 continue
             # ⛔ ANY CAPITALISED TOKEN BEFORE THE STOP IS NOT A SENTENCE END (#15045 re-review,
-            # P0). This asked `len(bare) == 1` — a single INITIAL — so `_statement_prefix` cut the
+            # P0). This asked `len(bare) == 1` — a single INITIAL — so THIS BOUND cut the
             # statement at EVERY unlisted title abbreviation and the value test never saw the
             # stated ceiling. Measured on a 34-title × 8-value sweep at `4d3af98a83a`:
             # **192 of 272 rows fabricated** `12 > 8` on a sentence stating 20, and every one is

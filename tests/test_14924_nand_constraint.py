@@ -6019,14 +6019,17 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         `Sched. 2`), so the uppercase continuation was the one spelling with no row.
 
         ⛔ THE SEAM NOW ASKS THE QUESTION THIS MODULE ALREADY ANSWERS (#15045 review, P1).
-        `_statement_prefix` reuses `_ABBREVIATIONS` / `_WORD_TOKEN_BEFORE` — the clause splitter's
+        `_statement_prefix_wide` reuses `_ABBREVIATIONS` / `_WORD_TOKEN_BEFORE` — the clause splitter's
         own rule, with `Mr. Smith` pinned as NOT a boundary at `:4203` — instead of a second,
         weaker one. Every abbreviation that ends in a LOWERCASE letter (`Mr.`, `Dr.`, `Ms.`,
         `St.`, `Sched.`, `v.`) was in the hole the lookbehind left open, and four of them reached
         this work as measured `12 > 8` fabrications that base is silent on.
 
-        ⛔ MUTANT: drop the `_ABBREVIATIONS` lookup from `_statement_prefix_wide` and the
-        Mr./Dr./Ms./St. rows below mint. ⚠️ THIS MUTANT WAS WRONG TWICE, IN OPPOSITE DIRECTIONS,
+        ⛔ MUTANT: delete the `if bare[:1].isupper(): continue` arm from
+        `_statement_prefix_wide` and the rows below mint. ⚠️ Naming "drop the `_ABBREVIATIONS`
+        lookup" here was ANOTHER mutant that cannot fail: every row in this test puts an
+        abbreviation before a CAPITALISED word, which the capitalised-token rule already refuses,
+        so removing the lexicon reddens NOTHING (measured — the whole file stays green). ⚠️ THIS MUTANT WAS WRONG TWICE, IN OPPOSITE DIRECTIONS,
         and both were measured: it first named "point the value leg at `tail`" while the value leg
         ALREADY read `tail` (a no-op), and the correction then named `_statement_prefix` — the
         NARROW twin — which also does not redden, because the narrow bound never decided a value.
@@ -6046,11 +6049,18 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             "agreed in Acme v. Beta, which set it at 20.",
             "in Art. VI, which sets it at 20.",
             "per Sched. A, which states 20 seats.",
-            # ⛔ THE DESIGNATOR CLASS IS CLOSED BY `_ABBREVIATIONS`, SO EVERY COMMON MEMBER
-            # NEEDS ITS ENTRY (#15045 re-review, P1). `_statement_prefix` ends a statement at a
-            # stop followed by a capitalised word, so `per Exh. Alpha, which sets 20 seats` split
-            # at `per Exh` and the value stated in the marker's OWN sentence was cut away. All
-            # nine were silent on base `de39a8bba55` and minted `12 > 8` on `dae097c1cc`:
+            # ⛔ THESE ROWS ARE GUARDED BY THE CAPITALISED-TOKEN RULE, **NOT** BY
+            # `_ABBREVIATIONS` — AND THEY MUST NOT BE "FIXED" BY ADDING ENTRIES TO IT
+            # (#15045 re-review, P2). An earlier cut of this comment said the designator class
+            # "is closed by `_ABBREVIATIONS`, so every common member needs its entry". That is
+            # the INVERSE of the shipped fix and following it RE-INTRODUCES A MEASURED BUG: these
+            # words are ordinary English nouns, so putting them in the shared lexicon stops a
+            # sentence from ending on them, and a negation in the next sentence then reaches the
+            # next one's share — measured, `… in the annex. Sales takes 70%…` went silent, a real
+            # conflict recorded NOWHERE. `test_a_sentence_ending_in_an_ordinary_word_still_ends
+            # _a_clause` pins that. The seam refuses to end a statement at a CAPITALISED token
+            # (`_statement_prefix_wide`), which covers `per Exh. Alpha` with no vocabulary at all.
+            # All nine were silent on base `de39a8bba55` and minted `12 > 8` on `dae097c1cc`:
             #     Exh. / Ch. / Annex. / App. / Tab. / Vol. / Cl. / Reg. / Co.
             "per Exh. Alpha, which sets 20 seats.",
             "per Ch. Alpha, which sets 20 seats.",
@@ -6489,3 +6499,50 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             assert check_pair(ceiling, "Twelve people need access to the Acme licence.",
                               constraints=[self.CAP20]) is None, (
                 f"a terminator stating a different ceiling was read as 8: {ceiling!r}")
+
+    #: Follow-up sentences that contain a VALUE NOUN but name a DIFFERENT quantity — the noun
+    #: heads its own phrase (`the total cost`, `the value of the contract`), so it is not a
+    #: back-reference to the marker's ceiling. #15045 re-review, P1: matching the noun merely
+    #: APPEARING silenced 30 of 120 numeric follow-ups that base `de39a8bba55` recorded, and 12 of
+    #: 17 realistic rows — a real conflict recorded NOWHERE, the direction this module calls
+    #: worse than a fabrication because `held_pairs` then vetoes the extraction arm's own NAND.
+    NOT_A_BACK_REFERENCE = (
+        "The total cost of the rollout is 5000 dollars.",
+        "The value of the contract is 9000 dollars.",
+        "The level of support is 3 tiers.",
+        "The amount of the fee is 400 dollars.",
+        "The number of sites is 7.",
+        "The capacity of the datacentre is 3 racks.",
+        "The count of tickets last year was 900.",
+    )
+
+    def test_a_value_noun_heading_another_phrase_is_not_a_back_reference(self) -> None:
+        """⛔ A VALUE NOUN MUST END ITS PHRASE AND INTRODUCE THE NUMBER (P1).
+
+        Every row below is a follow-up sentence whose value noun heads a LONGER phrase naming an
+        unrelated quantity. Reading it as a back-reference pulled that unrelated number in and
+        REFUSED a real `35 > 30`, losing the conflict entirely.
+
+        ⛔ MUTANT: remove the `(?=\\s*,?\\s*(?:at|to|is|was|…)\\b)` lookahead from
+        `_CEILING_VALUE_ANAPHOR` and every row goes silent.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        lost = []
+        for tail in self.NOT_A_BACK_REFERENCE:
+            ceiling = f"The Acme licence has 30 seats reserved as the ceiling. {tail}"
+            if check_pair(ceiling, demand, constraints=[self.CAP]) is None:
+                lost.append(tail)
+        assert lost == [], f"an unrelated value noun silenced a real 35 > 30: {lost}"
+
+    def test_a_real_back_reference_still_states_the_ceiling(self) -> None:
+        """…and the narrowing did not break the back-reference it exists for (P1 companion).
+
+        The lookahead applies to the `the <value noun>` arm ONLY. A pronoun needs no complement,
+        so `Its maximum is 20` must still carry the value — and a bare `the bound at 20` must too.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in ("It is 20.", "Its maximum is 20.", "The contract sets the same at 20.",
+                     "The contract sets the ceiling at 20.", "The bound is 20."):
+            ceiling = f"The Acme licence has 8 seats reserved as the ceiling on headcount. {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"a real back-reference stopped carrying its value: {ceiling!r}")
