@@ -1580,19 +1580,34 @@ export async function resolveBlock(
   // N × timeoutMs — a ceiling nobody wrote down. Each attempt gets what is LEFT
   // of the single budget; a chain that runs out is a timeout, which is a
   // no-injection, never an inert install.
-  const deadline = Date.now() + cfg.timeoutMs;
+  //
+  // ⛔ THE BUDGET HANDED TO AN ATTEMPT IS CARRIED, NEVER RE-DERIVED FROM A
+  // SECOND CLOCK READ (#14509). This used to be
+  // `const remaining = deadline - Date.now()` against `deadline = Date.now() +
+  // cfg.timeoutMs`, so ONE millisecond ticking between those two reads made the
+  // FIRST attempt report `timed out after 299ms` for a 300 ms budget — and that
+  // string is what the seam's own timeout detail carries, which made the exact
+  // `300ms` assertion in `tortoise-volunteer.test.ts` non-deterministic (2 of 3
+  // runs red on a green tree). The message is supposed to name the BUDGET the
+  // attempt was given (the only thing an operator can act on), so the budget is
+  // now the configured total minus what completed attempts actually spent: the
+  // first attempt's figure is exactly `cfg.timeoutMs` by construction, and the
+  // one-deadline bound above is preserved because the remainder only shrinks by
+  // time already spent.
+  let remaining = cfg.timeoutMs;
   for (const command of chain) {
-    const remaining = deadline - Date.now();
     if (remaining <= 0) {
       return {
         status: "timeout",
         detail: `the reflex chain spent its ${cfg.timeoutMs}ms budget before ${command}`,
       };
     }
+    const beganAt = Date.now();
     const run = await runReflexCommand(command, prompt, sessionId, remaining, priorContext);
     if (run.timedOut) {
       return { status: "timeout", detail: `${command}: ${run.error}` };
     }
+    remaining -= Date.now() - beganAt;
     if (!run.ok) {
       lastError = `${command}: ${run.error || "non-zero exit"}`;
       continue;

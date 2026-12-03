@@ -969,6 +969,46 @@ test("a TIMEOUT is not an inert install: no breadcrumb, and the chain stops", as
   assert.match(verdict.status === "timeout" ? verdict.detail : "", /timed out after 300ms/);
 });
 
+test("#14509: the timeout names the BUDGET it enforced, not a clock-rounded remainder", async () => {
+  // The row above asserts an EXACT duration against a value the code reports.
+  // Before #14509 that value was `deadline - Date.now()`, re-read after
+  // `deadline = Date.now() + cfg.timeoutMs`: one millisecond ticking between the
+  // two reads made a 300 ms budget report `299ms`, so the row above redded on a
+  // green tree (measured 2 of 3 consecutive runs, #14509) — and, being a
+  // measurement embedded in a failure signature, it could not distinguish "the
+  // timeout path regressed" from "the clock rounded".
+  //
+  // The clock is skewed ON PURPOSE so the defect is DETERMINISTIC rather than
+  // probabilistic: the first `Date.now()` answers truthfully and every later
+  // one is 1 ms ahead. Under the pre-fix `remaining = deadline - Date.now()`
+  // that yields exactly 299 and this row REDs; under a carried budget it is the
+  // configured 300 whatever the clock does between the two reads.
+  const home = tmpHome();
+  const slow = fakeCli(join(home, "bin"), `sleep 5`);
+  const cfgPath = join(home, "tortoise-config.json");
+  writeFileSync(cfgPath, JSON.stringify({ volunteer: { timeoutMs: 300 } }));
+  const realNow = Date.now;
+  let reads = 0;
+  Date.now = () => realNow.call(Date) + (reads++ > 0 ? 1 : 0);
+  const verdict = await resolveBlock(
+    "q",
+    "",
+    readVolunteerConfig({ TORTOISE_COMMAND: slow }, cfgPath),
+    [],
+  ).finally(() => {
+    Date.now = realNow;
+  });
+
+  assert.equal(verdict.status, "timeout");
+  const detail = verdict.status === "timeout" ? verdict.detail : "";
+  assert.match(
+    detail,
+    /timed out after 300ms/,
+    `the detail must name the budget the attempt was GIVEN, not a clock-rounded ` +
+      `remainder — got ${JSON.stringify(detail)}`,
+  );
+});
+
 test("a REFUSED verdict stays out of the canonical slot, but its detail is traceable", async () => {
   // Review finding 3 (P2). The module header claimed a breadcrumb when "every
   // resolved candidate FAILS"; the code deliberately writes none (that class is
