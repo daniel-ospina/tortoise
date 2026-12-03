@@ -1181,11 +1181,22 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # because the next pass reads the marker off the PRIOR RECORD, the hold could
             # not fire a second time. The raise's red therefore survived exactly two
             # passes: enough for the one-following-pass row to look green, not enough for
-            # the bounded (6 h) hold the docs describe. Measured at the arm plus three
-            # quiet passes: `[False, False, True, True]` (four quiet passes ALONE give
-            # `[False, True, True, True]` — the axis matters), against the
+            # the bounded (6 h) hold the docs describe. Measured on the PRE-FIX tree with
+            # the raise armed, one `spool_raised` per write — THE ARM, then three quiet
+            # passes: `[False, False, True, True]`. The red is gone at the SECOND quiet
+            # pass. ⛔ THE ARRAY'S FIRST ELEMENT IS THE ARM, NOT A QUIET PASS — dropping it
+            # from that same run reads `[False, True, True, True]`, so the two vectors are
+            # not interchangeable and a reader who assumes "quiet passes only" will
+            # conclude the marker died a pass later than it did. Against the
             # `entry_failed` control's `[False, False, False, False]`. Carrying it here
             # makes a held record a faithful copy of the class it holds.
+            #
+            # ⛔ AND THE CARRY MUST NOT OUTLIVE THE BOUND: it is inside `held is not None`,
+            # so it only ever runs on a pass that is ALREADY holding, and the hold is
+            # bounded by `_hold_is_fresh` against `held_at`. Measured with a fake clock on
+            # the fixed tree: held through t+5h59, and at t+6h1 the pass publishes
+            # `{ok: true, spool_raised: false, held_at: null}` — the marker is cleared once
+            # the bound expires, so a recovered box cannot inherit a permanent red.
             payload["spool_raised"] = bool(payload["spool_raised"]
                                           or held.get("spool_raised"))
         tmp = _status_tmp_path(target)
