@@ -336,13 +336,28 @@ class TestSearchKnowledgeTagArm:
         return TortoiseSDK.__new__(TortoiseSDK), calls, recorded
 
     def test_retracted_points_are_excluded_by_default(self, monkeypatch):
+        """⛔ EVERY ENDING, not just the literal `retracted` status.
+
+        The #13034 broadening this arm carries (a hand-written `status != "retracted"`
+        became the ONE shared predicate) was ungraded: the fixture held only a
+        `retracted` row, so reverting the arm to `.get("status") != "retracted"` left
+        the whole batch GREEN (measured by the gate review: 1022 passed across the 14
+        files that touch this arm). Each ending below rides a DIFFERENT axis of
+        `is_terminal_status` — a terminal `status`, the `outdated` flag, and the
+        `isClosed` position flag — so a revert to the subset filter reds here.
+        """
         rows = [{"id": "live-1", "status": "live"},
                 {"id": "dead-1", "status": "retracted"},
+                {"id": "sup-1", "status": "superseded"},
+                {"id": "out-1", "status": "live", "outdated": True},
+                {"id": "closed-1", "status": "live", "isClosed": True},
                 {"id": "live-2"}]
         sdk, _, _ = self._sdk(monkeypatch, rows)
         out = sdk.search_knowledge(mode="tag", tag="pricing")
         assert [r["id"] for r in out["results"]] == ["live-1", "live-2"], (
-            "a caller who omits include_retracted (the default) was served the tombstone")
+            "a caller who omits include_retracted (the default) was served an ENDED row "
+            "— a subset filter that only knows the `retracted` spelling is the #13034 "
+            "defect this arm's predicate move exists to close")
         # the envelope describes the population the caller asked for, not the raw tag
         assert out["total"] == 2 and out["hasMore"] is False
 

@@ -271,8 +271,8 @@ async def test_a_union_envelope_tool_is_classified_through_the_envelope(
         events, stdio):
     """A ``-> list[dict] | dict`` tool ships ``{"result": <failure>}`` UNREPAIRED.
 
-    This is the read-through's only non-vacuous producer — the shape
-    ``tortoise_query`` actually has in the registry. FastMCP wraps the result
+    This is the read-through's only non-vacuous producer — the shape the ARCHIVED
+    ``tortoise_query`` carried (``archive/mcp-tools/b12-last-three/``). FastMCP wraps the result
     (``{"result": ...}``, wrap marker set), but the envelope admits a dict
     (``anyOf`` in the generated ``result`` schema), so ``_violates_wrap_envelope``
     answers ``False`` and #8482's repair deliberately does NOT fire

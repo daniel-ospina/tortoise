@@ -281,10 +281,21 @@ def test_n2_mcp_tools_list_serves_no_ask_tool(monkeypatch):
     #   by the eight departures and not by the nine: 26 = 30 - 4. That ninth door moved
     #   the UNFILTERED census instead, and `test_10084_graph_argument_omit_first` derives
     #   that move separately — the two numbers are not interchangeable.
-    # Anything BELOW 26 is unexplained shrinkage and this arm reds on it; lowering the
+    #   ⛔ #11609 lane P12 (the last three doors) archives TWO and registers NOTHING, and
+    #   the two are NOT the same kind of row — which is why this view moves by one, not
+    #   two. `tortoise_query` was `http_policy=True`, so its departure is a straight -1
+    #   (26 -> 25). `tortoise_org_create` was `http_policy=False` — it answered stdio only
+    #   and its handler returns the -32004 HTTP-exclusion refusal — so it was one of the
+    #   exclusion rows, not an advertised one: it moves the exclusion term 4 -> 3 and the
+    #   advertised listing not at all. Re-measured from the registry at this head
+    #   (`TOOL_REGISTRY` 28 live entries, `_get_http_allowed()` 25 advertised, 3 excluded:
+    #   `index_sources_from_directory`, `mine_knowledge_from_directory`,
+    #   `refresh_confidence`), so **25 = 28 - 3**. The third door P12 left standing
+    #   (`tortoise_ingest`) is in both populations and does not move this number.
+    # Anything BELOW 25 is unexplained shrinkage and this arm reds on it; lowering the
     # floor again needs the same kind of recorded reason, never a green run.
 
-    assert len(names) >= 26, f"default surface shrank to {len(names)}"
+    assert len(names) >= 25, f"default surface shrank to {len(names)}"
     # The floor is a proxy for the real invariant, and a proxy cannot tell a
     # recorded consolidation from a silent drop. Pin the invariant itself: the
     # default HTTP listing serves EXACTLY the registry's `http_policy` population

@@ -339,12 +339,20 @@ class TestTools:
         `test_call_create_point` below still CALLS the retired name and still
         passes — that is the shim working, and it is why the two paths are pinned
         separately.
+
+        ⛔ The second representative was `tortoise_query` until #11609 lane P12
+        ARCHIVED it. An archived door is served by NEITHER path — there is no row,
+        no tier and no shim (#11609 owner ruling: outside the approved surface is
+        removed, never forwarded) — so it cannot be asserted here at all. The
+        container the archive points its readers at is the second representative.
         """
         from tortoise.mcp_client import list_tools
 
         tools = list_tools()
         assert "tortoise_create_entity" in tools
-        assert "tortoise_query" in tools
+        assert "tortoise_search_knowledge" in tools
+        assert "tortoise_query" not in tools, (
+            "an archived name answered the advertised surface")
 
     def test_call_create_point(self, client_env):
         from tortoise.mcp_client import call_tool
