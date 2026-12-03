@@ -19603,7 +19603,9 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
     value: bool | None
     if not rest:
         # Assignment-ONLY statement: bash's status is 0 unless the value ran a
-        # command substitution. Nothing after a prefix word is not decidable.
+        # command substitution (measured: `X=1 && exit 0` is rc 0 and the next
+        # line never runs, so the `&&` always fires). Nothing after a prefix word
+        # alone is not decidable.
         if not saw_assignment:
             return None
         if substitution:
@@ -19975,6 +19977,16 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       single-iteration loop), so grading every statement would trade this gap for
       a false RED on correct shell — and the live shape is backstopped by
       `#14999`'s driven class, which reds it (measured);
+    - an `&&`/`||` whose LEFT operand is a SUBSHELL (`( true ) && exit 0`) or an
+      ASSIGNMENT FROM A COMMAND SUBSTITUTION (`HOP=$(curl … || true) && exit 0`,
+      which is the poll preflight's own line plus a suffix). The operand's status
+      is the substitution's last command, and this token walk does not evaluate
+      shell, so the right-hand side stays ungated (both measured `[]`). Declared,
+      not claimed — the realistic live shape is backstopped by `#14999`'s driven
+      class, which reds it. A BARE assignment (`X=1 && exit 0`) IS resolved,
+      because its status is 0 by definition, and a compound operand that CLOSES
+      on this line (`{ true; } && exit 0`, `if true; then :; fi && exit 0`,
+      `for i in 1; do :; done && exit 0`) is graded;
     - a `#` inside a `$( … )` or `${ … }` span is kept as TEXT rather than read
       as a comment: bash's word-start rule is applied outside those spans only.
       `exit 0` in such a span cannot end the step anyway (it runs in a
@@ -20139,9 +20151,22 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                     cond_constant = (arm.body_graded if arm is not None
                                      else None)
                     stack.append(_ReachBlock("else", cond_constant is False,
-                                             reached))
+                                             reached,
+                                             # A resolved-FALSE condition runs the
+                                             # `else` body from its FIRST statement
+                                             # to its LAST; without this the arm took
+                                             # the loop-body rule and only its first
+                                             # statement was graded, so a 2nd-line
+                                             # `exit 0` ran in bash and stayed green
+                                             # (measured).
+                                             all_statements=cond_constant is False))
                 else:
-                    pending = {"graded": reached, "cond": [], "case": False}
+                    pending = {"graded": reached, "cond": [], "case": False,
+                               # An `elif` whose PREDECESSOR resolved TRUE is dead:
+                               # `if true; then :; elif true; then exit 1; fi` never
+                               # enters the second arm (measured: rc 0, next line
+                               # printed), so grading it is the false-RED direction.
+                               "dead": arm is not None and arm.body_graded is True}
                 continue
             if token == "case":
                 finish()
@@ -20164,14 +20189,17 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 cond = pending["cond"] if pending is not None else []
                 reached = (pending["graded"] if pending is not None
                            else _reach_graded_here(stack))
+                dead = bool(pending and pending.get("dead"))
                 # The list machine's verdict carries the OPERATORS; the token
                 # list cannot (a separator is not appended to `cond`), so prefer
-                # the former and fall back to the single-operand rule.
+                # the former and fall back to the single-operand rule. A `dead`
+                # arm (an `elif` behind a predecessor that resolved TRUE) is
+                # `False` whatever its own condition says — bash never enters it.
                 cond_value = (pending.get("value") if pending is not None
                               else None)
                 if cond_value is None:
                     cond_value = _reach_operand_constant(cond)
-                stack.append(_ReachBlock("then", cond_value,
+                stack.append(_ReachBlock("then", False if dead else cond_value,
                                          reached, all_statements=True))
                 pending = None
                 continue
@@ -20951,10 +20979,33 @@ class TestGatedStepsAreReachable:
         # …while an arm the resolved condition never enters stays green, which is
         # what keeps a real if/else guard from reding the suite.
         for before in ("if true; then :; else exit 0; fi",
-                       "if false; then exit 0; else :; fi"):
+                       "if false; then exit 0; else :; fi",
+                       # `elif` behind a predecessor that resolved TRUE is DEAD:
+                       # bash never enters it (`if true; then :; elif true; then
+                       # exit 1; fi` is measured rc 0 with the next line printed),
+                       # so grading it tells a maintainer to delete a correct line.
+                       "if true; then :; elif true; then exit 1; fi",
+                       "if true; then :; elif [ -z \"$X\" ]; then exit 1; fi"):
             assert not self._reach_disarms(before), (
-                f"{before!r} never runs its `exit 0`, so grading it is the "
+                f"{before!r} never runs its `exit`/`break`, so grading it is the "
                 "false-RED direction.")
+        # …and a RESOLVED-FALSE `else` body runs from its first statement to its
+        # last: `if false; then :; else` / `echo hi` / `exit 0` / `fi` exits
+        # (measured), so only that arm gets the every-statement rule.
+        assert self._reach_disarms(
+            "if false; then :; else\n  echo hi\n  exit 0\nfi") == [(2, "exit 0")]
+        # …and an `elif` whose predecessor did NOT resolve still grades.
+        assert self._reach_disarms(
+            "if false; then :; elif true; then exit 1; fi") == [
+            (0, "if false; then :; elif true; then exit 1; fi")]
+        # A BARE assignment is a command with status 0, so `X=1 && exit 0` runs
+        # the exit (measured) — the prefix loop used to leave nothing to compare
+        # and report the operand as unknown.
+        for before in ("X=1 && exit 0", "MAX_ATTEMPTS=3\nX=1 && exit 0",
+                       "X=1; Y=2 && exit 0"):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` (an assignment's status is 0, so "
+                "`&&` fires), but the helper reported no disarm.")
 
     def test_the_declared_residuals_stay_green(self):
         """Declared, not claimed: the shapes the docstring puts out of scope.
@@ -21022,6 +21073,12 @@ class TestGatedStepsAreReachable:
                 # still stdin text (measured: `ln.strip()` ended the skip and
                 # graded a line bash never ran).
                 "cat <<EOF\n  EOF\nexit 0\nEOF",
+                # An operand whose status needs EVALUATION: a subshell and an
+                # assignment from a command substitution (`HOP=$(curl … || true)
+                # && exit 0` is the poll preflight's own line plus a suffix).
+                # Backstopped by `#14999`'s driven class; declared in the docstring.
+                "( true ) && exit 0",
+                "HOP=$(curl -s x || true) && exit 0",
                 # A heredoc opened INSIDE an expansion: the body is still stdin
                 # text (`x=$(cat <<EOF` / `exit 0` / `EOF` / `)` runs nothing).
                 "x=$(cat <<EOF\nexit 0\nEOF\n)",
