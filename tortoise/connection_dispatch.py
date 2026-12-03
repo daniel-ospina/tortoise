@@ -199,6 +199,22 @@ NLI_CONSTRAINT = "incompatible_under_constraint"
 #: stated relations rather than from operator rows and so is not covered here.
 NAND_WRITING_VERDICTS: frozenset[str] = frozenset({NLI_CONTRADICTION, NLI_CONSTRAINT})
 
+#: A STATE CHANGE, not a contradiction (#14924). "The office is in Lisbon" then "we
+#: moved to Porto" does not make the first false — it stops being the CURRENT value.
+#: The write for this verdict is a SUPERSESSION (CORRECTS), never a NAND: the owner
+#: ruling on the issue is *"logic contradicts, state supersedes"*, and a NAND here
+#: would drag the older claim's belief down as if it had been wrong.
+NLI_SUPERSEDE = "supersedes"
+
+#: The change markers a replacement must be ARGUED by. ⛔ Arrival order is never one of
+#: them: a later statement does not win by being later, which is the difference between
+#: recording a state change and accepting new information as fact.
+CHANGE_MARKERS: tuple[str, ...] = (
+    "now", "no longer", "moved", "moves", "relocated", "changed", "changes",
+    "switched", "switch", "actually", "updated", "replaced",
+    "revised", "corrected", "cancelled", "canceled", "has moved", "has relocated",
+)
+
 #: The COSINE BASELINE's threshold — reported, never decisive.
 #:
 #: ``#14911``'s ``T-nand`` tier exists to compare the two mechanisms, and the
@@ -1687,6 +1703,14 @@ def nand_candidates(embed_list: Mapping,
             "no cardinality hint is recorded for this batch")
     if _decls is not None:
         for _scope in kept:
+            # ⛔ ONE CAPTURE IS ONE SOURCE. Every assertion in a batch came from the same
+            # session/document, so a state change inside it is the same author updating
+            # its own earlier value — the standing a replacement must have. CROSS-source
+            # supersession needs the source identity this path does not carry, which is
+            # why "two different sources disagreeing is a conflict, never a replacement"
+            # is unaffected: that decision is made per capture, and the source identity
+            # is what the caller supplies when it has one.
+            _scope.setdefault("same_author", True)
             _scope["cardinality"] = _cardinality_for_entities(
                 _scope.get("subject") or (), _kinds, _decls)
             # kept for the per-PAIR fallback: a `shared_entity` scope is keyed on ONE
@@ -1985,6 +2009,16 @@ def _triage_one(
                     declared_relations())
         except Exception:
             pass
+    # ⛔ THE MARKER MUST BE ON **b** — THE REPLACING SIDE. Searching both sides made the
+    # DIRECTION positional: with the marker only on `a`, the pair still recorded
+    # "b replaces a", the evidence sentence said "the second statement … carries …"
+    # (false), and the record closed the interval the wrong way round — the fresh value
+    # marked superseded and the stale one left live. A change is only evidence about the
+    # side that states it.
+    change_marker = frozenset(
+        marker for marker in CHANGE_MARKERS
+        if re.search(r"\b" + re.escape(marker) + r"\b",
+                     str(b.get("content") or "").lower()))
     constraint_verdict = None
     try:
         from .constraint_incompatibility import check_pair
@@ -2088,6 +2122,23 @@ def _triage_one(
                          f"same ({sorted(answer_a - cue_tokens)}), so the "
                          "two sides cannot both be true")}
         stats["scope"] += 1
+    elif change_marker and not (cue_a or cue_b) and bool(scope.get("same_author", True)):
+        # ── the STATE leg (#14924) ─────────────────────────────────────────
+        # ⛔ AFTER the stated-denial band AND gated on NO negation cue. Being after the
+        # band is not enough on its own: the band only decides a pair it can LOCALISE,
+        # so "the battery is replaceable" / "it has now been sealed, so it is not
+        # replaceable" fell through to here and became a supersession — measured. A
+        # negation cue on either side means one side DENIES, and a denial is evidence
+        # while this leg is an inference.
+        record |= {
+            "verdict": NLI_SUPERSEDE, "label": NLI_SUPERSEDE,
+            "band": "change", "rung": "change",
+            "evidence": (f"the second statement is a STATE CHANGE, not a denial — it "
+                         f"carries {sorted(change_marker)} and comes from the same "
+                         "source, so it replaces the earlier value instead of "
+                         "contradicting it"),
+        }
+        stats["supersede"] = stats.get("supersede", 0) + 1
     else:
         offered = list(NLI_LABELS)
         answer, rung, choice = _ask(
@@ -2461,7 +2512,20 @@ def dispatch_connections(
         else:
             relations.append(conn.as_relation())
     # NAND lands as the operator the NLI triage chose — the SAME shape S5 emits.
+    supersede_pairs: list[dict] = []
     for verdict in nand_verdicts:
+        if verdict.get("verdict") == NLI_SUPERSEDE:
+            # ⛔ A SUPERSESSION IS NOT A NAND: it rides the `supersessions` channel
+            # (CORRECTS), so the older claim keeps its own belief and stops being the
+            # CURRENT value. Content, not ids — the ids do not exist until the capture
+            # writes the points, and the caller resolves them there.
+            supersede_pairs.append({
+                "superseded_content": str(verdict.get("a") or ""),
+                "supersedes_by_content": str(verdict.get("b") or ""),
+                "reason": str(verdict.get("evidence") or "")})
+            stats["bands"][FAMILY_NAND]["supersede"] = (
+                stats["bands"][FAMILY_NAND].get("supersede", 0) + 1)
+            continue
         # ⛔ ONE gate, and it is the shared one: a verdict that may not write is
         # skipped here, so this loop and the triage cannot disagree about what `held`
         # means. ⛔ AND THE OTHER ARM IS VETOED RATHER THAN TRUSTED (#14978 review
@@ -2476,9 +2540,23 @@ def dispatch_connections(
         # The triage's evidence (rung, cosine, the competing answers) rides the
         # ``nand`` record, which is where a reader looks for it; putting it on
         # the operator row would be a field no writer consumes.
-        operators.append({"src": str(verdict.get("a")),
-                          "dst": str(verdict.get("b")),
-                          "op_type": "NAND"})
+        _row = {"src": str(verdict.get("a")),
+                "dst": str(verdict.get("b")),
+                "op_type": "NAND"}
+        # ⛔ A constraint-derived NAND NAMES ITS CONSTRAINT, and the operator's label is
+        # the only graph-visible slot for it (the audit's class (d) is defined as
+        # recording WHICH constraint). ⚠️ TWO stated costs, both measured: the write
+        # path's idempotency guard keys on `(op_type, src, dst)` and is LABEL-BLIND, so
+        # a second, DIFFERENT constraint on the same pair is absorbed by the first
+        # (`constraint:alpha` then `constraint:beta` → one operator, `alpha`); and the
+        # declared-relation leg reports an `undeclared_relation` WARNING for the label
+        # on every such write (warn-not-block). Both are the price of the graph being
+        # able to say which constraint made the NAND true, and both are accepted rather
+        # than hidden — an unnamed constraint-derived NAND is not class (d) at all.
+        _constraint = (verdict.get("constraint") or {}).get("constraint")
+        if _constraint:
+            _row["label"] = f"constraint:{_constraint}"[:200]
+        operators.append(_row)
         stats["bands"][FAMILY_NAND][verdict.get("band") or "scope"] = (
             stats["bands"][FAMILY_NAND].get(verdict.get("band") or "scope", 0)
             + 1)
@@ -2490,6 +2568,7 @@ def dispatch_connections(
         "operators": operators,
         "decisions": [c.as_record() for c in decisions],
         "nand": nand_verdicts,
+        "supersede_pairs": supersede_pairs,
         "stats": stats,
         "warnings": warnings,
     }
