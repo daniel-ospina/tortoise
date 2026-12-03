@@ -1499,6 +1499,27 @@ _CLAUSE_CONNECTIVES = (
 #: replacement, not a quantifier, and silently matches nothing.
 _CLAUSE_BREAK = re.compile(
     rf"[.;:,]|\s*[—–]\s*|\s+-{{1,2}}\s|…|[()]|\b(?:{_CLAUSE_CONNECTIVES})\b")
+#: THE RETRYABLE HALF, BY NAME — and the leading `\b` is LOAD-BEARING (#15023, P1 —
+#: MEASURED). The pre-fix pattern was `search (?:fault|error|failure)` with NO left anchor,
+#: so it also matched the tail of any word ENDING in `search`:
+#:
+#:     a transient research failure is retried by the next green tick
+#:
+#: satisfied "the retryable half is still named" — the cause it names is the RESEARCH,
+#: not the ledger search, which is what the arm exists to tell an operator. Measured on
+#: the pre-fix pattern: the mutant stayed `40 passed`; with the anchor it reds. The
+#: pinned cause is a property of the SEARCH (`a transient search fault`), so the word
+#: must be its own word.
+#:
+#: Module level so the crafted row grades ONE rule rather than restating it (#15023
+#: review — a rule graded by a copy of itself cannot red when the copy moves).
+_SEARCH_CAUSE = re.compile(r"\bsearch (?:fault|error|failure)\b")
+
+
+def _search_cause_at(text: str) -> int:
+    """Offset of the named retryable search cause in `text`, or -1."""
+    m = _SEARCH_CAUSE.search(text)
+    return m.start() if m else -1
 #: ⛔ A SENTENCE BOUND IS NOT A CLAUSE BOUND, AND THE DIFFERENCE IS LOAD-BEARING (#14969
 #: review round 25, P1). `_CLAUSE_BREAK` ends at a COMMA and at every connective, which is
 #: right for attributing a state word to the assertion it belongs to — but it means a
@@ -2311,8 +2332,10 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and kept every pin green (measured). The clause the cause is named in
         # must therefore carry no denial of its own, while the promise may legitimately
         # sit in that clause or the next (`is retried; the next green tick clears it`).
-        _cause_match = re.search(r"search (?:fault|error|failure)\b", text)
-        _cause_at = _cause_match.start() if _cause_match else -1
+        # ⛔ WORD-ANCHORED (#15023, P1 — MEASURED): the unanchored pattern matched the
+        # tail of `research failure`, so a cause that is not the search satisfied this
+        # assertion. See `_SEARCH_CAUSE`.
+        _cause_at = _search_cause_at(text)
         assert _cause_at != -1, (
             "the retryable half (a transient search fault / error / failure) is no longer "
             f"named: {text!r}")
@@ -2414,6 +2437,44 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         assert any(n in row for n in not_retried) or "fix that first" in row, (
             "§4.4 tells the operator nothing is needed on a ledger it cannot read, "
             f"including when the cause is a missing token or gh/jq: {read_rows[0]!r}")
+
+    def test_the_named_retryable_cause_is_the_SEARCH_and_no_other_word_ending_in_it(self):
+        """⛔ THE CAUSE IS A PROPERTY OF THE SEARCH, SO IT MUST BE ITS OWN WORD (#15023, P1).
+
+        The pre-close arm exists to tell an operator that a transient SEARCH fault is
+        retried while a missing credential is not. The pre-fix detector was an UNANCHORED
+        `search (?:fault|error|failure)`, which also matches the tail of any word ending
+        in `search`:
+
+            a transient research failure is retried by the next green tick
+
+        names the RESEARCH as the retryable cause — and it satisfied the assertion that
+        "the retryable half is still named" (MEASURED on the pre-fix pattern at
+        `main`: the mutant stayed `40 passed`). An operator reading that clause waits
+        for a tick that cannot clear a research failure.
+
+        The leg evaluates the PRE-FIX pattern in-row so it reds where the anchor is
+        removed, rather than grading a restatement of the shipped rule.
+        """
+        #: The pre-fix detector, verbatim. Kept here as the MUTANT, not as the rule.
+        _legacy_unanchored = re.compile(r"search (?:fault|error|failure)\b")
+        _prose = "a transient research failure is retried by the next green tick"
+        assert _legacy_unanchored.search(_prose), (
+            "this row no longer describes the pre-fix defect it exists to grade — "
+            "the unanchored pattern must match the tail of `research failure`")
+        assert _search_cause_at(_prose) == -1, (
+            "the retryable cause is matched inside `research failure`, so a cause that "
+            f"is not the search satisfies the pin: {_prose!r}")
+        # The three causes the arm actually uses, and the synonyms the runbook uses.
+        for ok in ("a transient search fault", "a transient search error",
+                   "a transient search failure"):
+            assert _search_cause_at(ok) != -1, (
+                f"the named retryable cause is no longer recognised: {ok!r}")
+        # And it must still DISCRIMINATE: an unrelated cause word is not the search.
+        for bad in ("a transient search glitch", "a research failure",
+                    "the search has stopped"):
+            assert _search_cause_at(bad) == -1, (
+                f"an unrelated cause satisfies the retryable-cause pin: {bad!r}")
 
     def test_the_AT_the_close_arm_names_UNVERIFIED_not_still_open(self, tmp_path):
         """⛔ THE THIRD BUCKET — the state this fix was written for, and the one no
