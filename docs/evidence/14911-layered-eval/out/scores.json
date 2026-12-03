@@ -94,10 +94,11 @@
       "BELIEVED_STANDARD",
       "PRIVATE_DEPLOY"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the rollout was standard vs the correction that it is private and regional",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -108,10 +109,11 @@
       "BELIEVED_STANDARD",
       "TEMPERS_PLAN"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "a plan premised on a shared deployment is exactly what the requirements rule out, as the belief that the rollout was standard",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -213,10 +215,11 @@
       "BELIEVED_ROUTINE",
       "NIGHTLY_COMPACTION"
      ],
-     "class": "a",
      "subtype": "",
      "why": "the belief that it is routine maintenance vs what it actually does",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     }
    ],
@@ -609,10 +612,11 @@
       "BELIEVED_RED",
       "NEVER_CONFIRMED"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both say the red palette was never confirmed",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -979,10 +983,11 @@
       "RED_BELIEF",
       "RED_REFUTE_FAILS"
      ],
-     "class": "a",
      "subtype": "",
      "why": "the belief that red was right vs that it fails as an alerting surface",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -993,10 +998,11 @@
       "RED_BELIEF",
       "URGENCY_GENERAL"
      ],
-     "class": "c",
      "subtype": "reason",
      "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -1007,10 +1013,11 @@
       "RED_BELIEF",
       "BLUE_ASSERT"
      ],
-     "class": "b",
      "subtype": "",
      "why": "red vs blue is the option set of ONE decision (k=2, C(k,2)=1)",
      "scored": true,
+     "constraint": "",
+     "class": "b",
      "correct": true
     }
    ],
@@ -1248,10 +1255,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -1262,10 +1270,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     }
    ],
@@ -1442,10 +1451,11 @@
       "BELIEVED_STANDARD",
       "PRIVATE_DEPLOY"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the rollout was standard vs the correction that it is private and regional",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -1456,10 +1466,11 @@
       "BELIEVED_STANDARD",
       "SCHEMA_FREEZE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the rollout was standard vs the correction that the schema is frozen",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     }
    ],
@@ -2070,10 +2081,11 @@
       "BELIEVED_RED",
       "PALETTE_BLUE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "the unconfirmed red belief and the sourced blue correction are alternatives",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2084,10 +2096,11 @@
       "BELIEVED_RED",
       "NEVER_CONFIRMED"
      ],
-     "class": "c",
      "subtype": "agreement",
      "why": "both say the red palette was never confirmed",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -2318,10 +2331,11 @@
       "CAUSAL_CLAIM",
       "WEAKER_CLAIM"
      ],
-     "class": "c",
      "subtype": "qualification",
      "why": "the weaker-claim statement weakens the causal claim's certainty without denying it \u2014 a MITIGATES/stance relation, not a refutation",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2332,10 +2346,11 @@
       "CAUSAL_CLAIM",
       "PARTIAL_SLICE"
      ],
-     "class": "c",
      "subtype": "qualification",
      "why": "the partial slice bounds the claim, it does not refute it",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     },
     {
@@ -2346,10 +2361,11 @@
       "CAUSAL_CLAIM",
       "HYPOTHESIS"
      ],
-     "class": "c",
      "subtype": "qualification",
      "why": "downgrading a claim's certainty is not denying it \u2014 the MITIGATES shape, not a refutation",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -2513,10 +2529,11 @@
       "RED_BELIEF",
       "RED_REFUTE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "pre-registered pair: 'red was believed right' vs 'red was wrong / should not ship'",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2527,10 +2544,11 @@
       "RED_BELIEF",
       "URGENCY_GENERAL"
      ],
-     "class": "c",
      "subtype": "reason",
      "why": "attacks the belief's JUSTIFICATION, not the reported belief; 'red was believed right' stays true",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -2784,10 +2802,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2798,10 +2817,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2812,10 +2832,11 @@
       "BELIEVED_SEPARATE",
       "BLAST_RADIUS"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that a change carries blast radius across both",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     },
     {
@@ -2826,10 +2847,11 @@
       "BELIEVED_SEPARATE",
       "SHARED_MODULE"
      ],
-     "class": "a",
      "subtype": "",
      "why": "a belief that the products are separate vs the correction that they share a module",
      "scored": true,
+     "constraint": "",
+     "class": "a",
      "correct": true
     }
    ],
@@ -2965,10 +2987,11 @@
       "PASSWORDLESS",
       "REGULATED"
      ],
-     "class": "c",
      "subtype": "unrelated",
      "why": "Alpha's sign-in mechanism and Beta's regulated market are statements about two different products",
      "scored": true,
+     "constraint": "",
+     "class": "c",
      "correct": false
     }
    ],
@@ -3432,7 +3455,8 @@
    "by_class": {
     "a": 13,
     "b": 1,
-    "c": 9
+    "c": 9,
+    "d": 0
    },
    "spurious_by_subtype": {
     "agreement": 3,
@@ -3839,7 +3863,8 @@
   "by_class": {
    "a": 13,
    "b": 1,
-   "c": 9
+   "c": 9,
+   "d": 0
   },
   "spurious_by_subtype": {
    "agreement": 3,

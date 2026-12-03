@@ -7316,3 +7316,192 @@ class TestASingleValuedSlotIsNotATwoValueStore:
         assert len(kept) == 2 and drops == [], (
             f"one_to_many narrowed the SOURCE end and deleted true facts: "
             f"{[d.reason for d in drops]}")
+
+
+class TestTheStateChannelIsWiredEndToEnd:
+    """⛔ The first version of this change emitted `supersede_pairs` from the dispatch and
+    read `embed_list["supersede_pairs"]` in the payload builder — with NO HOP BETWEEN
+    THEM. A state change wrote no NAND (correct) and no CORRECTS (wrong), dropped with no
+    warning: strictly worse than before. Both halves are pinned here."""
+
+    def test_the_dispatch_output_is_merged_onto_the_capture_batch(self) -> None:
+        import inspect
+
+        from tortoise import extractor_v2
+
+        source = inspect.getsource(extractor_v2)
+        assert 'complete_list["supersede_pairs"]' in source, (
+            "the merge hop is missing — the dispatch decides on content and the payload "
+            "builder reads the merged list, so without it the channel is dead")
+        assert 'embed_list.get("supersede_pairs")' in source, (
+            "nothing reads the merged channel in the payload builder")
+
+    def test_the_payload_resolution_maps_contents_to_this_captures_points(self) -> None:
+        from tortoise.extractor_v2 import _resolve_dispatch_supersessions
+
+        points = [{"id": "pt_old", "content": "The office is in Lisbon."},
+                  {"id": "pt_new", "content": "We moved the office to Porto."}]
+        pairs = [{"superseded_content": "The office is in Lisbon.",
+                  "supersedes_by_content": "We moved the office to Porto.",
+                  "reason": "state change"}]
+        warnings: list[str] = []
+        records = _resolve_dispatch_supersessions(points, pairs, set(), warnings)
+        assert records == [{"superseded": "pt_old", "supersedes_by": "pt_new",
+                            "evidence": "state change"}], records
+        assert warnings == []
+
+    def test_an_unresolvable_side_is_reported_and_never_minted(self) -> None:
+        from tortoise.extractor_v2 import _resolve_dispatch_supersessions
+
+        points = [{"id": "pt_old", "content": "The office is in Lisbon."}]
+        pairs = [{"superseded_content": "The office is in Lisbon.",
+                  "supersedes_by_content": "We moved the office to Porto."}]
+        warnings: list[str] = []
+        assert _resolve_dispatch_supersessions(points, pairs, set(), warnings) == []
+        assert warnings and "could not be resolved" in warnings[0]
+
+class TestAConstraintDerivedNANDFinallyNamesItsConstraintInTheGraph:
+    """Class (d) is defined as *must record WHICH constraint*, and the operator's
+    `label` is the only graph-visible slot for it. Without this the audit could not
+    credit a correct constraint-derived NAND from the graph at all."""
+
+    def test_the_operator_row_carries_the_constraint_label(self) -> None:
+        from tortoise.connection_dispatch import dispatch_connections
+
+        batch = {"points": [
+            {"content": "Fund A takes 60% of the 2027 budget.",
+             "about_entities": ["2027 budget"]},
+            {"content": "Fund B takes 70% of the 2027 budget.",
+             "about_entities": ["2027 budget"]},
+        ], "events": [], "entities": [{"name": "2027 budget", "kind": ""}],
+            "operators": [], "relations": []}
+        out = dispatch_connections(batch)
+        nands = [o for o in out["operators"] if o["op_type"] == "NAND"]
+        assert len(nands) == 1, out["operators"]
+        assert nands[0]["label"] == "constraint:implicit:share_of_one_whole"
+        # ⛔ a STATED contradiction carries NO label — the write key stays as it was for
+        # every row that is not constraint-derived. (The first version of this line
+        # compared two constants and could never fail.)
+        stated = {"points": [
+            {"content": "The battery is replaceable.", "about_entities": ["battery"]},
+            {"content": "The battery is not replaceable.",
+             "about_entities": ["battery"]},
+        ], "events": [], "entities": [{"name": "battery", "kind": ""}],
+            "operators": [], "relations": []}
+        stated_nands = [o for o in dispatch_connections(stated)["operators"]
+                        if o["op_type"] == "NAND"]
+        assert stated_nands, "the stated contradiction did not write"
+        assert "label" not in stated_nands[0], stated_nands[0]
+
+    def test_the_scorer_reads_the_label_as_class_d(self) -> None:
+        import importlib.util
+        from pathlib import Path
+
+        path = (Path(__file__).resolve().parent.parent
+                / "docs/evidence/14911-layered-eval/score_tiers.py")
+        spec = importlib.util.spec_from_file_location("score_tiers_under_test", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert module._constraint_label(
+            {"label": "constraint:implicit:share_of_one_whole"}) == \
+            "implicit:share_of_one_whole"
+        assert module._constraint_label({"label": ""}) == ""
+        assert module._constraint_label({}) == ""
+
+    def test_the_marker_must_be_on_the_REPLACING_side(self) -> None:
+        """⛔ DIRECTION IS EVIDENCE, NOT LIST ORDER. Searching both sides for the marker
+        made "b replaces a" positional: with the marker only on the FIRST statement the
+        pair still recorded a supersession, the evidence sentence said "the second … carries
+        …" (false), and the record closed the interval the wrong way — the FRESH value
+        marked superseded and the STALE one left live. No downstream guard can see that
+        (both points share one session window)."""
+        from tortoise.connection_dispatch import dispatch_connections
+
+        def pairs(first: str, second: str) -> list:
+            batch = {"points": [
+                {"content": first, "about_entities": ["office"]},
+                {"content": second, "about_entities": ["office"]},
+            ], "events": [], "entities": [{"name": "office", "kind": ""}],
+                "operators": [], "relations": []}
+            return dispatch_connections(batch)["supersede_pairs"]
+
+        assert len(pairs("The office is in Lisbon.",
+                         "We moved the office to Porto.")) == 1
+        assert pairs("We moved the office to Porto.",
+                     "The office is in Lisbon.") == []
+
+class TestAStateChangeSupersedesAndIsNotANAND:
+    """#14924 owner ruling — *logic contradicts, state supersedes*. "The office is in
+    Lisbon" then "we moved to Porto" leaves the first TRUE and stops it being the
+    CURRENT value, so a NAND there drags a claim nobody refuted."""
+
+    @staticmethod
+    def _batch(old: str, new: str) -> dict:
+        return {"points": [
+            {"content": old, "about_entities": ["office"]},
+            {"content": new, "about_entities": ["office"]},
+        ], "events": [], "entities": [{"name": "office", "kind": ""}],
+            "operators": [], "relations": []}
+
+    def test_a_change_marker_supersedes_and_writes_no_nand(self) -> None:
+        from tortoise.connection_dispatch import dispatch_connections
+
+        out = dispatch_connections(self._batch(
+            "The office is in Lisbon.", "We moved the office to Porto."))
+        assert len(out["supersede_pairs"]) == 1, out["supersede_pairs"]
+        assert out["supersede_pairs"][0]["superseded_content"].startswith("The office")
+        assert [op for op in out["operators"] if op["op_type"] == "NAND"] == []
+        assert out["stats"]["bands"]["nand"]["supersede"] == 1
+
+    def test_two_values_with_no_change_marker_are_NOT_a_replacement(self) -> None:
+        """Arrival order is never an argument: without a marker the pair is a plain
+        disagreement about one value, which is a conflict — and the token band decides
+        that, not the state leg."""
+        from tortoise.connection_dispatch import dispatch_connections
+
+        out = dispatch_connections(self._batch(
+            "The office is in Lisbon.", "The office is in Porto."))
+        assert out["supersede_pairs"] == []
+
+    def test_a_different_author_cannot_replace(self) -> None:
+        """⛔ Inside one capture every assertion shares a source. Where the caller KNOWS
+        the two sides come from different sources, the state leg must stay silent: two
+        sources disagreeing is a conflict, never a replacement."""
+        from tortoise.connection_dispatch import nand_candidates, triage_pairs
+
+        batch = self._batch("The office is in Lisbon.", "We moved the office to Porto.")
+
+        def decider(items):
+            return {items[0][0]: "neutral"}, {}
+
+        scopes = nand_candidates(batch, batch["entities"])
+        for scope in scopes:
+            scope["same_author"] = False
+        verdicts, _ = triage_pairs(scopes, decider=decider)
+        assert all(v["verdict"] != "supersedes" for v in verdicts), verdicts
+
+    def test_the_supersession_record_carries_the_reason(self) -> None:
+        from tortoise.connection_dispatch import NLI_SUPERSEDE, nand_candidates, triage_pairs
+
+        batch = self._batch("The office is in Lisbon.", "We moved the office to Porto.")
+        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]),
+                                   decider=lambda items: ({items[0][0]: "neutral"}, {}))
+        assert verdicts[0]["verdict"] == NLI_SUPERSEDE
+        assert "STATE CHANGE" in verdicts[0]["evidence"]
+        assert verdicts[0]["band"] == "change"
+
+    def test_a_genuine_denial_outranks_a_change_word(self) -> None:
+        """⛔ ORDERING PIN. The state leg was first placed BEFORE the stated-denial band,
+        and it turned a genuine reversal (*"retries 5xx"* / *"no longer retries 5xx"*)
+        into a supersession — a real contradiction downgraded because the sentence also
+        carried a change word. A denial is evidence; the state leg is an inference."""
+        from tortoise.connection_dispatch import NLI_CONTRADICTION, nand_candidates, triage_pairs
+
+        batch = {"points": [
+            {"content": "The retry policy retries 5xx responses.",
+             "about_entities": ["retry policy"]},
+            {"content": "The retry policy no longer retries 5xx responses.",
+             "about_entities": ["retry policy"]},
+        ], "events": [], "entities": [{"name": "retry policy", "kind": ""}]}
+        verdicts, _ = triage_pairs(nand_candidates(batch, batch["entities"]))
+        assert verdicts[0]["verdict"] == NLI_CONTRADICTION, verdicts[0]
