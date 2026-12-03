@@ -14,7 +14,7 @@ It measures, on THIS box:
   1. the differential — the shipped placement vs the tagged one over seeded
      random pages (chains, cycles, self-naming rows, absent successors,
      duplicate/empty ids, `page_limit` over `-1 … n+1`);
-  2. the three 30 000-row shapes through `StateRanker.rerank` — the widest
+  2. the four 30 000-row shapes through `StateRanker.rerank` — the widest
      REACHABLE pool (`_recall_state` reads `max(limit * 3, 30)` with
      `limit <= 10000`), where a single chain used to spend 160.96 s against
      #3834's 10 s wait bound;

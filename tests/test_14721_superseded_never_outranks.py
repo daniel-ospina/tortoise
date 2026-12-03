@@ -39,6 +39,8 @@ import random
 import sys
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import tortoise.ranking as ranking
@@ -860,7 +862,9 @@ def test_an_infinite_page_limit_is_served_like_the_shipped_guard():
     is this file's authority for the equivalence claim — a pin on our own new
     guard would only restate it.
 
-    `nan` is NOT pinned, and that is a stated DEVIATION from this file's own
+    `nan` is NOT pinned HERE — it has its own pin,
+    `test_an_unordered_page_limit_is_refused_rather_than_served`, because it is a
+    stated DEVIATION from this file's own
     reference: the shipped body's SINGLE `there >= page_limit` guard falls
     through for `nan` (measured: `_reference_placement(page_limit=nan)` does not
     raise and returns the SAME order as `page_limit=None` — the whole page
@@ -868,7 +872,7 @@ def test_an_infinite_page_limit_is_served_like_the_shipped_guard():
     comparison, not a rule. `origin/main` (post-#15076)
     raised `TypeError` there instead (`tag[nan]`), and this branch raises
     `ValueError`: an unordered limit is REFUSED rather than given a meaning, so
-    no pin asserts one.
+    no pin asserts a *meaning* for it — the separate pin asserts the refusal.
     """
     rows = _page(6, shape="chain")
     for page_limit in (math.inf, -math.inf):
@@ -878,6 +882,58 @@ def test_an_infinite_page_limit_is_served_like_the_shipped_guard():
                ranking._superseded_below_successor([dict(r) for r in rows],
                                                    page_limit=page_limit)]
         assert got == want, (page_limit, want, got)
+
+
+def test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard():
+    """An `int` of ANY magnitude is a limit the shipped guard answered.
+
+    ⛔ THE REGRESSION THIS PINS: a normalisation that converts the limit to a
+    float BEFORE comparing it against the page re-opens the `±inf` bug one value
+    class over. Both `math.isinf()` and `math.ceil()` convert through
+    `PyFloat_AsDouble`, so `10**400` — a perfectly ordinary `int`, and the
+    declared type of `StateRanker.rerank(page_limit=…)` — raises
+    `OverflowError` where `origin/main`'s `page_limit >= n` (an int↔int
+    comparison) answered. Measured on the round-3 head: `origin/main` returned
+    `None` for `10**400` and `-2` for `-10**400`; the `ceil`-only head raised for
+    both.
+
+    Pinned against the shipped body (this file's reference), not against our own
+    guard — a pin on our own arithmetic would only restate it. The mutant that
+    reds this is "normalise with `isinf`/`ceil` before comparing the bounds".
+    """
+    rows = _page(6, shape="chain")
+    for page_limit in (10**400, -(10**400)):
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
+
+
+def test_an_unordered_page_limit_is_refused_rather_than_served():
+    """`nan` is REFUSED — a stated deviation, so it needs its own pin.
+
+    The deviation is stated in three places (`tortoise/ranking.py`'s comment, the
+    `±inf` pin's docstring above, and the plan) and was enforced by NO test: a
+    later refactor that restored "whole page for `nan`" — by reordering the guard
+    arms, which is exactly the change
+    `test_a_page_limit_beyond_float_range_is_served_like_the_shipped_guard`
+    invites — would pass every other test while silently reversing a decision.
+
+    The two behaviours, both measured:
+      * `_reference_placement(page_limit=nan)` does NOT raise and returns the SAME
+        order as `page_limit=None` — the whole page served. That is an accident of
+        an unordered comparison (`there >= nan` is False everywhere), not a rule;
+      * `origin/main` (post-#15076) raised `TypeError` from `tag[nan]`;
+      * this body raises `ValueError` from `math.ceil(nan)`.
+    Refusing is the documented choice; this pin is what makes it a choice rather
+    than a drift.
+    """
+    rows = _page(6, shape="chain")
+    with pytest.raises(ValueError):
+        ranking._superseded_below_successor([dict(r) for r in rows],
+                                            page_limit=math.nan)
 
 
 def test_the_widest_reachable_pool_resolves_within_the_wait_bound():
