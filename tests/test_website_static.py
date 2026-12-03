@@ -5714,12 +5714,15 @@ class TestProductRootMarkerContract:
           * `--max-time` removed from a probe: the poll's own comment says it
             "bounds the WAIT, so a blackholed connect or a stalled transfer
             cannot hold the retry loop", and this step runs in a
-            `cancel-in-progress: false` concurrency group with no
-            `timeout-minutes` anywhere in the workflow — one stalled transfer
-            then holds the post-merge `verify-legal` job until GitHub's
-            360-minute default. (`verify-legal` is NOT a required check on
-            `main`; it runs post-merge on push, so the cost is a burned runner
-            and a stalled run, not a blocked PR.)
+            `cancel-in-progress: false` concurrency group while the job that
+            owns it, `verify-legal`, carries no `timeout-minutes` of its own
+            — one stalled transfer then holds that post-merge job until
+            GitHub's 360-minute default. (`verify-legal` is NOT a required
+            check on `main`; it runs post-merge on push, so the cost is a
+            burned runner and a stalled run, not a blocked PR. The deploy jobs
+            in this workflow ARE bounded — see
+            `TestTheDeployJobsAreBoundedAgainstAHungPostStep` — so do not read
+            that bound as cover for this one: it belongs to a different job.)
           * `MAX_ATTEMPTS=20` → `1` / `2`, `sleep 30` → `sleep 1`,
             `for attempt in 1 2 3` → `for attempt in 1`, `sleep 5` → `sleep 0`:
             the retry budget the step comments promise is gone, and a deploy
@@ -5785,9 +5788,9 @@ class TestProductRootMarkerContract:
                 f"{probe!r} (found {len(bounds)}: {bounds}). The step's own "
                 "comment says `--max-time` bounds the WAIT so a blackholed "
                 "connect cannot hold the loop, and the poll step runs in a "
-                "`cancel-in-progress: false` concurrency group with no "
-                "`timeout-minutes` anywhere in the workflow — one stalled "
-                "transfer then holds the post-merge `verify-legal` job until "
+                "`cancel-in-progress: false` concurrency group while its own "
+                "job, `verify-legal`, declares no `timeout-minutes` — one "
+                "stalled transfer then holds that post-merge job until "
                 "GitHub's 360-minute default. The BOUND is graded, not the "
                 "token: `--max-time 0` DISABLES it and `--max-time 9999` "
                 "outlives the job (both measured GREEN on a `\"--max-time\" in "
@@ -28897,6 +28900,567 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         prev_code = lines[line_idx][1]
     finish()
     return sorted(disarms, key=lambda item: item[0])
+
+
+class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
+    """The JOB bound that decides whether a stalled POST step can park the deploy pipeline.
+
+    ⛔ WHY THIS CLASS EXISTS (measured, 2026-12-03, run 47126056579 / sha b1a861a30ad4).
+    The `deploy` job started 14:24:58Z and had every real step green by **14:36:33Z** — 11m35s of
+    JOB clock, 3m12s of which was the checkout, with the four `Post-deploy — …` gates inside that
+    figure and the post steps after it. Then `Post Run actions/setup-node@v4` — the npm-cache save —
+    began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a job whose median
+    completion is **45s** over the most recent 58 successful executions of THIS JOB
+    (2026-11-04 → 2026-12-03; min 34s, max 365s) — method-free figures that three independent
+    reviewers reproduced exactly, and the WINDOW is part of the method rather than a footnote: over
+    this workflow's full history (≈600 successful executions of this job as of 2026-12-03, a count
+    that grows with every deploy) the median is 35s and its max 1258s. The two index
+    conventions for the 90th percentile disagree here (67s vs 71s), so neither is quoted as the
+    figure; a number two readers compute differently is the defect class this docstring has now
+    been reviewed for twice. The job itself only
+    concluded at 14:51:26Z (14m34s after that post step began) because a manual `gh run cancel` was
+    the only thing that ended it. The SAME step in run 47125547296 — created 2m40s earlier with the
+    identical `cache: npm` config — took **2 seconds**.
+
+    Nothing in this file could have said a word about it, and the reason is structural rather than
+    a gap in any one pin:
+
+      * THE BOUND THAT REACHES A POST STEP IS ITS `uses:` STEP'S — NOT ITS OWN, AND NOT ONLY THE
+        JOB'S — and this job declared neither, nor did the step. A post step cannot carry a
+        separately-declared bound: it belongs to the `uses:` step, and the runner carries THAT
+        step's `timeout-minutes` onto the action and applies it to the post phase as well
+        (`ActionRunner.cs`: `public TemplateToken Timeout => Action?.TimeoutInMinutes;`, with the
+        post hook registered from the same `Action`; `StepsRunner` enqueues
+        `jobContext.PostJobSteps` onto the ORDINARY `JobSteps` queue, where `RunStepAsync` calls
+        `EvaluateStepTimeout(step.Timeout, …)` → `ExecutionContext.SetTimeout(…)`). ⛔ An earlier
+        revision of this docstring said a post step "CANNOT CARRY A STEP BOUND AT ALL" and that
+        "the only bound is the JOB's" — false, and load-bearing false: it is the reason a
+        gate-deleting JOB cap was taken to be the only instrument (#15069 review, P1). The
+        instrument IS available and is still NOT used here, for two measured reasons — a value safe
+        for this step's HEALTHY 12m48s save (run 37348573400, run and job both `success`) is the
+        repo's 1.5x house margin (20m), which on a MEDIAN run would fire ~4 minutes before
+        `deploy`'s 1500s cap and on the measured 714s-offset park would fire AFTER it; and its
+        polarity is RED where the job cap's is non-red `cancelled`. So a step bound buys minutes, not
+        a different outcome. An earlier draft of THIS change did set it at 15 — 1.17x a healthy save
+        — and it was withdrawn. `test_any_step_level_bound_clears_the_house_margin` pins that: a
+        value below the margin reds, and the arithmetic has to be redone rather than rediscovered.
+        (An earlier revision of this class ALSO claimed the bound "cannot end a park earlier" — false
+        for the median shape; deleted, #15069 review round 6, second reviewer.)
+        This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
+        charged against this job's `timeout-minutes` … with no timeout of its own" — is the
+        JOB-clock half, and its tail is true of a `uses:` step that declares none, which is what
+        that line was describing. The sibling pin for that half is
+        `test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step`; it could
+        not help here because it grades a job whose save was REMOVED (it only ever read the shared
+        archive), while `deploy`'s save is load-bearing — its `npx --yes wrangler@…` populates
+        `~/.npm/_npx`, inside the tree `setup-node` caches.
+      * the workflow's `concurrency` group is `deploy-pages` with `cancel-in-progress: false`, so a
+        parked run HOLDS THE GROUP and the next website push's deploy queues behind it;
+      * `verify-legal` / `verify-blog` are `needs: deploy` + `if: always()`, and `always()` releases
+        a dependent from a dependency that **CONCLUDED** (failed, cancelled), never from one that
+        is still INCOMPLETE — measured on that run, while the deploy job was parked `jobs` came back
+        as `deploy, deploy-dashboard` and neither verify job existed; the moment it concluded, both
+        were created 2 seconds later and both passed. So an unbounded park withholds BOTH
+        production-verification gates, silently, until GitHub's 360-minute default kills the job.
+
+    With the bound the job concludes at a known deadline and `always()` runs the two gates against
+    live production — a verdict instead of silence. That is the whole claim this class grades; it is
+    a bound on SILENCE, not a claim that the stall itself is fixed (it is GitHub-side, root #11063),
+    and it does not make the park visible as a FAILURE: a job killed at its cap concludes
+    `cancelled`, which this repo's polarity rules treat as non-red.*
+
+    *Which is why the visible half is the annotation plus the missing steps — recorded as a residual
+    on #15069 rather than presented as an alarm.
+
+    ⛔ AND IT IS WHY THE TWO JOBS DO NOT GET THE SAME NUMBER, which is the one thing a band alone
+    cannot see. **The difference is narrower than "`deploy` survives, this job does not"** — that
+    phrasing read as if `deploy`'s own gates were safe, and they are not (#15069 review round 5,
+    corrected at all three sites this time): `deploy` also carries four post-deploy steps INSIDE it
+    (sign-in reachable, purge the internal paths, the internal-paths leak probe, the IndexNow key
+    file) and a job-level cancel runs no further step in that job either, so those four are deleted
+    exactly as the dashboard's four are. What `deploy` ADDITIONALLY has is `verify-legal` /
+    `verify-blog` downstream (`needs: deploy` + `if: always()`, so they run once it concludes) — and
+    neither of them covers those four: they run the legal/blog e2e suites and never probe
+    `/.wranglerignore` or the purge. **NOTHING `needs: deploy-dashboard`, and it carries its
+    four post-deploy gates as STEPS INSIDE ITSELF**, so a cap that fires on it runs no further step:
+    the gates are deleted, the job concludes `cancelled`, and nothing downstream replaces them
+    (measured class on #11063 — job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
+    successor `skipped`). So the bound must also leave room for the WORK: a cap that the healthy
+    path's own retry budgets nearly consume is a deadline for the deploy, not a bound on a stall.
+    `test_the_bound_still_covers_the_waits_the_steps_declare` grades that half.
+
+    The band is TWO-SIDED on purpose and both directions are real — and both are stated as LITERALS
+    inside the assertions, not as class constants, because a constant here is a one-line revert for
+    whoever wants to tighten the bound (measured in review: `FLOOR_MINUTES = 5` alongside
+    `timeout-minutes: 5` left both tests green):
+      * no bound / a bound near 360 min leaves the park effectively unbounded (the defect above);
+      * a bound at or below **11** cuts real work on the run this floor is derived from (measured:
+        10 expires at 14:34:58, one second after `Deploy to Cloudflare Pages` ends and before the
+        four `Post-deploy — …` gates, with the run left `cancelled`, which is non-red here); 12-14
+        would not have cut THIS run but leave under four minutes of margin on a sample whose
+        checkout alone took 3m12s. The floor is **15** — that measurement plus margin — and it is
+        derived from the JOB clock, not the step clock: this job's real work took 11m35s of job
+        clock (11m54s to the post step) in the stalled run.
+
+    The headroom threshold (300s) is held the same way, and it is the one measured going the other
+    way: `deploy-dashboard: 25` — the value this PR exists to reject — plus
+    `MINUTES_LEFT_FOR_THE_WORK = 2` left the headroom pin GREEN, because both sides of the
+    comparison moved together (#15069 review).
+    """
+
+    #: Both jobs run in the workflow's single `deploy-pages` concurrency group, so either one
+    #: parking queues the next website push's deploy. `deploy-dashboard` carries no `needs:` pointing
+    #: at it, which is why it needs its own bound rather than inheriting `deploy`'s.
+    TIMED_JOBS = ("deploy", "deploy-dashboard")
+
+    #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
+    #: than an oversight: `verify-legal`/`verify-blog` are the gates themselves, they are the LAST
+    #: thing a run does, and nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
+    #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml`'s
+    #: workflow-scoped `concurrency:` block puts every job of the run in `deploy-pages`, so a park
+    #: here still holds the group for the NEXT push's run (the mechanism that justifies bounding
+    #: `deploy`; cited by block, not by line — six rounds of insertions have moved every number this
+    #: file has ever written down).
+    #: `test_no_unclassified_job_is_left_unbounded` makes the classification closed, so a NEW job in
+    #: this workflow has to be decided about rather than silently inheriting 360 minutes.
+    UNBOUNDED_BY_DECISION = ("verify-legal", "verify-blog")
+
+    def _timeouts(self) -> dict[str, int]:
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        found: dict[str, int] = {}
+        for job_name in self.TIMED_JOBS:
+            job = jobs.get(job_name)
+            assert isinstance(job, dict), (
+                f"`jobs.{job_name}` is gone from .github/workflows/deploy-pages.yml — this pin "
+                "grades that job's bound against a hung post step (#11063); if the job was renamed, "
+                "update the pin, do not delete it")
+            timeout = job.get("timeout-minutes")
+            # ⛔ `isinstance(x, int)` alone accepts `true` (bool is an int subclass) and YAML yields
+            # the STRING `"25"`, the float `25.0` and `25s` from plausible typos. Graded ONCE here so
+            # no value test can be handed a non-int; a per-test copy is what let the three tests drift.
+            assert isinstance(timeout, int) and not isinstance(timeout, bool), (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout!r} — it must be a plain INT. The "
+                "post step of an action CAN carry a bound (a step `timeout-minutes` covers that "
+                "action's main AND post phase), but this workflow deliberately sets NONE — the "
+                "`deploy` comment above records the two measurements why — so the JOB cap is the "
+                "only bound in force, here and on the actions inside the job — and, "
+                "because this workflow's `deploy-pages` concurrency group is "
+                "`cancel-in-progress: false`, it holds the group and withholds `verify-legal` and "
+                "`verify-blog` (`needs: deploy` + `if: always()` releases a CONCLUDED dependency, "
+                "never an incomplete one) until GitHub's 360-minute default. Measured 2026-12-03, "
+                "run 47126056579: 13m42s inside that one post step, where the same step in run "
+                "47125547296 took 2s (#11063)")
+            found[job_name] = timeout
+        return found
+
+    def test_no_unclassified_job_is_left_unbounded(self) -> None:
+        """Every job in this workflow is either bounded or explicitly allow-listed.
+
+        Named for what it holds. It does NOT claim the allow-listed jobs stay outside the
+        `deploy-pages` group — they cannot, the `concurrency:` block is workflow-scoped — only that an
+        unbounded one there withholds no gate of its own run. The old name
+        (`test_no_third_job_joins_the_group_unbounded`) asserted the first, which its own allow-list
+        contradicts (#15069 review round 2).
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        assert set(self.TIMED_JOBS) <= set(jobs), (
+            f"the timed jobs {sorted(set(self.TIMED_JOBS) - set(jobs))} are missing from the "
+            "workflow — this pin cannot classify a job that does not exist")
+        # NAMED `unclassified`, not `unbounded`: a job that is not in TIMED_JOBS may well declare
+        # its own bound (measured in review: a third job carrying `timeout-minutes: 25` reds here),
+        # and calling it "unbounded" made the failure message state something false about it. The
+        # verdict is right either way — an unlisted job has not been DECIDED about by this pin.
+        unclassified = sorted(set(jobs) - set(self.TIMED_JOBS))
+        assert unclassified == sorted(self.UNBOUNDED_BY_DECISION), (
+            f"the jobs in .github/workflows/deploy-pages.yml this pin has not classified are "
+            f"{unclassified}, but it knows only {sorted(self.UNBOUNDED_BY_DECISION)} as deliberate. "
+            "Every job in this workflow shares the `deploy-pages` concurrency group, so a park in "
+            "any of them queues the next website push's deploy for up to GitHub's 360-minute "
+            "default (#11063): either give the job a `timeout-minutes` AND list it in TIMED_JOBS, "
+            "or declare it here WITH the reason nothing depends on it")
+
+    def test_the_jobs_declared_unbounded_declare_no_bound_at_all(self) -> None:
+        """`UNBOUNDED_BY_DECISION` must be a FACT about those jobs, not only a name list.
+
+        ⛔ Measured in review: giving `verify-legal` a `timeout-minutes: 360` left every other test in
+        this class GREEN, because the closed-set pin compares job NAMES and the band pins cover only
+        `TIMED_JOBS`. So a 360-minute cap could appear on a job the constant declares deliberately
+        unbounded and nothing graded it — the worst of both shapes: an arbitrary deadline that can
+        kill a slow-but-correct verification run while reading as compliance. The declaration and the
+        workflow have to agree, and they now do: both mutants (`verify-legal: 360`, `verify-blog: 25`)
+        red here and nowhere else.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        for job_name in self.UNBOUNDED_BY_DECISION:
+            job = jobs.get(job_name)
+            assert isinstance(job, dict), (
+                f"`jobs.{job_name}` is declared deliberately unbounded by this pin but is gone "
+                "from the workflow")
+            assert "timeout-minutes" not in job, (
+                f"`jobs.{job_name}.timeout-minutes` is {job.get('timeout-minutes')!r}, but this "
+                "pin declares that job deliberately unbounded (nothing `needs:` it, so a park there "
+                "withholds no gate of its own run). Either remove the bound, or move the job into "
+                "TIMED_JOBS with a value inside the graded band — an arbitrary value here is worse "
+                "than none, because it can kill a slow-but-correct verification run while reading "
+                "as compliance")
+
+    def test_each_deploy_job_declares_a_bound_well_under_the_360_minute_default(self) -> None:
+        for job_name, timeout in self._timeouts().items():
+            assert timeout <= 30, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout} — above the 30 minute ceiling a "
+                "stalled post step can still hold the `deploy-pages` group far longer than the "
+                "stall needs to be bounded for, and both verify jobs stay uncreated while it does")
+
+    def test_the_bound_is_high_enough_not_to_kill_a_slow_deploy(self) -> None:
+        """The floor, and what it is NOT: this grades the ZERO-retry path only.
+
+        `>= 15` is `real work + margin` on the stalled run's 11m35s with no retry budget spent. It is
+        deliberately not additive with `test_the_bound_still_covers_the_waits_the_steps_declare`:
+        measured (#15069 review, P3), `deploy: 15` passes THIS pin (`15 >= 15`) and the headroom pin
+        (`900 - 555 = 345 >= 300`) while the run it is derived from needs 555s of declared waiting
+        PLUS 695s of work = 1250s > 900s, i.e. a retrying run would be cut with its post-deploy gates
+        deleted. Neither pin is wrong; they bound different quantities, and the joint one is
+        `test_the_bound_covers_the_measured_work_on_top_of_the_waiting`.
+        """
+        for job_name, timeout in self._timeouts().items():
+            assert timeout >= 15, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout}, below the 15 minute floor — a "
+                "bound TIGHTER than the job's real work is a false RED on a deploy that is "
+                "progressing, and it fails SILENTLY: the four `Post-deploy — …` gates are simply "
+                "not run. The stalled run needed 11m35s OF the job clock (which `timeout-minutes` "
+                "measures — `Set up job`, a 3m12s checkout and the four gates are inside it; only "
+                "the post steps come after that figure) and a "
+                "10-minute bound would have expired one second after `Deploy to Cloudflare Pages` "
+                "ended. Bound the SILENCE, do not race the deploy")
+
+    #: The measured REAL work each job does on top of the waiting its steps declare, in seconds, used
+    #: by the joint pin. `deploy` 695s = 11m35s of JOB clock on run 47126056579 (the run this bound is
+    #: derived from, `deploy-pages.yml` `deploy:` comment). `deploy-dashboard` 92s = the sample at
+    #: index 51 of 58 (`round((n-1)*0.9)`, the nearest observation to the 90th percentile; strict
+    #: nearest-rank is 97s and changes no verdict below) over the most recent 58 successful
+    #: executions of THIS JOB (2026-11-04 → 2026-12-03; its own comment;
+    #: median 69s). Neither is the slowest sample — the
+    #: dashboard's slowest SUCCESS was 932s, and a pin on that would demand a 38-minute cap, i.e. it
+    #: would grade the outlier instead of the work.
+    MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
+
+    #: ⛔ THE CONSTANT ABOVE IS GRADED AGAINST A LITERAL, not merely key-checked. Measured in
+    #: review: `deploy: 15` (the value this joint pin exists to reject) plus
+    #: `MEASURED_REAL_WORK_SECONDS["deploy"] = 340` left all 8 tests GREEN, because the only other
+    #: check on the constant is a KEY-SET comparison. That is the same one-line-revert vector this
+    #: class removed from the floor and the ceiling by inlining them; a number the pin SUBTRACTS needs
+    #: the same treatment, and an assertion is how a dict gets it in one place.
+    MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
+
+    def test_any_step_level_bound_clears_the_house_margin(self) -> None:
+        """No step bound is shipped, and any that is added later must clear the house margin.
+
+        ⛔ The NAME says what this asserts (#15069 review round 6, second reviewer): an earlier
+        version forbade every value, and a later one was renamed to admit `>= 20` while still being
+        called "no bound is set" — which would have misstated its own guarantee.
+
+        A `timeout-minutes` on the `uses: actions/setup-node@v4` step does bound that action's POST
+        phase (the npm-cache save), so the obvious move is to bound the step instead of the job.
+        Round 6 measured why that is the wrong trade ON `deploy`, and an earlier draft's `15` was the
+        wrong number everywhere — the arithmetic is in the `deploy:` comment and summarised:
+
+          * this step's HEALTHY saves reach 12m48s / 768s (run 37348573400, run and job both
+            `success`), so a safe value is the repo's 1.5x house margin -> 20m. A 15 would NOT have
+            killed that run (it finished 132s inside) — it left 17% headroom, which is the real
+            objection to it;
+          * on the measured park the post step does not start until 714s into the job, so a 20m step
+            bound would fire at 1914s — AFTER `deploy`'s 25m (1500s) cap. On THAT job it cannot fire
+            first (it would need a post-step start inside the first ~5 minutes);
+          * and its polarity is the opposite of the job cap's: a killed STEP fails the job (RED),
+            while the job cap concludes `cancelled`, which this repo reads as bounded-not-broken.
+
+        ⛔ NONE OF THAT TRANSFERS TO `deploy-dashboard`, and an earlier version of this pin forbade
+        EVERY value, so it over-blocked (#15069 review round 6, second reviewer). On that job the cap
+        is 1800s and the post step starts ~57s in, so a 20-minute bound fires at ≈1257s — 543s BEFORE
+        the cap — against healthy saves of 574s and 499s. So the assertion below is a FLOOR: it
+        admits a measured house-margin value on the dashboard and reds only a value below the margin,
+        such as the 15 withdrawn here.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        for job_name in self.TIMED_JOBS:
+            job = jobs[job_name]
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            steps = job.get("steps")
+            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                if not str(step.get("uses", "")).startswith("actions/setup-node"):
+                    continue
+                bound = step.get("timeout-minutes")
+                if bound is None:
+                    continue
+                assert isinstance(bound, int) and not isinstance(bound, bool), (
+                    f"`jobs.{job_name}`'s `actions/setup-node` step carries a non-int "
+                    f"`timeout-minutes` ({bound!r})")
+                assert bound >= 20, (
+                    f"`jobs.{job_name}`'s `actions/setup-node` step is bounded at {bound} minutes. A "
+                    "post step DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
+                    "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way is "
+                    "legitimate — but the value must clear this step's recorded HEALTHY saves, which "
+                    "reach 12m48s / 768s (run 37348573400, run and job both `success`), by this "
+                    "repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 min. The 15 this PR withdrew "
+                    "left only 132s of headroom on that run, not a kill. Also redo the "
+                    "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the job "
+                    "(measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
+
+    #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
+    #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
+    #: a guard spelling it does not recognise falls to the BARE branch below, which charges every
+    #: attempt and so OVER-reports waiting — the safe direction for a number that is subtracted from
+    #: a bound.
+    _LOOP_GUARD = re.compile(r"-(?:lt|le|ne)\b")
+
+    @classmethod
+    def _step_wait_seconds(cls, code: str) -> int:
+        """One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+
+        Per loop, split by whether the sleep carries its own guard: a GUARDED sleep
+        (`[ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30`) is skipped on the final attempt, so it costs
+        `(attempts - 1) * max_sleep`; a BARE sleep (`sleep 30`) runs on every attempt including the
+        last, so it costs `attempts * max_sleep`. The loop's attempt bound is read from its own
+        header (`$(seq 1 N)`) or, for `$(seq 1 $MAX_ATTEMPTS)`, from the `MAX_ATTEMPTS=N` declared
+        above it in the same step. A sleep BEFORE the first loop header has no loop to multiply it, so
+        it is a one-shot retry and counts ONCE — measured: `sleep 300` ahead of a 3-attempt loop with
+        `sleep 10` → 320s. ⛔ The rule does NOT hold for a sleep written AFTER a loop header: it falls
+        inside that loop's window and is multiplied with it — measured: a 3-attempt loop with
+        `sleep 10` followed by `sleep 300` → **600s**. That direction is over-reporting, which inflates
+        the census and tightens the headroom rather than widening it, so it is a limit to state rather
+        than a defect to fix.
+
+        ⛔ THE GUARDED/BARE SPLIT IS THE FIX FOR A MEASURED UNDER-REPORT (#15069 review, P2).
+        `deploy-dashboard`'s bundle poll is `for i in $(seq 1 20)` around a BARE `sleep 30` — worst
+        case 600s — while its sibling poll guards with `[ "$i" -lt "$MAX_ATTEMPTS" ]` (570s).
+        Charging both `attempts - 1` reported the pair as 570 + 570 and the job's census as 1340s,
+        THIRTY SECONDS BELOW the 1370s the step bodies declare, and the step's own failure line
+already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pins the corrected
+        total, and its unguarded sibling below exercises both branches.
+
+        Splitting per loop rather than taking the step's maximum matters: one `deploy` step runs two
+        polls (`10 × 10s` then `5 × 10s`), which a per-step max reports as 90s instead of 130s — and
+        under-reporting is the one direction this pin must not err in, because the number it feeds is
+        subtracted from a bound.
+
+        ⛔ THE REAL LIMITS, measured rather than asserted (#15069 review, P3). This is a **`sleep`
+        budget**, and only the `for … in $(seq 1 N)` shape is modelled:
+
+        * a `while`-only poll's sleeps are NOT multiplied — a 19 × `sleep 30` loop returns **30s**
+          (measured), so the earlier claim that an unrecognised loop "can only ADD waiting" was
+          wrong and is deleted;
+        * two one-shot sleeps are collapsed to the larger — `sleep 5` then `sleep 45` before a loop
+          returns **75s** at this head (45 + the loop's own 3 × 10s, unguarded), not 50s, so a smaller
+          one is DROPPED;
+        * `curl --retry N --retry-delay S` returns **0s**, and 20 × `curl -m 20` with no `sleep`
+          returns **0s** — network time is invisible here by construction (see the workflow's own
+          residual note, `deploy-pages.yml` bundle-poll comment: the 20 × `-m 20` term is ≈400s on
+          the two `sleep 30` polls and 1000s on the asset-routing gate, which is why "the cap sits
+          outside their combined budget" is scoped to SLEEP there and recorded as a residual on
+          #15069).
+
+        So the guarantee is "a new `sleep`-shaped waiting step reds", not "any new waiting step".
+        """
+        headers = list(re.finditer(
+            r"(?m)^[ \t]*for\s+\w+\s+in\s+\$\(seq\s+1\s+(?:\$MAX_ATTEMPTS|(\d+))\s*\)", code))
+        total = 0
+        preamble = code[: headers[0].start()] if headers else code
+        one_shot = [int(value) for value in re.findall(r"\bsleep\s+(\d+)\b", preamble)]
+        if one_shot:
+            total += max(one_shot)
+        for position, header in enumerate(headers):
+            end = headers[position + 1].start() if position + 1 < len(headers) else len(code)
+            body = code[header.end():end]
+            attempts = header.group(1)
+            if attempts is None:
+                declared = re.findall(r"MAX_ATTEMPTS=(\d+)", code[: header.start()])
+                attempts = declared[-1] if declared else "1"
+            guarded: list[int] = []
+            bare: list[int] = []
+            for line in body.splitlines():
+                found = [int(value) for value in re.findall(r"\bsleep\s+(\d+)\b", line)]
+                if not found:
+                    continue
+                (guarded if cls._LOOP_GUARD.search(line) else bare).extend(found)
+            if not guarded and not bare:
+                continue
+            if bare:
+                total += int(attempts) * max(bare)
+            if guarded:
+                total += (int(attempts) - 1) * max(guarded)
+        return total
+
+    @classmethod
+    def _declared_wait_seconds(cls, job: dict) -> dict[str, int]:
+        """The worst-case WAITING each step of `job` documents for itself, in seconds, by step name.
+
+        Parsed out of the step bodies rather than kept as a table here on purpose: a hand-kept table
+        drifts silently, and the defect this grades (#15069 review, P2) was a cap sized against
+        `deploy`'s numbers and then applied to `deploy-dashboard`, whose four polls declare 4x the
+        waiting. `deploy` -> 555s, `deploy-dashboard` -> 1370s at this head; both re-derivable by
+        hand from the workflow, which is the point of computing them rather than quoting them. The
+        1370 carries one BARE `sleep 30` (the bundle poll's, unguarded, so it runs on all 20
+        attempts) — an earlier revision charged it 570s and published 1340s (#15069 review, P2).
+        """
+        budgets: dict[str, int] = {}
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            return budgets
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                continue
+            body = step.get("run")
+            if not isinstance(body, str):
+                continue
+            # Prose about the retry tails can quote a sleep that no step ever runs; only code counts.
+            code = "\n".join(
+                line for line in body.splitlines() if not line.lstrip().startswith("#"))
+            if "sleep" not in code:
+                continue
+            budgets[str(step.get("name") or f"steps[{index}]")] = cls._step_wait_seconds(code)
+        return budgets
+
+    def test_the_bound_still_covers_the_waits_the_steps_declare(self) -> None:
+        """The amplitude half the band cannot see: a legal bound can still be a gate-deleter.
+
+        `15 <= T <= 30` was green for `deploy-dashboard` at 25 while that job's OWN documented retry
+        budgets already summed to 22m50s, leaving 2m10s for the checkout, two `npm ci`, two vite
+        builds and the wrangler download/upload — on the one job whose four post-deploy gates are
+        steps INSIDE it, so a cap that fires deletes them and concludes `cancelled` (non-red).
+        Measured class: #11063 job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
+        its successor `skipped`.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        for job_name, timeout in self._timeouts().items():
+            job = jobs[job_name]
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            waits = self._declared_wait_seconds(job)
+            waiting = sum(waits.values())
+            headroom = timeout * 60 - waiting
+            largest = sorted(waits.items(), key=lambda item: item[1], reverse=True)[:3]
+            detail = ", ".join(f"`{name}` {secs}s" for name, secs in largest)
+            # 300 is a LITERAL, not a class constant, for the reason the class docstring gives about
+            # the band: a constant here is a one-line revert for whoever wants to tighten the bound.
+            # Measured in review — `deploy-dashboard: 25` plus `MINUTES_LEFT_FOR_THE_WORK = 2` left
+            # THIS assertion GREEN, because both sides of the comparison moved together. The
+            # judgement and its basis live in the message below, where a reviewer reads them.
+            assert headroom >= 300, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), but this job's "
+                f"own steps declare {waiting}s ({waiting // 60}m{waiting % 60:02d}s) of waiting "
+                f"across {len(waits)} step(s) — the largest being {detail} — which leaves only "
+                f"{headroom}s for the work itself (this pin requires 300s, i.e. 5 minutes: a "
+                "JUDGEMENT rather than a measured optimum, clearing twice the largest "
+                "90th-percentile CANDIDATE (97s → 194s) — NOT 'twice the slowest sample', which "
+                "would be 2 × 932s and is refuted by the measured-real-work entry below — and "
+                "covering the checkout, two `npm ci`, two vite builds and the `npx wrangler` "
+                "download/upload; it is a SLEEP budget, not the worst case, since every poll "
+                "attempt also spends up to 20s per request — residuals 2 and 3 on #15069). A cap "
+                "that the healthy path's retry budgets "
+                "nearly consume is a deadline for the deploy, not a bound on a stall. It matters "
+                "most on `deploy-dashboard`, which nothing `needs:` and which carries its four "
+                "post-deploy gates as steps INSIDE it: a job-level cancel runs no further step, so "
+                "the cap DELETES those gates and concludes `cancelled`, which this repo reads as "
+                "non-red (#11063: job 143684239820, `timeout-minutes: 20` → gating step "
+                "`cancelled`, successor `skipped`). Raise the bound, or trim the retry budgets so "
+                "the healthy path fits (#15069 review)")
+
+    def test_the_bound_covers_the_measured_work_on_top_of_the_waiting(self) -> None:
+        """The joint constraint the band and the headroom both miss: waiting PLUS measured work.
+
+        The floor (`>= 15`) and the headroom (`cap - waiting >= 300`) bound different quantities, and
+        measured at #15069 review they are NOT additive: `deploy: 15` is GREEN on both
+        (`900 - 555 = 345 >= 300`) while the run the floor is derived from needs 555s of declared
+        sleep waiting **plus** its 695s of real work = 1250s, so a retrying run is cut 350s short —
+        with its four `Post-deploy — …` gates deleted and the job concluding `cancelled`, which reads
+        non-red. That is the same gate-deleting shape the headroom pin exists for, reached from the
+        other side: a value the class would bless and the change's own measurement refutes.
+
+        Only THIS pin reds `deploy: 15` (floor: `15 >= 15` passes; ceiling: `15 <= 30` passes;
+        headroom: `345 >= 300` passes). It also caps how far the retry budgets may be trimmed: any
+        growth of the declared waiting that pushes `waiting + real work` past the cap reds here even
+        while the headroom pin's flat 300s still clears.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        timed = self._timeouts()
+        assert self.MEASURED_REAL_WORK_SECONDS == self.MEASURED_REAL_WORK_PINNED, (
+            f"MEASURED_REAL_WORK_SECONDS is {self.MEASURED_REAL_WORK_SECONDS} but this pin grades "
+            f"{self.MEASURED_REAL_WORK_PINNED}. These are the figures the joint assertion SUBTRACTS "
+            "from each cap, so lowering one silently re-admits a cap this class rejects (measured "
+            "in review: `deploy: 15` with `deploy` lowered to 340 left all 8 tests green). Change "
+            "BOTH sites together, with a measurement, or not at all")
+        assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
+            f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
+            f"timed jobs are {sorted(timed)} — a job with no measured real-work figure would skip "
+            "this pin silently, which is the closure this class exists to prevent")
+        for job_name, timeout in timed.items():
+            job = jobs[job_name]
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            waiting = sum(self._declared_wait_seconds(job).values())
+            real_work = self.MEASURED_REAL_WORK_SECONDS[job_name]
+            needed = waiting + real_work
+            assert timeout * 60 >= needed, (
+                f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), but this job's "
+                f"own steps declare {waiting}s of sleep waiting ON TOP of {real_work}s of measured "
+                f"real work — {needed}s in total — so the cap fires inside the healthy path and a "
+                "job-level cancel runs no further step: the post-deploy gates are deleted and the "
+                "job concludes `cancelled`, which reads non-red here (#11063). Raise the bound, or "
+                "trim the retry budgets (#15069 review)")
+
+    def test_the_declared_wait_census_matches_the_workflow(self) -> None:
+        """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.
+
+        `555s` / `1370s` are re-derivable by hand from the step bodies at this head (the PR body
+        carries the per-step table). The obvious simplification of `_step_wait_seconds` — one maximum
+        per STEP — reports 380s / 1335s instead, because one `deploy` step runs two polls (10 × 10s
+        then 5 × 10s) and one dashboard step has a one-shot `sleep 5` ahead of its loop. Under-
+        reporting waiting is the direction that makes the headroom check too permissive, so that
+        simplification is graded here rather than left to review.
+
+        A new `sleep`-shaped waiting step in either job reds this pin too, deliberately: the numbers
+        are what the headroom is computed from, so they are a decision to restate, not a figure to
+        ratchet. ⛔ A sleep-LESS poll does not red it — measured: 20 × `curl -m 20` with no `sleep`
+        returns 0s, and `curl --retry 5 --retry-delay 30` returns 0s — because this census is a
+        sleep budget, not a network budget (`_step_wait_seconds` states the full limit list).
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        expected = {"deploy": 555, "deploy-dashboard": 1370}
+        census = {
+            job_name: sum(self._declared_wait_seconds(jobs[job_name]).values())
+            for job_name in self.TIMED_JOBS
+        }
+        assert census == expected, (
+            f"the steps' declared waiting in .github/workflows/deploy-pages.yml is {census}, but "
+            f"this pin knows {expected}. If a retry budget or a poll step really changed, restate "
+            "the number here WITH the new figure — it is what "
+            "`test_the_bound_still_covers_the_waits_the_steps_declare` subtracts from each job's "
+            "bound, so a silent increase re-opens the #15069 finding (a cap the healthy path's own "
+            "waiting nearly consumes). If it did NOT change, the parse in `_step_wait_seconds` has "
+            "regressed and is now under-reporting waiting")
+
 
 
 class TestGatedStepsAreReachable:
