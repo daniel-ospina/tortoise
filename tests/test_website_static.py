@@ -16999,6 +16999,15 @@ def _hero_video_rules(
             # silently dropped by this arm. It is left to the arms that already
             # speak about it.
             _structural_prelude = _css_strings_blanked(prelude)
+            # ⛔ AN UNBALANCED PRELUDE IS NOT A SELECTOR, WITH OR WITHOUT A `!`
+            # (#15049 review 34, P1, MEASURED). `_bang_is_fatal` can only speak
+            # about a prelude it is asked about, and it returns early when there
+            # is no raw `!` — so `#video:fullscreen)` and
+            # `#video:fullscreen, foo(` were CREDITED while Chrome drops both
+            # (`cssRules` empty), certifying `contain` over a live inline `cover`.
+            # Escaped parens are not parens, so `[data-x=\(]` stays credited.
+            if not _parens_balanced(_structural_prelude):
+                continue
             if _bang_is_fatal(_structural_prelude,
                               markup_exempt=markup_is_markup):
                 continue
@@ -17251,8 +17260,11 @@ _ATTRIBUTE_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
 #: the frozenset's removal was supposed to fix and could not, because it left
 #: this copy behind. Deriving it means re-adding a name to the frozenset changes
 #: BOTH arms, which is what the pin in the tests asserts.
-_FORGIVING_SELECTOR_ARG_RE = re.compile(
-    _FORGIVING_SELECTOR_FN_RE.pattern, re.IGNORECASE)
+#: ⛔ THIS IS THE SAME OBJECT, not a second compilation of the same pattern
+#: (#15049 review 34, P3): recompiling produced two byte-identical regexes, so a
+#: test asserting "both arms derive" was one assertion run twice over one value.
+#: An alias says what is true — there is ONE predicate and both arms consult it.
+_FORGIVING_SELECTOR_ARG_RE = _FORGIVING_SELECTOR_FN_RE
 
 
 def _names_hero_selector(call: str) -> bool:
@@ -17532,14 +17544,18 @@ def _is_unescaped_at(text: str, index: int) -> bool:
     return backslashes % 2 == 0
 
 
-#: The CDO/CDC tokens (`<!--`, `-->`). Both are LEGAL at the top level of a
-#: stylesheet and are consumed and ignored (css-syntax-3 §5.5.1), so the `!`
-#: inside a CDO is not a stray delim and must not be judged as one. ⛔ MEASURED
-#: (#15049 review 33, P3): `<style><!--\n#video:fullscreen { object-fit: contain }`
-#: is a rule Chrome BUILDS (`cssRules` n=1) — the unclosed `<!--` is why
-#: `_css_blanked` leaves it in the text — and scoping the markup exemption to the
-#: fallback path alone turned that correct credit into a RED.
-_CDO_CDC_RE = re.compile(r"<!--|-->")
+#: A LEADING CDO token (`<!--`). It is legal at the TOP LEVEL of a stylesheet and
+#: is consumed and ignored (css-syntax-3 §5.5.1), so the `!` inside one is not a
+#: stray delim. ⛔ MEASURED (#15049 review 33, P3): `<style><!--\n#video:fullscreen
+#: { object-fit: contain }` is a rule Chrome BUILDS (`cssRules` n=1) — the
+#: unclosed `<!--` is why `_css_blanked` leaves it in the text — and scoping the
+#: markup exemption to the fallback path alone turned that correct credit into a
+#: RED. ⛔ AND THE BLANKING IS LEADING-ONLY (#15049 review 34, P1, MEASURED):
+#: §5.5.1 ignores a CDO at the top level, NOT in the middle of a prelude, so
+#: `#video:fullscreen<!--` is DROPPED by Chrome (`cssRules` n=0) while an
+#: anywhere-blanking credited it. `-->` is not in the pattern at all: it carries
+#: no `!`, so it changes no verdict here (measured, 0 differences).
+_LEADING_CDO_RE = re.compile(r"^[ \t\n\r\f]*(?:<!--[ \t\n\r\f]*)+")
 
 
 def _parens_balanced(blanked: str) -> bool:
@@ -17591,59 +17607,47 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
     29, P1) — see the call site in `_hero_video_rules` for the Chromium reading
     and both directions.
 
-    TWO positions are deliberately not fatal, each declared — and a THIRD is
-    fatal BY CONSTRUCTION, for the reason given at its bullet:
-
-    * a `!` inside a quoted STRING is a `<string-token>` and valid CSS —
-      `blanked` already has its strings replaced, so it never reaches here;
-    * a `!` that BELONGS TO MARKUP (`<!doctype html>`, an unclosed `<!--`), i.e.
-      one immediately preceded by `<` — and ONLY when `markup_exempt` is set,
-      which the caller does for the no-`<style>` FALLBACK path alone. A prelude
-      inside a real `<style>` element is a selector, so a STRAY `<` in it is
-      broken CSS and buying the exemption there only bought a false PASS (#15049
-      review 32, P3, MEASURED: `#video:fullscreen<!important` was credited inside
-      a sheet, where Chrome drops the rule). A leading `<!--` is NOT that case,
-      and it is no longer treated as one: a CDO token is legal at the top level
-      of a sheet and is consumed and ignored, so `_CDO_CDC_RE` blanks it before
-      this arm judges anything — without that, scoping the exemption to the
-      fallback turned a rule Chrome BUILDS into a RED (measured, n=1). The fallback walks the whole document, so a
-      page-shaped buffer arrives with markup in its first prelude and that text
-      is not a selector (#15049 review 29, P3). ⛔ THE EXEMPTION IS PER-`!`, NOT
-      PER-PRELUDE (#15049 review 30, P1, MEASURED): refusing the whole test
-      whenever the prelude contained a `<` disarmed it for a REAL raw `!` beside
-      the markup, so `<!doctype html>#video:fullscreen!important { … }` and
-      `<!-- #video:fullscreen!important { … }` — both DROPPED by Chrome,
-      `cssRules` empty — were credited;
-    * a raw `!` in a prelude whose parens do not BALANCE is fatal, not forgiven
-      (#15049 reviews 30/31/33, MEASURED): `#video:is(:fullscreen!important { … }`
-      has no closing `)`, so the `{` is consumed inside an unclosed simple block
-      and Chrome builds NO rule at all; the same holds for an unclosed paren in
-      ANOTHER member (`… , foo(`, `… , [data-x=(]`), measured n=0 in Chrome while
-      this reader credited `contain`. ⛔ THE TEST IS ON THE WHOLE PRELUDE, ONCE,
-      AND IT IGNORES ESCAPED PARENS — see `_parens_balanced`: asking it per
-      scope let an unclosed paren elsewhere be forgiven, and counting an ESCAPED
-      `\(` (a valid ident start, not a paren) over-blocked a correct page.
+    TWO DELIM positions are deliberately not fatal — a `!` that belongs to
+    MARKUP (`<!doctype html>`, only under `markup_exempt`) and a raw `!` inside a
+    FORGIVING scope — and a THIRD case is fatal BY CONSTRUCTION: a prelude whose
+    parens do not balance is unbuildable, so nothing in it is forgiven. (A `!`
+    inside a quoted STRING never reaches here at all: `blanked` has had its
+    strings replaced.) Each is declared:
 
     What counts as RAW is `_has_raw_bang`'s question, not this one: an ESCAPED
     `\!` is a valid ident code point (§4.3.7), the rule is KEPT, and skipping it
     would swallow a later competitor (#15049 review 28, finding 1).
     """
-    structural = _CDO_CDC_RE.sub(lambda match: " " * len(match.group(0)), blanked)
+    structural = _LEADING_CDO_RE.sub(
+        lambda match: " " * len(match.group(0)), blanked)
     if not _has_raw_bang(structural):
         return False
     if not _parens_balanced(structural):
         return True
     enclosing: list[int] = []
+    brackets = 0
     for index, char in enumerate(structural):
         if char == "(" and _is_unescaped_at(structural, index):
             enclosing.append(index)
         elif char == ")" and _is_unescaped_at(structural, index):
             if enclosing:
                 enclosing.pop()
+        elif char == "[" and _is_unescaped_at(structural, index):
+            brackets += 1
+        elif char == "]" and _is_unescaped_at(structural, index):
+            brackets = max(0, brackets - 1)
         elif char == "!":
             if markup_exempt and structural[index - 1:index] == "<":
                 continue
             if not _is_raw_bang_at(structural, index):
+                # ⛔ AN ESCAPED `!` IS A VALID IDENT CODE POINT ONLY INSIDE AN
+                # ATTRIBUTE VALUE (#15049 review 34, P3, MEASURED): there it is
+                # the `[data-x=a\!b]` case the rule below is about, but at
+                # bracket depth 0 nothing valid needs it — `…:fullscreen)\!important`
+                # makes Chrome drop the whole rule (`cssRules` empty) while this
+                # arm credited `contain`, so it is fatal there.
+                if brackets == 0:
+                    return True
                 continue
             names = {_function_name_before(structural, open_index)
                      for open_index in enclosing}
@@ -19397,6 +19401,50 @@ class TestHeroVideoFullscreenLetterboxes:
             "a leading CDO is legal and ignored, so the rule is live and must be "
             "credited — got "
             f"{_fullscreen_object_fit_declarations(_unclosed_cdo)}.")
+        # ⛔ AND A CDO IS IGNORED ONLY WHERE AN ENGINE IGNORES IT (#15049 review
+        # 34, P1, MEASURED). §5.5.1 consumes a CDO at the TOP LEVEL of a sheet, so
+        # a LEADING `<!--` leaves the rule live (Chrome n=1) — but one in the
+        # MIDDLE of a prelude makes the `<selector-list>` fail (n=0), and blanking
+        # it anywhere credited `contain` over a live crop.
+        for _cdo, _expected in (
+                ("<style><!--\n#video:fullscreen { object-fit: contain }\n"
+                 "</style>", {":fullscreen": ("contain", None)}),
+                ("<style>#video:fullscreen<!-- "
+                 "{ object-fit: contain }</style>", {})):
+            assert _fullscreen_object_fit_declarations(_cdo) == _expected, (
+                f"`{_cdo[7:40]}…` — a leading CDO is legal and ignored, a "
+                "mid-prelude one is not — got "
+                f"{_fullscreen_object_fit_declarations(_cdo)}.")
+        # ⛔ AND AN UNBALANCED PRELUDE IS REFUSED WITH OR WITHOUT A `!` (#15049
+        # review 34, P1, MEASURED). `#video:fullscreen)` and
+        # `#video:fullscreen, foo(` carry NO bang, so the `!`-arm returns early —
+        # and both were CREDITED while Chrome drops them (`cssRules` empty),
+        # certifying `contain` over the live inline `cover`. ⛔ THE STRAY-CLOSE
+        # ARM IS LOAD-BEARING: `…)) , foo((` re-balances by COUNT but is
+        # unbuildable, which only `depth < 0` catches.
+        for _unbalanced in (
+                "<style>#video:fullscreen) { object-fit: contain }</style>",
+                "<style>#video:fullscreen, foo( { object-fit: contain }</style>",
+                "<style>#video:is(:fullscreen!important, :fullscreen)) , "
+                "foo(() { object-fit: contain }</style>"):
+            assert _fullscreen_object_fit_declarations(_unbalanced) == {}, (
+                f"`{_unbalanced[7:45]}…` has unescaped parens that do not "
+                "balance, so no engine parses the rule and it is coverage for "
+                "nothing — got "
+                f"{_fullscreen_object_fit_declarations(_unbalanced)}.")
+        # ⛔ AND AN ESCAPED `!` OUTSIDE AN ATTRIBUTE VALUE IS NOT COVERAGE EITHER
+        # (#15049 review 34, P3, MEASURED): `…:fullscreen)\!important` makes Chrome
+        # drop the rule (`cssRules` empty) while it was credited `contain`. Inside
+        # an attribute value it is a valid ident code point, and the row after
+        # this one keeps that shape credited.
+        _escaped_bang_trailing = (
+            "<style>#video:is(:fullscreen!important, :fullscreen)\\!important "
+            "{ object-fit: contain }</style>")
+        assert _fullscreen_object_fit_declarations(
+            _escaped_bang_trailing) == {}, (
+            "an escaped `!` at bracket depth 0 is not a valid selector token — "
+            "got "
+            f"{_fullscreen_object_fit_declarations(_escaped_bang_trailing)}.")
         # ⛔ AND THE MARKUP EXEMPTION IS SCOPED TO THE FALLBACK (#15049 review 32,
         # P3, MEASURED). Inside a `<style>` element the prelude IS a selector, so
         # a `<` in it is broken CSS: `#video:fullscreen<!important` was CREDITED
@@ -19448,10 +19496,12 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"{_fullscreen_object_fit_declarations(_unclosed_elsewhere)}.")
         # ⛔ AND THE FORGIVING SET HAS ONE OWNER (#15049 review 31, P3): the
         # frozenset and the regex the crediting arms use are derived from each
-        # other, so they cannot drift. ⛔ THIS ASSERT — not the row below — is what
-        # DISCRIMINATES re-adding `:matches()` (#15049 review 32, P3, measured:
-        # the row stays `{}` under that mutant, because `_has_only_fullscreen_state`
-        # refuses the residue on its own).
+        # other, so they cannot drift. ⛔ THIS ASSERT AND the page-shaped row
+        # below BOTH discriminate re-adding `:matches()` (#15049 review 34, P2,
+        # measured — the "the row stays `{}`" note that used to sit here described
+        # the BARE-TEXT row this PR replaced, and was false of the page-shaped
+        # one: that row re-reds, because on a real hero the crediting arm would
+        # blank `:matches(#video)` as a SATISFIED condition).
         assert frozenset({"is", "where"}) == _FORGIVING_ARGUMENT_FNS, (
             "§16.1 names `:is()` and `:where()` as the ONLY forgiving lists — "
             f"got {sorted(_FORGIVING_ARGUMENT_FNS)}.")
