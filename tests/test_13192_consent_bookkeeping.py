@@ -2380,3 +2380,62 @@ class TestARedReadingStillFailsLoudly:
         assert done.returncode != 0, (
             "a RED drift reading was swallowed — the monitor failed open: "
             f"rc={done.returncode} out={done.stdout} err={done.stderr}")
+
+    def test_no_ledger_resolve_is_reachable_from_a_red_reading(self):
+        """⛔ THIS CLASS'S DOCSTRING CLAIMS THE FIX IS GREEN-ARM-ONLY; this is the pin.
+
+        The arm above asserts `returncode != 0` and nothing asserted that the RED path
+        performs no ledger bookkeeping at all. MEASURED (#14969 review, P2): inserting
+        `resolve_ledger "$drift_title" "closing on a red reading"` between the green
+        arm's closing `fi` and `body="$(mktemp)"` left the arm above GREEN — and the
+        substrate spelling of the same edit (`bash .github/scripts/auto-file-issue.sh
+        resolve … || true`) CLOSES the standing ledger issue while a MISMATCH is live,
+        which is the monitor claiming a drift is resolved on the reading that says it is
+        not. `|| true` also hides the failure, so the `returncode != 0` arm cannot see it:
+        the harm is in the DIRECTION that arm cannot measure.
+
+        ⛔ STRUCTURAL, NOT PROSE: this grades where the resolve ENTRY POINTS live in the
+        step's own source, not how any sentence reads. Every `resolve_ledger` call and
+        every `auto-file-issue.sh resolve` invocation must sit INSIDE the
+        `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
+        outside that guard reds here in either spelling. The block's extent is read from
+        the guard's own indentation, which is what makes this robust to the arm being
+        re-indented as a whole.
+        """
+        lines = _script().splitlines()
+        guard = 'if [ "${RC:-}" = "0" ]; then'
+        starts = [i for i, ln in enumerate(lines) if ln.strip() == guard]
+        assert len(starts) == 1, (
+            f"expected exactly ONE `{guard}` guard in the step, found {len(starts)} at "
+            f"{starts!r} — with the green arm's gate unrecognisable this pin cannot say "
+            "what it protects")
+        start = starts[0]
+        indent = len(lines[start]) - len(lines[start].lstrip())
+        end = next((j for j in range(start + 1, len(lines))
+                    if lines[j].strip() == "fi"
+                    and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
+        assert end is not None, (
+            f"the green arm's `{guard}` at line {start + 1} has no closing `fi` at the same "
+            "indentation — the block this pin measures is unreadable, so no verdict here "
+            "is evidence")
+
+        def _resolve_lines() -> list[int]:
+            return [i for i, ln in enumerate(lines)
+                    if "auto-file-issue.sh resolve" in ln
+                    or ("resolve_ledger" in ln
+                        and not ln.strip().startswith("resolve_ledger()"))]
+
+        calls = _resolve_lines()
+        inside = [i for i in calls if start < i < end]
+        outside = [i for i in calls if not start < i < end]
+        assert inside, (
+            "NO ledger-resolve entry point sits inside the green arm — the pin would "
+            "then pass on a script that resolves the ledger nowhere at all, which is a "
+            "different change from the one it grades (#14969 review, non-vacuity)")
+        assert not outside, (
+            "a ledger resolve is reachable from a RED reading: "
+            + ", ".join(f"line {i + 1}: {lines[i].strip()!r}" for i in outside)
+            + f". The green arm is the `{guard}` block at line {start + 1}..{end + 1}; "
+            "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
+            "close the ledger issue on the very reading that says the drift is real "
+            "(#2140, #13192). The fix lives on the GREEN arm only")
