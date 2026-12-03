@@ -15742,19 +15742,24 @@ def _forgiving_selectors_blanked(selector: str) -> str:
 
 
 def _negations_blanked(selector: str) -> str:
-    """`selector` with the CONTENTS of every `:not(…)` blanked out.
+    """`selector` with the CONTENTS of every `:not(…)` and `:has(…)` blanked.
 
     What survives names the state the rule applies IN. A spelling that appears
     only inside `:not(…)` is a state the rule EXCLUDES, so crediting it is the
-    sign of the answer, not a near miss. `#video:fullscreen:not(.paused)` is
-    untouched by this — the spelling is outside the negation — and stays green.
+    sign of the answer, not a near miss. `:has(…)` names a DESCENDANT
+    condition — in `.frame:has(#video:fullscreen)` the `:fullscreen` belongs to
+    `.frame` — so it is blanked for the same reason.
+    `#video:fullscreen:not(.paused)` is untouched by this (the spelling is
+    outside the negation) and stays green.
     """
     return _fn_args_blanked(selector, _NEGATION_FN_RE)
 
 
 #: `:has(...)` names a DESCENDANT condition, not the subject: in
-#: `.frame:has(#video:fullscreen)` the `:fullscreen` belongs to `.frame`.
-_HAS_FN_RE = re.compile(r":has\(", re.IGNORECASE)
+#: `.frame:has(#video:fullscreen)` the `:fullscreen` belongs to `.frame`. The
+#: blanking is `_negations_blanked`'s — `_NEGATION_FN_RE` already names
+#: `:not|:has` — so there is ONE owner of that predicate, not two (the second
+#: copy was #15049 review cycle 6, finding 5).
 
 #: The hero element is `<video id="video">`. The id must match EXACTLY: the
 #: component carries its own siblings `id="video-frame"` (a `<div>`, where
@@ -15831,7 +15836,9 @@ def _targets_hero_video(selector: str) -> bool:
     # one-colon spellings CSS still accepts, so they are rejected here too.
     if _LEGACY_PSEUDO_ELEMENT_RE.search(subject):
         return False
-    subject = _fn_args_blanked(subject, _HAS_FN_RE)
+    # `:has(…)` is blanked by `_negations_blanked` — ONE owner for that
+    # predicate, rather than a second `:has(` regex here (cycle 6, finding 5).
+    subject = _negations_blanked(subject)
     return bool(_HERO_VIDEO_ID_RE.search(subject)
                 or _HERO_VIDEO_TYPE_RE.search(subject))
 
@@ -15890,7 +15897,8 @@ _MOST_SPECIFIC = (1 << 30, 1 << 30, 1 << 30)
 #: cover }` read as the winner, while `:is()` is `(1,1,0)` — the same specificity
 #: as the plain rule — so the LATER rule ties and wins in a browser, and the crop
 #: is live while the guard is green.
-_FORGIVING_SPECIFICITY_FN_RE = re.compile(r":(is|matches|where)\(", re.IGNORECASE)
+_FORGIVING_SPECIFICITY_FN_RE = re.compile(
+    r":(is|matches|where|not|has)\(", re.IGNORECASE)
 
 
 def _paren_close(text: str, open_index: int) -> int:
@@ -15909,8 +15917,17 @@ def _paren_close(text: str, open_index: int) -> int:
 def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
     """Specificity with `:where()` at ZERO and `:is()` at its arguments' max.
 
-    `None` (the caller's MAXIMAL rank, fail closed) for the functional
-    pseudo-classes this counter still does not model, `:not()`/`:has()`.
+    ⛔ `:not()`/`:has()` BELONG HERE TOO (#15049 review cycle 6, finding 2,
+    measured). Both take the specificity of their most specific argument
+    (Selectors 4 §4.3, §4.5), exactly like `:is()`. Ranking them MAXIMAL did
+    not fail closed in the direction that matters: when the unmodellable rule
+    IS the fix, it out-ranked everything and masked a stronger `cover` —
+    `.video .frame #video:fullscreen { object-fit: cover }` (1,3,0) beat
+    `#video:not(.paused):fullscreen { object-fit: contain }` (1,2,0) in a
+    browser while the guard read `contain`.
+
+    `None` (the caller's MAXIMAL rank — fail closed) is left for a selector this
+    counter still cannot read.
     """
     total = (0, 0, 0)
     rest: list[str] = []
@@ -16131,6 +16148,35 @@ _BACKGROUND_IMAGE_RE = re.compile(
     r"\burl\(|\bimage-set\(|(?:repeating-)?(?:linear|radial|conic)-gradient\(",
     re.IGNORECASE)
 
+#: `var(--x[, fallback])` — this page already uses `var(--border)` two rules
+#: above the hero video, so a `background: var(--letterbox)` tidy-up is a
+#: plausible edit and a guard that reds it is a guard a maintainer deletes
+#: (#15049 review cycle 6, finding 4).
+_VAR_FN_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)", re.IGNORECASE)
+
+
+def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
+    """`value` with up to `depth` levels of `var(--x[, fallback])` resolved.
+
+    One level is what a page needs in practice (`--letterbox: #000`, then
+    `background: var(--letterbox)`); an unresolvable variable keeps its own
+    text, so the row still reds — naming the variable instead of pretending to
+    know its value.
+    """
+    def replace(match: re.Match[str]) -> str:
+        name, fallback = match.group(1), match.group(2)
+        declaration = re.search(rf"{re.escape(name)}\s*:\s*([^;}}]+)", text)
+        if declaration:
+            return declaration.group(1).strip()
+        return (fallback or match.group(0)).strip()
+
+    for _ in range(depth):
+        resolved = _VAR_FN_RE.sub(replace, value)
+        if resolved == value:
+            break
+        value = resolved
+    return value
+
 
 def _is_black_colour(value: str | None) -> bool:
     """Is this `background` value black, in any spelling a page may use?
@@ -16180,11 +16226,19 @@ def _is_black_colour(value: str | None) -> bool:
         # hsl()/hsla(): zero hue, saturation and lightness at 0%
         r"|hsla?\(\s*0(?:deg)?(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
         r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
-        # the modern black functions — opaque, and already listed as colours by
-        # `_COLOUR_TOKEN_RE` four lines down, so rejecting them was the
-        # inconsistency, not the spelling
-        r"|(?:hwb|lab|lch|oklab|oklch)\(\s*0(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
-        r"(?:0|0%|0deg|none)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
+        # the modern polar/rectangular black functions — opaque, and already
+        # listed as colours by `_COLOUR_TOKEN_RE` four lines down, so rejecting
+        # them was the inconsistency, not the spelling
+        r"|(?:lab|lch|oklab|oklch)\(\s*0(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
+        r"(?:0|0%|0deg|none)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # ⛔ `hwb()` IS NOT IN THAT FAMILY (#15049 review cycle 6, finding 1,
+        # measured). Its 2nd/3rd components are whiteness and blackness mixed
+        # INTO the hue, so the zeros are the HUE's colour: CSS Color 4 §8.1
+        # `hwbToRgb(0,0,0)` is `rgb(255,0,0)` — pure RED — while black is
+        # `hwb(0 0% 100%)`. Reading `hwb(0 0% 0%)` as black certified a page
+        # with 467px of red pillar bars on each side.
+        r"|hwb\(\s*(?:[0-9.]+(?:deg)?|none)(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
+        r"(?:100%|1)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
         value, re.IGNORECASE))
 
 #: Any colour-looking token, used to tell a `background` shorthand that SETS a
@@ -16225,6 +16279,11 @@ def _winning_fullscreen_bar_colour(
         if found is None:
             continue
         rank, value, blocked_by = found
+        # `var()` first: an unresolved variable would read as "not a colour" and
+        # red a page whose computed colour is exactly black (cycle 6, finding 4).
+        value = _variables_resolved(text, value)
+        # An image background is not a flat bar — `_is_black_colour` rejects it,
+        # so the shorthand only counts when it carries a plain colour.
         colour = value if prop == "background-color" else (
             value if _COLOUR_TOKEN_RE.search(value) else "transparent")
         if winner is None or rank > winner[0]:
@@ -16562,11 +16621,50 @@ class TestHeroVideoFullscreenLetterboxes:
             assert not _is_black_colour(illegal), (
                 f"`{illegal}` is not a CSS colour — the UA drops it and the "
                 "inline `#060b14` smudge is what paints.")
-        # …and the modern black functions ARE black, opaque.
-        for modern in ("hwb(0 0% 0%)", "lab(0 0 0)", "lch(0 0 0)",
-                       "oklab(0 0 0)", "oklch(0 0 0)"):
+        # …and the modern black functions ARE black, opaque. `hwb()` is the odd
+        # one: its components are whiteness and blackness mixed INTO the hue, so
+        # BLACK is `hwb(<any hue> 0% 100%)` and `hwb(0 0% 0%)` is pure RED
+        # (CSS Color 4 §8.1) — reading the zeros as black certified 467px of red
+        # pillar bars on each side (#15049 review cycle 6, finding 1, measured).
+        for modern in ("hwb(0 0% 100%)", "hwb(120 0% 100%)", "lab(0 0 0)",
+                       "lch(0 0 0)", "oklab(0 0 0)", "oklch(0 0 0)"):
             assert _is_black_colour(modern), (
                 f"`{modern}` is opaque black and was graded as not-black.")
+        assert not _is_black_colour("hwb(0 0% 0%)"), (
+            "`hwb(0 0% 0%)` is pure RED (CSS Color 4 §8.1 hwbToRgb(0,0,0) → "
+            "rgb(255,0,0)), not black — accepting it certifies red bars.")
+
+        # ⛔ AN ASSET IS NOT A COLOUR (#15049 review cycle 6, finding 3,
+        # measured): `background: url(black.png)` must not certify the bars just
+        # because the FILENAME says "black". An image over the box is rejected
+        # outright — with `contain` the footage is inset, so the pillar bars are
+        # exactly where the image shows, and "black behind a texture" is not the
+        # flat letterbox the owner asked for.
+        assert not _is_black_colour("url(black.png)"), (
+            "`url(black.png)` is an asset reference, not a black bar.")
+        assert not _is_black_colour("#000 url(black.png)"), (
+            "an image background is a texture, not a flat black bar.")
+        assert not _is_black_colour("#000 url(v.mp4) no-repeat"), (
+            "same rule for any url() — the bars are the image, not the colour.")
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background: "
+            "url(black.png) }", ":fullscreen")[0] != "transparent", (
+            "the reader reports the image it found, and `_is_black_colour` "
+            "rejects it — the row reds with a message naming the value.")
+
+        # ⛔ AND A `var()` IS ITS VALUE, NOT 'NOT A COLOUR' (finding 4,
+        # measured): `--letterbox: #000` + `background: var(--letterbox)` paints
+        # black bars and used to read `transparent` → RED on a correct page.
+        assert _winning_fullscreen_bar_colour(
+            ":root { --letterbox: #000 }\n"
+            "#video:fullscreen { object-fit: contain; background: "
+            "var(--letterbox) }", ":fullscreen") == ("#000", None), (
+            "a `var()`-valued bar colour resolves to the declared value; "
+            "grading the literal `var(...)` false-REDs a correct page.")
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background: "
+            "var(--letterbox, #000) }", ":fullscreen") == ("#000", None), (
+            "an unresolved `var()` falls back to its declared fallback.")
 
         # ⛔ ...BUT A BLACK *AND AN IMAGE* IS NOT A BLACK BAR (#15049 review
         # cycle 6, finding 5, measured). A `background` shorthand carrying a
