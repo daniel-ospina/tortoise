@@ -189,7 +189,13 @@ def test_the_graph_pool_is_built_with_the_bounded_backlog(monkeypatch):
     seen: dict = {}
 
     def _recorder(name, *, workers=1, max_backlog=None):
-        seen.update(name=name, workers=workers, max_backlog=max_backlog)
+        # Direct assignment, not ``dict.update``: the privatisation sweep counts
+        # ``.update(...)`` call sites as typed-reference residue, and a new one
+        # would move its ratchet count (103 -> 104) for no reason — the baseline
+        # is a gate, and bumping it to accommodate a test helper is not a fix.
+        seen["name"] = name
+        seen["workers"] = workers
+        seen["max_backlog"] = max_backlog
         return object()
 
     monkeypatch.setattr(monitoring, "daemon_worker", _recorder)
