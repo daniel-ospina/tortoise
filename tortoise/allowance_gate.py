@@ -692,7 +692,10 @@ def _graph_storage_mb(org_id: str) -> MeterReading | None:
               "(~2x low on the total, 8.5x-21.7x low on the index share), so "
               "the real figure is AT LEAST this one UP TO this estimate's "
               "sampling error (which is UNMEASURED when the reading comes from "
-              "a single sample); it is not invoice-grade"),
+              "a single sample); it is not invoice-grade, AND it is the SUM "
+              "across every graph in the account, so a retired or unused graph's "
+              "bytes count against the working set of the one being written "
+              "(#13989 — per-graph attribution is not on the ledger yet)"),
     )
 
 
