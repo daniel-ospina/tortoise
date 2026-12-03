@@ -17841,12 +17841,17 @@ def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
 #: A `<style …>` element: group 1 is the opening tag's attributes, group 2 its
 #: contents. Used to ask the `media` question about the RIGHT stylesheet.
 #:
-#: ⛔ THE ATTRIBUTE GROUP IS QUOTE-AWARE (#15049 review 20, finding 4, measured).
-#: `([^>]*)` cannot hold a `>` inside a quoted value, and a RANGE query spells
-#: one: `<style media="(width > 900px)">` was captured as ` media="(width `,
-#: truncated at the `>`, and read as an unparseable query — a false BLOCK on a
-#: spec-valid Media Queries 4 §2.4.3 range, with the mangled attribute quoted
-#: back in the failure message.
+#: ⛔ THE ATTRIBUTE GROUP IS QUOTE-AWARE (#15049 review 21-22, measured).
+#: `([^>]*)` cannot hold a `>` inside a quoted value, and a real defect lies in
+#: that direction — a FALSE PASS, not a false block. Measured: on
+#: `<style data-note="a > b" media="print">{the fix}</style>` the old regex
+#: captured ` data-note="a ` (truncated at the `>`), so the `media` attribute was
+#: never seen and the guard certified a sheet no browser applies. The quote-aware
+#: group captures the whole tag and the `print` is found.
+#: (A §2.4.3 range query such as `media="(width > 900px)"` is RED by this
+#: guard's own doctrine — it is a condition — but under the old regex it red
+#: with a MANGLED attribute in the message; that part is message truth, not the
+#: false direction.)
 _STYLE_ELEMENT_RE = re.compile(
     r"<style\b((?:\"[^\"]*\"|'[^']*'|[^>\"'])*)>(.*?)</style\s*>",
     re.IGNORECASE | re.DOTALL)
@@ -17855,8 +17860,18 @@ _STYLE_ELEMENT_RE = re.compile(
 #: One `name=value` (or bare `name`) token in an opening tag. Group 1 is the
 #: NAME, group 2 the quoted-or-bare value. A real attribute parser rather than a
 #: name search, so `data-media="print"` is not the `media` attribute.
+#:
+#: ⛔ CSS/HTML WHITESPACE ONLY, NEVER PYTHON'S `\s` (#15049 review 22, finding
+#: 1, measured). `[^\s>]*` ends an UNQUOTED value at U+00A0 / U+2003 / U+2028 /
+#: U+3000 / U+000B, none of which terminates an HTML unquoted attribute value or
+#: is CSS whitespace — so `media=screen\u00a0` was truncated to `screen` and
+#: ACCEPTED, while Chrome keeps the character, reads an unknown media type and
+#: applies no such sheet. Measured: `_attribute_value(' media=screen\xa0')`
+#: returned `'screen'`; Chrome reports `getAttribute('media')` as `'screen\xa0'`
+#: and the rule is not applied.
 _ATTR_TOKEN_RE = re.compile(
-    r"([^\s=/>\"']+)(?:\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]*))?")
+    r"([^ \t\n\r\f=/>\"']+)"
+    r"(?:[ \t\n\r\f]*=[ \t\n\r\f]*(\"[^\"]*\"|'[^']*'|[^ \t\n\r\f>]*))?")
 
 
 def _attribute_value(attrs: str, name: str) -> str | None:
@@ -17870,7 +17885,9 @@ def _attribute_value(attrs: str, name: str) -> str | None:
     real name/value tokens answers "is this THE `media` attribute".
     """
     for token in _ATTR_TOKEN_RE.finditer(attrs):
-        if token.group(1).strip().lower() != name:
+        # `strip(" \t\n\r\f")`, not `.strip()` — Python's set hides a U+00A0 in
+        # the NAME as well as the value (#15049 review 22, finding 1).
+        if token.group(1).strip(" \t\n\r\f").lower() != name:
             continue
         # ⛔ CSS WHITESPACE ONLY (space, TAB, LF, CR, FF) — `str.strip()` uses
         # PYTHON's Unicode set, which includes U+00A0 and U+2003 (#15049 review
@@ -17890,12 +17907,51 @@ def _attribute_value(attrs: str, name: str) -> str | None:
 #: `str.split()`/`str.strip()` normalize in the WRONG direction here.
 _CSS_WS_RE = re.compile(r"[\t\n\f\r ]+")
 
+
+def _media_query_list_members(spelling: str) -> list[str] | None:
+    """The TOP-LEVEL comma-separated members of a media query list, or `None`
+    when a `(` block or a quote is left unclosed.
+
+    ⛔ A COMMA INSIDE A BLOCK IS NOT A LIST SEPARATOR (#15049 review 22, finding
+    2, measured). Media Queries 4 §3 parses the list as "a comma-separated list
+    of component values", and a `(` opens a block — so in `(x,all` the comma
+    belongs to the unclosed block, the list has ONE member, and §3.2 makes the
+    whole query `not all`. A plain `str.split(",")` invented the members `(x`
+    and `all`, and the invented `all` certified a dead sheet.
+    """
+    members: list[str] = []
+    depth = 0
+    start = 0
+    quote: str | None = None
+    for index, char in enumerate(spelling):
+        if quote is not None:
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif char == "," and depth == 0:
+            members.append(spelling[start:index])
+            start = index + 1
+    if depth or quote is not None:
+        return None                      # unclosed block or quote → `not all`
+    members.append(spelling[start:])
+    return members
+
 #: The media types that are TRUE for every visitor, so a member naming one makes
 #: the query LIST unconditionally true — no media-type restriction and no feature
 #: test. (`not print` and an always-true feature test are deliberately NOT
 #: accepted: this is a CONDITIONALITY test, not an evaluator — see the docstring
-#: below. `""` is deliberately NOT a member value: an empty LIST is true, but an
-#: empty MEMBER of a list is `not all` — a FALSE member.)
+#: below, and note that a NEGATION is refused by design rather than because the
+#: sheet is conditional, which the failure message says out loud.) `""` is
+#: deliberately NOT a member value: an empty LIST is true, but an empty MEMBER of
+#: a list is `not all` — a FALSE member.
 _UNCONDITIONAL_MEDIA = frozenset({"all", "screen"})
 
 
@@ -17955,7 +18011,18 @@ def _media_attribute_value_if_conditional(attrs: str) -> str | None:
     spelling = _CSS_WS_RE.sub(" ", value).strip(" ")
     if not spelling:
         return None                       # the empty LIST is true (MQ4 §2.1)
-    for query in spelling.split(","):
+    members = _media_query_list_members(spelling)
+    if members is None:
+        # ⛔ AN UNCLOSED BLOCK IS `not all` FOR THE WHOLE LIST (#15049 review
+        # 22, finding 2, measured). A naive `split(",")` treats a comma inside
+        # an OPEN paren as a list separator, so `media="(x,all"` looked like the
+        # members `(x` and `all` — inventing an unconditional `all` and
+        # certifying a dead sheet. MQ4 §3.2 on an unclosed paren block: it
+        # "will contain the entire rest of the stylesheet from that point … and
+        # turn the entire thing into a `not all` media query". Measured in
+        # Chrome 155: `media="(x,all"` → `.media == '(x,all'`, rule NOT applied.
+        return spelling
+    for query in members:
         words = _CSS_WS_RE.sub(" ", query).strip(" ").lower()
         if words.startswith("only "):
             words = words[5:].strip(" ")
@@ -18799,7 +18866,13 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"`{list_true.strip()}` contains an unconditional member, so "
                 "the LIST is always true (MQ4 §2.1) and the sheet applies — "
                 "reding it REDs a correct page.")
-        for dead_list in (' media=","', ' media=",,"', ' media=" , "'):
+        for dead_list in (' media=","', ' media=",,"', ' media=" , "',
+                          # ⛔ an UNCLOSED block swallows the comma, so the list
+                          # has ONE member and the whole query is `not all`
+                          # (#15049 review 22, finding 2, measured).
+                          ' media="(x,all"',
+                          ' media="(max-width:100px,all"',
+                          ' media="screen, (x"'):
             assert _media_attribute_value_if_conditional(dead_list) is not None, (
                 f"`{dead_list.strip()}` is a list of EMPTY members. Each is a "
                 "grammar mismatch, replaced by `not all` (MQ4 §3.2), and the "
@@ -18819,6 +18892,20 @@ class TestHeroVideoFullscreenLetterboxes:
                 "so the media type is unknown, the query is `not all` and the "
                 "sheet is dead — while Python's `strip()` removes it and "
                 "accepts the page.")
+            # ⛔ AND THE UNQUOTED SPELLING, where the OUTER QUOTE does not
+            # protect the value (#15049 review 22, finding 1, measured). The
+            # token regex's `[^\s>]*` ended an unquoted value at every one of
+            # these characters, so `media=screen\u00a0` was truncated to
+            # `screen` and ACCEPTED — the exact false PASS, one spelling over.
+            for unquoted in (f' media=screen{unicode_space}',
+                             f' media={unicode_space}screen'):
+                assert _media_attribute_value_if_conditional(unquoted) is not None, (
+                    f"`{unquoted!r}` is an UNQUOTED media value containing "
+                    f"U+{ord(unicode_space):04X}, which HTML does not terminate "
+                    "an unquoted value on and CSS does not treat as whitespace "
+                    "— a browser reads an unknown media type and applies no "
+                    "sheet. The token regex used Python's `\\s` and truncated "
+                    "it away, accepting a dead sheet.")
         assert _media_attribute_value_if_conditional(
             ' media="screen\u000c"') is None, (
             "form feed IS CSS whitespace (CSS Syntax 3 §3.3), so this is plain "
@@ -18879,6 +18966,35 @@ class TestHeroVideoFullscreenLetterboxes:
             "<link rel=stylesheet href=x.css>") == [], (
             "a page with no `<style>` element holds no hero rule, so the "
             "holder list must be empty rather than defaulting to a pass.")
+        # ⛔ A `<style>` INSIDE A `<script>` STRING IS NOT A SHEET, AND THAT HALF
+        # WAS UNPINNED (#15049 review 22, finding 3, measured). Removing the
+        # script-body skip reddened ZERO rows while the false BLOCK it protects
+        # against returned: a page whose real holder is plain, but whose JS
+        # contains `<style media="print">`, was reported with the print sheet as
+        # the holder. Pinned here so the skip cannot be deleted silently.
+        script_page = ("<head><script>var s='<style media=\"print\">"
+                       f"{fix}</style>';</script><style>{fix}</style></head>")
+        assert _style_elements_holding_hero_fullscreen(script_page) == [""], (
+            "a `<style>` written into a JS STRING was reported as a holder of "
+            "the hero rule — a false BLOCK on a page whose real sheet is plain "
+            "and live. `_css_blanked` strips comments only, so the script body "
+            "must be skipped by the caller: got "
+            f"{_style_elements_holding_hero_fullscreen(script_page)}.")
+        # ⛔ AND A `>` INSIDE A QUOTED ATTRIBUTE MUST NOT TRUNCATE THE TAG — the
+        # FALSE PASS the quote-aware group closes (#15049 review 22, finding 4,
+        # measured). With `([^>]*)` the attrs stop at the `>` in `a > b`, so the
+        # `media="print"` is never seen and a dead sheet is certified.
+        truncated = ('<head><style data-note="a > b" media="print">'
+                     f"{fix}</style></head>")
+        assert _style_elements_holding_hero_fullscreen(truncated) == [
+            ' data-note="a > b" media="print"'], (
+            "the opening tag was truncated at the `>` inside a quoted "
+            "attribute value, hiding the `media` attribute behind it — got "
+            f"{_style_elements_holding_hero_fullscreen(truncated)}.")
+        assert _conditional_hero_style_holder(truncated) == (
+            ' data-note="a > b" media="print"', 'print'), (
+            "a `media` attribute hidden behind a `>` in another attribute's "
+            "value must still be read as the condition it is.")
 
     def test_the_page_row_accepts_an_unrelated_media_sheet(self, tmp_path,
                                                          monkeypatch):
@@ -19063,15 +19179,19 @@ class TestHeroVideoFullscreenLetterboxes:
                 _holder = _conditional_hero_style_holder(css)
                 assert _holder is None, (
                     f"{name}: the `<style>` element holding the hero fullscreen "
-                    f"rule is CONDITIONAL — `<style{_holder[0]}>`, media "
-                    f"{_holder[1]!r}. Same defect as the `blocked_by` row "
-                    "above: the crop is not viewport-, pointer- or capability- "
-                    "dependent, so `contain` only while the condition holds "
-                    "leaves the crop live everywhere else — and a condition "
-                    "this reader cannot evaluate (an unknown media feature is "
-                    "`not all`, Media Queries 4 §3.2) is dead everywhere. "
-                    "Leave the sheet unconditional (`media` absent, \"\", "
-                    "`all` or `screen`).")
+                    f"rule is REFUSED — `<style{_holder[0]}>`, media "
+                    f"{_holder[1]!r}. The crop is not viewport-, pointer- or "
+                    "capability-dependent, so `contain` only while a condition "
+                    "holds leaves the crop live everywhere else — and a "
+                    "condition this reader cannot evaluate (an unknown media "
+                    "feature is `not all`, Media Queries 4 §3.2) is dead "
+                    "everywhere. ⛔ A NEGATION (`not print`) IS ALSO REFUSED, "
+                    "BY DESIGN and not because the sheet is conditional — it "
+                    "is in fact live on every screen; this guard declines to "
+                    "reason about negations at all rather than grow back into "
+                    "the media-query evaluator three cycles deleted. Leave the "
+                    "sheet unconditional (`media` absent, \"\", `all` or "
+                    "`screen`).")
                 assert _style_elements_holding_hero_fullscreen(css), (
                     f"{name}: a base-scope fullscreen rule for the hero video "
                     "was read from this page, but no `<style>` element holds "
