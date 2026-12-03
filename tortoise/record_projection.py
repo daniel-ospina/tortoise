@@ -5093,22 +5093,19 @@ def _terminal_point_sql(alias: str) -> str:
             # Cypher arm answers TRUE for a non-boolean at all: **FalkorDB compares
             # types STRICTLY** (`live.py:410-414`), so a non-boolean matches the
             # `<> false` comparison while it matched NEITHER side of the old
-            # `= true` / `= false` pair — NOT a "boolean sorts below number" rank,
-            # which is Postgres jsonb's ordering and a different mechanism. The
-            # jsonb comparison below agrees with the measured Cypher table
-            # (`live.py:174-178`) because both were measured, not because of
-            # jsonb's type rank. `isClosed` is exactly the marker that rides the
-            # props passthrough VERBATIM (`live.py:184-199`, "THIS ONE IS
-            # REACHABLE"), so that value class is storable, not hypothetical.
-            # The FALSY non-boolean class (`0`, `0.0`, `""`) is NOT out of
-            # contract the way `outdated` is — `live.py:184-199` says so
-            # explicitly: `isClosed` is the marker that rides the props
-            # passthrough VERBATIM (`update_knowledge(id, isClosed=0)` STORES the
-            # integer), so this class is REACHABLE, the residual is INHERITED
-            # from #13034, and the fix is intake normalisation — not a cast
-            # here. This arm follows the CYPHER arms rather than `bool()` because it
-            # mirrors the LIVE gate — ⛔ NOT because "the record rebuilds what the
-            # Cypher legs materialised", which is FALSE on the replay route
+            # `= true` / `= false` pair — NOT a type-rank comparison (jsonb does
+            # rank its scalars, Null<String<Number<Boolean<Array<Object; FalkorDB's
+            # is strict-type inequality). This arm needs only one property: values
+            # of different types never compare equal. It agrees with the measured
+            # Cypher table (`live.py:174-178`) because both were measured. The FALSY
+            # non-boolean class (`0`, `0.0`, `""`) is NOT out of contract the way
+            # `outdated` is — `live.py:184-199` records it explicitly: `isClosed`
+            # rides the props passthrough VERBATIM (`update_knowledge(id,
+            # isClosed=0)` STORES the integer), so it is REACHABLE, the residual is
+            # INHERITED from #13034, and the fix is intake normalisation — not a
+            # cast here. This arm follows the CYPHER arms rather than `bool()`
+            # because it mirrors the LIVE gate — ⛔ NOT because "the record rebuilds
+            # what the Cypher legs materialised", which is FALSE on the replay route
             # (verified: `isClosed`/`pipelineSlot` appear
             # NOWHERE in `projection/__init__.py`, so `_revise_point`'s enumerated
             # `set_clauses` never replays the position axis). So a point closed

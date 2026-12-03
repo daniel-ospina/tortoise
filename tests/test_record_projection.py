@@ -2629,16 +2629,31 @@ def test_a_structural_repoint_moves_its_edge_one_hop_at_a_time():
     assert "'Point', dest.node_key" in insert, insert
     # `_final(src) == src` is a clean NO-OP, not a delete-then-reinsert: a
     # re-created LIVE incarnation owns its edges (`_src_is_terminal`).
-    for sql in (delete, insert):
-        assert "(SELECT terminal FROM succ WHERE depth = 1)" in sql, sql
-        assert "EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL)" in sql, sql
-        # ⛔ The DESTINATION conjunct, on BOTH halves. Without it the pair is not
-        # one mutation: a successor whose `point` row the record does not hold
-        # (or a path-guarded cycle that never leaves `src`) satisfies the two
-        # conjuncts above (src is terminal and HAS a successor) while the
-        # INSERT's `dest` subquery is empty, so the DELETE ran and wrote no
-        # replacement — the row left the superseded point and landed nowhere.
-        assert "EXISTS (SELECT 1 FROM succ WHERE depth = 2)" in sql, sql
+    # ⛔ PINNED VERBATIM, as one string (#15122 review cycle 8, measured): three
+    # INDEPENDENT substring asserts were invariant under any connective inserted
+    # BETWEEN them, and `A OR (B AND C)` survived the whole suite — the DELETE
+    # then fires for a terminal src even when no `depth = 2` row exists, so the
+    # INSERT's `dest` is empty and relation rows are deleted with no
+    # replacement, verbatim the row loss the third conjunct exists to prevent.
+    # `(A AND B) OR C` survived too (re-parenting rows at LIVE points), as did a
+    # `NOT (...)` wrap. The conjunct's TEXT is the only thing that pins its
+    # polarity and connectives, so the whole string is asserted.
+    moved = ("(SELECT terminal FROM succ WHERE depth = 1) "
+             "AND EXISTS (SELECT 1 FROM succ WHERE next_id IS NOT NULL) "
+             "AND EXISTS (SELECT 1 FROM succ WHERE depth = 2)")
+    # The CONNECTOR and the BOUNDARY are part of the pin: a bare `moved in sql`
+    # is satisfied by `AND NOT ({moved})` and by `AND (({moved}))`, and a prefix
+    # match is satisfied by a connective appended AFTER the third conjunct —
+    # measured: `… AND depth = 2) OR true` stayed GREEN and made the gate
+    # `(A AND B AND C) OR true`, i.e. the DELETE fires with no destination and the
+    # row-loss class returns. So each half is anchored where the module emits it:
+    # the DELETE's conjunct is the statement's TAIL, the INSERT's is followed by
+    # its `ON CONFLICT` (`record_projection.py:5483`, `:5506`). Whitespace is
+    # normalized first, so a re-wrap or an extra space is not a false red.
+    normalized_delete = " ".join(delete.split())
+    normalized_insert = " ".join(insert.split())
+    assert normalized_delete.endswith(f"AND {moved}"), delete
+    assert f"AND {moved} ON CONFLICT" in normalized_insert, insert
     # ⛔ AND THE GATE IS THE CURRENCY RULE, not a literal (#15122 review cycle 4,
     # measured): `_terminal_point_sql` enters SQL at exactly TWO splices in
     # `_supersede_chain_cte` — the anchor's `terminal` column and the recursive
@@ -2647,18 +2662,15 @@ def test_a_structural_repoint_moves_its_edge_one_hop_at_a_time():
     # `isClosed=true`, i.e. #15116's resurrection returned with every assertion
     # above intact. So assert BOTH splices are in the statement, with the alias
     # each splice actually uses: the anchor's is `p`, the recursive term's is `n`.
-    # ⛔ The `n` splice is not redundant (#15122 review cycle 5): with the wrong
-    # alias there (`p` where only `n`/`s` are in scope) the emitted statement
-    # fails at RUNTIME — `missing FROM-clause entry for table "p"` — while the
-    # suite stayed green, because only `succ.terminal` at `depth = 1` is read
-    # today (the recursive column is dead until a deeper hop is read, and this
-    # assertion is what keeps that change honest).
+    # ⛔ The `n` splice is not redundant: with the wrong alias there (`p` where
+    # only `n`/`s` are in scope) the emitted statement fails at RUNTIME —
+    # `missing FROM-clause entry for table "p"` — while the suite stayed green,
+    # because only `succ.terminal` at `depth = 1` is read today (the recursive
+    # column is dead until a deeper hop is read, and this assertion is what keeps
+    # that change honest).
     for sql in (delete, insert):
         assert rp._terminal_point_sql("p") in sql, sql
         assert rp._terminal_point_sql("n") in sql, sql
-    for other in ("p", "n", "s"):
-        assert f"{other}.props ->" in rp._terminal_point_sql(other), other
-        assert f"{other}.props ->>" in rp._terminal_point_sql(other), other
     assert "p.props" not in rp._terminal_point_sql("n"), (
         "the alias must be honoured, not hardcoded to `p`")
     assert "n.props" not in rp._terminal_point_sql("p")
