@@ -25,7 +25,7 @@ the corrected reading:
    entry point … can drive all eight in one pass"* is an open question. It can:
    ``TortoiseSDK.capture_session`` → ``sdk._extract_session_v2``
    (the ``def`` at ``sdk.py:21209``, called at ``:20085``) →
-   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15168``) calls
+   ``extractor_v2.extract_session_v2`` (``extractor_v2.py:15227``) calls
    ``_edus_from_conversation`` (S0, ``:15296``) and then ``_arm_extract`` — the
    S1→S2→S2.2 prefix, which it calls twice since `#11002`: the first arm and the
    retry — and that one function drives ``run_s1`` (S1, ``:19017``), ``run_s2``
