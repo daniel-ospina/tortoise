@@ -19860,11 +19860,11 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "probe moved onto the apex is answered plausibly by the stub and "
             "kills the diagnostic that the warning text is about (measured: it "
             "then prints a false 'stale DNS?' warning on every real deploy).")
-        assert len(probes) == 4 * 1, (
-            f"the healthy poll issued {len(probes)} probes; a first-attempt "
-            "success issues four (the `/docs`, `/privacy`, tortoise and "
-            "product-document probes) and then BREAKS. More means it kept "
-            "polling a live deploy; fewer means it certified without looking.")
+        # ⛔ No separate `len(probes) == 4 * 1` row here: the exact-list equality
+        # above already FAILS on both a wrong set and a wrong count (a poll that
+        # kept retrying appends more entries), so a length assertion beside it is
+        # implied by it and could never red on its own — the dead weight agent-infra
+        # #3442 rule 3 tells you to delete rather than leave as apparent coverage.
 
         unsatisfiable = dict(self.POLL_CONTRACT)
         unsatisfiable["https://premiselabs.co/docs"] = ("200", "-")
