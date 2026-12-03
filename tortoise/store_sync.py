@@ -1053,7 +1053,7 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
                 # standing whole-spool `entry_failed`, with the crashing entry still
                 # unfiled on the spool. Forced here rather than left to the
                 # `any(...)` arm below, because that arm is only consulted when
-                # nothing was ATTEMPTED.
+                # nothing was FILED — and this is precisely the pass that DID file.
                 if targeted:
                     no_evidence = True
                 else:

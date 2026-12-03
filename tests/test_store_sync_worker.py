@@ -1363,8 +1363,8 @@ def test_a_CLAIM_HELD_pass_cannot_erase_a_recorded_failure(tmp_path):
     observed nothing, and overwriting the holder's record with an empty one would
     erase the last thing actually known about the box".
 
-    MUTATION THAT REDS THIS: drop the `observed_nothing` arm (key the hold on
-    `waiting` alone) → the claim-held sweep clears the red.
+    MUTATION THAT REDS THIS: drop the `no_evidence` arm (key the hold on `waiting`
+    alone) → the claim-held sweep clears the red.
     """
     from tortoise.store_sync import write_sweep_status
 
@@ -1649,8 +1649,12 @@ def test_a_TARGETED_pass_cannot_erase_a_recorded_failure(tmp_path):
     a standing crash. That is the pass an operator runs WHILE investigating the red,
     and the crashing entries are untouched and still on the spool.
 
-    MUTATION THAT REDS THIS: drop `"targeted"` from the `no_evidence` tuple -> the
-    targeted sweep clears the red.
+    MUTATION THAT REDS THIS: delete the `if targeted: no_evidence = True` arm alone
+    -> the targeted sweep clears the red (measured). ⛔ Do NOT "restore" it by
+    putting `"targeted"` back in the `("held_by_claim", "lost_claim")` tuple and
+    thinking that is the same guard: the tuple is only reached when `targeted` is
+    false, so that swap silently de-protects the FILED-target pass the sibling row
+    (`test_a_TARGETED_pass_that_FILED_its_target_still_cannot_erase`) exists for.
     """
     from tortoise.store_sync import write_sweep_status
 
