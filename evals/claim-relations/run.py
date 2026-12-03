@@ -26,7 +26,7 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO))
 
 from tortoise.constraint_incompatibility import check_pair  # noqa: E402
-from tortoise.declared_constraints import ConstraintSpec, slot_cardinality  # noqa: E402
+from tortoise.declared_constraints import ConstraintSpec  # noqa: E402
 
 CASES = json.loads((HERE / "cases.json").read_text())
 CHANGE_WORDS = (
@@ -112,10 +112,14 @@ def decide(case: dict, model: dict | None) -> tuple[str, str]:
         # an argument, and two sources disagreeing is a disagreement.
         return "conflict", "claims an update without the standing to make one"
     if act == "denies":
-        if slot_cardinality("decision:pick", CONSTRAINTS.get(case.get("constraint") or "", ())) != "one" \
-                and model.get("shared") == "same_topic":
-            return "nothing", "denies a different aspect"
-        return "conflict", "denies the same single thing"
+        # ⛔ A DENIAL IS A DENIAL even when the pair is "the same topic" rather than one
+        # tight slot: "All vendors on the list are cheap" / "Vendor A is not cheap" is
+        # decided by the universal, and the decider already says `denies` for it. The
+        # earlier guard read `shared == "same_topic"` and returned nothing — it threw
+        # away the decider's correct answer, and the "same topic" signal belongs to the
+        # `adds`/`neither` branches (a second ASPECT is an addition, a second VALUE for
+        # one thing is a denial).
+        return "conflict", "denies what the other asserts"
     return "nothing", "neither"
 
 

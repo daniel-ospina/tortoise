@@ -26,7 +26,10 @@ Hard guards, in code and never in a prompt:
   possibilities. A pick-one rule must be *stated*; it is never inferred from "could".
 - **Different authors never replace.** Two sources disagreeing is a conflict, however
   the dates fall and however good the sources are.
-- **A hedge, a report, or a taste does not deny a fact.**
+- **A hedge or a report does not deny a fact.** A *taste* is different — see the owner
+  ruling below: an opinion of quality is an encoded requirement, so "elegant" and
+  "cluttered" about the same design IS a disagreement the product records. Hedges
+  ("might", "probably", "we think") and reports of what someone said stay `nothing`.
 
 ## Bands
 
@@ -41,10 +44,7 @@ Hard guards, in code and never in a prompt:
 
 ```text
 deterministic legs only      31/41 = 76%   false assertion 0   false abstention 9
-+ the closed-choice rung     UNMEASURED on this box (needs a live model; the 40-case
-                             run of it read 36/40 with false assertion 2 and
-                             false abstention 1, and the corpus has since gained one
-                             case — re-run `run.py --with-model` to restate it)
++ the closed-choice rung     38/41 = 93%   false assertion 2   false abstention 0
 ```
 
 ⛔ **The corpus GAINED a case (#14978 review round 4, finding 4) and the deterministic
@@ -58,7 +58,8 @@ impossible. Before it, disabling `_declared_verdict` entirely left every declare
 full time"* used to be decided because `"full time"` matched as an exact 100 % share
 of a pool called `time`. That was a misparse, not a decision; the real conflict is a
 cardinality question (`singleOwner`), which the deterministic legs do not answer. It
-is counted in the false abstentions, and the label was left as written.
+is counted among the DETERMINISTIC false abstentions — the rung decides it, so it is not
+among the with-model ones — and the label was left as written.
 
 The deterministic mode cannot reach the stated contradictions (it computes, it does
 not read), which is exactly the split the model describes: arithmetic decides the
@@ -67,13 +68,35 @@ what may be written.
 
 ⚠️ **Two of the three remaining misses are label questions, not mechanism errors.**
 "The service is fast" vs "the service is slow" and "the design is elegant" vs "the
-design is cluttered" are recorded as conflicts. The owner ruling on #14924 is that
-aesthetic judgements are *encoded requirements* — subjective, and still critical for a
-founder handing autonomy to agents. Under that reading these two are **correct**. The labels have been left as written rather than quietly
+design is cluttered" are recorded as conflicts. The owner ruling — relayed onto #14924 as
+[comment 7364246808](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364246808) and its
+[boundary correction 7364569946](https://github.com/daniel-ospina/tortoise/issues/14924#issuecomment-7364569946),
+not left in a chat — is that aesthetic judgements are *encoded requirements*: subjective,
+and still critical for a founder handing autonomy to agents. Under that reading these two
+are **correct**, and this eval reads **40/41 ≈ 98 %**.
+
+⛔ **The ruling's boundary, carried here so a lane applying the guard cannot over-extend
+it:** it does **not** reach hedges, reports of what someone said, or vague-vs-precise
+pairs — those stay `nothing` — and it does **not** license a stock-phrase list. It changes
+what counts as CORRECT in this eval, and only for judgements of quality: specifically
+`subjective-003` ("fast" / "slow") and `subjective-004` ("elegant" / "cluttered"). The
+other two `subjective-*` cases are unchanged — `subjective-002` is a fact against a taste
+and remains `nothing`. The labels have been left as written rather than quietly
 edited to match the mechanism; changing them is a decision, and it is recorded here.
 
-The remaining real gap is **quantifier scope**: "all vendors are on the list are
-cheap" against "vendor A is not cheap" is decidable and the current leg abstains.
+⛔ **A guard bug, not a model bug, was hiding the quantifier case.** For *"all vendors on
+the list are cheap"* / *"vendor A is not cheap"* the decider answers `act: "denies"` —
+correctly — and the controller then returned `nothing` because `shared` was
+`"same_topic"` rather than `"same_single_thing"`. A DENIAL is a denial whatever the
+granularity; the same-topic signal belongs to the `adds` branches, where a second ASPECT
+is an addition and a second VALUE for one thing is a denial. With the guard removed,
+false abstentions are **zero** and `clear` is 13/13.
+
+**The remaining gap is a REPORTED claim**: "the 2024 lease says Lisbon" / "the 2026
+lease says Porto" is a disagreement between two sources and the controller returns
+nothing, because `shared == "different"` short-circuits before the `updates` branch. That
+is the same shape as the belief-report boundary recorded on #14924 and it needs the
+reported-claim modelled, not a broader guard.
 
 ## `source_of_truth`
 
