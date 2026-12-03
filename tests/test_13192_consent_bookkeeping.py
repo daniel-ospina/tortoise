@@ -1153,9 +1153,11 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         # clause and kept every pin green (measured). The clause the cause is named in
         # must therefore carry no denial of its own, while the promise may legitimately
         # sit in that clause or the next (`is retried; the next green tick clears it`).
-        _cause_at = text.find("search fault")
+        _cause_match = re.search(r"search (?:fault|error|failure)\b", text)
+        _cause_at = _cause_match.start() if _cause_match else -1
         assert _cause_at != -1, (
-            f"the retryable half (a transient search fault) is no longer named: {text!r}")
+            "the retryable half (a transient search fault / error / failure) is no longer "
+            f"named: {text!r}")
         _cause_start = max(
             (b.end() for b in _CLAUSE_BREAK.finditer(text, 0, _cause_at)), default=0)
         _cause_next = _CLAUSE_BREAK.search(text, _cause_at)
@@ -2398,11 +2400,38 @@ class TestARedReadingStillFailsLoudly:
         step's own source, not how any sentence reads. Every `resolve_ledger` call and
         every `auto-file-issue.sh resolve` invocation must sit INSIDE the
         `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
-        outside that guard reds here in either spelling. The block's extent is read from
-        the guard's own indentation, which is what makes this robust to the arm being
+        outside that guard reds here — in ANY spelling, INCLUDING the `\`-continuation
+        wrapping this file uses for every long substrate call. The block's extent is read
+        from the guard's own indentation, which is what makes this robust to the arm being
         re-indented as a whole.
         """
         lines = _script().splitlines()
+
+        def _logical_lines() -> list[tuple[int, str]]:
+            """Join the step's `\\` continuations, keeping each logical line's FIRST index.
+
+            ⛔ THE STEP'S OWN WRAPPING STYLE IS A SPELLING OF THE SAME EDIT (#14969
+            review cycle 2, P3 — MEASURED). This file wraps every long substrate call as
+            `bash .github/scripts/auto-file-issue.sh \\` + `  resolve …` (see the
+            `resolve` call at :283 and the `file` call at :478), so a scan of RAW lines
+            cannot see the verb: inserting that wrapped form on the RED arm left all 39
+            pins green, including this one. The index kept is the PHYSICAL line the
+            continuation STARTS on, so a failure message still names a real line.
+            """
+            out: list[tuple[int, str]] = []
+            buf, start = "", None
+            for i, ln in enumerate(lines):
+                if start is None:
+                    start = i
+                if ln.rstrip().endswith("\\"):
+                    buf += ln.rstrip()[:-1] + " "
+                    continue
+                out.append((start, buf + ln))
+                buf, start = "", None
+            if start is not None:
+                out.append((start, buf))
+            return out
+
         guard = 'if [ "${RC:-}" = "0" ]; then'
         starts = [i for i, ln in enumerate(lines) if ln.strip() == guard]
         assert len(starts) == 1, (
@@ -2419,22 +2448,35 @@ class TestARedReadingStillFailsLoudly:
             "indentation — the block this pin measures is unreadable, so no verdict here "
             "is evidence")
 
-        def _resolve_lines() -> list[int]:
-            return [i for i, ln in enumerate(lines)
-                    if "auto-file-issue.sh resolve" in ln
-                    or ("resolve_ledger" in ln
-                        and not ln.strip().startswith("resolve_ledger()"))]
+        def _resolve_lines() -> list[tuple[int, str]]:
+            """The logical lines carrying a ledger-resolve entry point, with their index.
+
+            ⛔ WHITESPACE IS COLLAPSED BEFORE MATCHING (#14969 review cycle 2, P3 —
+            MEASURED). Joining the continuations alone is NOT enough: the continuation's
+            own INDENTATION sits between the script path and the verb, so the joined text
+            reads `auto-file-issue.sh` + many spaces + `resolve` and a literal
+            `"auto-file-issue.sh resolve"` substring still misses it. Collapsing runs of
+            whitespace is what makes the wrapping style un-spellable-around.
+            """
+            found: list[tuple[int, str]] = []
+            for i, text in _logical_lines():
+                norm = " ".join(text.split())
+                if ("auto-file-issue.sh resolve" in norm
+                        or ("resolve_ledger" in norm
+                            and not norm.startswith("resolve_ledger()"))):
+                    found.append((i, norm))
+            return found
 
         calls = _resolve_lines()
-        inside = [i for i in calls if start < i < end]
-        outside = [i for i in calls if not start < i < end]
+        inside = [i for i, _ in calls if start < i < end]
+        outside = [(i, text) for i, text in calls if not start < i < end]
         assert inside, (
             "NO ledger-resolve entry point sits inside the green arm — the pin would "
             "then pass on a script that resolves the ledger nowhere at all, which is a "
             "different change from the one it grades (#14969 review, non-vacuity)")
         assert not outside, (
             "a ledger resolve is reachable from a RED reading: "
-            + ", ".join(f"line {i + 1}: {lines[i].strip()!r}" for i in outside)
+            + ", ".join(f"line {i + 1}: {text.strip()!r}" for i, text in outside)
             + f". The green arm is the `{guard}` block at line {start + 1}..{end + 1}; "
             "bookkeeping OUTSIDE it runs while a MISMATCH is live, so the monitor would "
             "close the ledger issue on the very reading that says the drift is real "
