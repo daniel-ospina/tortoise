@@ -76,11 +76,13 @@ import math
 import os
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import textwrap
+import uuid
 import zlib
 from html import unescape
 from html.parser import HTMLParser
@@ -18984,6 +18986,44 @@ class TestCssDesktopReachAndSpecificity:
                 f"stay GREEN over a 3-baseline split. Reached: {reached!r}")
 
 
+def _step_environ(sandbox: Path, bin_dir: Path, work: Path,
+                  env_file: Path, home: Path) -> dict[str, str]:
+    r"""The COMPLETE environment a graded step body is run with — six keys, nothing else.
+
+    ⛔ IT IS A FUNCTION SO THE ALLOWLIST IS PINNED, not a dict literal inlined at
+    the `subprocess.run` call (review finding 1, #15034). The first version spelled
+    the same six keys inline, so the only thing that made the environment minimal
+    was that nobody had edited it — a tidy-up back to `{**os.environ, …}` (the
+    SIMPLER code, and the version this PR replaced) put every ambient variable
+    back in the graded shell and **no row went red**: the driven rows assert rc /
+    probe count / `$GITHUB_ENV` for bodies that read none of them, so the ambient
+    set was behaviourally inert locally AND in CI.
+
+    Why that matters beyond tidiness: with `**os.environ` in place the mutant
+    `if [ -n "$GITHUB_ACTIONS" ]; then exit 0; fi` is GREEN here and RED on the
+    runner — a grader whose verdict is a function of the ambient environment
+    predicts nothing about the runner it models, and it certifies exactly the
+    disarming deploy step this class exists to catch.
+
+    `test_the_graded_body_cannot_see_the_harness` asserts this dict's KEY SET is
+    exactly `_STEP_ENV_KEYS`, which is the row that reds the spread.
+    """
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}/usr/local/bin:/usr/bin:/bin",
+        "HOME": str(home),
+        "TMPDIR": str(work),
+        "RUNNER_TEMP": str(work),
+        "GITHUB_ENV": str(env_file),
+        "LANG": "C.UTF-8",
+    }
+
+
+# The allowlist `_step_environ` must return, exactly. Named once so the pin and
+# the implementation cannot drift apart silently.
+_STEP_ENV_KEYS = frozenset(
+    {"PATH", "HOME", "TMPDIR", "RUNNER_TEMP", "GITHUB_ENV", "LANG"})
+
+
 class TestTheDeployGateStepsAreDrivenNotJustRead:
     """Grade the two step bodies' EFFECT, not the text a pin can read.
 
@@ -19028,7 +19068,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     """
 
     CURL_STUB = """#!/usr/bin/env bash
-    # Answer from $STUB_FILE (`<url> <code> <location|-> <marker|plain>`), log every probe.
+    # ⛔ THE TABLE AND THE PROBE LOG ARE FOUND FROM THIS SCRIPT'S OWN PATH, never
+    # from an exported variable. The first cut exported `STUB_FILE` and
+    # `PROBE_LOG` into the graded shell, which made the harness IDENTIFIABLE from
+    # inside the step: a one-line
+    #     if [ -z "$STUB_FILE" ]; then exit 0; fi
+    # disarms on a real runner (where the variables are unset) and stays green in
+    # every test here (where they are set) — measured GREEN IN CI TOO, so BOTH
+    # graders certified a deploy that never issued a request. ⛔ The count is
+    # deliberately not quoted: every lane that lands a pin in this file moves it
+    # (this one did), and the verdict is what the evidence is. A grader whose
+    # environment the graded code can read is a grader the graded code can
+    # condition on.
     # An unstubbed URL is a HARNESS error: a step that starts fetching somewhere
     # else must not be graded green by a stub that guessed.
     #
@@ -19039,8 +19090,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # Both are ordinary rewrites a reviewer called the kind of false RED that
     # gets a pin deleted, so the shape these bodies use is not the shape graded:
     # short or long, space-separated, in any order, with the URL recognised by
-    # its scheme and required to be present. ⛔ `=`-JOINED IS NOT ON THAT LIST
+    # its scheme and required to be present. ⬛ `=`-JOINED IS NOT ON THAT LIST
     # and must not be — curl has no such form (see the `--*=*` arm below).
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    stub_file="$here/stub.txt"; probe_log="$here/probes.txt"
+    # …and the DELIVERED record is found the same way. It is behavioural evidence
+    # an arm reads (what ANSWER a body got, not how many requests it made), so it
+    # may not travel through the environment either: exporting it would put a
+    # variable back in the graded shell that a step could branch on.
+    delivered_log="$here/delivered.txt"
     args=("$@")
     fmt=""; out=""; url=""; i=0
     while [ "$i" -lt "${#args[@]}" ]; do
@@ -19102,11 +19160,11 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
       echo "harness-error: no URL argument" >&2
       exit 98
     fi
-    printf '%s\\n' "$url" >> "$PROBE_LOG"
+    printf '%s\\n' "$url" >> "$probe_log"
     code=""; loc=""; body="marker"
     while read -r u c l b; do
       if [ "$u" = "$url" ]; then code="$c"; loc="$l"; body="${b:-marker}"; fi
-    done < "$STUB_FILE"
+    done < "$stub_file"
     if [ -z "$code" ]; then
       echo "harness-error: unstubbed url $url" >&2
       exit 99
@@ -19142,9 +19200,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # redirect where nothing is delivered at all (round 11, measured).
     record() {
       if [ "$body" = "plain" ]; then
-        printf '%s %s markerless\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
+        printf '%s %s markerless\n' "$url" "$code" >> "$delivered_log"
       else
-        printf '%s %s marked\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
+        printf '%s %s marked\n' "$url" "$code" >> "$delivered_log"
       fi
     }
     if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
@@ -19242,9 +19300,41 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         contract: dict[str, tuple[str, ...]],
         tmp_path: Path,
     ) -> tuple[int, str, str, list[str]]:
-        """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes)."""
+        """Drive one `run:` body; return (rc, stdout+stderr, $GITHUB_ENV, probes).
+
+        ⛔ THE SANDBOX PATH IS PART OF THE HARNESS'S IDENTITY, so it must not
+        carry a marker. pytest hands in `tmp_path` = `/tmp/pytest-of-<user>/…`,
+        and the previous version passed that string straight into `HOME`,
+        `TMPDIR`, `RUNNER_TEMP` and `PATH` — so a committed step could ask
+        `case "$TMPDIR" in */pytest-of-*) ;; *) exit 0 ;; esac`, be GREEN in
+        every grader here (including CI, where the harness runs the same way) and
+        exit before the poll on a real runner. Measured: `284 passed` in both
+        environments with that line in the step, and 0 probes with a
+        runner-shaped environment. The sandbox is therefore built under a neutral
+        `/tmp/runner-…` root, and the paths handed to the body are neutral.
+
+        ⛔ WHAT IS AND IS NOT CLAIMED, so nobody reads the guarantee as wider
+        than it is. CLAIMED, and pinned: none of the identifiers this harness
+        HANDS the body carries a harness marker — not an environment value, not
+        the basename of `$GITHUB_ENV` (runner-shaped `set_env_<uuid>`), not the
+        basename of `$0` (a uuid), not the contents of `$HOME` (empty).
+
+        NOT CLAIMED — a body that goes LOOKING cannot be stopped without a
+        namespace, because the harness is a real process on a real filesystem:
+        - absolute prefixes differ (`/tmp/…` here vs `/home/runner/work/_temp`
+          there), so branching on the SHAPE of `$HOME`/`$TMPDIR` still diverges;
+        - the artifact FILES (`stub.txt`, `probes.txt`) exist somewhere reachable
+          and can be found by walking the tree;
+        - `$PPID` is `python -m pytest …` (measured).
+        Closing any of those needs bwrap/chroot with runner-shaped paths. They are
+        declared here, in the PR, and in the follow-up issue — not chased: this
+        file's job is the ACCIDENTAL one-line disarm, and an adversarial step that
+        inspects its own process tree is out of its scope.
+        """
         tmp_path.mkdir(parents=True, exist_ok=True)
-        bin_dir = tmp_path / "bin"
+        # A marker-free sandbox: not under pytest's `pytest-of-…` root.
+        sandbox = Path(tempfile.mkdtemp(prefix="runner-"))
+        bin_dir = sandbox / "bin"
         bin_dir.mkdir(exist_ok=True)
         curl = bin_dir / "curl"
         curl.write_text(textwrap.dedent(self.CURL_STUB))
@@ -19254,34 +19344,58 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         sleep_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
         sleep_stub.chmod(0o755)
 
-        stub_file = tmp_path / "stub.txt"
+        # ⛔ NOTHING in the sandbox may carry a name a body could recognise.
+        # Measured one-line disarms that were GREEN here and dead on a runner,
+        # before this: `case "$GITHUB_ENV" in *github_env.txt) ;; *) exit 0 ;; esac`,
+        # `case "$0" in *step.sh) …`, and `ls "$HOME" | grep -qx probes.txt`.
+        # So HOME is a FRESH EMPTY dir, the script is named with a uuid, and the
+        # env file is named the way a runner names it.
+        home = sandbox / "home"
+        home.mkdir()
+        commands = sandbox / "_runner_file_commands"
+        commands.mkdir()
+        tag = uuid.uuid4().hex
+        stub_file = sandbox / "stub.txt"
         stub_file.write_text(
             "".join(f"{url} {spec[0]} {spec[1]} {spec[2] if len(spec) > 2 else 'marker'}\n"
                     for url, spec in contract.items()))
-        probe_log = tmp_path / "probes.txt"
+        probe_log = sandbox / "probes.txt"
         probe_log.write_text("")
-        delivered_log = tmp_path / "delivered.txt"
-        delivered_log.write_text("")
-        env_file = tmp_path / "github_env.txt"
+        env_file = commands / f"set_env_{tag}"
+        # The delivered record is written by the STUB, beside itself
+        # (`$here/delivered.txt`, i.e. `sandbox/delivered.txt`), and copied into
+        # the caller's directory after the run — never exported to the body.
         env_file.write_text("")
 
-        script = tmp_path / "step.sh"
+        script = sandbox / f"{tag}.sh"
         script.write_text(run_body)
-        environ = {
-            **os.environ,
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-            "STUB_FILE": str(stub_file),
-            "PROBE_LOG": str(probe_log),
-            "STUB_DELIVERED": str(delivered_log),
-            "GITHUB_ENV": str(env_file),
-            "RUNNER_TEMP": str(tmp_path),
-        }
-        done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
-            ["bash", "-e", str(script)], capture_output=True, text=True,
-            env=environ, timeout=120, check=False)
-        probes = [ln for ln in probe_log.read_text().splitlines() if ln]
-        return (done.returncode, done.stdout + done.stderr,
-                env_file.read_text(), probes)
+        # ⛔ A MINIMAL environment, never `**os.environ`: the graded body must not
+        # be able to condition on anything the harness did not intend to provide.
+        # Measured on the previous version, same SHA both times: the mutant
+        # `if [ -n "$GITHUB_ACTIONS" ]; then exit 0; fi` was GREEN locally and RED
+        # on CI — a harness whose verdict is a function of the ambient
+        # environment predicts nothing about the runner it is meant to model.
+        work = sandbox / "work"
+        work.mkdir(exist_ok=True)
+        environ = _step_environ(sandbox, bin_dir, work, env_file, home)
+        try:
+            done = subprocess.run(  # a fixed argv, no shell, stubs first on PATH
+                ["bash", "-e", str(script)], capture_output=True, text=True,
+                env=environ, timeout=120, check=False, cwd=work)
+            probes = [ln for ln in probe_log.read_text().splitlines() if ln]
+            # …and the DELIVERED record, copied into the CALLER's directory: the
+            # sandbox is removed in the `finally` below, so an arm could not read
+            # it there. An arm that pins no request shape (main's markerless arm)
+            # still needs evidence of the ANSWER, and this is it.
+            delivered = sandbox / "delivered.txt"
+            (tmp_path / "delivered.txt").write_text(
+                delivered.read_text() if delivered.exists() else "")
+            return (done.returncode, done.stdout + done.stderr,
+                    env_file.read_text(), probes)
+        finally:
+            # The sandbox lives outside pytest's tmp_path (that is the point), so
+            # it is not swept for us.
+            shutil.rmtree(sandbox, True)
 
     # `ClassVar` so the pins cannot be read as per-instance state (RUF012).
     PREFLIGHT_CONTRACT: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -19438,6 +19552,85 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         assert "TORTISE_HOST_CHECK=1" not in env_text, (
             "the wrong-target 301 still enabled the tortoise half, so a host map "
             "landing anywhere at all passes")
+
+    def test_the_graded_body_cannot_see_the_harness(self, tmp_path: Path) -> None:
+        """The harness is UNIDENTIFIABLE from inside the step, and hermetic.
+
+        A grader whose environment the graded code can read is a grader the graded
+        code can condition on, and a grader whose verdict depends on the ambient
+        environment predicts nothing about the runner it models. Both were
+        measured on the previous version of `_run_step`:
+
+        - it exported `STUB_FILE` / `PROBE_LOG` into the graded shell, so the
+          one-line `if [ -z "$STUB_FILE" ]; then exit 0; fi` disarmed on a real
+          runner while EVERY test here stayed green — including in CI, because
+          the harness always sets them and Actions never does;
+        - it ran the body with `**os.environ`, so `if [ -n "$GITHUB_ACTIONS" ]`
+          graded GREEN locally and RED on CI for the same tree.
+
+        The stubs now find their table and log from their own path, and the body
+        runs with a minimal environment. This control pins both, because neither
+        static pin can: a `then` body is never graded by design.
+        """
+        for body in (_deploy_step("Poll deploy completion")["run"],
+                     _deploy_preflight_step()["run"]):
+            for leaked in ("STUB_FILE", "PROBE_LOG"):
+                assert leaked not in body, (
+                    f"the committed step reads {leaked!r} — a harness variable. "
+                    "A step that can see the harness can disarm ONLY on a real "
+                    "runner, where it is unset, and stay green here.")
+        # …and no environment value handed to the body may carry a HARNESS
+        # marker: pytest's `tmp_path` (`/tmp/pytest-of-…`), the checkout path,
+        # or this repo's name. Measured before the sandbox was re-rooted: a step
+        # reading `$TMPDIR` for `pytest-of` was green in every grader here and
+        # exited before the poll on a runner.
+        rc, out, _env, _probes = self._run_step("env", {}, tmp_path)
+        assert rc == 0, out
+        # …and the probe must have actually REACHED the body: without this floor a
+        # future change that stops `env` from running turns the checks below into
+        # a no-op gate (measured: `_run_step("true", …)` passed the assertion).
+        assert "HOME=" in out and "TMPDIR=" in out, (
+            "the env probe produced no environment — the control below would "
+            f"pass vacuously. out={out[:400]!r}")
+        for marker in ("pytest-of", ".worktrees", "github_env.txt", "step.sh",
+                       str(Path.cwd())):
+            assert marker not in out, (
+                f"the graded body's environment contains {marker!r}, so a step "
+                "can tell it is being tested and disarm only on a real runner:\n"
+                + out)
+        # ⛔ THE MINIMAL ENVIRONMENT, PINNED (review finding 1, #15034). The key
+        # set is asserted EXACTLY, so `environ = {**os.environ, …allowlist…}` —
+        # the simpler edit, and the pre-PR code — reds HERE. Without this row the
+        # spread was behaviourally inert: every driven row asserts rc / probe
+        # count / `$GITHUB_ENV` for bodies that read no ambient variable, so the
+        # whole file stayed green while `if [ -n "$GITHUB_ACTIONS" ]; then
+        # exit 0; fi` graded GREEN locally and RED on the runner again.
+        allowed = _step_environ(Path("/tmp/runner-assert"),
+                                Path("/tmp/runner-assert/bin"),
+                                Path("/tmp/runner-assert/work"),
+                                Path("/tmp/runner-assert/github_env.txt"),
+                                Path("/tmp/runner-assert/home"))
+        assert set(allowed) == _STEP_ENV_KEYS, (
+            "the graded body's environment is no longer the six-key allowlist "
+            f"{sorted(_STEP_ENV_KEYS)} but {sorted(allowed)} — every extra key is "
+            "a variable a committed step can condition on, and a step that "
+            "disarms only on a real runner is GREEN in every grader here")
+        # …and no value may carry a marker either. `_step_environ` is PURE (it
+        # only formats the paths it is handed, touching no filesystem), so the
+        # neutral root above is enough to assert the shape; the `env` drive above
+        # rejects the same markers end-to-end on the real sandbox.
+        for key, value in allowed.items():
+            assert "pytest-of" not in value, (
+                f"{key}={value!r} names pytest's own tmp root")
+        # …and the stub must not READ them either: its comments may name the
+        # attack (that is how the next reader learns it), an executable line may
+        # not depend on it.
+        code = [ln for ln in self.CURL_STUB.splitlines()
+                if not ln.lstrip().startswith("#")]
+        for leaked in ("STUB_FILE", "PROBE_LOG", "STUB_DELIVERED"):
+            assert not any(leaked in ln for ln in code), (
+                f"the curl stub still reads {leaked!r} — the variable is back in "
+                "the graded body's environment, and a step can condition on it.")
 
     def test_the_preflight_warns_and_skips_on_a_stale_map(self, tmp_path: Path) -> None:
         """#677: a stale subdomain must never red the job — and must not enable."""
@@ -21125,7 +21318,13 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "https://premiselabs.co/tortoise?a=1&b=2|c\\d",
         ]
         for index, location in enumerate(locations):
-            stub_file = tmp_path / f"contract-{index}.txt"
+            # ⛔ THE CONTRACT IS FOUND RELATIVE TO THE STUB, NOT VIA AN EXPORTED
+            # VARIABLE (main's rule, merged here): the stub derives
+            # `$here/stub.txt` from `$(dirname "${BASH_SOURCE[0]}")/..`, so a
+            # graded shell cannot see `STUB_FILE`/`PROBE_LOG`/`STUB_DELIVERED` and
+            # cannot branch on them. `bin_dir` is `tmp_path/bin`, so `here` is
+            # `tmp_path` and the contract is rewritten there each round.
+            stub_file = tmp_path / "stub.txt"
             stub_file.write_text(f"https://x.example/ {301} {location} -\n")
             # A dict literal, never `dict()` + `.update()`: `update` is one of the
             # swept SDK names, so an untyped `.update(` receiver raises
@@ -21134,9 +21333,6 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             # above builds its own environment the same way, for the same reason.
             env = {
                 **os.environ,
-                "STUB_FILE": str(stub_file),
-                "PROBE_LOG": str(tmp_path / f"probes-{index}.txt"),
-                "STUB_DELIVERED": str(tmp_path / f"delivered-{index}.txt"),
                 "GITHUB_ENV": str(tmp_path / f"env-{index}.txt"),
                 "RUNNER_TEMP": str(tmp_path),
             }
@@ -21261,6 +21457,11 @@ _REACH_STRUCTURAL = (_REACH_HEADER_KEYWORDS
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
 _REACH_PREFIX_WORDS = {"time", "command", "builtin", "exec", "env", "nohup", "setsid"}
+# Words whose RESOLUTION cannot depend on `$PATH`, because bash implements them:
+# `command -v true` / `command -v false` / `command -v :` each print the word and
+# return 0. A lookup of anything else depends on the environment and is UNKNOWN
+# to this walk (see `_reach_operand_constant`).
+_REACH_KNOWN_BUILTINS = {"true", "false", ":"}
 # A redirection operator (with its optional fd prefix) glued to its target:
 # `>/dev/null`, `2>/dev/null`, `&>/dev/null`, `</dev/null`, `>>log`. bash drops it
 # before the command word, so `>/dev/null exit 0` still runs the exit.
@@ -21351,6 +21552,7 @@ def _heredoc_delimiter(line: str) -> list[tuple[str, bool]]:
     quote: str | None = None
     closers: list[str] = []
     delimiters: list[tuple[str, bool]] = []
+    arith: list[str] = []
     i = 0
     while i < len(line):
         char = line[i]
@@ -21373,6 +21575,39 @@ def _heredoc_delimiter(line: str) -> list[tuple[str, bool]]:
         if char in "'\"":
             quote = char
             i += 1
+            continue
+        # Checked BEFORE the `<<` arms below, because inside an arithmetic span
+        # `<<` is a LEFT SHIFT, never a redirection (review finding 3, #15034):
+        # `(( flags << shift ))`, `$[1 << shift]` and a `for (( i=0; i << 2; i++ ))`
+        # header all run normally (`bash -c '(( flags << shift )); echo AFTER'`
+        # prints AFTER, rc 0), yet the delimiter `shift` opened a bogus skip:
+        # with no later line equal to it the ANCHOR was swallowed (fails closed,
+        # but the message blames a statement that never moved), and with one, an
+        # intervening `exit 0` was silently ungraded — a false PASS in the
+        # mechanism that exists to catch exactly that. Measured on main's version
+        # before this rule: `_heredoc_delimiter("(( flags << shift ))")` returned
+        # `[("shift", False)]` and the walk reported `[]` where `bash -e` dies.
+        # ⛔ A BARE `(` IS DELIBERATELY NOT TRACKED: a subshell really does open
+        # heredocs (`( cat <<'EOF' … )` feeds stdin), so treating `(` as text
+        # would be the fail-OPEN direction. `((` adjacent is arithmetic;
+        # `( ( … ) )` with a space is a subshell and keeps its heredoc.
+        if arith:
+            if line.startswith(arith[-1], i):
+                i += len(arith.pop())
+                continue
+            i += 1
+            continue
+        if line.startswith("$((", i):
+            arith.append("))")
+            i += 3
+            continue
+        if char == "$" and i + 1 < len(line) and line[i + 1] == "[":
+            arith.append("]")
+            i += 2
+            continue
+        if line.startswith("((", i):
+            arith.append("))")
+            i += 2
             continue
         # Checked BEFORE the `closers` span so a redirection inside an expansion is
         # still seen: `x=$(cat <<EOF` / `exit 0` / `EOF` / `)` feeds the body to
@@ -21632,13 +21867,13 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
     """The FIXED outcome of this short-circuit operand: True, False, or None.
 
     `A && exit 0` runs the exit only if `A` SUCCEEDS and `A || exit 0` only if it
-    FAILS, so the right-hand side is unconditional only when `A`'s outcome is
-    fixed by a literal: `true && exit 0` and `false || exit 0` always reach the
-    exit, while `false && exit 0` and `[ -z "$X" ] || exit 1` never do so on a
-    correct run. None means "this walk cannot know", which is what protects the
-    `cmd || exit 1` fail-closed guard this file's own steps write — grading the
-    non-constant forms was a measured false RED that told a maintainer to delete
-    a correct guard, the same boundary the walk already draws for a `then` arm.
+    FAILS, so the two operators are NOT symmetric and the right-hand side's
+    conditionality differs per arm (`_reach_next_statement_unconditional` decides
+    it): a literal fixes the outcome, so `false && exit 0` never runs the exit.
+    None means "this walk cannot know", and it is NOT a licence to leave an `&&`
+    ungraded (`echo hi && exit 0` dies before the poll; measured), while grading
+    the non-constant `||` form was a measured false RED that told a maintainer to
+    delete a correct guard.
 
     The operand is NORMALISED the way bash reads it before the comparison,
     because a literal reached through a wrapper is still a literal — measured
@@ -21671,6 +21906,8 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
     i = 0
     negate = False
     saw_prefix = False
+    prefix = ""
+    lookup = False
     saw_assignment = False
     substitution = False
     while i < len(tokens):
@@ -21708,14 +21945,80 @@ def _reach_operand_constant(tokens: list[str]) -> bool | None:
             continue
         if token in _REACH_PREFIX_WORDS:
             saw_prefix = True
+            prefix = token
             i += 1
             continue
         if saw_prefix and token.startswith("-"):
+            # ⛔ A prefix's OPTION can change what the trailing word MEANS, and
+            # three of them do, measured against bash 5:
+            #
+            #   `command -v false`   → LOOKUP: prints `false`, rc 0, the word is
+            #                          never run. `command -pv false` and
+            #                          `command -p -v false` are the same (the
+            #                          synopsis is `command [-pVv]`), so the flag
+            #                          may sit in a CLUSTER and need not be first.
+            #   `command --verbose W` / `command -x W` → INVALID OPTION: rc 2,
+            #                          usage on stderr, W never run — a constant
+            #                          FAILURE. Testing the option as a SUBSTRING
+            #                          (`"v" in token`) read `--verbose` as a
+            #                          lookup and resolved the trailing word, so
+            #                          `command --verbose false || exit 1` reported
+            #                          GREEN over a step bash kills (measured:
+            #                          rc 1, anchor never printed).
+            #   `builtin -v false`   → INVALID OPTION too: `builtin` accepts NO
+            #                          options (`builtin [name [args]]`), so rc 2
+            #                          and a constant FAILURE.
+            #
+            # A bare `--` ENDS the options for both, and what follows is the word
+            # they run: `builtin -- false` returns 1 and `builtin -- true`
+            # returns 0. That row is load-bearing — without it `builtin -- true`
+            # falls into the failure path below and `builtin -- true && exit 0`
+            # (which dies in bash) would stay green.
+            #
+            # Reading the trailing word as the operand made
+            # `command -v false && exit 0` GREEN while bash ran the exit (a
+            # fail-open) and `command -v false || exit 1` RED while bash's rc 0
+            # never ran it (a false RED that prescribed deleting a correct
+            # guard) — both measured on `origin/main` before this rule.
+            if token == "--":
+                i += 1
+                continue
+            if prefix == "command":
+                flags = token[1:]
+                if flags and all(letter in "pVv" for letter in flags):
+                    lookup = lookup or "v" in flags or "V" in flags
+                    i += 1
+                    continue
+                return negate
+            if prefix == "builtin":
+                # `False` is the CONSTANT, `!` still inverts it — returning here
+                # used to skip the shared tail, so `! builtin -v false` (rc 0 in
+                # bash, so `&&` fires) was read as an unknown left operand and
+                # stayed green: measured, a fail-open one token wide, in the very
+                # function that documents the inversion.
+                return negate
             i += 1
             continue
         break
     rest = tokens[i:]
     value: bool | None
+    if lookup:
+        # `command -v W` / `command -V W` LOOKS W UP: it prints W and returns 0
+        # when W resolves, 1 when it does not. The word is never run, so the
+        # trailing literal is NOT the operand — reading it as one made
+        # `command -v false && exit 0` green (fail-OPEN: the lookup returns 0, so
+        # the exit runs) and `command -v false || exit 1` red (a false RED that
+        # prescribed deleting a correct guard). For a word bash itself provides
+        # the outcome is FIXED (`_REACH_KNOWN_BUILTINS`); for anything else it
+        # depends on `$PATH` and stays None, whose verdict is each arm's policy:
+        # `&&` grades it, `||` does not. Measured: `! command -v true || exit 0`
+        # and `! command -v false || exit 0` BOTH run the exit and are RED —
+        # `true` and `false` are both builtins, so both lookups return 0 and the
+        # `!` turns either into a failure that fires the `||`; while
+        # `! command -v false && exit 0` reaches the anchor and is GREEN.
+        if len(rest) == 1 and rest[0] in _REACH_KNOWN_BUILTINS:
+            return not negate
+        return None
     if not rest:
         # Assignment-ONLY statement: bash's status is 0 unless the value ran a
         # command substitution (measured: `X=1 && exit 0` is rc 0 and the next
@@ -21823,14 +22126,36 @@ def _reach_next_statement_unconditional(
 
     `;`, `;;` and `&` run the next statement whatever the previous one did. The
     short-circuit operators do not: they run it for ONE outcome of the list so
-    far, which is unconditional only when that outcome is fixed by literals.
-    This is the boundary the walk already draws for a `then` arm, applied to
-    `&&`/`||`: it keeps both shapes the controls pin (`false || exit 0`,
-    `true && exit 0`) while un-grading the fail-closed guards
-    (`[ -z "$X" ] || exit 1`).
+    far, and which outcome that is differs per operator.
+
+    ⛔ `&&` and `||` are NOT mirrors, and treating them as one was a measured
+    FAIL-OPEN: `A && exit 0` runs the exit whenever `A` SUCCEEDS, so the step can
+    die before the poll and the shape must grade. The mirror rule — grade only a
+    literal-TRUE left side — let `echo hi && exit 0` through while bash exited
+    before the poll (measured on the merged walk; the driven class reds it, this
+    class did not). ⚠️ The rows an unknown `&&` operand can still let through are
+    the OPPOSITE case — a left side that FAILS: `curl -s x && exit 0` reaches the
+    anchor because `curl` returns 6 (measured), and it is graded here by policy,
+    so it belongs to the declared over-catch rather than to this fail-open.
+
+    - `&&` grades UNLESS the left side is a constant FALSE (`false && exit 0` can
+      never run the exit);
+    - `||` grades ONLY when the left side is a constant FALSE — a succeeding `A`
+      continues, which is exactly the `[ -z "$X" ] || exit 1` guard that grading
+      every right-hand side would tell a maintainer to delete (measured false
+      RED).
+
+    ⚠️ `&&` over an UNKNOWN operand is graded, and that is the over-catch
+    direction on purpose: where the operand can succeed, bash runs the exit.
+
+    It is NOT justified by `set -e`: bash EXEMPTS every operand of an `&&`/`||`
+    list except the one after the final operator, so `set -e; false && exit 0;
+    echo AFTER` still prints `AFTER`. The reason `A && exit 0` grades is the
+    SUCCESS path, and the reason it is not a fail-closed guard is that shell code
+    guards failures with `||`, never with `&&`.
     """
     if separator == "&&":
-        return list_value is True
+        return list_value is not False
     if separator == "||":
         return list_value is False
     return True
@@ -22035,13 +22360,20 @@ def _reach_disarm_index(tokens: list[str]) -> int | None:
     are graded by one WORD test with no depth check — pinned in
     `test_a_base_level_early_exit_is_still_graded` so the residual cannot drift.
 
-    A command PREFIX is looked past, because it runs what it prefixes:
+    A command PREFIX is looked past — `time`/`command`/`builtin` run the word
+    they prefix, and `exec` cannot find it (`exec: exit: not found`, rc 127) yet
+    ends the shell just the same, so either way the anchor is unreached.
+    ⛔ One option is an exception and
+    is a declared over-catch: a LOOKUP option never runs its trailing word
+    (`command -v exit` PRINTS `exit`, rc 0 — measured), yet the word is still
+    scanned here, so that statement grades. `_reach_operand_constant` answers the
+    same question the other way (a lookup is UNRESOLVED) because there the word's
+    STATUS is at stake, not whether it is an `exit` word; the two are allowed to
+    differ for that reason, and this is the safe direction.
     `time exit 0`, `command exit 0`, `builtin exit 0`, `exec exit 0`, the
     option-bearing `time -p exit 0`, and a leading ASSIGNMENT before any of them
-    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `exec` is
-    graded although it does NOT reach the builtin (`exec exit 7` is
-    `bash: exec: exit: not found`, rc 127): the missing command ends the shell
-    just the same, so the anchor is equally unreached. `env`, `nohup` and
+    (`X=1 exit 0`, `X=1 exec exit 0`) — bash drops `NAME=value` first. `env`,
+    `nohup` and
     `setsid` are listed for the same reason (over-catch: `nohup exit 0` prints
     `failed to run command 'exit'`; in a plain shell the script continues, while
     under the step's `set -e` the 127 aborts it — grading is right in that case
@@ -22239,15 +22571,35 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        0; fi` and `while true; do exit 0; done` as a step's first statement left
        the pin GREEN (the `if`/`while` prefix made the segment not start at
        `exit`), so a one-line edit still killed the step.
-    5. **A `&&`/`||` operand only when the LIST SO FAR fixes the outcome**, i.e.
-       is a constant: `true && exit 0` and `false || exit 0` always reach the exit
-       and are graded, while `false && exit 0` and `[ -z "$X" ] || exit 1` never
-       do on a correct run and are NOT. Grading every right-hand side was a
-       measured false RED — it flagged the `cmd || exit 1` fail-closed guard this
-       file's own steps write, and prescribed deleting it. This is the same rule
-       already applied to a `then` arm (item 2), extended to the short-circuit
-       operators; `;`, `;;` and `&` keep grading the next statement
-       unconditionally, which is what bash does.
+    5. **A `&&`/`||` operand by the LIST'S value and the OPERATOR, which are not
+       symmetric.** `&&` grades UNLESS the list so far is a constant FALSE
+       (`false && exit 0` can never run the exit, so it is not a disarm); `||`
+       grades ONLY when it is a constant FALSE (`false || exit 0` always reaches
+       the exit; a SUCCEEDING left side continues, which is the
+       `[ -z "$X" ] || exit 1` fail-closed guard this file's own steps write).
+       Grading every right-hand side was a measured false RED — it flagged that
+       guard and prescribed deleting it. ⛔ Ungrading every NON-constant `&&` was
+       the mirror error and it was a measured FAIL-OPEN:
+       `echo hi && exit 0` kills the step before the poll while the pin stayed
+       GREEN (`bash -e` never reaches the anchor; measured at this head before the
+       rule changed). ⚠️ It is NOT every non-literal `&&`: `curl -s x && exit 0`
+       REACHES the anchor, because `curl` returns 6 (measured), so an `&&` over an
+       operand that can FAIL is the declared over-catch below, not this
+       fail-open. The reason the arm grades anyway is the SUCCESS
+       path, and it is NOT `set -e`: bash exempts every operand of an `&&`/`||`
+       list except the one after the final operator, so
+       `set -e; false && exit 0; echo AFTER` still prints `AFTER`.
+       ⚠️ The cost of the `&&` arm is a consequence a maintainer should know: a
+       guard spelled `[ -n "$X" ] && exit 0` is graded, and with `$X` unset bash
+       does reach the anchor (`bash -e` on `[ -n "$X" ] && exit 0; echo POLL`
+       prints POLL — measured). That is the over-catch direction, accepted
+       deliberately: distinguishing the two outcomes needs the test EVALUATED,
+       which a token walk does not do, and the alternative rule let a plain
+       `echo hi && exit 0` kill the step unnoticed. A failure guard belongs on
+       `||`, where it is ungraded and correct.
+       This is the same boundary already applied to a `then` arm (item 2),
+       extended to the short-circuit operators; `;`, `;;` and `&` keep grading
+       the next statement unconditionally, which is what bash does.
        ⛔ A `|`/`|&` is NEITHER: its right-hand side always runs, in a subshell,
        and what decides whether it can END the step is the STATUS it leaves
        (`_reach_pipe_rhs_ends_step`: `| exit 1` ends the step, `| exit 0`,
@@ -22293,11 +22645,15 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       measured, the step continues) and a pipeline GUARDED by `&&`/`||`
       (`a | exit 1 || true` — measured, continues) are graded although bash
       carries on: both false REDs, and the remedy is a pipeline model, not a
-      wider skip. ⛔ The FALSE-PASS mirror is named rather than implied:
-      `A && x | exit N` is UNGRADED whenever `A` is not a literal, so a stage
-      inserted behind a command that succeeds stays green while the step dies —
-      measured, `echo x && true | exit 1` never reaches the next line under
-      `bash -e` and the pin reports `[]`;
+      wider skip. ⚠️ The FALSE-PASS mirror that used to be named here —
+      `A && x | exit N` ungraded whenever `A` is not a literal, measured on
+      `echo x && true | exit 1` — is CLOSED by the `&&` arm: an unresolved left
+      operand now grades the statement after the operator, so the pipe stage's
+      status test runs. Measured at this head:
+      `_unconditional_disarms_before("echo x && true | exit 1\nPOLL\n", "POLL")`
+      reports the disarm, and `bash -e` on the same body exits 1 without printing
+      POLL. Moved out of this list rather than left as a claim of coverage that is
+      no longer open;
     - a pipeline's CONDITION guarded by `if`/`!` (`if a | exit 1; then`) is graded
       although bash may continue — declared false RED, same remedy;
     - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
@@ -22330,10 +22686,23 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       COMMAND SUBSTITUTION (`HOP=$(curl … || true) && exit 0`, which is the poll
       preflight's own line plus a suffix). The operand's status is its body's — or
       the substitution's — last command, and this token walk does not evaluate
-      shell, so the right-hand side stays ungated (all measured `[]`). Declared,
-      not claimed — the realistic live shape is backstopped by `#14999`'s driven
-      class, which reds it. A BARE assignment (`X=1 && exit 0`) IS resolved,
-      because its status is 0 by definition;
+      shell, so the operand stays UNRESOLVED. ⛔ What that means is per arm, and
+      it is NOT "ungated": the `&&` arm GRADES an unresolved operand, which is
+      why every row above is now graded — and CORRECTLY, because a body that
+      succeeds (`{ true; }`, `if true; then true; fi`, `X=$(cmd || true)`) does
+      run the exit (`bash -e` never reaches the anchor — measured, per row, in
+      `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`). The `||`
+      arm does not grade it, which is the residual that remains: an unresolved
+      operand that FAILS still reaches the exit through `||`, so that spelling
+      stays a declared fail-open (backstopped by `#14999`'s driven class). A BARE
+      assignment (`X=1 && exit 0`) IS resolved, because its status is 0 by
+      definition;
+    - a COMMAND PREFIX that REPLACES THE SHELL, when its outcome is what decides
+      the list: `exec /bin/false` ends the step whatever follows, so
+      `exec /bin/false || exit 1` is a real false PASS here (`bash -e`: rc 1, the
+      anchor never printed — measured) and `exec false && exit 0` is the same one
+      operator over. `_REACH_PREFIX_WORDS` lists `exec` so a literal behind it
+      resolves, but nothing models the replacement itself. Declared, not claimed;
     - a command substitution holding MORE THAN ONE command (`x=$(echo a; exit
       0)`) is GRADED, although the `exit` runs in the substitution's child and
       cannot end the step — the `;` inside `$(` splits the statement for this
@@ -22962,9 +23331,12 @@ class TestGatedStepsAreReachable:
         # found in this helper (measured). `x=1` and `MAX=$(( 0 + 0 ))` both return
         # 0, so a following `&&` ALWAYS fires and the exit runs; reading the value
         # made `x=$(( 0 )) || exit 0` a false RED at the same time. `X=$(… || true)`
-        # is the declared residual: the status is the substitution's, which this
-        # walk cannot resolve, so it stays green (pinned in
-        # `test_the_declared_residuals_stay_green`).
+        # keeps the SUBSTITUTION's status, which this walk cannot resolve — so the
+        # verdict is the `&&` arm's, and it GRADES an unresolved operand: measured
+        # at this head, `_reach_disarms("X=$(cmd || true) && exit 0")` reports the
+        # disarm (bash runs the exit too). Pinned there, in
+        # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`; the row
+        # is no longer a declared-green residual.
         for assignment in ("x=1 && exit 0", "MAX=$(( 0 + 0 )) && exit 0",
                            "x=$(( 0 )) && exit 0",
                            # `+=` and a SUBSCRIPT are assignments by the same
@@ -23267,10 +23639,12 @@ class TestGatedStepsAreReachable:
                 'command -v jq >/dev/null || exit 1',
                 'false && { exit 0; }',
                 '[ -z "$CANONICAL_PRODUCT_URL" ] || { exit 1; }',
-                # A compound command after a non-constant short-circuit never
+                # A compound command after a CONSTANT-FALSE short-circuit never
                 # runs, so its body must not be graded — measured: bash reaches
-                # the anchor for both of these.
-                "unknown-cmd && if true; then exit 0; fi",
+                # the anchor. `unknown-cmd && if true; then exit 0; fi` moved to
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`:
+                # its left side is NOT a constant, and the `&&` arm now grades it
+                # (over-catch — measured, `bash -e` reaches the anchor).
                 "false && for i in 1; do exit 0; done",
                 # `cmd &` runs cmd in a BACKGROUND child, so the exit cannot end
                 # the step: `bash -ec 'exit 0 &'` returns 0 and the next line
@@ -23389,7 +23763,6 @@ class TestGatedStepsAreReachable:
         # the next line part of the SAME logical statement, so its right-hand side
         # is conditional and grading it would be a false RED on correct bash.
         for before in (
-                '[ -n "$X" ] &&\nexit 0',
                 '[ -z "$X" ] ||\nexit 1',
                 # A pipeline's right-hand side is a SUBSHELL, so it cannot end the
                 # step whether or not the newline falls before it. `|&` is the
@@ -23410,10 +23783,11 @@ class TestGatedStepsAreReachable:
                 'cat /dev/null | exit +0',
                 'cat /dev/null | exit -0',
                 'for i in 1; do\n  echo hi | exit 0\ndone',
+                # `[ -n "$X" ] &&` continued across the newline moved to
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`:
+                # the `&&` arm grades an unresolved left side, on the next line
+                # exactly as on this one.
                 '[ -n "$X" ] &&\ncat /dev/null |\nexit 0',
-                # The continuation exemption survives a BLANK line between the
-                # operator and the statement: bash still reads one statement.
-                '[ -n "$X" ] &&\n\nexit 0',
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} is ONE logical statement continued across the "
@@ -23545,7 +23919,11 @@ class TestGatedStepsAreReachable:
                 '(( 0 )) && true\n[ -z "$X" ] || exit 1',
                 'false && true\ncommand -v jq >/dev/null || exit 1',
                 'true || false\nif [ -n "$X" ]; then exit 0; fi',
-                'true || false\n[ -n "$X" ] && exit 1',
+                # `true || false` ⏎ `[ -n "$X" ] && exit 1` moved to
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`:
+                # the newline reset still holds (the `[ -n "$X" ]` is the first
+                # operand), but that operand is UNRESOLVED, so the `&&` arm
+                # grades it by policy rather than by a stale list value.
         ):
             assert not self._reach_disarms(before), (
                 f"{before!r} does NOT run `exit 0` on a correct deploy, but the "
@@ -23784,22 +24162,32 @@ class TestGatedStepsAreReachable:
                 # decidable — grading its body was a measured false RED.
                 "for i in ; do exit 0; done",
                 # A COMMAND substitution in an assignment makes the statement's
-                # status the substitution's, which a token walk cannot resolve.
-                # Declared (never claimed): `X=$(cmd || true) && exit 0` really
-                # runs the exit under bash, and this walk stays green.
-                "X=$(cmd || true) && exit 0",
+                # status the substitution's — and when the substitution ENDS in
+                # `|| true` its status is 0, so `&&` fires. This walk does not
+                # resolve the substitution, but the `&&` arm grades an UNRESOLVED
+                # operand, so these rows are GRADED here (they used to be
+                # declared green under the mirror rule — see
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`,
+                # which measures every one of them against `bash -e`).
                 # A COMPOUND operand with a constant status is not modelled: the
                 # block is closed before the `&&` is reached, so the operand list
-                # is empty. All three really run the exit (measured) and all
-                # three are declared rather than modelled.
-                "{ true; } && exit 0",
-                "(true) && exit 0",
-                "if true; then true; fi && exit 0",
+                # is empty — again resolved by the `&&`-arm rule, not by a
+                # compound model. Same control as the rows above.
                 # `eval` and `return` are declared fail-opens, and the class
                 # docstring calls them GREEN here — so they are pinned like their
                 # siblings rather than held green by prose alone.
                 'eval "exit 0"',
                 "return",
+                # A PREFIX that REPLACES THE SHELL is not modelled: `exec`
+                # /bin/false ends the step whatever follows (measured: rc 1, the
+                # anchor never printed), so both spellings below report no
+                # disarm here — a real false PASS, named in the docstring's
+                # out-of-scope list. Nothing models the replacement; the literal
+                # behind `exec` (the prefix rule in `_reach_disarm_index`'s
+                # docstring, which asks whether the word IS a disarm, not what
+                # status the prefix leaves) is a different question.
+                "exec /bin/false || exit 1",
+                "exec false && exit 0",
                 # A heredoc BODY is stdin text, not statements: nothing on these
                 # lines runs as a command, so grading one is a FALSE RED.
                 "cat <<'EOF'\nexit 0\nEOF",
@@ -23817,17 +24205,15 @@ class TestGatedStepsAreReachable:
                 # still stdin text (measured: `ln.strip()` ended the skip and
                 # graded a line bash never ran).
                 "cat <<EOF\n  EOF\nexit 0\nEOF",
-                # An operand whose status needs EVALUATION: a subshell and an
-                # assignment from a command substitution (`HOP=$(curl … || true)
-                # && exit 0` is the poll preflight's own line plus a suffix).
-                # Backstopped by `#14999`'s driven class; declared in the docstring.
-                "( true ) && exit 0",
-                "HOP=$(curl -s x || true) && exit 0",
-                # `{ true; } && exit 0` is pinned ONCE, in the declared
-                # compound-operand group above; a second row for the same
-                # predicate adds no coverage.
-                "if true; then :; fi && exit 0",
-                "for i in 1; do :; done && exit 0",
+                # An operand whose status needs EVALUATION — and whose outcome is
+                # therefore NOT fixed. DECLARED OVER-CATCH, pinned in
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`,
+                # which carries the `bash -e` measurement for each row; a second
+                # copy here would be the same predicate twice.
+                # `{ true; } && exit 0` and the other compound/substitution rows
+                # are GRADED now and pinned in
+                # `test_an_unresolved_and_arm_grades_and_that_is_the_over_catch`;
+                # a second row for the same predicate adds no coverage.
                 # A heredoc opened INSIDE an expansion: the body is still stdin
                 # text (`x=$(cat <<EOF` / `exit 0` / `EOF` / `)` runs nothing).
                 "x=$(cat <<EOF\nexit 0\nEOF\n)",
@@ -23842,6 +24228,235 @@ class TestGatedStepsAreReachable:
                 "control and the docstring) rather than by accident — an arm "
                 "that only runs under a condition must never red a correct "
                 "workflow.")
+
+    def test_an_unresolved_and_arm_grades_and_that_is_the_over_catch(self):
+        r"""`&&` grades unless the left side is a constant FALSE — and that costs.
+
+        `A && exit 0` runs the exit whenever `A` SUCCEEDS, so the step can die
+        before the poll: the shape must grade. The mirror rule — grade only a
+        literal-TRUE left side — was a measured FAIL-OPEN: `echo hi && exit 0`
+        killed the step while this class stayed green (the driven class redded
+        it; measured on `origin/main` @ `de39a8bba55`). It also left every
+        COMPOUND and command-substitution operand ungraded although those really
+        do run the exit.
+
+        ⛔ The two halves are asserted separately, because they are different
+        claims and conflating them is how a false RED gets written off as a
+        policy:
+
+        (1) GRADED, and bash DIES — the walk is right. Each body below was run
+            under `bash -e` with an `echo POLL` after it and the anchor is NOT
+            printed (`echo hi && exit 0` — `echo` succeeds; `{ true; } &&
+            exit 0`; `(true) && exit 0`; `if true; then true; fi && exit 0`;
+            `for i in 1; do :; done && exit 0`; `X=$(cmd || true) && exit 0` and
+            `HOP=$(curl -s x || true) && exit 0`, which end in `|| true` so the
+            substitution's status is 0 and `&&` fires).
+
+        (2) GRADED, and bash REACHES the anchor — a DECLARED OVER-CATCH, kept
+            deliberately because telling the two apart needs the test EVALUATED:
+            `[ -n "$X" ] && exit 0` with `$X` unset, an unknown command
+            (`unknown-cmd && if true; then exit 0; fi`), `X=$(false) && exit 0`
+            (status 1, so `&&` never fires) and `curl -s x && exit 0` (`curl`
+            returns 6 on an unresolvable host, so `&&` never fires either —
+            measured; it was filed in half (1) in the first cut of this control,
+            which is exactly the category error the split exists to prevent).
+            Same rows after a completed previous line, and after a newline
+            continuation, so the verdict does not depend on where the operator
+            sits. A maintainer reading a red on one of these should spell a
+            failure guard on `||`, not delete it. Pinned so a future widening has
+            to update this control on purpose.
+        """
+        for before in (
+                # (1) the walk is RIGHT: bash dies at the exit.
+                "{ true; } && exit 0",
+                "(true) && exit 0",
+                "( true ) && exit 0",
+                "if true; then true; fi && exit 0",
+                "if true; then :; fi && exit 0",
+                "for i in 1; do :; done && exit 0",
+                "X=$(cmd || true) && exit 0",
+                "HOP=$(curl -s x || true) && exit 0",
+                # the plain shape the mirror rule let through
+                "echo hi && exit 0",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` on every deploy (measured under "
+                "`bash -e`: the anchor after it is never printed), so an "
+                "ungraded verdict is the fail-OPEN direction this arm closes.")
+        for before in (
+                # (2) DECLARED over-catch: an operand whose outcome is not fixed.
+                # `curl -s x` returns 6, so `&&` never fires and the anchor IS
+                # reached (`bash -e 'curl -s x && exit 0; echo POLL'` prints POLL
+                # — measured), yet the walk grades it because it cannot resolve
+                # the operand.
+                "curl -s x && exit 0",
+                '[ -n "$X" ] && exit 0',
+                '[ -n "$X" ] &&\nexit 0',
+                '[ -n "$X" ] &&\n\nexit 0',
+                "unknown-cmd && if true; then exit 0; fi",
+                "X=$(false) && exit 0",
+                'true || false\n[ -n "$X" ] && exit 1',
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} reaches the anchor under `bash -e` (measured) but "
+                "this walk grades it. That is the DECLARED over-catch of the "
+                "`&&` arm: if it stops grading, the fail-OPEN shapes in the "
+                "first half of this test come back, so the change must be "
+                "deliberate and measured in both directions.")
+        # …and the arm must NOT swallow a constant-FALSE left side, which can
+        # never run the exit (measured: the anchor is printed).
+        for before in ("false && exit 0", "false &&\nexit 0",
+                       "false && { exit 0; }", "false &&\n\nexit 0"):
+            assert not self._reach_disarms(before), (
+                f"{before!r} can never run `exit 0` — a constant-FALSE left side "
+                "short-circuits — so grading it is a false RED on correct shell.")
+
+    def test_a_prefix_option_decides_the_operand(self):
+        r"""`command -v W` is a LOOKUP; `builtin -v W` is an INVALID OPTION.
+
+        The word after a prefix's option is not always the command. Measured
+        against bash 5, with the anchor after each:
+
+        | shape | bash | verdict |
+        |---|---|---|
+        | `command -v false && exit 0` | lookup, rc 0, exit runs | RED |
+        | `command -v false || exit 1` | rc 0, exit does NOT run | green |
+        | `command -pv false && exit 0` / `-p -v` | same lookup (flag may cluster) | RED |
+        | `builtin -v false || exit 1` | rc 2, `||` fires | RED |
+        | `builtin -v false && exit 0` | rc 2, `&&` does not fire | green |
+        | `builtin -- false && exit 0` | `--` IS accepted, `false` runs | green |
+        | `builtin -- true && exit 0` | `--` accepted, `true` runs, rc 0 | RED |
+        | `command -- true && exit 0` | same, for `command` | RED |
+        | `command --verbose false \|\| exit 1` | invalid option, rc 2 | RED |
+        | `! command -v false && exit 0` | rc 0 → `!` → 1, `&&` silent | green |
+        | `! command -v true \|\| exit 0` | rc 0 → `!` → 1, `||` fires | RED |
+
+        Reading the trailing word as the operand got the first two pairs exactly
+        backwards on `origin/main` @ `de39a8bba55`: `command -v false && exit 0`
+        was GREEN (the fail-open direction) and `command -v false || exit 1` was
+        RED (a false RED that prescribes deleting a correct guard).
+
+        ⛔ A `command` option that is NOT in `[-pVv]` is rc 2 with the word never
+        run, so it is a constant FAILURE like `builtin -v` — testing the option
+        as a SUBSTRING (`"v" in token`) read `--verbose` as a lookup instead, and
+        `command --verbose false || exit 1` then reported GREEN over a step bash
+        kills (measured, rc 1, anchor never printed). An unrecognised option is
+        therefore treated as the failure bash prints, and both directions are
+        pinned below.
+
+        ⚠️ A lookup of a word bash does NOT provide depends on `$PATH`, so it
+        stays UNKNOWN and each arm's policy decides it: `&&` grades (over-catch),
+        `||` does not. Both are pinned below so the boundary is a control.
+        """
+        for before in (
+                "command -v false && exit 0",
+                "command -pv false && exit 0",
+                "command -p -v false && exit 0",
+                "command -V false && exit 0",
+                "builtin -v false || exit 1",
+                # `--` IS accepted by `builtin`, so `false` really runs and the
+                # `||` arm fires (measured: `bash -e` on
+                # `builtin -- false || exit 1; echo POLL` prints nothing, rc 1).
+                "builtin -- false || exit 1",
+                # …and `-- true` is the row that makes the `--` skip LOAD-BEARING:
+                # without it the true is read as an invalid option (`return
+                # negate` → constant FALSE), so this row would stay GREEN while
+                # `bash -e` dies. Measured: anchor not printed, rc 0.
+                "builtin -- true && exit 0",
+                "command -- true && exit 0",
+                # an INVALID `command` option is rc 2, so `||` fires (measured).
+                "command --verbose false || exit 1",
+                "command -x true || exit 1",
+                "! builtin -v false && exit 0",
+                "! command -v true || exit 0",
+                "! command -v false || exit 0",
+                # an unknown word under `&&`: UNRESOLVED, so it grades
+                "! command -v zzz-not-a-command && exit 0",
+        ):
+            assert self._reach_disarms(before), (
+                f"{before!r} runs `exit 0` under bash (measured: the anchor "
+                "after it is not printed), so an ungraded verdict is the "
+                "fail-OPEN direction.")
+        for before in (
+                "command -v false || exit 1",
+                "command -pv false || exit 1",
+                "command -v jq >/dev/null || exit 1",
+                "builtin -v false && exit 0",
+                "builtin -- false && exit 0",
+                # `builtin -- true` / `command -- true` return 0, so a following
+                # `||` never fires (measured).
+                "builtin -- true || exit 1",
+                "command -- true || exit 1",
+                # an invalid option is rc 2, so `&&` never fires (measured).
+                "command --verbose false && exit 0",
+                "command -x true && exit 0",
+                "! command -v false && exit 0",
+                "! builtin -v false || exit 1",
+                # an unknown word under `||`: UNRESOLVED, and `||` does not grade
+                "! command -v zzz-not-a-command || exit 0",
+        ):
+            assert not self._reach_disarms(before), (
+                f"{before!r} reaches the anchor under bash (measured), so "
+                "grading it is a false RED on a correct fail-closed guard.")
+
+    def test_arithmetic_shift_does_not_open_a_heredoc_skip(self):
+        """`<<` inside arithmetic is a SHIFT, not a heredoc opener.
+
+        Measured on this head before the rule (review finding 3, #15034):
+        `_heredoc_delimiter("(( flags << shift ))")` returned `[("shift", False)]`
+        and the same for `$[1 << shift]`, so `_run_code_lines` skipped every line
+        until one equal to `shift` — swallowing the `exit 0` in between (a false
+        PASS: the walk then said the anchor was reachable while `bash -e` died at
+        that exit — measured `[]`) or the anchor itself (fail closed, but the
+        message blames a statement that never moved). bash runs both bodies
+        normally: `bash -c '(( flags << shift )); echo AFTER'` prints AFTER, rc 0.
+        """
+        for line in (
+                "(( flags << shift ))",
+                "if (( n << bit )); then",
+                "for (( i=0; i << 2; i++ )); do",
+                "echo $[1 << shift]",
+                "(( (a + b) << level ))",
+        ):
+            assert _heredoc_delimiter(line) == [], (
+                f"{line!r} is ARITHMETIC — `<<` is a left shift there, not a "
+                "heredoc. Reading it as one skips code the shell runs: "
+                f"got {_heredoc_delimiter(line)!r}")
+        # ⭐ NON-VACUITY, both directions: a real heredoc after a CLOSED
+        # arithmetic span is still a heredoc, and a SUBSHELL keeps its heredoc
+        # (`(` is deliberately not an arithmetic span — tracking it would be the
+        # fail-open direction, since `( cat <<'EOF' … )` really does feed stdin).
+        assert _heredoc_delimiter("(( flags << 1 )) || cat <<EOF") == [
+            ("EOF", False)]
+        assert _heredoc_delimiter("n=$(( 1 << 2 )); cat <<EOF") == [("EOF", False)]
+        assert _heredoc_delimiter("( cat <<'EOF'") == [("EOF", False)]
+        # …and end-to-end: the `exit 0` below an arithmetic shift is graded. The
+        # pre-fix walk returned `[]` here (the bogus skip ended at the `level`
+        # line), so this row reds on the code this rule replaces.
+        assert self._reach_disarms(
+            "(( width = 1 << level ))\nexit 0\nlevel") == [(1, "exit 0")], (
+            "the arithmetic `<<` opened a heredoc skip whose delimiter line "
+            "(`level`) was the next-but-one line, so the `exit 0` between them "
+            "was never graded — the step dies and the pin stays green")
+
+    def test_a_here_string_does_not_open_a_heredoc_skip(self):
+        """`cmd <<<foo` feeds stdin; it is not a heredoc, so the next line is CODE.
+
+        Measured before this rule: `<<<` matched as `<<`, the skip swallowed the
+        following lines up to one equal to `foo`, and a real `exit 0` between
+        them vanished with the pin GREEN — the same fail-open shape as reading
+        `<<` anywhere on a line. ⛔ The unit-level rows here are DELIBERATE: the
+        walk-level rows for the same spellings exist elsewhere in
+        `TestGatedStepsAreReachable` (inside other tests), so without these the
+        delimiter helper itself could regress while the walk's integration
+        happened to absorb it.
+        """
+        assert _heredoc_delimiter("cat <<<foo") == []
+        assert _heredoc_delimiter('read -r x <<<"$v"') == []
+        assert _heredoc_delimiter("cat <<'EOF'") == [("EOF", False)]
+        assert _heredoc_delimiter("cat <<-EOF") == [("EOF", True)]
+        assert self._reach_disarms("MAX_ATTEMPTS=3\ncat <<<foo\nexit 0") == [
+            (2, "exit 0")]
 
     def test_a_group_as_a_loop_body_first_statement_is_graded(self):
         """A `{ … }` in a `do` body's first slot is that slot AND is graded.
