@@ -6595,3 +6595,48 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
             ceiling = f"The Acme licence has 8 seats reserved as the ceiling on headcount. {tail}"
             assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
                 f"a real back-reference stopped carrying its value: {ceiling!r}")
+
+    #: Back-references that insert ONE word between `the` and the value noun — a possessive or an
+    #: attributive. #15045 handoff, P1: the anaphor required the noun to follow `the` ADJACENTLY,
+    #: so a single inserted word defeated it and the smaller figure was promoted. Every row below
+    #: was SILENT at base `de39a8bba55` and minted `12 > 8` on a sentence stating 20.
+    ONE_WORD_BEFORE_THE_NOUN = (
+        "The contract sets the licence ceiling at 20.",
+        "The contract's ceiling is 20.",
+        "The vendor's cap is 20.",
+        "The contracted level is 20.",
+        "The agreed total is 20.",
+        "The licence's maximum is 20.",
+    )
+
+    def test_one_attributive_word_does_not_defeat_the_back_reference(self) -> None:
+        """⛔ ONE INSERTED WORD MUST NOT DEFEAT THE ANAPHOR (P1).
+
+        `\\bthe\\s+ceiling\\b` was adjacency-bound, so `the contract's ceiling`, `the licence
+        ceiling` and `The contracted level` all read as NO back-reference and the allocation was
+        promoted to a capacity on text that states 20.
+
+        ⛔ MUTANT: remove the `(?:\\w+(?:'s)?\\s+)?` modifier from `_CEILING_VALUE_ANAPHOR` and
+        every row mints `12 > 8`.
+        """
+        demand = "Twelve people need access to the Acme licence."
+        for tail in self.ONE_WORD_BEFORE_THE_NOUN:
+            ceiling = (f"The Acme licence has 8 seats reserved as the ceiling on headcount. {tail}")
+            assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
+                f"one attributive word defeated the back-reference and the allocation became a "
+                f"capacity: {ceiling!r}")
+
+    def test_a_second_attributive_word_is_a_different_phrase(self) -> None:
+        """…and the allowance is ONE word, not a phrase (P0 companion).
+
+        `the total cost of the rollout` and `the level of support` name a DIFFERENT quantity, so
+        they must not be read as back-references — that was the P1 in the opposite direction.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in ("The total cost of the rollout is 5000 dollars.",
+                     "The level of support is 3 tiers.",
+                     "The value of the contract is 9000 dollars.",
+                     "The count of sites is 5."):
+            ceiling = f"The Acme licence has 30 seats reserved as the ceiling. {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a phrase naming another quantity silenced a real 35 > 30: {ceiling!r}")

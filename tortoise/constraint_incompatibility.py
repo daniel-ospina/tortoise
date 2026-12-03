@@ -763,11 +763,17 @@ _CEILING_VALUE_ANAPHOR = re.compile(
     # FABRICATED `12 > 8` on text stating 20, silent at base and at parent.
     # Tier 1 is the original base vocabulary: an unambiguous NAME for the value, so it needs no
     # anchor (`the ceiling` IS the marker).
-    r"|the\s+(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum)\b"
+    # ⛔ ONE ATTRIBUTIVE WORD MAY PRECEDE THE NOUN (#15045 re-review handoff, P1). Requiring the
+    # noun to follow `the` ADJACENTLY meant a single inserted word defeated the back-reference and
+    # the smaller figure was promoted: `The contract's ceiling is 20.` / `the licence ceiling` /
+    # `The vendored cap` / `The contracted level` / `The agreed total` — all silent at base, all
+    # minting `12 > 8` on a sentence stating 20. One optional modifier (or possessive) is admitted,
+    # and no more: a second word is a different phrase (`the total cost of the rollout`).
+    r"|the\s+(?:\w+(?:'s)?\s+)?(?:same|ceiling|cap|quota|limit|figure|number|maximum|minimum)\b"
     # Tier 2 is the nouns ADDED for #15045, which are ordinary English words as often as they are
     # value names (`the total cost`, `the value of the contract`), so THEY must END A PHRASE and
     # INTRODUCE the number before the sentence counts as a statement about this marker.
-    r"|the\s+(?:bound|level|amount|value|total|sum|allowance|entitlement|allocation"
+    r"|the\s+(?:\w+(?:'s)?\s+)?(?:bound|level|amount|value|total|sum|allowance|entitlement|allocation"
     r"|headcount|count|capacity|share)\b"
     r"(?=\s*,?\s*(?:at|to|is|was|were|are|shall|will|would|must|should|may|might|can"
     r"|equals|amounts|comes|stands|remains|stays|becomes|be)\b)",
