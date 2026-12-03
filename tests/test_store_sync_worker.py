@@ -1061,7 +1061,7 @@ def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
     Silence is not evidence of health: a pass that attempted NOTHING may not clear
     a standing failure.
 
-    MUTATION THAT REDS THIS: delete the `attempted` guard before the write in
+    MUTATION THAT REDS THIS: delete the `filed` guard before the write in
     `write_sweep_status` → the second call overwrites the failure. Suppressing the
     WRITE instead of carrying the verdict also reds it, on the `at` assertion: the
     record must keep advancing while it holds a red.
@@ -1101,11 +1101,10 @@ def test_the_pass_AFTER_a_crash_cannot_erase_it(tmp_path):
 
 
 def test_an_EMPTY_spool_clears_a_held_verdict(tmp_path):
-    """The other half of the hold: `attempted == 0` over an EMPTY spool is permanent.
+    """The other half of the hold: `filed == 0` over an EMPTY spool is permanent.
 
-    `_flush_one` increments `attempted` only immediately before a POST, so a spool
-    with nothing left in it never attempts anything — for ever. If the hold keyed
-    on `attempted == 0` alone, a crashed drain's red would be un-clearable on
+    An empty spool never files anything — for ever. If the hold keyed on
+    `filed == 0` alone, a crashed drain's red would be un-clearable on
     exactly the box that has been repaired and has no work left: the false-BLOCK
     direction. The hold therefore requires WORK STILL WAITING.
 
@@ -1199,8 +1198,9 @@ def test_a_TERMINAL_only_spool_clears_the_hold(tmp_path):
     until the ceiling prunes them (`prune_spool` runs on the WRITE path, so a quiet
     box keeps them), which makes it permanent in exactly the way `terminal` is —
     measured below by `test_a_SPOOL_of_already_filed_entries_clears_the_hold`.
-    `deferred` cannot help either: with `attempted == 0` it is unreachable except
-    through a pre-POST raise, which is the crash case itself.
+    `deferred` is deliberately NOT in that class: it is waiting work and it IS in
+    the `waiting` sum (`store_sync.py:1046`) — an outage defers every POST without
+    raising (#15053), so counting it is what keeps the crash verdict alive there.
 
     MUTATION THAT REDS THIS: put `"terminal"` back into the `waiting` tuple → the
     second write keeps the old red.
@@ -1381,15 +1381,15 @@ def test_a_CLAIM_HELD_pass_cannot_erase_a_recorded_failure(tmp_path):
 
 
 def test_a_pass_that_FILED_clears_a_red_even_while_others_wait(tmp_path):
-    """The hold must not survive a pass that DID attempt and filed something.
+    """The hold must not survive a pass that filed a capture.
 
-    The hold's whole premise is "nothing was attempted, so there is no evidence" —
+    The hold's whole premise is "nothing was filed, so there is no evidence" —
     a pass that filed a capture is evidence, whatever else is sitting in a backoff.
-    The `attempted` term had no row of its own: dropping it left all 58 rows green
-    (measured, review round 2), so the term that keeps a real failure from being
-    held past real progress is now pinned here.
+    The `filed` term had no row of its own: dropping it left every row green
+    (measured, review rounds 2 and 3), so the term that keeps a real failure from
+    being held past real progress is now pinned here.
 
-    MUTATION THAT REDS THIS: drop `and not spool_half.get("attempted")` → the
+    MUTATION THAT REDS THIS: drop `and not spool_half.get("filed")` → the
     passing sweep keeps the old verdict.
     """
     from tortoise.store_sync import write_sweep_status

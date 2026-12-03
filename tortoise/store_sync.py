@@ -556,10 +556,13 @@ def _summary_dict(summary) -> dict[str, Any]:
         "terminal": getattr(summary, "terminal", 0),
         "discarded": len(getattr(summary, "discarded", []) or []),
         # #15020 follow-up: how many POST EVENTS this pass attempted. The writer
-        # needs it to tell "nothing was due" (an entry inside its backoff) from
-        # "everything was tried and it went fine", because only the second may
-        # CLEAR a recorded failure — see `write_sweep_status`. Not a count anyone
-        # reads from the health line; it is a predicate input.
+        # reads its PRESENCE to tell a receipt whose drain RAN from one that never
+        # ran (`--no-spool` leaves `spool` None; `declined` / `dry_run` carry a dict
+        # with no such key) — those are no evidence at all. ⛔ The clear/hold
+        # decision itself keys on `filed`, not on this count: a pass can attempt
+        # entries and file none (a transport outage, a `--file` pass), and such a
+        # pass may NOT clear a recorded failure either. Not a count anyone reads
+        # from the health line; it is a predicate input.
         "attempted": getattr(summary, "attempted", 0),
         # #14350 (D1): this leg drains the WHOLE spool, so it takes the same claim
         # the SessionStart drain does — and when that drain is already running,
@@ -983,20 +986,20 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # pass, and counting it pins the red for ever while naming the CRASH as the
         # cause.
         #
-        # ⛔ `skipped` IS NOT A PER-PASS EVENT EITHER, and `deferred` cannot help
-        # here. `skipped` counts entries ALREADY FILED that still sit on the spool
-        # until the ceiling prunes them (`prune_spool` runs on the WRITE path, so a
-        # quiet box keeps them), which makes `skipped > 0` persist across passes
-        # exactly like `terminal`. Measured (review round 2): a filed-then-idle spool
-        # held `entry_failed` indefinitely, and a LOG-half reason was held for ever
-        # over three fully healthy passes. `deferred` is unreachable with
-        # `attempted == 0` except through a pre-POST raise — the crash case itself,
-        # whose reason is `entry_failed` anyway. So the set is `held_by_backoff`
-        # (a deferred `entry_failed` entry awaiting its next attempt — the honest
-        # signal) plus `held_back` MINUS its probe refusals: `held_back` also counts
-        # `session verify` probes, which a drain never files and `prune_spool` never
-        # evicts (it reaps nothing while every candidate is undelivered), so a
-        # lingering probe would pin the red for ever (measured).
+        # ⛔ `skipped` IS NOT A PER-PASS EVENT EITHER. `skipped` counts entries
+        # ALREADY FILED that still sit on the spool until the ceiling prunes them
+        # (`prune_spool` runs on the WRITE path, so a quiet box keeps them), which
+        # makes `skipped > 0` persist across passes exactly like `terminal`.
+        # Measured (review round 2): a filed-then-idle spool held `entry_failed`
+        # indefinitely, and a LOG-half reason was held for ever over three fully
+        # healthy passes. So the set is `deferred` (that entry is still on the spool
+        # and can still be filed, however it failed — a transport outage lands there
+        # without raising, #15053) plus `held_by_backoff` (a `entry_failed` entry
+        # awaiting its next attempt — the honest signal) plus `held_back` MINUS its
+        # probe refusals: `held_back` also counts `session verify` probes, which a
+        # drain never files and `prune_spool` never evicts (it reaps nothing while
+        # every candidate is undelivered), so a lingering probe would pin the red
+        # for ever (measured).
         #
         # ⛔ AND THE HELD VERDICT MUST BE ONE THIS HALF CAN VOUCH FOR. The hold is
         # only reachable when `receipt["ok"]` is true, and `run_sweep` sets `ok` false
