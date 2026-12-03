@@ -374,48 +374,85 @@ _IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
 #: remains — `then`/`do`/`else`/`(`/`{` are in command position only if THEY are, and a `;` or
 #: `&` terminates a command list, so the next word starts a command. Anything else is an
 #: argument. `_CMD_POSITION_WORDS` holds the words; nothing else is a by-text match.
-#: ⛔ RECOGNITION IS WHAT IT IS, AND AN UNRECOGNISED SHAPE IS **NOT** AN OPENER — `$(if …)`,
-#: `! if …` are real blocks this predicate declines. Undercounting an opener cannot create a
-#: false PASS: the derived depth then never returns to 0 and the span reader REFUSES the arm
-#: loudly (`_green_arm_line_span` asserts), which is the fail-closed direction. Overcounting
-#: is the fail-open direction and is what every member above is measured against.
+#: ⛔ RECOGNITION IS WHAT IT IS, AND AN UNRECOGNISED SHAPE IS **NOT** AN OPENER. The set of
+#: real command-position words this predicate declines is NOT exhausted by the two obvious
+#: ones: `$(if …)` and `! if …`, but also `elif`, `while`, `until` and `time` all put a real
+#: `if` in command position (`bash -n -c 'time if true; then :; fi'` rc 0; likewise
+#: `while if true; then :; fi; do break; done`), and none of them is in
+#: `_CMD_POSITION_WORDS`. ⛔ UNDERCCOUNTING IS FAIL-CLOSED, BUT NOT BY REFUSING: it can only
+#: move the arm's end EARLIER (a missed opener means the derived depth returns to 0 sooner),
+#: which puts every red-arm resolve OUTSIDE the arm and reds the pin — a false BLOCK, whose
+#: direction is stated in the `|` paragraph below. The round-28 text claimed the span reader
+#: "REFUSES the arm loudly" here; MEASURED, it truncates silently (`time if …` in the arm gave
+#: `(49, 51)` against a real end of 203, with no AssertionError) — #15023 review round 29,
+#: P2/B. The conclusion (no false PASS) stands; the mechanism did not. Overcounting is the
+#: fail-open direction and is what every member above is measured against.
 _CMD_POSITION_WORDS = ("then", "do", "else")
+
+#: ⛔ A TERMINATOR IS A TERMINATOR ONLY **OUTSIDE** A CONDITION, AN ARITHMETIC EXPRESSION AND A
+#: `case` PATTERN LIST (#15023 review round 29, P0/A — MEASURED). Round 28 returned `True` for
+#: any prefix ending in `;`/`&`/`|`, and that is false in three bash contexts where the very
+#: same characters are OPERATORS, so the token after them is an OPERAND, not a reserved word:
+#:
+#:     if [[ 1 == 1 && if ]]; then :; fi          bash -n rc 0, `if` is a string OPERAND
+#:     if (( 1 && if )); then :; fi               bash -n rc 0, `if` is an arithmetic VARIABLE
+#:     x=if; case $x in a| if ) echo HIT;; esac   prints HIT — `if` is a CASE PATTERN
+#:
+#: Each one was a +1 depth inflation with bash's delta at 0, and one arm line of that shape plus
+#: one here-document `fi` BODY carried the derived arm over the resolve on the RED arm: scan
+#: `outside == []` (GREEN), `bash -n` rc 0, and the stub received `resolve --title t --why w`.
+#: ⛔ SO THE PREFIX IS SCANNED FOR CONTEXT FIRST, AND **AN UNCLOSED CONTEXT MEANS "NOT COMMAND
+#: POSITION"** — inside `[[ … ]]`, `(( … ))` or a `case` pattern list, nothing the word list says
+#: applies. The gate is deliberately blunt: any `[[`/`((`/`case` our own counting cannot pair up
+#: declines the opener, which is the fail-closed direction (see `_green_arm_line_span`).
+_CONTEXT_UNPAIRED_RE = re.compile(r"\[\[|\]\]|\(\(|\)\)|\bcase\b|\besac\b")
+
+
+def _context_depth(prefix: str) -> int:
+    """How many `[[`/`((`/`case` contexts this prefix leaves OPEN (negative = extra closers).
+
+    Only ever used as `!= 0 -> not command position`, so an over-count is fail-closed.
+    """
+    depth = 0
+    for m in _CONTEXT_UNPAIRED_RE.finditer(prefix):
+        if m.group() in ("[[", "((", "case"):
+            depth += 1
+        else:
+            depth -= 1
+    return depth
 
 
 def _in_command_position(prefix: str) -> bool:
     """Is the NEXT word in this prefix at the start of a command — not a command's argument?
 
     Recursive: `then`/`do`/`else` are reserved only where they themselves begin a command, so
-    the question is asked again of the text before them. `;`, `&` and `|` end a command, so
-    what follows begins a new one — a pipeline ELEMENT may be a compound command (`true | if
-    false; then :` then `fi` on the next line is `bash -n` rc 0 and runs). Everything else — a
-    bare word, the tail of an assignment, the `)` of a substitution — means the next word is
-    an ARGUMENT.
+    the question is asked again of the text before them. `;`, `&` and `|` end a command — but
+    ONLY outside a `[[ … ]]`, a `(( … ))` or a `case` pattern list, where the same characters
+    are operators and the next token is an operand (see `_context_depth`). Everything else — a
+    bare word, the tail of an assignment, the `)` of a substitution — means the next word is an
+    ARGUMENT.
     """
-
     s = prefix.rstrip()
     if not s:
         return True
-    if s.endswith(";") or s.endswith("&"):
-        return True
-    if s.endswith("|"):
-        # ⛔ `|` DOES put the next word in command position, AND ROUND 27's set omitted it
-        # while the prose claimed it (#15023 review round 28, P2/B — MEASURED, and my first
-        # fix got this wrong in the same direction). A pipeline's element may be a compound
-        # command: `bash -n -c 'true | if false; then :\nfi'` rc **0**, and
-        # `true | if false; then echo A; fi; echo done` prints `done` (rc 0). So a piped
-        # opener is REAL; declining to count it undercounts the arm and the span reader takes
-        # the arm's end 150 lines early — a false BLOCK whose diagnosis is wrong about the
-        # artifact. `|` is therefore in the OPENER set and NOT in the closer's (`: | fi` is
-        # rc 2), which is the asymmetry, measured in both directions.
+    if _context_depth(s) != 0:
+        # Inside a condition / arithmetic / pattern list: nothing here is a reserved word.
+        return False
+    if s.endswith(";") or s.endswith("&") or s.endswith("|"):
         return True
     for word in _CMD_POSITION_WORDS:
         if s.endswith(word):
-            head = s[: -len(word)]
-            if head and (head[-1].isalnum() or head[-1] in "_$}"):
-                # `echo then`, `myelse`, `$do` — the word is an ARGUMENT tail.
-                return False
-            return _in_command_position(head)
+            # ⛔ THERE IS NO `head[-1]` GUARD HERE, AND ITS ABSENCE IS THE MEASUREMENT
+            # (#15023 review round 29, P1/A). Round 28 shipped one — `if head and head[-1]
+            # .isalnum() … return False` — to catch `echo dodo` / `$do` / `_else`, and it was
+            # UNGRADED IN BOTH DIRECTIONS: deleting it left `155 passed`, and INVERTING it
+            # (fail-open) also left `155 passed`. It was not dead, it was REDUNDANT — the
+            # recursion below already answers those shapes correctly and for the same reason,
+            # because `echo do` recurses into `echo`, which is not a separator, a word or a
+            # brace, so it returns False on its own. A second decider that can only agree with
+            # the first is a decider that can only ever be wrong by being edited; the rows for
+            # `echo dodo if`, `$do` and `_else` grade the one that remains.
+            return _in_command_position(s[: -len(word)])
     if s.endswith("{") or s.endswith("("):
         return _in_command_position(s[:-1])
     return False
@@ -458,14 +495,21 @@ _FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
 #:
 #: ⛔ `|` IS **NOT** IN THE SET EITHER, AND IT WAS THE ONE MEMBER NOBODY HAD MEASURED
 #: (#15023 review round 27, P3/B — MEASURED). Deleting it left the suite green, because it is
-#: DEAD IN BOTH DIRECTIONS in valid bash: a pipeline element cannot be a reserved word, so
+#: DEAD IN BOTH DIRECTIONS in valid bash — and the reason is NOT "a pipeline element cannot be
+#: a reserved word", which is FALSE and which the OPENER paragraph above measures the other way
+#: (`true | if …` is rc 0). A `fi` is not a reserved word the parser is looking for there at
+#: all, because a pipeline element that begins a command list cannot be a CLOSER:
 #:
 #:     bash -c 'if true; then : | fi'                      -> rc 2
-#:     bash -c 'if true; then : | if false; then :; fi'    -> rc 2
+#:     bash -c 'if true; then : | if false; then :; fi'    -> rc 2  (the `if` opens, no `fi` for it)
+#:     bash -c 'true | if false; then :' + `fi`            -> rc 0  (the SAME `|`, opener side)
 #:
-#: and the only argument spelling (`case $x in a|fi) …`) fails `_FI_CLOSER_TAIL_RE` on its
-#: ` )` tail. `;` and `&` ARE live and are graded: `if true; then : & fi; echo AFTER` prints
-#: `AFTER` (rc 0), and `: ; fi` is the ordinary statement separator.
+#: so `|` belongs to the OPENER set and not to this one — that asymmetry is measured from both
+#: ends, and it is why the two predicates are not one. The only argument spelling
+#: (`case $x in a|fi) …`) fails `_FI_CLOSER_TAIL_RE` on its ` )` tail. `;` and `&` ARE live and
+#: are graded: `if true; then : & fi; echo AFTER` prints `AFTER` (rc 0), and `: ; fi` is the
+#: ordinary statement separator. (#15023 review round 29, P3/B — the earlier sentence here
+#: contradicted the opener paragraph 57 lines above, in the same commit.)
 #:
 #: ONE predicate, used by the span reader AND both halves of the else-branch walk.
 _CMD_POSITION_RE = re.compile(r"(?:^|[;&])\s*$")
@@ -8430,7 +8474,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                          "echo .else if",
                          # the two-argument and pipeline spellings the reviewer probed
                          "echo if ; echo if",
-                         "true | echo else if"):
+                         "true | echo else if",
+                         # the three operator contexts: `if` is an operand there, not a keyword
+                         "echo x && [[ 1 == 1 && if ]]",
+                         "echo x && (( 1 && if ))",
+                         "case x in a| if ) : ;; esac"):
             inflated = [*lines[:_base_start + 1],
                         f"  if true; then {spelling} ; fi",
                         *lines[_base_start + 1:]]
@@ -8477,7 +8525,23 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 # made the span reader take the arm's end 150 lines early (#15023 review
                 # round 28, P2/B — MEASURED; `bash -n` rc 0 for the two-line artifact).
                 ("true | if false; then : ", 1),
-                ("if true | if false; then : ", 2)):
+                ("if true | if false; then : ", 2),
+                # ⛔ THE ARGUMENT-TAIL BRANCH IS THE ONE DECIDER THE ROUND-28 MATRIX LEFT
+                # UNGRADED (#15023 review round 29, P1/A — MEASURED): deleting it (`if head
+                # and …` -> `if False`) left `155 passed`, and INVERTING it (`return False`
+                # -> `return True`) — the fail-open direction — also left `155 passed`, while
+                # `echo dodo if` then inflated the depth exactly like the P0 spellings. These
+                # three rows exercise the `head[-1]` test itself: a reserved word GLUED to an
+                # argument (`dodo` ends in `do`, `$do`, `_else`), never a bare one.
+                ("if true; then echo dodo if ; fi", 1),
+                ("if true; then echo $do if ; fi", 1),
+                ("if true; then echo _else if ; fi", 1),
+                # ⛔ AND THE THREE NON-SEPARATOR CONTEXTS THE SAME ROUND MEASURED (P0/A):
+                # `&&`/`|` there are OPERATORS and the `if` is an OPERAND/pattern, so the
+                # token must NOT count — bash -n rc 0 for all three.
+                ("if [[ 1 == 1 && if ]]; then :; fi", 1),
+                ("if (( 1 && if )); then :; fi", 1),
+                ("if x; then case $x in a| if ) : ;; esac; fi", 1)):
             counted = sum(1 for mm in _IF_OPENER_RE.finditer(line) if _if_opens(line, mm))
             assert counted == expected, (
                 f"the OPENER predicate counted {counted} opener(s) in {line!r}, bash has "
