@@ -1033,7 +1033,13 @@ _PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(?!=)
 #: as a LEADING redirect before the emitter — `$(2>/dev/null echo resolve)` and
 #: `$(</dev/null echo resolve)`, which reached no emitter at all and left the verb behind `$(`.
 #: A quoted `">"` is TEXT, so only an unquoted token may match (checked by the caller).
-_REDIRECT_OP_RE = re.compile(r"^[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)")
+#: ⛔ THE OPERATOR SET IS BASH'S, NOT THE SUBSET WE HAPPENED TO NEED (#15023 review round 19,
+#: P1 — MEASURED). `>|` (the noclobber override) and `{varname}>` (a run-time descriptor) were
+#: missing, so `bash …/auto-file-issue.sh >| /dev/null resolve --title t` and
+#: `… {fd}>/dev/null resolve --title t` read GREEN while the substrate received `resolve` —
+#: in the second the fd form was even captured AS the verb.
+_REDIRECT_OP_RE = re.compile(
+    r"^(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>\||>|<)")
 
 
 def _strip_redirect_tokens(words: list[str]) -> list[str]:
@@ -1068,7 +1074,14 @@ def _strip_prefix_words(body: str) -> str:
         # MEASURED). `2>/dev/null echo resolve` and `</dev/null echo resolve` never reached
         # the emitter here, so the span stayed unfolded and the verb hid behind `$(` while
         # bash ran `echo resolve` (stub: `ARG1=[resolve]`).
-        m = re.match(r"^[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)(?:\S*)\s+", body)
+        # ⛔ AND THE TARGET MAY BE SEPARATED BY A SPACE (#15023 review round 19, P1 —
+        # MEASURED): `< /dev/null echo resolve`, `2> /dev/null echo resolve` and
+        # `2>& 1 echo resolve` are ordinary spellings, and a glued-only target left the
+        # FILENAME in command position and the verb behind `$(` — GREEN on all three while the
+        # substrate received `resolve`. The target is consumed whether attached or spaced.
+        m = re.match(
+            r"^(?:[0-9]*|\{[A-Za-z_][A-Za-z0-9_]*\})"
+            r"(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>\||>|<)\s*(?:[^\s;|&]+\s+)?", body)
         if m is not None:
             body = body[m.end():]
             continue
@@ -1295,15 +1308,19 @@ def _emitted_word(body: str, env: dict[str, str] | None = None) -> str | None:
         if folded == body:
             break
         body = folded
-    body = _strip_prefix_words(body)
-    # ⛔ BOTH READERS MUST APPLY THE DIVERSION RULE (#15023 review round 16, P1 — MEASURED).
-    # `_first_word_of` skipped a command whose stdout is redirected, but this path did not,
-    # so `$(echo resolve >&2)` — which captures NOTHING and is a correct GREEN — was folded
-    # to `resolve` and read RED. Running the same predicate here keeps the over-block the
-    # safe rows already assert, and is what lets `$(echo resolve 2>&1)` keep reading RED
-    # (fd 2 is not a diversion, so the word really reaches the caller).
+    # ⛔ THE DIVERSION RULE MUST RUN ON THE RAW BODY, BEFORE THE PREFIX STRIP (#15023 review
+    # round 19, P2/B — MEASURED). `_first_word_of` skipped a command whose stdout is
+    # redirected, but this path did not, so `$(echo resolve >&2)` — which captures NOTHING and
+    # is a correct GREEN — was folded to `resolve` and read RED. Running the same predicate
+    # here keeps the over-block the safe rows already assert, and is what lets
+    # `$(echo resolve 2>&1)` keep reading RED (fd 2 is not a diversion, so the word really
+    # reaches the caller). ⛔ AND IT RUNS **BEFORE** `_strip_prefix_words`: that stripper now
+    # deletes a LEADING redirect, so `$(>/dev/null echo resolve)` was stripped to
+    # `echo resolve`, folded to `resolve` and read RED — a false BLOCK this commit would
+    # otherwise have introduced. The predicate needs the redirect still in the text.
     if _stdout_redirected(body):
         return None
+    body = _strip_prefix_words(body)
     m = _EMITTER_RE.match(body)
     if m is None:
         return None
@@ -1976,6 +1993,11 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, a helper
     that forwards its own arguments (`"$@"`) or reads a step-level binding, and a verb
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
+    ⛔ AND A HERE-STRING FEEDING AN UNMODELLED COMMAND (#15023 review round 19, P2/A —
+    MEASURED): `bash …/auto-file-issue.sh "$(cat <<< resolve)" --title t` hands the substrate
+    `resolve` while this reader leaves the span unfolded, because `cat` is not an emitter and
+    the verb it passes is the here-string's own text. Closing it needs a general here-string
+    emitter, which is the same scope increase this list already declines, so it is DECLARED.
     ⛔ AND **BRACE EXPANSION** IS ITS OWN CHANNEL (#15023 review round 18, P2/A — MEASURED):
     `bash …/auto-file-issue.sh {resolve,} --title t` makes bash expand the word to `resolve`
     (plus an empty word that `set --` drops) so the substrate receives `resolve` as `$1`, and
@@ -6312,6 +6334,39 @@ class TestARedReadingStillFailsLoudly:
         assert _strip_redirect_tokens(["resolve", ">", "/dev/null"]) == ["resolve"]
         assert _strip_redirect_tokens(['">"', "resolve"]) == ['">"', "resolve"], (
             "a QUOTED `>` is text, not an operator — dropping it would delete a real word")
+
+        # ⛔ THE OPERATOR SET IS BASH'S, AND A TARGET MAY BE SPACED (#15023 review round 19,
+        # P1 — MEASURED at `d1386116`). `>|` (the noclobber override) and `{fd}>` were outside
+        # the alternation, so the capture never started (`>| /dev/null`) or started on the fd
+        # form (`{fd}>` was read AS the verb); and the leading-redirect rule required a GLUED
+        # target, so `< /dev/null echo resolve` left the FILENAME in command position. All RED
+        # now, each with the substrate receiving `resolve` under a recording stub.
+        for m2h_op in (
+            f'{_B} >| /dev/null resolve --title t',
+            f'{_B} {{fd}}>/dev/null resolve --title t',
+            f'{_B} $(< /dev/null echo resolve) --title t',
+            f'{_B} $(2> /dev/null echo resolve) --title t',
+            f'{_B} $(2>& 1 echo resolve) --title t',
+            f'{_B} $(2> /dev/null printf %s resolve) --title t',
+        ):
+            _, m2h_op_out = _ledger_resolve_scan(script + "\n" + m2h_op + "\n")
+            assert m2h_op_out, (
+                "a redirect operator Bash accepts, or a SPACED redirect target, let a live "
+                f"red-arm resolve through: {m2h_op!r}. Got: {m2h_op_out!r}")
+        # ⛔ …AND THE LEADING-REDIRECT RULE MUST NOT MANUFACTURE A FALSE BLOCK (#15023 review
+        # round 19, P2/B — MEASURED, a REGRESSION the round-18 rule introduced): stripping the
+        # redirect BEFORE the diversion predicate erased an fd-1 redirect from the text and
+        # folded `$(>/dev/null echo resolve)` to `resolve`, while bash captures NOTHING.
+        for m2h_safe in (
+            f'{_B} $(>/dev/null echo resolve) --title t',
+            f'{_B} $(1>/dev/null echo resolve) --title t',
+            f'{_B} $(&>/dev/null echo resolve) --title t',
+            f'{_B} $(>>/dev/null echo resolve) --title t',
+        ):
+            _, m2h_safe_out = _ledger_resolve_scan(script + "\n" + m2h_safe + "\n")
+            assert m2h_safe_out == [], (
+                "the leading-redirect strip swallowed an fd-1 redirect, so a line bash does "
+                f"NOT resolve on read RED — a false BLOCK: {m2h_safe!r}. Got: {m2h_safe_out!r}")
 
         # ⛔ A `*` WIDTH CONSUMES AN OPERAND (#15023 review round 18, P3 — MEASURED): the
         # template walker ignored it and folded `printf %*s 7 resolve` to `7sresolves`, while
