@@ -851,15 +851,19 @@ def _ask_d8_decoration_unavailable(hits: list[dict]) -> bool:
     Terminality is decided by the SHARED ``live.is_terminal_status`` — the one
     vocabulary every read surface uses (#2901), never a hand-written status
     subset — asked of all four of its inputs (#14796: the word, the legacy flag,
-    ``isClosed``, and a stage in the resolved ``terminal`` slot). The legacy ``outdated``
+    ``isClosed``, and a stage whose STORED ``pipelineSlot`` is ``terminal`` — no resolver is
+    consulted on this path, so a plan whose prop lags its resolved stage is not caught here).
+    The legacy ``outdated``
     flag matters here because ``invalidate_point`` writes the flag and
     leaves ``status`` untouched: a status-only test read an invalidated
     claim as CURRENT and returned ``False`` (no degradation) on exactly the
     shape this gate exists to catch (#2294)."""
     from tortoise.live import is_terminal_status
     for h in hits:
-        # #14796: BOTH axes. A hit ended on the POSITION axis (`isClosed`, or a
-        # stage in the resolved `terminal` slot) with its status still `live` is
+        # #14796: BOTH axes. The position axis here is the marker plus the STORED
+        # `pipelineSlot` the state map carries — not a resolved stage (`live.py`
+        # forbids calling that prop resolved: a generic-door ending leaves it
+        # stale). A hit ended on it with its status still `live` is
         # terminal to every other reader, and its missing supersession markers
         # are exactly the decoration failure this gate reports — reading the word
         # alone let it through as a silent success. The markers ARRIVE on the hit
