@@ -22526,7 +22526,9 @@ class TestGatedStepsAreReachable:
                 # anchor never printed), so both spellings below report no
                 # disarm here — a real false PASS, named in the docstring's
                 # out-of-scope list. Nothing models the replacement; the literal
-                # behind `exec` (item 3's prefix rule) is a different question.
+                # behind `exec` (the prefix rule in `_reach_disarm_index`'s
+                # docstring, which asks whether the word IS a disarm, not what
+                # status the prefix leaves) is a different question.
                 "exec /bin/false || exit 1",
                 "exec false && exit 0",
                 # A heredoc BODY is stdin text, not statements: nothing on these
