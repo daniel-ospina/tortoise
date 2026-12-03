@@ -15682,14 +15682,18 @@ def _selector_list_members(prelude: str) -> list[str]:
     return [m for m in (m.strip() for m in members) if m]
 
 
-#: The pseudo-class whose ARGUMENTS NEGATE the state instead of describing it.
-#: `:not(:fullscreen)` applies when the element is NOT fullscreen, so it is the
-#: opposite of coverage — yet a substring test reads it as naming the state.
+#: The two pseudo-classes whose ARGUMENTS NEGATE the state instead of describing
+#: it. `:not(:fullscreen)` applies when the element is NOT fullscreen, so it is
+#: the opposite of coverage — yet a substring test reads it as naming the state.
 #: Measured false PASS (#15049 review cycle 2, F1b) with
 #: `#video:not(:fullscreen) { object-fit: contain }`, which the guard scored as
 #: `contain` for BOTH spellings while the rule actually letterboxed the INLINE
 #: frame — reversing the owner's 2026-11-26 ruling and leaving the crop live.
-_NEGATION_FN_RE = re.compile(r":not\(", re.IGNORECASE)
+#: `:has()` is the same question — `#video:has(:fullscreen)` asks whether a
+#: DESCENDANT is fullscreen, and the hero `<video>` has no element children, so
+#: it can never match; `:not()` alone left it credited (#15049 review cycle 5,
+#: finding 1b, measured GREEN for both spellings).
+_NEGATION_FN_RE = re.compile(r":(?:not|has)\(", re.IGNORECASE)
 
 
 def _fn_args_blanked(selector: str, fn_re: re.Pattern) -> str:
@@ -15960,12 +15964,28 @@ def _fullscreen_rule_members(text: str, pseudo: str,
         members = _selector_list_members(prelude)
         # POSITIVE spelling only: `:not(:fullscreen)` names the state the rule
         # excludes, so it is the opposite of coverage.
-        naming = [m for m in members
-                  if pseudo.lower() in _negations_blanked(m).lower()]
+        #
+        # ⛔ AND THE SPELLING MUST BE ON THE SUBJECT (#15049 review cycle 5,
+        # finding 1, measured). `:fullscreen` matches the element DISPLAYED
+        # fullscreen — never its ancestors — and the page fullscreens the
+        # `<video>` itself. Testing the WHOLE member therefore credited
+        # `#video-frame:fullscreen #video { object-fit: contain }`, where the
+        # pseudo-class sits on an ancestor that is not fullscreen: a browser
+        # never applies the rule, `cover` survives, and all four rows were
+        # GREEN. `_targets_hero_video` alone could not catch it, because the
+        # rightmost compound there IS `#video` and it does pass.
+        naming = [
+            m for m in members
+            if pseudo.lower() in _negations_blanked(_selector_subject(m)).lower()
+        ]
         # ...and only on a member that selects the hero video.
         naming = [m for m in naming if _targets_hero_video(m)]
         # State-inert: names NEITHER spelling, so it applies in fullscreen too
-        # and must be ranked against the fullscreen-scoped rules.
+        # and must be ranked against the fullscreen-scoped rules. Tested on the
+        # WHOLE member on purpose — a member that names a spelling anywhere
+        # (on an ancestor, say) is not state-inert, it is inapplicable, and the
+        # asymmetry with `naming` above is what keeps `#video-frame:fullscreen
+        # #video` out of both buckets.
         inert = [m for m in members
                  if not any(p.lower() in m.lower()
                             for p in FULLSCREEN_PSEUDO_CLASSES)
@@ -16136,8 +16156,21 @@ def _hero_video_inline_object_fit(html: str) -> str | None:
     `<video style="object-fit: contain">` letterboxes the INLINE frame against
     the owner's 2026-11-26 ruling while every CSS reader stays green (#15049
     review 3, finding 2, measured).
+
+    ⛔ THE TAG IS SEARCHED IN THE COMMENT-BLANKED HTML (#15049 review cycle 5,
+    finding 1c, measured). All THREE hero pages mention `<video>` in prose
+    inside an HTML comment ABOVE the real tag (measured: `_VIDEO_TAG_RE`
+    matched a bare `<video>` at offsets 15795/19023/28980 while the real
+    `<video id="video">` sits at 16317/50904/29788), so an unblanked search
+    returned the COMMENT's tag on every page — which carries no `style`
+    attribute, so this helper answered `None` for every input and a
+    `style="object-fit: contain"` on the real element could not be seen at
+    all. That is a false PASS on the ruling this row exists to hold, and it is
+    the same shape as `_css_blanked`'s own lesson: a reader handed WHOLE pages
+    must strip markup comments, because a rule quoted in prose is genuine
+    dead text that any scanner reads as live.
     """
-    tag = _VIDEO_TAG_RE.search(html)
+    tag = _VIDEO_TAG_RE.search(_css_blanked(html))
     if tag is None:
         return None
     for attribute in _inline_style_attributes(tag.group(0)):
@@ -16520,6 +16553,60 @@ class TestHeroVideoFullscreenLetterboxes:
                 "the owner's ruled inline appearance applies at all, so a "
                 "reader that cannot see it certifies the ruling while a false "
                 "`@supports` makes the rule inert (#15049 F1c).")
+
+        # ── RED: the spelling must be ON the subject, not on an ancestor ──
+        # `:fullscreen` matches the element DISPLAYED fullscreen, never its
+        # ancestors, and the page fullscreens the `<video>` itself. So a rule
+        # whose pseudo-class sits on an ancestor is never applied by a browser
+        # — the crop stays live. Measured GREEN for both spellings before the
+        # subject-scoping fix (#15049 review cycle 5, finding 1a).
+        ancestor_spelling = (
+            "#video-frame:fullscreen #video "
+            "{ object-fit: contain; background: #000 }\n"
+            "#video-frame:-webkit-full-screen #video "
+            "{ object-fit: contain; background: #000 }")
+        assert _fullscreen_object_fit_declarations(ancestor_spelling) == {}, (
+            "a spelling on an ANCESTOR (`#video-frame:fullscreen #video`) was "
+            "credited as coverage of the video. `:fullscreen` matches only "
+            "the element in the fullscreen state, so this rule never applies "
+            "here and `cover` survives — the 64.8%-height crop, with every "
+            "row green (#15049 review cycle 5, F1a).")
+
+        # ── RED: `:has()` is a negation for this element too ────────────
+        assert _fullscreen_object_fit_declarations(
+            "#video:has(:fullscreen) "
+            "{ object-fit: contain; background: #000 }\n"
+            "#video:has(:-webkit-full-screen) "
+            "{ object-fit: contain; background: #000 }") == {}, (
+            "`#video:has(:fullscreen)` was credited as fullscreen coverage. "
+            "It asks whether a DESCENDANT is fullscreen, and the hero "
+            "`<video>` has no element children, so it can never match. "
+            "Blanking `:not(` alone left this open (#15049 review cycle 5, "
+            "F1b).")
+
+        # ── RED: the `style=` attribute, on the REAL tag ────────────────
+        # ⛔ All three hero pages mention `<video>` in prose inside an HTML
+        # comment ABOVE the real tag, so an unblanked tag search inspects the
+        # COMMENT's tag — which carries no `style` attribute, making this
+        # helper answer `None` for every input on every page (#15049 review
+        # cycle 5, F1c, measured at offsets 15795/19023/28980 vs the real
+        # 16317/50904/29788).
+        commented = (
+            "<!-- An owned <video> shows the footage. -->\n"
+            '<video id="video" style="object-fit: contain"></video>')
+        assert _hero_video_inline_object_fit(commented) == "contain", (
+            "a `style=\"object-fit: contain\"` on the REAL hero `<video>` was "
+            "not seen. An inline declaration out-ranks every selector in the "
+            "sheet, so this letterboxes the inline frame against the owner's "
+            "2026-11-26 ruling while every CSS reader stays green — and a "
+            "`<video>` quoted in a prose comment above the tag was masking "
+            "the real element (#15049 review cycle 5, F1c).")
+        assert _hero_video_inline_object_fit(
+            '<!-- <video style="object-fit: contain"> -->\n'
+            '<video id="video" playsinline></video>') is None, (
+            "a `style=` attribute quoted in an HTML COMMENT was read as the "
+            "real tag's declaration — the same masking in the other "
+            "direction, and it would false-RED a correct page.")
 
         # ── GREEN: the correct shapes must NOT be rejected ──────────────
         assert set(_fullscreen_object_fit_declarations(split)) == set(
