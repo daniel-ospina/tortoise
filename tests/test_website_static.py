@@ -19790,19 +19790,46 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # depends on it failing still fails, and is judged able-to-fail.
         # (This also keeps `$UID`/`$EUID`/`$PPID` out of the prelude — assigning those
         # aborts under `-e` before the span runs, which read as a false RED.)
+        # ⛔ AND THE PLACEHOLDER MUST REPRODUCE THE VALUE THE STEP DECLARES, NOT JUST ITS
+        # NAME. A `||` guard is evaluated with the variable's PRIOR value — the RHS
+        # command substitution is expanded before the assignment lands — so a guard such
+        # as `|| : "${TARGET_CODE:?curl produced no status}"` sees whatever the step left
+        # there. The step declares `TARGET_CODE=""` (EMPTY), and the `: "${X:?}"` idiom
+        # is one this workflow already uses, so a NON-EMPTY placeholder made that guard
+        # succeed and graded a body that really aborts the step as unable-to-fail — the
+        # same fail-OPEN as the span-derived one below, one level down (measured:
+        # `bash -e` rc=1 with the step's own bindings; review round 13).
         names = sorted(set(re.findall(
             r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", span)))
-        declared = set(re.findall(
-            r"(?m)^[ \t]*(?:export|declare|local|typeset|readonly)?[ \t]*"
-            r"([A-Za-z_][A-Za-z0-9_]*)=", body))
-        declared.update(re.findall(
-            r"(?m)^[ \t]*(?:export|declare|local|typeset)?[ \t]*for[ \t]+"
-            r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b", body))
-        declared.update(re.findall(
-            r"(?m)^[ \t]*read[ \t]+(?:-[a-zA-Z]+[ \t]+)*"
-            r"([A-Za-z_][A-Za-z0-9_]*)", body))
-        prelude = "".join(f"{name}=stub-value\n" for name in names
-                          if name in declared)
+        declared: dict[str, str] = {}
+        for name, rhs in re.findall(
+                r"(?m)^[ \t]*(?:export|declare|local|typeset|readonly)?[ \t]*"
+                r"([A-Za-z_][A-Za-z0-9_]*)=(.*)$", body):
+            # The FIRST declaration is what a guard inside a later assignment sees.
+            declared.setdefault(name, rhs.strip())
+        for name in re.findall(
+                r"(?m)^[ \t]*(?:export|declare|local|typeset)?[ \t]*for[ \t]+"
+                r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b", body):
+            declared.setdefault(name, "stub-value")
+        for name in re.findall(
+                r"(?m)^[ \t]*read[ \t]+(?:-[a-zA-Z]+[ \t]+)*"
+                r"([A-Za-z_][A-Za-z0-9_]*)", body):
+            declared.setdefault(name, "stub-value")
+
+        def _declared_value(rhs: str) -> str:
+            # A simple literal reproduces faithfully — INCLUDING EMPTINESS, which is
+            # exactly what a `:?` / `-n` / `-z` guard is sensitive to. A COMPUTED value
+            # (`$(mktemp …)`, `${X:-y}/name`) keeps a non-empty placeholder, because the
+            # step's computed values are paths, codes and dates: an empty stand-in would
+            # make a `-z` guard succeed and manufacture the same fail-OPEN mirrored.
+            if re.fullmatch(r"""'[^'$\\]*'""", rhs) or re.fullmatch(
+                    r'"[^"$\\]*"', rhs):
+                return rhs[1:-1]
+            return "stub-value"
+
+        prelude = "".join(
+            f"{name}={shlex.quote(_declared_value(declared[name]))}\n"
+            for name in names if name in declared)
         script = prelude + "curl() { return 7; }\n" + span + "\n"
         try:
             proc = subprocess.run(
@@ -20418,6 +20445,25 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "attempt is graded CORRECT — a fail-OPEN. Bind only what the step "
             "declares, so a name it does not assign stays unset and the guard "
             "really does fail")
+
+        # ⛔ AND A NAME THE STEP DECLARES EMPTY MUST BE BOUND EMPTY. A `||` guard sees the
+        # variable's PRIOR value (the RHS substitution is expanded before the assignment
+        # lands), and the step declares `TARGET_CODE=""` before the read. A placeholder
+        # of `stub-value` made `|| : "${TARGET_CODE:?…}"` succeed, so a body that really
+        # ABORTS the step on the first failed attempt was graded unable-to-fail
+        # (measured: `bash -e` rc=1 with the step's own bindings, review round 13).
+        empty_declared_guard = old.replace(
+            "|| true)", '|| : "${TARGET_CODE:?curl produced no status}")')
+        assert empty_declared_guard != old
+        assert 'TARGET_CODE=""' in body, (
+            "the witness is void: the step no longer declares TARGET_CODE EMPTY, which "
+            "is the prior value this guard is evaluated against")
+        assert not self._cannot_fail_under_e(empty_declared_guard, body), (
+            "a guard over a name the step declares EMPTY (`TARGET_CODE=\"\"`) was judged "
+            "unable to fail under `bash -e`: the prelude is inventing a NON-EMPTY value, "
+            "so `${TARGET_CODE:?…}` succeeds here and a body that aborts the step on the "
+            "first failed attempt is graded CORRECT — a fail-OPEN. Bind the value the "
+            "step DECLARES, emptiness included")
 
         # ⛔ A `#` COMMENT INSIDE THE SUBSTITUTION IS PART OF A CORRECT LINE, and the
         # scan must skip it: a `)` inside a comment otherwise CLOSES the substitution.
