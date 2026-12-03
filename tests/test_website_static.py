@@ -19574,7 +19574,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # spellings the token this replaced refused.
     _STATUS_READ = re.compile(
         r'(?m)^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
-        r'(?P<quote>"?)(?P<open>\$\()[ \t\n]*curl(?=[ \t\\])')
+        r'(?P<quote>"?)(?P<open>\$\()[ \t\n]*curl(?=[ \t\n\\])')
 
     def _status_read_span(self, body: str) -> tuple[str, str, str]:
         """(the substitution's span, its indent, its variable name) for the status read.
@@ -19640,7 +19640,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             spans.append(
                 (opened, body[opened.start():end],
                  body[end:].split("\n", 1)[0],
-                 body[opened.start("open"):paren_end]))
+                 body[opened.start("open") + 2:
+                      max(opened.start("open") + 2, paren_end - 1)]))
         spanned = [entry for entry in spans
                    if re.fullmatch(r"[ \t]*(?:#.*)?",
                                    entry[2].rstrip("\r"))]
@@ -19692,6 +19693,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # deliberately skips as "not command" — so matching on the raw span let a
         # read of `$OTHER_URL` that merely MENTIONS `$CANONICAL_PRODUCT_URL` in a
         # comment be selected (measured). `_shell_words` drops comments.
+        # ⛔ AND THE REFERENCE MUST OCCUPY curl's URL ARGUMENT — not merely appear
+        # somewhere on the line. That is the last and largest form of the same
+        # fail-open (measured): a word-list membership test accepts
+        # `curl -s "$PRODUCT_PAGE_URL" --referer "$CANONICAL_PRODUCT_URL"`, where
+        # the request fetches a DIFFERENT page and the reference is a header
+        # value — the anchor then tells every drive "this is the product-page
+        # read" about a read of another URL, and the whole class reports green.
+        # `_curl_url_words` walks the arguments and answers the actual question.
         literal = canonical.group("url") if canonical else None
 
         def _names_the_url(entry: tuple[re.Match[str], str, str, str]) -> bool:
@@ -19699,7 +19708,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 word == "$CANONICAL_PRODUCT_URL"
                 or (literal is not None and word == literal)
                 or self._kept_expansion(word) == "${CANONICAL_PRODUCT_URL}"
-                for word in self._shell_words(entry[3]))
+                for word in self._curl_url_words(entry[3]))
 
         chosen = next((entry for entry in spanned if _names_the_url(entry)), None)
         if chosen is None:
@@ -19820,8 +19829,108 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         match = cls._KEPT_EXPANSION.fullmatch(word)
         return f"${{{match.group('name')}}}" if match else None
 
-    @staticmethod
-    def _shell_words(text: str) -> list[str]:
+    #: Marks a `$` a shell would NOT expand (inside `'…'` / `$'…'`, or
+    #: backslash-escaped), so the literal string `'$CANONICAL_PRODUCT_URL'` cannot
+    #: compare equal to the variable reference. Measured: bash prints `$V` for
+    #: `'$V'`, `\\$V` and `$'$V'` — none of them expands, and all three were
+    #: SELECTED before the marker existed.
+    _INERT = "\x01"
+
+    #: curl options that CONSUME THE NEXT WORD as a value, so a reference there is
+    #: a header / referer / output path — NOT the URL the request fetches.
+    #: ⚠️ A LEXICON, therefore never complete: an unknown option is treated as a
+    #: boolean flag, so a value-taking option this list does not name would let its
+    #: value pass as the URL. It is deliberately generous instead — the driven
+    #: bodies use only `-s -S -f --max-time -o -w --location`, and a false
+    #: classification here REFUSES (the safe direction) rather than selects.
+    _VALUE_LONG = frozenset({
+        "--output", "--write-out", "--referer", "--header", "--user-agent",
+        "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json",
+        "--form", "--request", "--max-time", "--connect-timeout", "--retry",
+        "--retry-delay", "--retry-max-time", "--cookie", "--cookie-jar",
+        "--user", "--proxy", "--proxy-user", "--upload-file", "--cert",
+        "--cacert", "--capath", "--key", "--config", "--resolve",
+        "--connect-to", "--range", "--max-filesize", "--limit-rate",
+        "--speed-time", "--speed-limit", "--time-cond", "--url-query",
+        "--oauth2-bearer", "--interface", "--local-port", "--dns-servers",
+        "--trace", "--trace-ascii", "--stderr", "--output-dir", "--max-redirs",
+        "--netrc-file", "--noproxy", "--proto", "--proto-redir",
+        "--proxy-header", "--socks4", "--socks4a", "--socks5",
+        "--socks5-hostname", "--tls-max", "--ciphers", "--crlfile",
+        "--pinnedpubkey", "--aws-sigv4", "--expect100-timeout",
+    })
+
+    #: The SHORT forms of the same, walked one character at a time because curl
+    #: clusters them and lets the value glue on (`-soFILE`, `-oFILE`, `-swFMT`) —
+    #: the same rule the stub above applies to `o` and `w`.
+    _VALUE_SHORT = "oweHdXmAbcuxTFEKUrzYy"
+
+    @classmethod
+    def _inert(cls, char: str) -> str:
+        """`char`, marked unexpandable when it is a `$` a shell would not expand."""
+        return cls._INERT + char if char == "$" else char
+
+    @classmethod
+    def _curl_url_words(cls, command: str) -> list[str]:
+        """The words that occupy curl's URL ARGUMENT in `command`.
+
+        "Does this line fetch the canonical URL" is a question about ONE argument
+        — curl's URL — not about whether the reference appears anywhere on the
+        line. Measured: with the reference moved to `--referer` and the real URL
+        left as another variable, a word-list membership test SELECTED the line
+        and the whole class reported a green body that fetches a different page.
+        So the value-taking options are walked and only an UNCONSUMED word (or
+        `--url`'s own value) is a URL position.
+
+        `$( … )` is NOT evaluated: the lexer emits its `(`/`)` as words and the
+        depth test excludes everything inside them, so a reference inside a
+        substitution is never a URL position. That refuses `$(dirname "$REF")/x`
+        (a DIFFERENT path) and, in the same honest refusal, `$(printf %s "$REF")`
+        — the selection cannot evaluate either, and the message says so rather
+        than claiming the workflow is wrong.
+        """
+        words = cls._shell_words(command)
+        if "curl" in words:
+            words = words[words.index("curl") + 1:]
+        url_words: list[str] = []
+        depth = 0
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if word == "(":
+                depth += 1
+            elif word == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if word == "--url":
+                    if index + 1 < len(words):
+                        url_words.append(words[index + 1])
+                    index += 2
+                    continue
+                if word.startswith("--url="):
+                    url_words.append(word[len("--url="):])
+                elif word.startswith("--"):
+                    if word.partition("=")[0] in cls._VALUE_LONG:
+                        index += 2 if "=" not in word else 1
+                        continue
+                elif word.startswith("-") and len(word) > 1:
+                    rest = word[1:]
+                    consume_next = False
+                    while rest:
+                        char, rest = rest[0], rest[1:]
+                        if char in cls._VALUE_SHORT:
+                            consume_next = not rest
+                            rest = ""
+                    if consume_next:
+                        index += 2
+                        continue
+                elif word:
+                    url_words.append(word)
+            index += 1
+        return url_words
+
+    @classmethod
+    def _shell_words(cls, text: str) -> list[str]:
         """The WORDS of a shell fragment, unquoted — what a shell would pass on.
 
         Used only to answer "which ARGUMENT names this URL", so it needs word
@@ -19840,11 +19949,19 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             and does NOT name the canonical URL. This is the case `shlex` gets
             right and a substring/lookahead test cannot: a quote ends a quoted
             SEGMENT, not a word.
-          - Unquoted `(`, `)`, `;`, `&`, `|`, `<`, `>` and whitespace END a word.
+          - Unquoted `;`, `&`, `|`, `<`, `>` and whitespace END a word; `(` and
+            `)` are emitted as their OWN words, because they delimit a
+            substitution and its depth is what tells a top-level argument from
+            one inside `$( … )`.
           - A word beginning with `#` is a comment to end-of-line and is DROPPED —
             the same rule `_closing_paren` applies. This is what keeps a comment
             that merely MENTIONS the URL from selecting the line.
           - Inside `${…}` nothing splits: `${NAME:?must be set}` is one word.
+          - A `$` that a shell would NOT expand — inside `'…'`, inside `$'…'`, or
+            backslash-escaped — is marked INERT, so `'$CANONICAL_PRODUCT_URL'`
+            and `\\$CANONICAL_PRODUCT_URL` hand curl a literal string and must not
+            compare equal to the variable reference (measured: bash prints `$V`
+            for both).
         """
         words: list[str] = []
         word: list[str] = []
@@ -19863,16 +19980,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 if char == "'":
                     quote = ""
                 else:
-                    word.append(char)
+                    word.append(cls._inert(char))
             elif quote == "ansi":
                 # `$'…'`: a backslash DOES escape the quote here, unlike in `'…'`
                 if char == "\\" and index + 1 < len(text):
                     index += 1
-                    word.append(text[index])
+                    word.append(cls._inert(text[index]))
                 elif char == "'":
                     quote = ""
                 else:
-                    word.append(char)
+                    word.append(cls._inert(char))
             elif quote == '"':
                 if char == "\\" and index + 1 < len(text):
                     index += 1
@@ -19884,7 +20001,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             elif char == "\\" and index + 1 < len(text):
                 index += 1
                 if text[index] != "\n":
-                    word.append(text[index])
+                    word.append(cls._inert(text[index]))
             elif text.startswith("$'", index):
                 quote = "ansi"
                 index += 1
@@ -19903,8 +20020,11 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 newline = text.find("\n", index)
                 index = len(text) if newline < 0 else newline
                 continue
+            elif not in_expansion and char in "()":
+                flush()
+                words.append(char)
             elif not in_expansion and (char.isspace()
-                                       or char in "();&|<>"):
+                                       or char in ";&|<>"):
                 flush()
             else:
                 word.append(char)
@@ -20065,8 +20185,13 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # the quote state alone, so pinning THAT left the `depth` counter deletable
         # with the class still 9/9 green (measured by mutation, review round 6). The
         # nesting counter is only consulted for an UNQUOTED `$( … )`.
-        nested = old.replace('"$CANONICAL_PRODUCT_URL"',
-                             '$(printf %s "$CANONICAL_PRODUCT_URL")')
+        #
+        # ⛔ AND IT SITS IN A NON-URL ARGUMENT ON PURPOSE. The anchor selects the
+        # line by curl's URL ARGUMENT, and a substitution in that position is not
+        # evaluated — so a nested `$( … )` carrying the reference is REFUSED (the
+        # refusal cases below pin that) rather than silently accepted. Depth is
+        # pinned where a CORRECT body can carry it: a nested `$(…)` in `-o`'s value.
+        nested = old.replace('-o "$ROOT_MARKER_FILE"', '-o "$(mktemp -d)/marker"')
         assert nested != old
         assert self._status_read_span(body.replace(old, nested)) == (
             nested, indent, name), (
@@ -20164,6 +20289,44 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "was SELECTED as the product-page read — the target is matched on the "
             "raw span, so text the scan already treats as non-command counts as "
             f"evidence: {refused!r}")
+
+        # ⛔ AND THE REFERENCE MUST OCCUPY curl's URL ARGUMENT — not merely appear
+        # somewhere on the line. Measured: with the reference moved to `--referer`
+        # and the real URL left as another variable, EVERY test of the class stayed
+        # GREEN over a body that fetches a DIFFERENT page — the anchor selected it,
+        # told each drive "this is the product-page read", and the stub then
+        # fetched whichever url-shaped argument came last. A `$VAR` in an option's
+        # value is not the URL; nor is a reference a shell would never expand.
+        for label, rewritten in (
+                ("passed to `--referer` while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --referer "$CANONICAL_PRODUCT_URL"'),
+                ("passed to `--referer=` while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" --referer="$CANONICAL_PRODUCT_URL"'),
+                ("passed to `-e` while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -e "$CANONICAL_PRODUCT_URL"'),
+                ("inside a `-H` header while another URL is fetched",
+                 '"$PRODUCT_PAGE_URL" -H "Referer: $CANONICAL_PRODUCT_URL"'),
+                ("inside a nested substitution",
+                 '$(dirname "$CANONICAL_PRODUCT_URL")/other'),
+                ("single-quoted, so a shell never expands it",
+                 "'$CANONICAL_PRODUCT_URL'"),
+                ("backslash-escaped, so a shell never expands it",
+                 "\\$CANONICAL_PRODUCT_URL"),
+                ("in an ANSI-C quote, so a shell never expands it",
+                 "$'$CANONICAL_PRODUCT_URL'")):
+            variant = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"', rewritten))
+            assert variant != body
+            refused = ""
+            try:
+                self._status_read_span(variant)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"a status read with the reference {label} ({rewritten}) was "
+                "SELECTED as the product-page read — the anchor asks whether the "
+                "reference APPEARS on the line rather than whether it OCCUPIES "
+                f"curl's URL argument: {refused!r}")
 
         # ⛔ A PARAMETER-EXPANSION OPERATOR IS THE SAME REFERENCE. `${NAME:?msg}`
         # and `${NAME:-default}` name the same variable the bare `$NAME` does; the
