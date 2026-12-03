@@ -170,6 +170,28 @@ degraded tier's own negative control (it asserts the UNCONSTRAINED read, so it i
 either way).
 Per-site rows above show each call site is discriminated on its own.
 
+### The file was collected GREEN while executing nothing — caught by CI, fixed here
+
+`test-slow (a)` red'd (`test_markers.py::test_module_level_embedded_only_modules_are_carve_out`,
+1 failed / 667 passed): this file carries a module-level `pytestmark = pytest.mark.embedded_only`,
+so on any URI-set leg pytest **skips every test in it**, and it was registered on `core` only —
+absent from `config/ci-surfaces.yml` `carve_out:` and from
+`tests/_embedded.py::TEST_NO_REDIRECT_STEMS`. A full selection therefore **collected the file and
+reported it green without running one case**: the 14 passes above were produced by the embedded
+carve-out command, never by the shard that claimed to cover it. That is a fail-open, not a
+formality — the same class #4047 fixed for the two #3845 fork guards.
+
+Registered in all three homes (the third is `tests/test_markers.py::test_no_redirect_stems_registry_exact`,
+the pin that red'd). The exemption is load-bearing for BOTH reasons: every case builds a
+`TortoiseSDK(<tmpdir>/test.db)` path store, so a URI-set lane would skip the module **and** rewrite
+the path, and the served order would come from a graph this file never seeded (an explicit
+`db_path` alone does not win — the #9209 finding).
+
+⛔ The `carve_out:` addition re-packs the fast pool, so the `fast_shards` header block's quoted
+`--emit-push-matrix` was re-derived rather than carried: **six shards at 791.7 s (a, d, f, i, j, l)
+and six at 791.8 s (b, c, e, g, h, k)**, watchdog 27 m at headroom 2.05 (1620 / 791.8).
+`test_ci_selection.py` **511 passed** (it grades that block against the live emission).
+
 The `certificate` fixture does NOT use doc-05's full refutation, and the module docstring says so:
 that sentence repeats *"validated cold-chain certificate"* twice and, in a graph holding ONLY the
 pair, wins the lexical leg on its own (measured: successor 3.4498 vs stale 2.6177 — the premise
