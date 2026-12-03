@@ -2622,13 +2622,15 @@ class TestARedReadingStillFailsLoudly:
         ⛔ A CLAIM IN A COMMENT WITH NOTHING THAT CAN FAIL (#15022 review round 29, P2 —
         MEASURED). `test_no_ledger_resolve_is_reachable_from_a_red_reading` tolerates two
         shapes the checked-in step does NOT have: (1) the inert `resolve_ledger() { … }`
-        definition HOISTED above the green arm's guard, and (2) the arm re-indented as a
-        whole. Because neither shape exists in the real workflow, reverting either
-        tolerance was INVISIBLE — measured: restoring the signature-only filter
-        (`not norm.startswith("resolve_ledger()")`) gave `39 passed`, and restoring the
-        hard-coded two-space closing-brace span in all three arms gave `39 passed`. Both
-        reversions silently restore the two false BLOCKs #15022 exists to close, which is
-        the direction this file names as the unacceptable one.
+        definition HOISTED above the green arm's guard, (2) the arm re-indented as a whole,
+        and (3) a LIVE `resolve_ledger` written after the definition's closing brace. Because
+        none of those shapes exists in the real workflow, reverting any tolerance was
+        INVISIBLE — measured: restoring the signature-only filter
+        (`not norm.startswith("resolve_ledger()")`) gave `39 passed`, restoring the
+        hard-coded two-space closing-brace span in all three arms gave `39 passed`, and
+        restoring the whole-close-line exclusion for (3) reported GREEN on an artifact
+        origin/main reports RED. Those reversions silently restore the false BLOCKs #15022
+        exists to close, which is the direction this file names as the unacceptable one.
 
         So the derivation is graded HERE, on crafted copies of the real step — the same
         remedy `test_the_normalisation_reaches_what_it_claims_to_close` applies to
@@ -2730,10 +2732,60 @@ class TestARedReadingStillFailsLoudly:
         with pytest.raises(AssertionError, match="defines no"):
             _ledger_resolve_scan(without_def)
 
-        # ---- (e) the arms keep using the shared extraction ---------------------------
-        # Rows (a)-(d) are BEHAVIOURAL, so they cannot see a revert that inlines the legacy
+        # ---- (e) the definition's close LINE is only mostly inside the definition -----
+        # The definition ends AT its `}`, not at the end of that line. Excluding the whole
+        # close line hides a resolve written after the brace — MEASURED: GREEN for this
+        # scan where origin/main reported RED, in the pin whose docstring claims "in ANY
+        # spelling". The inert spelling (a trailing comment) must stay GREEN, or the false
+        # BLOCK this closes comes back one spelling over.
+        close_lines = hoisted.splitlines()
+        c_first, c_last = _bash_fn_line_span(close_lines, "resolve_ledger")
+        c_text = "\n".join(close_lines)
+        # Locate the closing brace by CHARACTER, never by "the line ends with `}`": a
+        # trailing comment on it is legal bash and this row must not assume its absence or
+        # it false-fails the very artifact it exists to protect.
+        _cs, c_end = _bash_fn_char_span(c_text, "resolve_ledger")
+        assert c_text[c_end - 1] == "}", (
+            f"the derived span does not end on a closing brace: {c_text[c_end - 3:c_end + 3]!r}")
+        line_at = c_text.rfind("\n", 0, c_end - 1) + 1
+        line_end = c_text.find("\n", c_end - 1)
+        line_end = len(c_text) if line_end == -1 else line_end
+        brace_text = c_text[line_at:c_end]            # the indented `}`, tail excluded
+
+        close_live = (c_text[:line_at] + brace_text
+                      + ' ; resolve_ledger "crafted" "on the close line"'
+                      + c_text[line_end:])
+        assert close_live != hoisted, "the crafted close-line tail produced the original step"
+        _, e_outside = _ledger_resolve_scan(close_live)
+        assert any("on the close line" in t for _, t in e_outside), (
+            "a LIVE resolve written after the definition's closing brace is swallowed by "
+            "the close-line exclusion — the pin then reports GREEN on an artifact "
+            f"origin/main reports RED (#15022 review cycle 4, P2). Got: {e_outside!r}")
+
+        # …and this input genuinely DISCRIMINATES: the PRE-FIX whole-line exclusion drops it.
+        legacy_close_kept = [
+            (i, norm)
+            for i, norm in ((i, " ".join(t.split()))
+                            for i, t in _step_logical_lines(close_live.splitlines()))
+            if "resolve_ledger" in norm and not c_first <= i <= c_last]
+        assert not any("on the close line" in t for _, t in legacy_close_kept), (
+            "the whole-close-line exclusion does not drop this input either — the row "
+            "does not discriminate the derivations, so it grades nothing")
+
+        # …while the inert spelling stays green: a trailing COMMENT on that brace is legal
+        # bash and semantics-free.
+        close_comment = (c_text[:line_at] + brace_text
+                         + " # end resolve_ledger" + c_text[line_end:])
+        assert close_comment != hoisted, "the crafted comment produced the original step"
+        _, e_comment_outside = _ledger_resolve_scan(close_comment)
+        assert e_comment_outside == [], (
+            "a trailing COMMENT on the closing brace reds the pin — the false BLOCK "
+            f"#15022 closes, back in a new spelling. Got: {e_comment_outside!r}")
+
+        # ---- (f) the arms keep using the shared extraction ---------------------------
+        # Rows (a)-(e) are BEHAVIOURAL, so they cannot see a revert that inlines the legacy
         # hard-coded span back into an arm while leaving this module's helpers defined and
-        # unused. MEASURED: with (a)-(d) only, that revert left `40 passed`. This is the one
+        # unused. MEASURED: with the behavioural rows only, that revert left `40 passed`. This is the one
         # structural row, and it names the reason rather than the count: every arm extracts
         # the definition through `_resolve_ledger_fn_text`, so the re-indent tolerance is
         # graded once instead of restated three times.
