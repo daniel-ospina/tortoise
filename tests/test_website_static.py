@@ -16606,8 +16606,17 @@ def _targets_hero_video(selector: str) -> bool:
 #: saying `cover` were never read (`contain` certified over a cropping page). A
 #: region already established wins, and any opener found INSIDE it is skipped —
 #: which is HTML's own rule.
+#: ⛔ THE OPENER'S END IS QUOTE-AWARE (#15049 review 30, finding 1, MEASURED).
+#: `[^>]*>` stops at a `>` inside a QUOTED ATTRIBUTE (`<style data-note="a >
+#: b">`), so the sheet's content started INSIDE the tag and the attribute tail
+#: was glued onto the first prelude — `b">` scores as a TYPE selector, which
+#: out-specified the page's later real `#video:fullscreen` and credited the
+#: EARLIER `contain` while the browser applies the later `cover`. A `;` in that
+#: tail dropped the first rule instead (the over-block mirror).
 _REGION_OPEN_RE = re.compile(
-    r"<(script|style|title|textarea|noscript|template)\b[^>]*>", re.IGNORECASE)
+    r"""<(script|style|title|textarea|noscript|template)\b
+         (?:[^>"']|"[^"]*"|'[^']*')* >""",
+    re.IGNORECASE | re.VERBOSE)
 
 #: Tags whose region swallows everything after the opener until its closer — so
 #: no opener found inside it is a tag.
@@ -16816,17 +16825,10 @@ def _hero_video_rules(
     # since these pages' play handler is JS — while every reader here reported it
     # as the shipped fix. Measured: the pair moved into `<noscript>` left all six
     # rows GREEN with the live sheet carrying no fullscreen rule.
-    inert = [(before, after)
-             for tag, before, after, _cs, _ce in _region_spans(blanked)
-             if tag in ("noscript", "template")]
-    # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY (#15049 review 27,
-    # finding 3, MEASURED). With the `|\Z` EOF arm above, a bare `<template>` /
-    # `<noscript>` MENTION inside JavaScript (`document.createElement("<template>")`)
-    # opened an inert span that ran to end-of-document and swallowed the real
-    # sheet — the page is correct (HTML's script-data state makes the mention
-    # text) and the row REDded. `_region_spans` establishes text regions in ONE
-    # pass, so a mention inside one is never a tag; the script spans are unioned
-    # in as before.
+    #
+    # ⛔ ONE PASS BUILDS BOTH BUCKETS (#15049 review 30, finding 2: the first
+    # version called `_region_spans` twice and discarded the first result).
+    regions = _region_spans(blanked)
     # ⛔ AND THE SAME INERTNESS ONE LAYER DOWN: A RULE SPELLED INSIDE A `<script>`
     # BODY IS NOT COVERAGE (#15049 review 23, finding 2, MEASURED). The holder
     # reader already skipped script bodies, but the DECLARATIONS reader did not,
@@ -16836,7 +16838,6 @@ def _hero_video_rules(
     # Measured over the real page with the live sheet regressed to `cover` and
     # the declarations left in the JS string: the row GREEN, and Chrome's only
     # sheet `cover`.
-    regions = _region_spans(blanked)
     inert = [(before, after)
              for tag, before, after, _cs, _ce in regions
              if tag in ("noscript", "template")]
@@ -20511,6 +20512,48 @@ class TestHeroVideoFullscreenLetterboxes:
             f"{_style_elements_holding_hero_fullscreen(style_in_js)!r} — a real "
             "sheet was lost (or a JS string was counted as one) when a "
             "`<style>` token sits inside a script body.")
+
+    def test_a_quoted_attribute_does_not_move_the_sheet_window(self):
+        r"""A `>` inside a quoted attribute must not start the sheet's content.
+
+        ⛔ THE OPENER'S END IS QUOTE-AWARE (#15049 review 30, finding 1,
+        MEASURED — a regression of the region pass itself). `[^>]*>` stops at a
+        `>` inside a quoted attribute, so `<style data-note="a > b">` put the
+        sheet's content start INSIDE the tag and glued the tail `b">` onto the
+        first prelude. `b` then scores as a TYPE selector `(1, 1, 1)`, which
+        OUT-SPECIFIES the page's later real `#video:fullscreen` — `(1, 1, 0)` —
+        so the reader credited the EARLIER `contain` while the browser applies
+        the later `cover`: the crop ships with the row GREEN. A `;` in that
+        tail dropped the first rule instead (the over-block mirror).
+        """
+        page = (
+            '<!doctype html><html><head><title>t</title>\n'
+            '<style data-note="a > b">\n'
+            '#video:fullscreen { object-fit: contain; background: #000 }\n'
+            '#video:-webkit-full-screen { object-fit: contain; '
+            'background: #000 }\n'
+            '.beats { color: red }\n'
+            '#video:fullscreen { object-fit: cover }\n'
+            '</style>\n'
+            '</head><body><div class="frame">'
+            '<video id="video" playsinline></video></div></body></html>')
+        assert _fullscreen_object_fit_declarations(page)[":fullscreen"] == (
+            "cover", None), (
+                "a `>` inside a quoted `<style>` attribute moved the sheet's "
+                "content window into the tag, so the attribute tail was read as "
+                "part of the first prelude and out-specified the page's later "
+                "real `cover` — the EARLIER `contain` was certified over the "
+                "crop. The opener's end must be quote-aware.")
+        mirror = (
+            '<!doctype html><html><head><style data-note="a > b;c">\n'
+            '#video:fullscreen { object-fit: contain; background: #000 }\n'
+            '#video:-webkit-full-screen { object-fit: contain; '
+            'background: #000 }\n'
+            '</style></head><body><video id="video"></video></body></html>')
+        assert _fullscreen_object_fit_declarations(mirror)[":fullscreen"] == (
+            "contain", None), (
+                "the over-block mirror: a `;` in the quoted attribute dropped "
+                "the sheet's first rule, so a correct page REDded.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
