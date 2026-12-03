@@ -764,7 +764,13 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
             # SELF-REFERENTIAL, so a bounded expansion on the CALL line can never converge;
             # the second is an APPEND, which `_ASSIGNMENT_RE` did not match at all. Doing
             # the work once, here, is the fix for both: a value is resolved against the
-            # bindings that exist when it is assigned — which is what bash does — and
+            # bindings that exist when it is assigned — and `+=` concatenates instead of
+            # overwriting. ⚠️ ONE EDGE THIS DOES **NOT** MATCH BASH ON, declared rather than
+            # claimed: a FORWARD reference (`a="$b"` before `b=…`) keeps `$b` in the stored
+            # value, so the later binding resolves it at call time and the line reds, where
+            # bash would have passed the EMPTY string (MEASURED, #15023 review cycle 3, P3).
+            # That over-blocks (category B) and is named in `_expand_bindings`' list; it is
+            # NOT what bash does, so the sentence above no longer says it is.
             # `+=` concatenates instead of overwriting.
             if append:
                 _flat_value = env.get(name, "") + _flat_value
@@ -815,24 +821,27 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     `route_probe="${route_probe}resolve"` (self-referential, so no bounded expansion on
     the CALL line converges), `cmd_probe+=resolve`, and `V=resolve; env V="$V" bash …
     "$V"` all read GREEN while bash closed the ledger; each is RED now that
-    `_collect_bindings` resolves a value against the bindings that exist WHEN IT RUNS,
-    which is what bash does. Re-measure before moving one back here.
+    `_collect_bindings` resolves a value against the bindings that exist WHEN IT RUNS.
+    ⚠️ ONE EDGE THAT IS **NOT** BASH SEMANTICS, declared rather than claimed: a FORWARD
+    reference (`a="$b"` written before `b=…`) keeps `$b` in the stored value, so the later
+    binding resolves it at call time and the line reds, where bash passes the EMPTY string
+    (MEASURED). It is listed below rather than described as bash behaviour.
 
     ⛔ THE OVER-BLOCKS THIS CREATES ARE DELIBERATE AND LISTED (#15023 review, P3 —
-    RE-MEASURED at this head, because the list itself went stale). THREE channels, each
-    MEASURED RED while bash resolves nothing on that line:
+    RE-MEASURED at this head, because the list itself went stale and two earlier cuts
+    disagreed on its LENGTH). SIX channels, each MEASURED RED while bash resolves nothing
+    on that line:
 
-        verb_probe=resolve; bash … \\$verb_probe …  # an ESCAPED reference is literal
-        verb_probe=resolve; … "$verb_probe"          # … after an `unset verb_probe`
-        echo hi   # verb_probe=resolve; …            # a TRAILING comment really binds nothing
+        verb_probe=resolve; … \\$verb_probe …            # an ESCAPED reference is literal
+        verb_probe=resolve; … "$verb_probe"             # … after an `unset verb_probe`
+        echo hi   # verb_probe=resolve; …               # a TRAILING comment binds here
+        a="$b"; b=…; … "$a"                         # a FORWARD reference (bash: empty)
+        echo "::warning::af_resolve did not close …"    # a quoted PROSE mention of a route
+        verb_probe=resolve; bash -c '… "$verb_probe"'   # the INNER shell has no `verb_probe`
 
-    All three are category B and all are accepted rather than left unstated — the
+    All six are category B and all are accepted rather than left unstated — the
     alternative is full quote-state tracking, and a false BLOCK costs a re-read while a
-    false PASS ships a monitor that closes its own alert. ⛔ An emitter's SINGLE-QUOTED
-    reference (`bash -c '$v'`) is NOT a channel any more, though this list used to
-    carry it: the
-    fold now runs before the strip, so that spelling reads GREEN — MEASURED, and the reason
-    the count is stated with what was measured instead of carried.
+    false PASS ships a monitor that closes its own alert.
     """
     def _subst_default(m: re.Match[str]) -> str:
         name, op, default = m.group(1), m.group(2), m.group(3)
@@ -4506,7 +4515,7 @@ class TestARedReadingStillFailsLoudly:
             'path_probe=.github/scripts/auto-file-issue.sh\n'
             'bash "$path_probe" resolve --title x --why y',
             # the HELPER name in a variable
-            'helper_probe=resolve_ledger\n"$helper_probe" "t" "w"',
+            'helper_probe=resolve_; helper_probe+="ledger"; "$helper_probe" "t" "w"',
             # the verb produced by the one DECIDABLE substitution shape
             'bash .github/scripts/auto-file-issue.sh $(echo resolve) --title x --why y',
             # ⛔ THE FOLD MUST REACH A SUBSTITUTION THAT ARRIVES THROUGH A BINDING
@@ -4556,15 +4565,14 @@ class TestARedReadingStillFailsLoudly:
                 f"substrate, so a red-arm call is live (#2140). Got: {v_outside!r} for "
                 f"{var_mutant!r}")
             # …and the input DISCRIMINATES: the pre-fix reading (no bindings threaded, no
-            # substitution folded) cannot see the verb, which is exactly why #15022
-            # declared it out of scope. Restoring either half reds HERE.
+            # substitution folded) cannot see the verb.
             #
-            # ⛔ THE PRE-FIX READING IS RECONSTRUCTED, NOT CALLED (#15023). The substitution
-            # fold is unconditional (it needs no environment), so `_is_ledger_resolve`
-            # itself can no longer stand in for the pre-fix derivation — asserting on it
-            # failed on the `$(echo resolve)` row for exactly that reason, MEASURED. The
-            # predicate below is the shipped-before derivation spelled out: flatten, three
-            # literal needles, no expansion.
+            # ⛔ EVERY LINE OF THE MUTANT IS CHECKED, NOT JUST THE LAST (#15023 review
+            # cycle 3, P3 — MEASURED). A `helper_probe=resolve_ledger` row passed with the
+            # dataflow STUBBED OUT, because the literal `resolve_ledger` in the binding
+            # line is itself an entry point — the row graded the binding line, not the
+            # expansion. The rows are now split-name forms, and this guard would catch a
+            # relapse.
             def _prefix_reads_as_resolve(line: str) -> bool:
                 _flat = _QUOTES_AND_ESCAPES_RE.sub(
                     "", _DOLLAR_QUOTE_RE.sub(r"\1", " ".join(line.split())))
@@ -4573,9 +4581,10 @@ class TestARedReadingStillFailsLoudly:
                 return any(m.group(1).lstrip("$").rstrip(";|&)") == "resolve"
                            for m in _SUBSTRATE_CALL_RE.finditer(_flat))
 
-            _last_line = (script + "\n" + var_mutant + "\n").splitlines()[-1]
-            assert not _prefix_reads_as_resolve(_last_line), (
-                f"the pre-fix reading also sees {var_mutant!r} — this row grades nothing")
+            assert not any(_prefix_reads_as_resolve(ln)
+                           for ln in var_mutant.splitlines()), (
+                f"the pre-fix reading already SEES part of {var_mutant!r} — the row would "
+                "grade the binding line rather than the dataflow it claims to grade")
 
         # …and the NEGATIVE side, so the dataflow cannot manufacture a false BLOCK (the
         # direction this file names as the unacceptable one): a variable that is NOT the
@@ -4871,10 +4880,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # …a two-link chain, so a depth-1 expansion is not enough to see the verb
         'chain_probe=resolve; link_probe="$chain_probe"; '
         'bash .github/scripts/auto-file-issue.sh "$link_probe" --title x',
-        # …and the library ROUTE assembled from two bindings, so the route needle cannot
-        # match the source text — only the expanded value names `af_resolve`
-        # the BACKTICK spelling of the decidable substitution: `cmd` is $(cmd) to bash, so
+        # …the BACKTICK spelling of the decidable substitution: `cmd` is $(cmd) to bash, so
         # this is the same close as the `$(echo resolve)` row above, in the older spelling
+        # (the `…library ROUTE assembled from two bindings` row that used to sit HERE was
+        # orphaned from its comment by the cycle-3 additions and has been moved below its
+        # own, which is the row at `route_probe=af_; route_probe=…`)
         'verb_probe=`echo resolve`; bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
         'bash .github/scripts/auto-file-issue.sh `printf %s resolve` --title x',
         # ⛔ VALID BASH ON PURPOSE (#15023 review cycle 2, P2 — MEASURED). The earlier cut
@@ -4885,7 +4895,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # pin now refuses it because `_collect_bindings` resolves each assignment against
         # the bindings that exist WHEN IT RUNS, as bash does.
         'route_probe=af_; route_probe="${route_probe}resolve"; "$route_probe" "$drift_title" x',
-        # …and the APPEND idiom, which `_ASSIGNMENT_RE` did not match at all
+        # …and the APPEND idiom, which `_ASSIGNMENT_RE` correctly did not match before
+        # (the row above is the SPLIT-NAME form — `resolve_ledger` written literally in a
+        # binding line is itself an entry point, so a single-token row graded the binding
+        # line, not the dataflow: `#15023` review cycle 3, P3, MEASURED by stubbing
+        # `_collect_bindings` out and watching the row stay RED).
         'cmd_probe=af_; cmd_probe+="resolve"; "$cmd_probe" "$drift_title" x',
         # …and a substitution whose verb is echoed THROUGH an option
         'bash .github/scripts/auto-file-issue.sh $(echo -n resolve) --title x',
