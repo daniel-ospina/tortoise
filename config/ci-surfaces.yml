@@ -175,11 +175,15 @@ version: 1
 #
 # ⛔ THIS HEAD IS A FOLD OF `origin/main`, AND THE SENTENCES ABOVE ARE `main`'S RECORD, NOT THIS
 # LANE'S. Measured on this merged tree rather than inherited: the pool difference against
-# `origin/main` is stated ONCE — in the graded
-# `set(fast_pool(head)) - set(fast_pool(main))` sentence above — and NOT restated here, because
-# this paragraph's earlier spelling named `tests/test_14924_nand_constraint.py` as "exactly one
+# `origin/main` is stated in the `set(fast_pool(head)) - set(fast_pool(main))` sentence ABOVE and in
+# the two clauses that replace their own earlier spellings of it — ⛔ NO ARM GRADES THAT DIFFERENCE
+# (`test_the_header_block_does_not_claim_a_zero_delta_it_cannot_have` declares the residual: the
+# `test` job checks out at depth 1, so it grades SELF-CONSISTENCY only), which is why every one of
+# those clauses is RE-DERIVED TOGETHER on a fold rather than carried, and why each names the
+# spelling it replaced. This paragraph's own earlier spelling named
+# `tests/test_14924_nand_constraint.py` as "exactly one
 # file" long after that row was in BOTH pools (measured: it is in `fast_pool()` on `origin/main`
-# AND here), and a second, ungraded copy of the set difference is how a stale one survives. The four
+# AND here). The four
 # suite files the paragraph above retires, and the `api` row
 # it credits as added, came with `main` (`#14916`) — this change retires nothing, so reading either
 # of them as this lane's delta would credit a move this lane did not make. The emission figures are
