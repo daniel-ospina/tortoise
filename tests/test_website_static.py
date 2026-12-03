@@ -19422,10 +19422,28 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # the gate changes no verdict, and a "no tortoise probe" assertion red it
         # — all benign rewrites, i.e. the false-RED class this PR exists to
         # remove. So the arm reads the stub's record of what it DELIVERED and
-        # pins nothing about the request shape. "Went past the marker" needs no
-        # probe assertion at all: on this contract the warn-only half is a healthy
-        # hop, so anything that reached it also exports TORTISE_HOST_CHECK (the
-        # assertion below), which is what that path is FOR.
+        # pins nothing about the request shape.
+        # ⛔ AND "WENT PAST THE MARKER" IS NOT COVERED BY THE ENV ASSERTION ALONE
+        # (round 12, MEASURED). An earlier revision of this comment claimed that
+        # anything reaching the warn-only half must also export
+        # TORTISE_HOST_CHECK, so no probe assertion was needed. That claim is
+        # FALSE on this body: the half WARNS AND SKIPS (`exit 0`) *before* the
+        # export whenever the tortoise host does not answer — #677's own path —
+        # so a body that reports the marker miss only after fetching that host
+        # exits 0 with no export, and every assertion above stays green. Measured
+        # on such a body (the miss deferred to just before the export, a dead
+        # nested `exit 1` kept in the miss arm): this arm GREEN and this whole
+        # class GREEN (6 passed) — a deploy that shipped NO product page
+        # reporting green in the arm that exists to retire exactly that (#8605).
+        # The last drive in this test therefore names the ANSWER: with the
+        # tortoise host answering NOTHING, this body still refuses at the marker,
+        # BEFORE that half, so rc stays non-zero. Measured: the committed body is
+        # green on it, and the deferred-refusal body above reds there.
+        # ⚠️ Stated precisely, because the rest of the file is not blind to it: a
+        # TEXT pin elsewhere (`TestProductRootMarkerContract::
+        # test_the_preflight_asserts_the_product_page_before_any_skip_arm`) still
+        # reds the same body — which is the point. Behavioural detection was what
+        # this arm removed, and a wording anchor is not a substitute for it.
         delivered = (tmp_path / "markerless" / "delivered.txt").read_text().splitlines()
         assert delivered, (
             "the stub recorded no delivery at all, so this arm graded nothing: "
@@ -19442,6 +19460,23 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             f"check never fired: out={out[-400:]!r}")
         assert "TORTISE_HOST_CHECK=1" not in env_text, (
             "a product page without its marker still enabled the tortoise half")
+        # ⛔ THE SAME CONTRACT WITH THE WARN-ONLY HALF UNABLE TO RESCUE IT. The
+        # tortoise host answers nothing (`000`), so a body that reports the marker
+        # miss only after fetching that host takes #677's warn+skip arm and exits
+        # 0 — with no export, satisfying every assertion above. The marker's
+        # refusal must happen BEFORE it, so rc must still be non-zero. This is an
+        # ANSWER assertion: it says nothing about how many requests were made, in
+        # what order, or with which flags.
+        silent = dict(markerless)
+        silent["https://tortoise.premiselabs.co/"] = ("000", "-")
+        (tmp_path / "silent").mkdir()
+        rc, out, _env_text, _probes = self._run_step(body, silent, tmp_path / "silent")
+        assert rc != 0, (
+            "a product URL answering 200 WITHOUT the root marker exited 0 once "
+            "the tortoise host stopped answering — the marker's refusal was "
+            "deferred past the warn-only `#677` skip arm, which exits 0 before it "
+            "exports TORTISE_HOST_CHECK, so the deploy's own product page was "
+            f"never asserted: out={out[-400:]!r}")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
