@@ -15713,8 +15713,92 @@ def _forgiving_selectors_blanked(selector: str) -> str:
     return "".join(out)
 
 
+#: The rank an unmodellable selector gets: out-ranks every real specificity, so
+#: an override this reader cannot model fails CLOSED (the page reds) instead of
+#: silently losing to a rule the reader mistook for weaker.
+_MOST_SPECIFIC = (1 << 30, 1 << 30, 1 << 30)
+
+
+def _fullscreen_rule_members(text: str, pseudo: str,
+                             ) -> list[tuple[int, tuple[int, int, int], str, bool]]:
+    """`(rule index, specificity, body, inside_media)` for every rule an engine
+    knowing ONLY `pseudo` can apply.
+
+    Two questions, both the ENGINE's rather than the page author's:
+
+    * does a top-level member name this spelling at all (otherwise the rule has
+      nothing to do with fullscreen);
+    * can the prelude be parsed by an engine that knows only this spelling — a
+      plain comma list is all-or-nothing (Selectors 4 §3), so ONE member naming
+      the other spelling removes the WHOLE rule (Selectors 4 §18.1 makes
+      `:is()`/`:where()` the exception; `_forgiving_selectors_blanked` blanks
+      those).
+
+    The specificity is the STRONGEST member naming this spelling: when two
+    members of one rule both apply, the more specific one is the one whose value
+    a browser uses.
+    """
+    out: list[tuple[int, tuple[int, int, int], str, bool]] = []
+    for index, (prelude, body, inside_media) in enumerate(_css_all_rules(text)):
+        members = _selector_list_members(prelude)
+        naming = [m for m in members if pseudo.lower() in m.lower()]
+        if not naming:
+            continue
+        parseable = [_forgiving_selectors_blanked(m).lower() for m in members]
+        if any(
+            other.lower() in part
+            for other in FULLSCREEN_PSEUDO_CLASSES
+            if other.lower() != pseudo.lower()
+            for part in parseable
+        ):
+            continue
+        specificity = max(
+            (_css_specificity(member) or _MOST_SPECIFIC) for member in naming)
+        out.append((index, specificity, body, inside_media))
+    return out
+
+
+def _winning_fullscreen_decl(text: str, pseudo: str, prop: str,
+                            ) -> tuple[str, bool] | None:
+    """The declaration of `prop` an engine knowing ONLY `pseudo` will apply.
+
+    The WINNER, not the last one written — and the difference is a false pass
+    this row originally shipped (#15049 review cycle 2, finding 2, measured): a
+    `LAST one in document order` reader went green on
+    `.video .frame #video:fullscreen { object-fit: cover }` placed ABOVE the two
+    `contain` rules, while a browser applies that rule — specificity
+    `(1,3,0) > (1,1,0)` (CSS Cascade 5 §6.1) — and the 35.2%-height crop the
+    whole guard exists to prevent comes straight back, invisibly.
+
+    The rank is the author-origin cascade this module already uses for
+    `padding` (`_css_block_end_cascade`): `!important` first, then specificity,
+    then source order. `!important` is also STRIPPED from the returned value,
+    because `object-fit: contain !important` is the same fix (and the ordinary
+    hardening a maintainer reaches for) and grading it as `contain !important`
+    false-RED a correct page (finding 1, measured the same cycle).
+
+    Limits, so the next reader does not trust it as a browser: `@layer`,
+    `@supports`, inheritance and `revert` are not modelled (as in
+    `_css_block_end_cascade`), and a prelude specificity cannot model
+    (`:is()` etc. → `None`) is ranked MAXIMALLY specific, so an unmodellable
+    override fails closed rather than winning by accident.
+    """
+    winner: tuple[tuple[int, tuple[int, int, int], int], str, bool] | None = None
+    for index, specificity, body, inside_media in _fullscreen_rule_members(
+            text, pseudo):
+        raw = _effective_decl(body, prop)
+        if raw is None:
+            continue
+        important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
+        value = re.sub(r"\s*!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
+        rank = (1 if important else 0, specificity, index)
+        if winner is None or rank > winner[0]:
+            winner = (rank, value, inside_media)
+    return None if winner is None else (winner[1], winner[2])
+
+
 def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, bool]]:
-    """Per spelling, the LAST `object-fit` an engine knowing ONLY it will apply.
+    """Per spelling, the `object-fit` an engine knowing ONLY it will apply.
 
     Keyed on the PSEUDO-CLASS, not on the whole selector, so the behaviourally
     identical spellings all count: `#video:fullscreen`, `video:fullscreen`,
@@ -15742,27 +15826,17 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, bool]
     caller reports, and a mutation that merges the spellings back into one plain
     prelude empties BOTH keys — the fail-closed direction, because that form
     letterboxes in Chromium only.
+
+    Each value is the CASCADE WINNER (`_winning_fullscreen_decl`), not the last
+    rule written: an earlier, more specific `cover` out-ranks a later `contain`
+    in a browser and used to read as green here (#15049 review cycle 2,
+    finding 2).
     """
     found: dict[str, tuple[str, bool]] = {}
-    for prelude, body, inside_media in _css_all_rules(text):
-        value = _effective_decl(body, "object-fit")
-        if value is None:
-            continue
-        members = _selector_list_members(prelude)
-        parseable_part = [
-            _forgiving_selectors_blanked(member).lower() for member in members
-        ]
-        for pseudo in FULLSCREEN_PSEUDO_CLASSES:
-            if not any(pseudo.lower() in member.lower() for member in members):
-                continue
-            if any(
-                other.lower() in part
-                for other in FULLSCREEN_PSEUDO_CLASSES
-                if other.lower() != pseudo.lower()
-                for part in parseable_part
-            ):
-                continue
-            found[pseudo] = (value, inside_media)
+    for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+        winner = _winning_fullscreen_decl(text, pseudo, "object-fit")
+        if winner is not None:
+            found[pseudo] = winner
     return found
 
 
@@ -15847,6 +15921,33 @@ class TestHeroVideoFullscreenLetterboxes:
             "the engine can parse, so this form is not the defect and must "
             "not be graded as one.")
 
+        # ⛔ THE READER MUST RANK BY THE CASCADE, NOT BY DOCUMENT ORDER
+        # (#15049 review cycle 2, findings 1 and 2, both measured). A later
+        # `contain` rule does NOT beat an earlier, more specific `cover` one in
+        # a browser — it used to beat it here, which is a false pass on exactly
+        # the mutation this row exists for.
+        stronger_cover = (
+            ".video .frame #video:fullscreen { object-fit: cover }\n"
+            "#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(
+            stronger_cover)[":fullscreen"] == ("cover", False), (
+            "a more specific earlier rule that says `cover` out-ranks a later "
+            "`contain` (specificity (1,3,0) > (1,1,0), CSS Cascade 5 §6.1), "
+            "and a browser applies it — the 35.2%-height crop comes back. "
+            "Ranking by document order read this as green.")
+        hardened = (
+            "#video:fullscreen { object-fit: contain !important }\n"
+            "#video:-webkit-full-screen { object-fit: contain !important }")
+        assert _fullscreen_object_fit_declarations(hardened) == {
+            ":fullscreen": ("contain", False),
+            ":-webkit-full-screen": ("contain", False),
+        }, (
+            "`contain !important` is the same fix — importance only helps it "
+            "against the inline `cover` — and is the ordinary hardening a "
+            "maintainer reaches for. Grading the raw declaration text false-"
+            "RED it, and a gate that reds a correct page gets deleted.")
+
     def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
         """Both spellings must resolve `object-fit` to `contain` at base scope.
 
@@ -15857,10 +15958,17 @@ class TestHeroVideoFullscreenLetterboxes:
         coverage for neither, because an engine that knows one spelling drops
         the whole list (#15049 F1, pinned by
         `test_a_shared_prelude_is_not_one_rule_per_spelling`).
+
+        ⛔ THE BAR COLOUR IS HALF THE FIX, so it is graded too (#15049 review
+        cycle 2, finding 3, measured): `background: #000` was deletable with
+        every row still green, and the letterbox then reverts to the inline
+        `#060b14` — a near-navy smudge rather than a bar. The fullscreen rule is
+        the only thing that draws the pillar bars, so nothing else can notice.
         """
         for page in HERO_VIDEO_PAGES:
             name = _relative(page)
-            found = _fullscreen_object_fit_declarations(page.read_text(encoding="utf-8"))
+            css = page.read_text(encoding="utf-8")
+            found = _fullscreen_object_fit_declarations(css)
             missing = [p for p in FULLSCREEN_PSEUDO_CLASSES if p not in found]
             assert not missing, (
                 f"{name} declares no `object-fit` rule an engine that knows "
@@ -15887,6 +15995,16 @@ class TestHeroVideoFullscreenLetterboxes:
                     "landscape screen of ANY size centre-crops the clip — so a "
                     "conditional override leaves the defect live at the sizes "
                     "the query does not cover.")
+                background, _ = _winning_fullscreen_decl(
+                    css, pseudo, "background")
+                assert background == "#000", (
+                    f"{name}: the fullscreen rule for `{pseudo}` sets its "
+                    f"`background` to {background!r}, not `#000`. That colour "
+                    "IS the letterbox — the pillar bars are the element's own "
+                    "background, and the inline `#060b14` reads as a smudge "
+                    "rather than a bar (measured 467px each side at "
+                    "1440x900). Deleting it crops nothing, so the rows above "
+                    "stay green while the fix stops being visible.")
 
     def test_the_inline_frame_still_covers(self):
         """The owner's 2026-11-26 ruling: the inline appearance must not change.
