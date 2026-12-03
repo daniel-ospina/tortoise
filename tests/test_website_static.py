@@ -19490,12 +19490,14 @@ def _reach_pipe_rhs_ends_step(tokens: list[str]) -> bool:
     `cat /dev/null | exit 1` ends it (rc 1, the next line never runs).
 
     A BARE `exit` is graded, not waved through: it returns the subshell's last
-    status, which is inherited and unknown to this walk — measured `false; echo
-    hi | exit` ends the step (rc 1). `break` in a pipeline is a no-op warning
-    with status 0 (measured `cat /dev/null | break` continues), so it never
-    counts. Grading everything on a pipe's right-hand side instead was a
-    measured false RED (`| exit 0` cannot kill the step), and grading NOTHING
-    was a measured false PASS (`| exit 1` can) — both were live in review.
+    status, which is inherited from the PARENT when the pipeline is forked and is
+    unknown to this walk — measured, `! true; echo hi | exit` ends the step (rc 1)
+    while `true | exit` continues (rc 0). (`false; echo hi | exit` is NOT the
+    measurement: under `-e` the `false` alone ends the script first.) `break` in a
+    pipeline is a no-op warning with status 0 (measured `cat /dev/null | break`
+    continues), so it never counts. Grading everything on a pipe's right-hand side
+    instead was a measured false RED (`| exit 0` cannot kill the step), and grading
+    NOTHING was a measured false PASS (`| exit 1` can) — both were live in review.
     """
     index = _reach_disarm_index(tokens)
     if index is None:
@@ -19733,7 +19735,14 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     - a pipeline's right-hand side under an ENCLOSING `&&`/`||` is graded only
       as far as that guard's own rule reaches (`[ -n "$Y" ] && true | exit 1`
       inherits the guard's conditionality — measured ungraded); the `&&`/`||`
-      AFTER a pipeline is the declared case above;
+      AFTER a pipeline is the declared case above. ⛔ FALSE-PASS DIRECTION, named
+      rather than implied: `A && x | exit N` is UNGRADED whenever `A` is not a
+      literal, so a stage inserted behind a command that succeeds stays green
+      while the step dies — measured, `echo x && true | exit 1` never reaches the
+      next line under `bash -e` and the pin reports `[]`. That follows from this
+      walk grading only UNCONDITIONAL statements (the same rule that keeps `then`
+      arms ungraded); narrowing it to test-led guards is a design change, not a
+      tweak, and the executed-step class is the backstop for it;
     - the LEFT side of a pipeline when it is a `{ … }` group: `{ exit 0; } |
       cat` cannot end the step (bash(1) Pipelines — EVERY command in a
       pipeline runs in its own subshell; measured: `bash -c '{ exit 0; } |
