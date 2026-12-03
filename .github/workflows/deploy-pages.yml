@@ -36,17 +36,42 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    # #11063: BOUND the job, because an ACTION'S POST STEP cannot carry a step bound at all — it is
-    # not declarable in the workflow, it belongs to the `uses:` step — so the only bound is the JOB's,
-    # and without one the only automatic limit is GitHub's 360-minute default. This repo already
-    # records the semantic with its own measurement (`python-ci.yml:1151`): "`actions/cache`
-    # saves in a POST step charged against this job's `timeout-minutes` … with no timeout of its own."
+    # #11063: BOUND the job. A post step cannot carry its OWN separately-declared bound — the bound
+    # open to it is the `uses:` step's — and this job declared none at either level, so the only
+    # automatic limit was GitHub's 360-minute default. This repo records the JOB-clock half with its
+    # own measurement (`python-ci.yml:1151`): "`actions/cache` saves in a POST step charged against
+    # this job's `timeout-minutes`". Its tail, "… with no timeout of its own", is true only of a
+    # `uses:` step that declares none — the case that line was describing. It is NOT a claim that a
+    # post step cannot be bounded: an earlier draft of this comment read it that way and said so
+    # outright, which was false (#15069 review, P1).
+    #
+    # ⛔ THE NARROW INSTRUMENT DOES EXIST, and the SETUP-NODE STEP BELOW NOW CARRIES IT
+    # (`timeout-minutes: 15`). Verified in the runner's own source rather than from prose docs: the
+    # runner carries the step's bound onto the action (`ActionRunner.cs`: `public TemplateToken
+    # Timeout => Action?.TimeoutInMinutes;`), registers the post hook from that SAME step
+    # (`actionRunner.Action = Action; … ExecutionContext.RegisterPostJobStep(actionRunner)`), and
+    # `StepsRunner` enqueues every post step onto the ORDINARY step queue (`while
+    # (jobContext.PostJobSteps.TryPop(out var postStep)) { jobContext.JobSteps.Enqueue(postStep); }`),
+    # where each dequeued step — post steps included — passes through
+    # `EvaluateStepTimeout(step.Timeout, …)` → `ExecutionContext.SetTimeout(…)`. So a bound on the
+    # `uses:` step bounds that action's MAIN phase AND its POST phase.
+    #
+    # The step bound is the instrument that ends a cache-save park without spending any of the job's
+    # real-work budget and without putting the four in-job `Post-deploy — …` gates at risk: it can
+    # fire only on the one action that stalls. 15 is measured — the healthy save is 2s (run
+    # 47125547296) and the park below is 13m42s and STILL RUNNING when a manual cancel ended it, so
+    # the bound is ~7x the observed stall and 450x the healthy save.
+    #
+    # The JOB bound is kept as the BACKSTOP, because a step bound covers only the action it is
+    # declared on: the checkout, `setup-python`, the `npx --yes wrangler` upload and every other
+    # action's post hook would otherwise still be bounded by nothing in this workflow.
     #
     # Measured on this workflow 2026-12-03 (run 47126056579, sha b1a861a30ad4): the job started
     # 14:24:58Z and had every real step green by 14:36:33Z (11m35s of JOB clock, 3m12s of it the
     # checkout; the four `Post-deploy — …` gates are inside that, the post steps are not), then
     # `Post Run actions/setup-node@v4` — the npm-cache save — ran 14:36:52Z → 14:50:34Z, **13m42s
-    # inside one post step**, in a job whose median completion is **45s** over n=58 successful runs
+    # inside one post step**, in a job whose median completion is **45s** over n=58 successful
+    # executions of THIS JOB
     # (min 34s, max 365s — method-free figures that three independent reviewers reproduced exactly).
     # No percentile is quoted, here or below: this sample's 90th percentile is 67s or 71s depending
     # on the index convention, and a figure two readers compute differently is the defect class this
@@ -88,6 +113,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
+        # #11063 / #15069 review P1: the bound that reaches this action's POST step — the npm-cache
+        # save — without touching the job's real-work budget. See the job comment above.
+        timeout-minutes: 15
         with:
           node-version: '22'
           cache: npm
@@ -1131,14 +1159,15 @@ jobs:
     #
     # ⛔ AND THE BOUND MUST COVER THIS JOB'S OWN RETRY BUDGETS, which 25 did not. The waits these
     # steps declare for themselves — each legitimately inside its own documented budget — already sum
-    # to 22m20s: bundle poll (`MAX_ATTEMPTS=20` × `sleep 30` → 9m30s), served-onboarding poll (same →
-    # 9m30s), asset-routing gate (`MAX_ATTEMPTS=10` × `sleep 15` → 2m15s), IndexNow proxy
+    # to 22m50s: bundle poll (`MAX_ATTEMPTS=20` × `sleep 30` → 10m — its `sleep 30` is UNGUARDED, so
+    # the final attempt sleeps too; the step's own failure line says "~10 min"), served-onboarding
+    # poll (guarded, so 19 sleeps → 9m30s), asset-routing gate (`MAX_ATTEMPTS=10` × `sleep 15` → 2m15s), IndexNow proxy
     # (`seq 1 5` × `sleep 10` → 40s), bindings preflight (`seq 1 3` × `sleep 10` → 20s), plus the
     # bundle read's one-shot `sleep 5`. On top of
     # that sit the checkout, two `npm ci`, two vite builds and the `npx wrangler` download/upload, so
     # a 25-minute cap can fire on a saturated runner with every step inside its own budget — the
     # condition in the `cypher-diff` instance above, where Install alone took 6 minutes. 30 leaves
-    # 7m40s of SLEEP budget unspent (1800 - 1340 = 460s) for that work and still stops a park holding
+    # 7m10s of SLEEP budget unspent (1800 - 1370 = 430s) for that work and still stops a park holding
     # the group for hours. The sum is COMPUTED by
     # `test_the_bound_still_covers_the_waits_the_steps_declare`, so a NEW `sleep`-shaped polling step
     # added here reds instead of silently re-opening this gap.
@@ -1156,8 +1185,10 @@ jobs:
     # also ends `cancelled`. A deadline that can fire on a pathological run is strictly better than
     # an unbounded park that always does.
     #
-    # Measured: median 69s over n=58 successful runs (min 52s, max 932s — that max is a real
-    # SUCCESS, run 45856593110 at 15m32s, and 50 of the 58 runs exceed a minute), 15 steps,
+    # Measured: median 69s over n=58 successful executions of THIS JOB (min 52s, max 932s — that max
+    # is a real success for this job, run 45856593110 at 15m32s, whose RUN-level conclusion is
+    # `failure` because `verify-legal`/`verify-blog` failed; a sample of "successful runs" cannot
+    # contain it, which is why the label is the job's — #15069 review, P3). 50 of the 58 exceed a
     # `cache: npm` at its setup-node — the same shape that stalled in `deploy` on run 47126056579
     # (#11063). No percentile is quoted: this sample's 90th percentile is 92s at index 51 of 58 or
     # 97s under strict nearest-rank, and a figure that moves with the convention is the defect class
@@ -1253,6 +1284,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 367c7ecf27e1b1b092d04fe9915a1e56
       - uses: actions/setup-node@v4
+        # #11063 / #15069 review P1: the only bound that can fire on this job WITHOUT deleting its
+        # four in-job gates — a step bound kills the one action that stalls and runs no other step
+        # differently. The 30-minute job cap below stays the backstop for every other stall.
+        timeout-minutes: 15
         with:
           node-version: '22'
           cache: npm

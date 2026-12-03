@@ -27231,8 +27231,8 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     JOB clock, 3m12s of which was the checkout, with the four `Post-deploy — …` gates inside that
     figure and the post steps after it. Then `Post Run actions/setup-node@v4` — the npm-cache save —
     began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a job whose median
-    completion is **45s** over n=58 successful runs (min 34s, max 365s — method-free figures, and
-    three independent reviewers reproduced all four exactly). No percentile is quoted here or in the
+    completion is **45s** over n=58 successful executions of THIS JOB (min 34s, max 365s — method-free
+    figures, and three independent reviewers reproduced all four exactly). No percentile is quoted here or in the
     workflow comment: the sample's 90th percentile is 67s or 71s depending on which index convention
     is used, and a figure two readers compute differently is the defect class this docstring has now
     been reviewed for twice. The job itself only
@@ -27243,12 +27243,24 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     Nothing in this file could have said a word about it, and the reason is structural rather than
     a gap in any one pin:
 
-      * AN ACTION'S POST STEP CANNOT CARRY A STEP BOUND AT ALL. It is not declarable in the
-        workflow — it belongs to the `uses:` step — so `timeout-minutes` can never be attached to
-        it and the only bound is the JOB's. This repo already records that semantic with its own
-        measurement (`python-ci.yml:1151`): "`actions/cache` saves in a POST step charged
-        against this job's `timeout-minutes` … with no timeout of its own." The sibling pin for
-        that half of the class is
+      * THE BOUND THAT REACHES A POST STEP IS ITS `uses:` STEP'S — NOT ITS OWN, AND NOT ONLY THE
+        JOB'S — and this job declared neither, nor did the step. A post step cannot carry a
+        separately-declared bound: it belongs to the `uses:` step, and the runner carries THAT
+        step's `timeout-minutes` onto the action and applies it to the post phase as well
+        (`ActionRunner.cs`: `public TemplateToken Timeout => Action?.TimeoutInMinutes;`, with the
+        post hook registered from the same `Action`; `StepsRunner` enqueues
+        `jobContext.PostJobSteps` onto the ORDINARY `JobSteps` queue, where `RunStepAsync` calls
+        `EvaluateStepTimeout(step.Timeout, …)` → `ExecutionContext.SetTimeout(…)`). ⛔ An earlier
+        revision of this docstring said a post step "CANNOT CARRY A STEP BOUND AT ALL" and that
+        "the only bound is the JOB's" — false, and load-bearing false: it is the reason a
+        gate-deleting JOB cap was the only instrument considered (#15069 review, P1). Both
+        `actions/setup-node` steps now carry `timeout-minutes: 15`, and
+        `test_the_setup_node_steps_bound_the_post_step_narrowly` pins that so a later edit cannot
+        silently drop the narrow bound and leave the job cap alone again.
+        This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
+        charged against this job's `timeout-minutes` … with no timeout of its own" — is the
+        JOB-clock half, and its tail is true of a `uses:` step that declares none, which is what
+        that line was describing. The sibling pin for that half is
         `test_ci_selection.py::test_the_test_job_carries_no_unbounded_cache_post_step`; it could
         not help here because it grades a job whose save was REMOVED (it only ever read the shared
         archive), while `deploy`'s save is load-bearing — its `npx --yes wrangler@…` populates
@@ -27277,7 +27289,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     corrected at all three sites this time): `deploy` also carries four post-deploy steps INSIDE it
     (sign-in reachable, purge the internal paths, the internal-paths leak probe, the IndexNow key
     file) and a job-level cancel runs no further step in that job either, so those four are deleted
-    exactly as the dashboard's four are. What `deploy` ADITIONALLY has is `verify-legal` /
+    exactly as the dashboard's four are. What `deploy` ADDITIONALLY has is `verify-legal` /
     `verify-blog` downstream (`needs: deploy` + `if: always()`, so they run once it concludes) — and
     neither of them covers those four: they run the legal/blog e2e suites and never probe
     `/.wranglerignore` or the purge. **NOTHING `needs: deploy-dashboard`, and it carries its
@@ -27452,18 +27464,75 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: by the joint pin. `deploy` 695s = 11m35s of JOB clock on run 47126056579 (the run this bound is
     #: derived from, `deploy-pages.yml` `deploy:` comment). `deploy-dashboard` 92s = the sample at
     #: index 51 of 58 (`round((n-1)*0.9)`, the nearest observation to the 90th percentile; strict
-    #: nearest-rank is 97s and changes no verdict below) over n=58 successful runs (its own comment;
+    #: nearest-rank is 97s and changes no verdict below) over n=58 successful executions of THIS JOB
+    #: (its own comment;
     #: median 69s). Neither is the slowest sample — the
     #: dashboard's slowest SUCCESS was 932s, and a pin on that would demand a 38-minute cap, i.e. it
     #: would grade the outlier instead of the work.
     MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
-    @staticmethod
-    def _step_wait_seconds(code: str) -> int:
+    def test_the_setup_node_steps_bound_the_post_step_narrowly(self) -> None:
+        """The NARROW instrument, pinned (#15069 review, P1).
+
+        A JOB-level cap is the tool of last resort on this workflow: on `deploy-dashboard` it deletes
+        the four in-job gates when it fires, and on `deploy` it deletes that job's four
+        `Post-deploy — …` steps. The instrument that fires on the ONE action that stalls — its POST
+        cache-save — and touches no other step is the `uses:` step's own `timeout-minutes`, which the
+        runner carries onto the action and applies to the post phase as well as the main one.
+        Removing it must RED rather than quietly leave the job cap as the only bound again.
+
+        The band is measured, not chosen: the healthy save is 2s (run 47125547296) and the park this
+        change is about ran 13m42s and was still going when a manual cancel ended it, so >= 5 is
+        ~150x the healthy save and <= 15 stays at or under the job floor — a step bound must never
+        be the binding constraint on the job's real work.
+        """
+        workflow = _deploy_workflow()
+        jobs = workflow.get("jobs")
+        assert isinstance(jobs, dict), (
+            ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
+        for job_name in self.TIMED_JOBS:
+            job = jobs[job_name]
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            steps = job.get("steps")
+            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
+            setup_node = [
+                step for step in steps
+                if isinstance(step, dict)
+                and str(step.get("uses", "")).startswith("actions/setup-node")
+            ]
+            assert len(setup_node) == 1, (
+                f"`jobs.{job_name}` has {len(setup_node)} `actions/setup-node` steps — this pin "
+                "expects exactly one, the one whose POST step saves the npm cache")
+            bound = setup_node[0].get("timeout-minutes")
+            assert isinstance(bound, int) and not isinstance(bound, bool), (
+                f"`jobs.{job_name}`'s `actions/setup-node` step declares no integer "
+                f"`timeout-minutes` ({bound!r}). That step's POST phase is the npm-cache save, and a "
+                "post step cannot carry its own bound — it inherits THIS step's. Without it the only "
+                "instrument left is the job cap, which on `deploy-dashboard` DELETES the four "
+                "in-job gates when it fires (#15069 review, P1)")
+            assert 5 <= bound <= 15, (
+                f"`jobs.{job_name}`'s `actions/setup-node` step is bounded at {bound} minutes, "
+                "outside the measured band: below 5 it is within reach of a healthy save on a "
+                "saturated runner (the healthy one is 2s, but the sibling HF-model cache save in "
+                "`python-ci.yml` measured ~9 min), and above 15 it can no longer end the observed "
+                "13m42s park before the JOB cap does — which is the gate-deleting instrument this "
+                "step exists to spare (#15069 review, P1)")
+
+    #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
+    #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
+    #: a guard spelling it does not recognise falls to the BARE branch below, which charges every
+    #: attempt and so OVER-reports waiting — the safe direction for a number that is subtracted from
+    #: a bound.
+    _LOOP_GUARD = re.compile(r"-(?:lt|le|ne)\b")
+
+    @classmethod
+    def _step_wait_seconds(cls, code: str) -> int:
         """One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
 
-        Per loop: `(attempts - 1) * max_sleep`, the convention this workflow states at its own retry
-        tails ("No sleep after the FINAL attempt"). The loop's attempt bound is read from its own
+        Per loop, split by whether the sleep carries its own guard: a GUARDED sleep
+        (`[ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30`) is skipped on the final attempt, so it costs
+        `(attempts - 1) * max_sleep`; a BARE sleep (`sleep 30`) runs on every attempt including the
+        last, so it costs `attempts * max_sleep`. The loop's attempt bound is read from its own
         header (`$(seq 1 N)`) or, for `$(seq 1 $MAX_ATTEMPTS)`, from the `MAX_ATTEMPTS=N` declared
         above it in the same step. A sleep BEFORE the first loop header has no loop to multiply it, so
         it is a one-shot retry and counts ONCE — measured: `sleep 300` ahead of a 3-attempt loop with
@@ -27472,6 +27541,14 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         `sleep 10` followed by `sleep 300` → **600s**. That direction is over-reporting, which inflates
         the census and tightens the headroom rather than widening it, so it is a limit to state rather
         than a defect to fix.
+
+        ⛔ THE GUARDED/BARE SPLIT IS THE FIX FOR A MEASURED UNDER-REPORT (#15069 review, P2).
+        `deploy-dashboard`'s bundle poll is `for i in $(seq 1 20)` around a BARE `sleep 30` — worst
+        case 600s — while its sibling poll guards with `[ "$i" -lt "$MAX_ATTEMPTS" ]` (570s).
+        Charging both `attempts - 1` reported the pair as 570 + 570 and the job's census as 1340s,
+        THIRTY SECONDS BELOW the 1370s the step bodies declare, and the step's own failure line
+already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pins the corrected
+        total, and its unguarded sibling below exercises both branches.
 
         Splitting per loop rather than taking the step's maximum matters: one `deploy` step runs two
         polls (`10 × 10s` then `5 × 10s`), which a per-step max reports as 90s instead of 130s — and
@@ -27504,14 +27581,24 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
             total += max(one_shot)
         for position, header in enumerate(headers):
             end = headers[position + 1].start() if position + 1 < len(headers) else len(code)
-            sleeps = [int(value) for value in re.findall(r"\bsleep\s+(\d+)\b", code[header.end():end])]
-            if not sleeps:
-                continue
+            body = code[header.end():end]
             attempts = header.group(1)
             if attempts is None:
                 declared = re.findall(r"MAX_ATTEMPTS=(\d+)", code[: header.start()])
                 attempts = declared[-1] if declared else "1"
-            total += (int(attempts) - 1) * max(sleeps)
+            guarded: list[int] = []
+            bare: list[int] = []
+            for line in body.splitlines():
+                found = [int(value) for value in re.findall(r"\bsleep\s+(\d+)\b", line)]
+                if not found:
+                    continue
+                (guarded if cls._LOOP_GUARD.search(line) else bare).extend(found)
+            if not guarded and not bare:
+                continue
+            if bare:
+                total += int(attempts) * max(bare)
+            if guarded:
+                total += (int(attempts) - 1) * max(guarded)
         return total
 
     @classmethod
@@ -27521,8 +27608,10 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         Parsed out of the step bodies rather than kept as a table here on purpose: a hand-kept table
         drifts silently, and the defect this grades (#15069 review, P2) was a cap sized against
         `deploy`'s numbers and then applied to `deploy-dashboard`, whose four polls declare 4x the
-        waiting. `deploy` -> 555s, `deploy-dashboard` -> 1340s at this head; both re-derivable by
-        hand from the workflow, which is the point of computing them rather than quoting them.
+        waiting. `deploy` -> 555s, `deploy-dashboard` -> 1370s at this head; both re-derivable by
+        hand from the workflow, which is the point of computing them rather than quoting them. The
+        1370 carries one BARE `sleep 30` (the bundle poll's, unguarded, so it runs on all 20
+        attempts) — an earlier revision charged it 570s and published 1340s (#15069 review, P2).
         """
         budgets: dict[str, int] = {}
         steps = job.get("steps")
@@ -27546,7 +27635,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         """The amplitude half the band cannot see: a legal bound can still be a gate-deleter.
 
         `15 <= T <= 30` was green for `deploy-dashboard` at 25 while that job's OWN documented retry
-        budgets already summed to 22m20s, leaving 2m40s for the checkout, two `npm ci`, two vite
+        budgets already summed to 22m50s, leaving 2m10s for the checkout, two `npm ci`, two vite
         builds and the wrangler download/upload — on the one job whose four post-deploy gates are
         steps INSIDE it, so a cap that fires deletes them and concludes `cancelled` (non-red).
         Measured class: #11063 job `143684239820`, `timeout-minutes: 20`, gating step `cancelled`,
@@ -27619,7 +27708,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     def test_the_declared_wait_census_matches_the_workflow(self) -> None:
         """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.
 
-        `555s` / `1340s` are re-derivable by hand from the step bodies at this head (the PR body
+        `555s` / `1370s` are re-derivable by hand from the step bodies at this head (the PR body
         carries the per-step table). The obvious simplification of `_step_wait_seconds` — one maximum
         per STEP — reports 380s / 1335s instead, because one `deploy` step runs two polls (10 × 10s
         then 5 × 10s) and one dashboard step has a one-shot `sleep 5` ahead of its loop. Under-
@@ -27636,7 +27725,7 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
-        expected = {"deploy": 555, "deploy-dashboard": 1340}
+        expected = {"deploy": 555, "deploy-dashboard": 1370}
         census = {
             job_name: sum(self._declared_wait_seconds(jobs[job_name]).values())
             for job_name in self.TIMED_JOBS
