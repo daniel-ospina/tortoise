@@ -20085,8 +20085,20 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         for name, rhs in re.findall(
                 r"(?m)^[ \t]*(?:export|declare|local|typeset|readonly)?[ \t]*"
                 r"([A-Za-z_][A-Za-z0-9_]*)=(.*)$", preamble):
-            # The FIRST declaration is what a guard inside a later assignment sees.
-            declared.setdefault(name, rhs.strip())
+            # The LAST declaration above the span is what a guard inside a later
+            # assignment sees (measured, review round 20). A shell expands the
+            # READ's right-hand side and its `||` arm BEFORE the assignment lands,
+            # so the guard is evaluated against the value the MOST RECENT preceding
+            # assignment bound — not the first. Taking the first graded the
+            # opposite of truth in both directions: with `TARGET_CODE="stale"` then
+            # `TARGET_CODE=""` above the read, `${TARGET_CODE:?…}` really DOES abort
+            # the step (rc=1) while `setdefault` bound the stale non-empty value and
+            # the span was ACCEPTED (fail-OPEN); with the two swapped the correctly
+            # non-failing body was REFUSED (false RED).
+            # Residual, not modelled: a declaration inside an UNTAKEN branch or a
+            # body whose assignments are not top-level — neither shape appears in
+            # the gate steps this class drives.
+            declared[name] = rhs.strip()
         for name in re.findall(
                 r"(?m)^[ \t]*(?:export|declare|local|typeset)?[ \t]*for[ \t]+"
                 r"([A-Za-z_][A-Za-z0-9_]*)[ \t]+in\b", preamble):
@@ -20952,6 +20964,31 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "so `${TARGET_CODE:?…}` succeeds here and a body that aborts the step on the "
             "first failed attempt is graded CORRECT — a fail-OPEN. Bind the value the "
             "step DECLARES, emptiness included")
+
+        # ⛔ AND IT IS THE **LAST** DECLARATION THAT COUNTS, NOT THE FIRST (measured,
+        # review round 20). The READ's right-hand side and its `||` arm are expanded
+        # before the assignment lands, so the guard sees whatever the MOST RECENT
+        # preceding assignment bound. Both directions are pinned, because taking the
+        # first was wrong in both: a fail-OPEN on the stepped-to-empty body and a
+        # false RED on its mirror.
+        shadowed_empty = body.replace(
+            'TARGET_CODE=""', 'TARGET_CODE="stale"\nTARGET_CODE=""', 1)
+        assert shadowed_empty != body, (
+            "the witness is void: the step no longer declares TARGET_CODE at all")
+        assert not self._cannot_fail_under_e(empty_declared_guard, shadowed_empty), (
+            "a read whose LAST preceding assignment is EMPTY (`TARGET_CODE=\"stale\"` "
+            "then `TARGET_CODE=\"\"`) was judged unable to fail under `bash -e`: the "
+            "helper keeps the FIRST declaration, so it binds the stale non-empty value "
+            "and grades a body that really ABORTS the step as CORRECT — a fail-OPEN "
+            "(measured: real rc=1 while the helper said the guard cannot fail)")
+        shadowed_present = body.replace(
+            'TARGET_CODE=""', 'TARGET_CODE=""\nTARGET_CODE="pending"', 1)
+        assert shadowed_present != body
+        assert self._cannot_fail_under_e(empty_declared_guard, shadowed_present), (
+            "a read whose LAST preceding assignment is NON-EMPTY "
+            "(`TARGET_CODE=\"\"` then `TARGET_CODE=\"pending\"`) was judged ABLE to "
+            "fail: the helper keeps the FIRST declaration (empty), so `${TARGET_CODE:?…}` "
+            "looks like it aborts — a false RED on a correct body (measured: real rc=0)")
 
         # ⛔ AND THE COMPUTED HALF OF THE SAME RULE. `HOP` is assigned from
         # `$(curl …)`, which produces NOTHING when `curl` fails, so
