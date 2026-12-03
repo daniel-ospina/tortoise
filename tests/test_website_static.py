@@ -16560,8 +16560,21 @@ def _targets_hero_video(selector: str) -> bool:
 #: comments only, so a JS string holding `<style media="print">…` looked like a
 #: real sheet, and one holding `#video:fullscreen{object-fit:contain}` looked
 #: like real coverage while the only live sheet said `cover`.
+#: ⛔ AN UNTERMINATED `<script>` IS STILL A SCRIPT BODY (measured in this lane;
+#: the same lesson `_served` took in #13696 round 10). The first version
+#: required `</script>` to close the span, so a page whose script tag is never
+#: closed — a truncated deploy, a templating error — had its TAIL read as
+#: MARKUP. HTML's script data state closes at EOF, so everything after the
+#: opener is text a browser never parses as markup. Measured: the live sheet
+#: saying `cover` plus the string
+#: `<script>var s="<style>#video:fullscreen{object-fit: contain}</style>"` (no
+#: closing tag) read `contain` — the crop certified as the letterbox — and a
+#: `media="print"` inside that string was reported as a HOLDER, a false BLOCK
+#: on a page whose real sheet is plain. Both are pinned in
+#: `test_a_rule_parked_in_an_inert_container_is_not_coverage` and
+#: `test_the_style_element_holding_the_fix_must_be_able_to_apply`.
 _SCRIPT_CONTENT_SPAN_RE = re.compile(
-    r"<script\b[^>]*>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
+    r"<script\b[^>]*>.*?(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL)
 
 _INERT_CONTENT_SPAN_RE = re.compile(
     r"<(noscript|template)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
@@ -16644,6 +16657,13 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
         # cannot invent coverage, and it stops the phantom member from shadowing
         # a real rule in the ranking (measured: it produced `(1, 1, 3)` for a
         # spelling whose real rule ranked `(0, 1, 0)`).
+        # ⛔ THE `;` TEST IS QUOTE-BLIND, AND THAT IS A DECLARED OVER-BLOCK. A
+        # selector carrying a `;` inside an attribute value
+        # (`[data-x="a;b"]:fullscreen`) is VALID CSS and is skipped here too,
+        # so such a page REDs rather than being credited. Chosen over a
+        # quote-aware variant because that variant would need its own
+        # measurement pass against a real engine, and this direction cannot
+        # ship a crop. No page carries it; the doctrine is fails-closed.
         if ";" in prelude:
             continue
         if not prelude or prelude.startswith("@"):
@@ -17993,6 +18013,26 @@ def _media_query_list_members(spelling: str) -> list[str] | None:
         elif char == ")":
             depth -= 1
             if depth < 0:
+                # ⛔ AN UNMATCHED `)` REFUSES THE WHOLE LIST — DELIBERATELY, and
+                # NOT symmetric with the unclosed `(` branch below (#15049
+                # review 24, non-blocking note: "the asymmetry is
+                # deliberate-looking and is not, in fact, deliberately
+                # documented"). By the same reasoning the unclosed-`(` case
+                # uses, Chrome APPLIES `media="screen), all"`: the `screen)`
+                # member is `not all`, the `all` member is true, and MQ4 §2.1
+                # makes the list true if ANY member is — so refusing it is an
+                # OVER-block, not a defect detection.
+                #
+                # It is kept because the two halves read in OPPOSITE directions.
+                # An unclosed `(` can only be discovered AFTER the members are
+                # parsed, where keeping them is safe: only the member holding
+                # the block is `not all`. A stray `)` is a token this reader
+                # does not model, so it triggers the doctrine's "fails CLOSED
+                # on anything it cannot parse" — the branch that cannot certify
+                # a dead sheet. The cost is a page nobody writes; the cost of
+                # the other direction is the false PASS this whole change
+                # exists to close. Pinned so neither half moves by accident:
+                # `media="screen), all"` must stay REFUSED.
                 return None
         elif char == "," and depth == 0:
             members.append(spelling[start:index])
@@ -18210,9 +18250,6 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
         if any(block_start <= brace < block_end for brace in braces):
             holders.append(match.group(1))
     return holders
-
-
-
 
 
 def _relative(path) -> str:
@@ -18933,6 +18970,25 @@ class TestHeroVideoFullscreenLetterboxes:
             "#060b14", None), (
             "the bar colour was read out of a JS string; that declaration is "
             "dead, so the inline `#060b14` paints.")
+        # ⛔ AND THE SAME BODY WITHOUT ITS CLOSING TAG (measured in this lane).
+        # The span required `</script>`, so an unterminated one left its TAIL to
+        # be read as MARKUP — while a browser's script-data state closes at EOF,
+        # so everything after the opener is text it never parses as markup. The
+        # same lesson `_served` took in #13696 round 10.
+        unterminated = (f"{competitor}\n"
+                        "<script>var s=\"" + live + "\";")
+        assert "<script>" in unterminated and "</script>" not in unterminated
+        assert _fullscreen_object_fit_declarations(unterminated)[
+            ":fullscreen"] == ("cover", None), (
+            "a `:fullscreen` rule spelled inside an UNTERMINATED `<script>` "
+            "body was read as coverage. Script data runs to EOF, so no browser "
+            "parses that text as markup — the live sheet is the inline `cover` "
+            "and the crop ships. `_SCRIPT_CONTENT_SPAN_RE` must span to the end "
+            "of the document when the tag is never closed.")
+        assert _winning_fullscreen_bar_colour(unterminated, ":fullscreen") == (
+            "#060b14", None), (
+            "the bar colour was read out of an unterminated `<script>` body; "
+            "that declaration is dead, so the inline `#060b14` paints.")
         # ⛔ A U+00A0 IN A PRELUDE MAKES THE SELECTOR INVALID (#15049 review 24,
         # finding 3, MEASURED): `CSS.supports('selector(#v:fullscreen\u00a0)')`
         # is FALSE in Chrome, so the rule is dropped and `cover` paints — while
@@ -19075,6 +19131,22 @@ class TestHeroVideoFullscreenLetterboxes:
                 "dead, `contain` never applies and the crop is live. Measured "
                 "in Chrome 155: `media=\",\"` → mediaText `'not all, not all'`, "
                 "rule does not apply.")
+        # ⛔ AN UNMATCHED `)` REFUSES THE WHOLE LIST — THE ONE OVER-BLOCK HERE,
+        # KEPT DELIBERATELY AND PINNED SO IT CANNOT MOVE BY ACCIDENT (#15049
+        # review 24, non-blocking note: the asymmetry was "deliberate-looking
+        # and … not, in fact, deliberately documented"). Chrome APPLIES
+        # `media="screen), all"`: the `screen)` member is `not all`, the `all`
+        # member is true, and MQ4 §2.1 makes the list true if ANY member is — so
+        # accepting would be correct and refusing is an over-block. It stays
+        # refused because a stray `)` is a token this reader does not model and
+        # the doctrine is "fails CLOSED on anything it cannot parse".
+        assert _media_attribute_value_if_conditional(
+            ' media="screen), all"') is not None, (
+            "`media=\"screen), all\"` is refused ON PURPOSE — see "
+            "`_media_query_list_members`. If this pin reds, the asymmetry was "
+            "changed: measure the ACCEPT side against a browser (Chrome applies "
+            "this sheet) before deleting it, because the refusal is the "
+            "direction that cannot certify a dead sheet.")
         # ⛔ AND CSS WHITESPACE IS NOT PYTHON WHITESPACE (#15049 review 21,
         # finding 2, measured). A trailing U+00A0 / U+2003 / U+3000 / U+000B is
         # part of the media TYPE, which a browser reads as unknown → `not all`
@@ -19175,6 +19247,21 @@ class TestHeroVideoFullscreenLetterboxes:
             "and live. `_css_blanked` strips comments only, so the script body "
             "must be skipped by the caller: got "
             f"{_style_elements_holding_hero_fullscreen(script_page)}.")
+        # ⛔ AND THE SAME STRING IN AN UNTERMINATED `<script>` (measured in this
+        # lane): the span required a closing tag, so the tag-less page had its
+        # tail read as markup and a `media="print"` sheet inside the JS string
+        # was reported as the HOLDER — a false BLOCK on a page that has no live
+        # sheet at all, from the same root that lets a dead one read as
+        # coverage. Script data closes at EOF, so nothing in that tail is a
+        # sheet.
+        unterminated_script = (
+            "<head><script>var s='<style media=\"print\">"
+            f"{fix}</style>';<style>{fix}</style></head>")
+        assert _style_elements_holding_hero_fullscreen(
+            unterminated_script) == [], (
+            "an UNTERMINATED `<script>` body is still script text — HTML closes "
+            "script data at EOF — so no `<style>` inside it is a sheet. Got "
+            f"{_style_elements_holding_hero_fullscreen(unterminated_script)}.")
         # ⛔ AND A `>` INSIDE A QUOTED ATTRIBUTE MUST NOT TRUNCATE THE TAG — the
         # FALSE PASS the quote-aware group closes (#15049 review 22, finding 4,
         # measured). With `([^>]*)` the attrs stop at the `>` in `a > b`, so the
