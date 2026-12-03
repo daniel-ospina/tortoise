@@ -274,6 +274,16 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     for i, ln in enumerate(lines):
         if start is None:
             start = i
+        # ⛔ BASH DELETES THE BACKSLASH-NEWLINE PAIR; IT DOES NOT INSERT A SPACE
+        # (#15022 review cycle 11, P2 — MEASURED). A joiner that substituted " " turned
+        # `resolve_\` + `ledger` into `resolve_ ledger` and `res\` + `olve` into
+        # `res olve`, so a verb SPLIT ACROSS a continuation — which bash runs as
+        # `resolve_ledger` / `resolve` — was invisible and the pin reported GREEN while a
+        # live red-arm resolve sat outside the guard. That is a false PASS in the exact
+        # direction this file forbids, so the pair is DELETED here, matching the shell.
+        # (`printf 'resolve_\\\nledger\n' | bash` runs `resolve_ledger`: measured.)
+        # The scan collapses whitespace runs afterwards, so the wrapped style
+        # (`… auto-file-issue.sh \` + `  resolve …`) is still read as one separated line.
         # ⛔ A COMMENT ENDS AT THE NEWLINE, SO ITS TRAILING `\` CONTINUES NOTHING
         # (#15022 review cycle 7, P2 — MEASURED). Buffering on that backslash joined the
         # NEXT physical line into the comment, so `# … \` + a live substrate call became
@@ -282,7 +292,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
         # false PASS in the pin that exists to see it. `printf '# c \\\necho LIVE\n' |
         # bash` prints LIVE, which is the whole point.
         if ln.rstrip().endswith("\\") and not ln.lstrip().startswith("#"):
-            buf += ln.rstrip()[:-1] + " "
+            buf += ln.rstrip()[:-1]
             continue
         out.append((start, buf + ln))
         buf, start = "", None
@@ -499,8 +509,9 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # the verb.
         # Residual, declared at `_RESOLVE_NEEDLE`: a path or verb held in a VARIABLE needs
         # dataflow, is #15023's scope, and is not claimed here.
-        # Also declared: a word SPLIT across a continuation (`resolve_le\` newline
-        # `dger`) is invisible to any line-oriented needle and is measured GREEN.
+        # A word SPLIT across a continuation (`resolve_le\` newline `dger`) is NOT a
+        # residual: the joiner deletes the pair exactly as bash does, so the reconstructed
+        # token reaches this needle. Row (m4) grades it.
         if not (_RESOLVE_NEEDLE.search(norm)
                 or any(re.search(rf"(?<![\w.-]){re.escape(nm)}(?![\w-])", norm)
                        for nm in resolver_names)):
@@ -3273,6 +3284,38 @@ class TestARedReadingStillFailsLoudly:
         assert all(" file " not in t for _, t in outside), (
             "the checked-in step's `file` call is being read as a resolve entry point: "
             f"{outside!r}")
+
+        # ---- (m4) a word SPLIT across a `\` continuation is the same word ----------------
+        # Bash DELETES the backslash-newline pair, so `resolve_\` newline `ledger` RUNS
+        # `resolve_ledger` and `res\` newline `olve` passes the verb `resolve` to the
+        # substrate. A joiner that substituted a SPACE instead reported GREEN on both — a
+        # false PASS (#15022 review cycle 11, P2 — MEASURED).
+        for split in (
+            'resolve_\\\nledger "crafted" "split across a continuation"',
+            'bash .github/scripts/auto-file-issue.sh res\\\nolve --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh r\\\nesolve --title x --why y',
+        ):
+            _, m4_outside = _ledger_resolve_scan(script + "\n" + split + "\n")
+            assert m4_outside, (
+                "a ledger resolve SPLIT across a `\\` continuation went ungraded — "
+                "the joiner is not deleting the pair the way bash does, so a live "
+                f"red-arm resolve reads GREEN: {split!r}. Got: {m4_outside!r}")
+        # …the input discriminates: the SPACE-substituting joiner (the pre-fix shape) does
+        # not reconstruct either token, so restoring it reds HERE.
+        for split in (
+            'resolve_\\\nledger "x" "y"',
+            'bash .github/scripts/auto-file-issue.sh res\\\nolve --title x',
+        ):
+            joined = " ".join(split.replace("\\\n", " ").split())
+            assert not _RESOLVE_NEEDLE.search(joined), (
+                f"the SPACE-substituting joiner also reconstructs {split!r} — this row "
+                "grades nothing")
+        # …the checked-in step's own wrapped style still reads as one separated line.
+        wrapped_probe = "bash .github/scripts/auto-file-issue.sh \\\n  resolve --title x"
+        _, m4c_outside = _ledger_resolve_scan(script + "\n" + wrapped_probe + "\n")
+        assert m4c_outside, (
+            "the step's OWN wrapped substrate spelling is no longer read as a resolve "
+            f"entry point — the joiner over-corrected. Got: {m4c_outside!r}")
 
         # ---- (n) a DOC COMMENT spelling the signature is not the definition ------------
         # `# resolve_ledger() { } wraps the substrate call` is the natural way to document a
