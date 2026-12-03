@@ -866,17 +866,29 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # WRITE, carrying the verdict forward, not to skip.
         #
         # So `at`/counts refresh and only the VERDICT is held; and it is held only
-        # while the spool still holds something (`attempted == 0` with work left is
-        # the backoff case that must not clear it). Once nothing is left to file,
-        # the record clears: an empty spool is not proof of health, but it is proof
-        # of nothing, and freezing a red on it would be the false-block direction.
+        # while the spool still holds WORK THAT CAN STILL BE FILED (`attempted == 0`
+        # with work left is the backoff case that must not clear it). Once nothing
+        # is left to file, the record clears: an empty spool is not proof of health,
+        # but it is proof of nothing, and freezing a red on it would be the
+        # false-block direction. `terminal` is excluded from that test for the same
+        # reason — a terminal entry is never retried, so it can never be "filed
+        # later" and would hold the red for ever.
         held = None
         if (bool(receipt.get("ok"))
                 and isinstance(spool_half, dict)
                 and "attempted" in spool_half
                 and not spool_half.get("attempted")):
+            # ⛔ `terminal` is NOT in this set. A terminal entry was marked
+            # `terminal_failure` by a PERMANENT refusal and is never retried
+            # (`_flush_one` skips it), so it is not "work still waiting": on a box
+            # carrying one — the `window_shrunk`/too-large shape 55 of 292 measured
+            # session files carry — `attempted` is 0 and `terminal` is 1 on every
+            # later pass, and counting it pins the red for ever while naming the
+            # CRASH as the cause. `held_by_backoff` is the honest signal (a deferred
+            # `entry_failed` entry awaiting its next attempt); `held_back`,
+            # `deferred` and `skipped` are per-pass events, so they stay.
             waiting = sum(int(spool_half.get(key) or 0) for key in (
-                "held_by_backoff", "held_back", "terminal", "deferred", "skipped"))
+                "held_by_backoff", "held_back", "deferred", "skipped"))
             if waiting > 0:
                 held = _prior_failure(target)
         if held is not None:
