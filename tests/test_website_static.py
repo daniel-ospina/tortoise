@@ -19192,6 +19192,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 # STATUS it leaves (`_reach_pipe_rhs_ends_step`), and the operator continues
 # across a newline (`_reach_trailing_continuation`).
 _REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&"}
+# Prefix words that make a pipeline's right-hand side FATAL whatever the exit
+# argument: bash cannot find the command after them, so the stage returns 127 and
+# `-e` ends the step (`true | exec exit 0` — measured). `command`/`builtin` are
+# NOT here: `true | command exit 0` really runs the builtin and returns 0.
+_REACH_PIPE_FATAL_PREFIXES = {"exec", "env", "nohup", "setsid", "time"}
+# A redirection, which is not an argument to `exit`.
+_REACH_REDIRECTION = re.compile(r"^\d*(?:>>?|<<?|&>)")
+# A plain ASCII decimal, the only spelling bash accepts as a status. NOT `int()`:
+# `int("\u0660", 10) == 0` while bash refuses it and returns 2 (measured).
+_REACH_EXIT_ARGUMENT = re.compile(r"[+-]?[0-9]+")
 _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
@@ -19492,17 +19502,28 @@ def _reach_pipe_rhs_ends_step(tokens: list[str]) -> bool:
         return False                      # not a disarm at all
     if tokens[index] == "break":
         return False
-    rest = tokens[index + 1:]
+    if any(token in _REACH_PIPE_FATAL_PREFIXES for token in tokens[:index]):
+        # `| exec exit 0` never reaches the builtin: bash cannot find the command
+        # and returns 127, which `-e` turns into a dead step (measured). The plain
+        # `exec exit 0` shape is graded for the same reason, so this branch must
+        # agree with it or the helper contradicts itself.
+        return True
+    # Redirections are not arguments: `exit 0 >/dev/null` is ONE argument.
+    rest = [token for token in tokens[index + 1:]
+            if not _REACH_REDIRECTION.match(token)]
     if not rest:
         return True                       # bare `exit`: inherited, unknown status
     if len(rest) > 1:
         # `exit 0 0` does NOT exit: bash rejects the extra argument and returns 1,
         # so the pipeline reports 1 and `-e` ends the step (measured).
         return True
-    try:
-        return int(rest[0], 10) != 0       # `00`, `+0`, `-0` are all status 0
-    except ValueError:
-        return True                       # not a literal: fail closed
+    if not _REACH_EXIT_ARGUMENT.fullmatch(rest[0]):
+        return True                       # not a plain decimal: fail closed
+    # The status is the argument MOD 256, so `exit 256` is 0; and a non-ASCII
+    # decimal digit is NOT a status (`int("\u0660") == 0` while bash answers
+    # "numeric argument required" and returns 2 — measured), hence the ASCII
+    # pattern rather than `int()` alone.
+    return int(rest[0], 10) % 256 != 0
 
 
 def _reach_disarm_index(tokens: list[str]) -> int | None:
@@ -19677,7 +19698,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        because the group is opened with `stmt_unconditional=True` and its
        statements are finished BEFORE the `|` is read. That is the false-RED
        direction and it is DECLARED below, not claimed as covered (review round
-       3, #15024 finding 1).
+       3, #15024 finding 1). ⛔ The NEWLINE rule is load-bearing and belongs here
+       too: a statement beginning on a new line runs unconditionally unless the
+       previous line ended in a continuation operator, so the flag is RESTORED at
+       every line boundary (`_reach_trailing_continuation`) — without that a
+       single fail-closed `cmd || exit 1` guard ungraded the whole rest of a step
+       (#15024's own defect).
 
     Out of scope, stated plainly — a static token walk is not a shell:
 
@@ -19693,6 +19719,21 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       a maintainer who adds a multi-line subshell gets a red that prescribes
       deleting correct shell, and the honest remedy is to teach the walk those
       blocks, not to widen a skip;
+    - a pipeline's right-hand side written as a PARENTHESISED subshell
+      (`a | ( exit 1 )`): the `(`-led early return in `_reach_disarm_index` fires
+      before the status test, so the stage is invisible even though the status it
+      leaves is the pipeline's and can end the step (measured: `bash -e` on
+      `true | ( exit 1 )` exits 1 and never runs the next line). Declared FALSE
+      PASS, pre-existing, latent — the remedy is to look through a leading `(`
+      and re-run the status test on the interior, not to claim coverage;
+    - a pipeline whose CONDITION is guarded (`if a | exit 1; then`, `! a | exit
+      1`): `stmt_unconditional` is restored at the newline and the block walk
+      grades the statement, so these are reported although bash may continue.
+      Declared false RED for the same reason as the LEFT-side row above;
+    - a pipeline's right-hand side under an ENCLOSING `&&`/`||` is graded only
+      as far as that guard's own rule reaches (`[ -n "$Y" ] && true | exit 1`
+      inherits the guard's conditionality — measured ungraded); the `&&`/`||`
+      AFTER a pipeline is the declared case above;
     - the LEFT side of a pipeline when it is a `{ … }` group: `{ exit 0; } |
       cat` cannot end the step (bash(1) Pipelines — EVERY command in a
       pipeline runs in its own subshell; measured: `bash -c '{ exit 0; } |
@@ -19846,9 +19887,15 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 previous = list(stmt)
                 grade_before = stmt_graded
                 finish()
-                stmt_unconditional = _reach_next_statement_unconditional(
-                    previous, token)
                 stmt_pipe_rhs = token in ("|", "|&")
+                if not stmt_pipe_rhs:
+                    # A `|` does not make its right-hand side unconditional, and it
+                    # must not OVERWRITE the conditionality an enclosing `&&`/`||`
+                    # set: `[ -n "$Y" ] && true | exit 1` never runs the pipeline
+                    # when `$Y` is empty, so grading it is a false RED (measured —
+                    # a regression the first version of this branch introduced).
+                    stmt_unconditional = _reach_next_statement_unconditional(
+                        previous, token)
                 pipe_grade = grade_before if stmt_pipe_rhs else False
                 continue
             if token == "elif" or token == "else":
