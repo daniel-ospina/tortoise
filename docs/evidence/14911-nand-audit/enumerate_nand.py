@@ -16,9 +16,11 @@ TWO POPULATIONS, both reported, because they are different and only one of them
 is what the re-run's number meant:
 
   * `dispatch`   — the operator writes the stage-3 NAND arm attributes to a
-                   decision (`connection_dispatch.nand[]`, `verdict ==
-                   "contradiction"`). THIS is the 44 / 50 in the report, and it
-                   is what `stats.nand_contradictions` counts.
+                   decision (`connection_dispatch.nand[]`, `verdict` in
+                   `NAND_WRITING_VERDICTS` — both the lexical `contradiction` AND
+                   the `incompatible_under_constraint` a declared rule computes,
+                   because `stats.nand_contradictions` counts both). THIS is the
+                   44 / 50 in the report, and it is what the counter counts.
   * `graph_only` — NAND operator points the read-back holds that NO dispatch
                    decision accounts for: the extraction arm's own emitted
                    NANDs. They move EP exactly like the counted ones, and the
@@ -147,19 +149,50 @@ def graph_nand_operators(artifact: dict) -> list[dict]:
     return list(seen.values())
 
 
-def dispatch_nand_rows(artifact: dict, verdict: str | None = "contradiction") -> list[dict]:
+#: The verdicts that WRITE a NAND. A copy of
+#: `tortoise.connection_dispatch.NAND_WRITING_VERDICTS`, kept here because this tool
+#: imports nothing from the package (it is runnable against a bare artifact checkout), and
+#: PINNED against the real set by
+#: `tests/test_14924_nand_constraint.py::test_the_audit_population_is_the_set_that_writes`
+#: so the two cannot drift. Re-spelling a closed set is only safe with a pin that reds.
+NAND_WRITING_VERDICTS: frozenset[str] = frozenset({
+    "contradiction", "incompatible_under_constraint"})
+
+
+def dispatch_nand_rows(artifact: dict,
+                       verdict: str | frozenset[str] | None = NAND_WRITING_VERDICTS,
+                       ) -> list[dict]:
     """The stage-3 NAND decisions the receipt recorded.
 
-    `verdict="contradiction"` is the population `stats.nand_contradictions` counts.
-    `verdict=None` returns EVERY decision (held / neutral / contradiction), which is
-    what lets a graph-only operator be joined to the triage that saw it — a pair the
-    mechanism HELD and wrote anyway is a different defect from a pair it never saw.
+    ⛔ THE DEFAULT IS THE SET THAT **WRITES**, WHICH IS THE POPULATION
+    `stats.nand_contradictions` COUNTS (#14978 review round 42, P1: the default used to be
+    the literal ``"contradiction"``, and that made the audit blind to the leg it was
+    extended for). `Tortoise`'s counter wraps
+    ``stats["contradiction"]``, which is incremented by a constraint verdict as well
+    (``connection_dispatch.py``: ``stats["constraint"]`` then ``stats["contradiction"]``),
+    and a constraint-derived NAND carries ``verdict == NLI_CONSTRAINT``
+    (``"incompatible_under_constraint"``) — so a population filtered to the literal
+    ``contradiction`` DROPPED every correct constraint NAND from the ``dispatch``
+    population, put the operator it wrote back as ``graph_only`` (which carries no
+    ``constraint`` record), and left ``classify()`` unable to return class (d) — the exact
+    defect class (d) was added to fix, surviving in the instrument. It also made
+    ``--check``'s reconciliation FALSE-red, because `dispatch_contradictions` then
+    disagreed with the counter by one per constraint verdict.
+
+    ``verdict=None`` returns EVERY decision (held / neutral / contradiction /
+    constraint), which is what lets a graph-only operator be joined to the triage that saw
+    it — a pair the mechanism HELD and wrote anyway is a different defect from a pair it
+    never saw. A caller that wants the narrower historic set passes an explicit string.
     """
     rows = []
     for receipt in artifact.get("receipts") or []:
         dispatch = (receipt.get("result") or {}).get("connection_dispatch") or {}
         for decision in dispatch.get("nand") or []:
-            if verdict is not None and decision.get("verdict") != verdict:
+            got = decision.get("verdict")
+            if isinstance(verdict, str):
+                if got != verdict:
+                    continue
+            elif verdict is not None and got not in verdict:
                 continue
             rows.append({
                 "doc_id": receipt.get("doc_id"),

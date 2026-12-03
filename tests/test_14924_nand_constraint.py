@@ -5136,3 +5136,141 @@ class TestTheArithmeticLegCannotBeDisarmedByItsOwnFormatting:
         assert elapsed < 5.0, (
             f"two scans of a 25 KB digit run took {elapsed:.1f}s; the pre-fix shape was "
             "quadratic, so this bound is the guard against a capture-path stall")
+
+
+class TestADeclarationThatCanNeverFireIsALoadError:
+    """⛔ "ACCEPTED BUT NOT IMPLEMENTED IS WORSE THAN A REFUSED ONE" — the module's own rule.
+
+    Two ways a pack could declare a rule that validated `✓ Clean` and then silently never
+    fired. Both are the `bound: "abc"` class one field over, and the quieter half: a
+    non-numeric bound RAISES at read time, while a dead `unit` or an unresolvable `on` just
+    does nothing, forever, with no diagnostic anywhere.
+    """
+
+    #: The engine's typed vocabulary, read from the module rather than re-spelled, so a
+    #: future kind of quantity does not need this fixture edited to stay honest.
+    def test_a_unit_the_arithmetic_cannot_type_is_refused(self) -> None:
+        """⛔ MUTANT: delete `_unit_errors` from the `sumBound` / `capacity` branches.
+
+        Measured pre-fix, with the `conflict-041` shape (`40 % + 30 %` under a declared
+        50 % ceiling): `unit: pct` FIRES, and the identical rule written `%`, `percent`
+        or `PCT` loads clean and is SILENT. For a headcount cap, `person` fires and
+        `people` — the spelling the template's own prose uses — is silent.
+        """
+        from tortoise.declared_constraints import validate_constraint_rows
+
+        for dead in ("%", "percent", "PCT", "people", "persons", "headcount", "wibble"):
+            errors = validate_constraint_rows(
+                [{"id": "x", "type": "sumBound", "on": "budget", "unit": dead,
+                  "bound": 50}], "tpl")
+            assert errors and "not one the arithmetic can type" in errors[0], (
+                f"`unit: {dead}` must be a LOAD error — as written the rule can never "
+                f"fire and the pack believes it is enforced. Got {errors}")
+        for live in ("pct", "seat", "person"):
+            assert validate_constraint_rows(
+                [{"id": "x", "type": "sumBound", "on": "budget", "unit": live,
+                  "bound": 50}], "tpl") == [], f"`unit: {live}` is a canonical spelling"
+
+    def test_a_capacity_by_unit_value_is_a_unit_too(self) -> None:
+        """⛔ MUTANT: delete the `capacityByUnit` value loop.
+
+        `_declared_verdict` builds its demand set from these VALUES, so `{seat: people}`
+        is a rule that loads clean and can never match a real quantity.
+        """
+        from tortoise.declared_constraints import validate_constraint_rows
+
+        errors = validate_constraint_rows(
+            [{"id": "cap", "type": "capacity", "on": "dev:licence", "bound": 20,
+              "unit": "seat", "capacityByUnit": {"seat": "people"}}], "tpl")
+        assert errors and "not one the arithmetic can type" in errors[0], errors
+
+    def test_an_on_naming_a_kind_this_pack_never_declares_is_refused(self) -> None:
+        """⛔ MUTANT: drop the `declared_kinds is not None` arm in `validate_constraint_rows`.
+
+        Relations in the same manifest are already resolved against the pack's kinds
+        (`_validate_cross_pack_refs`); the constraint block was the one declaration surface
+        validated for PRESENCE only, so `on: myapp:kindThisPackNeverDeclares` validated
+        clean in every direction.
+        """
+        from tortoise.declared_constraints import validate_constraint_rows
+
+        row = [{"id": "cap", "type": "capacity", "on": "mydomain:neverDeclared",
+                "bound": 20, "unit": "seat", "capacityByUnit": {"seat": "person"}}]
+        errors = validate_constraint_rows(row, "mydomain",
+                                          declared_kinds=("somethingElse",))
+        assert errors and "declares no kind" in errors[0], errors
+        # …and the declared spelling of the SAME kind is accepted, so the arm is not
+        # simply refusing every namespaced target.
+        assert validate_constraint_rows(row, "mydomain",
+                                        declared_kinds=("neverDeclared",)) == []
+        # …and another pack's namespace is NOT graded here: this validator holds no
+        # catalog, so guessing would be a false block.
+        assert validate_constraint_rows(row, "other", declared_kinds=()) == []
+
+
+class TestTheAuditPopulationIsTheSetThatWrites:
+    """⛔ A CLOSED SET RE-SPELLED IN AN EVIDENCE SCRIPT NEEDS A PIN THAT REDS.
+
+    `docs/evidence/14911-nand-audit/enumerate_nand.py` imports nothing from `tortoise` on
+    purpose (it runs against a bare artifact checkout), so it carries its own copy of the
+    writing verdicts. The audit's `dispatch` population is defined as "the rows
+    `stats.nand_contradictions` counts", and the counter increments on a
+    constraint-derived NAND too — so a copy filtered to the literal `"contradiction"`
+    dropped every correct constraint NAND from the population, returned the operator it
+    wrote as `graph_only` (no `constraint` record), and left `classify()` structurally
+    unable to return class (d): the exact hole class (d) exists to close, surviving in the
+    instrument. It also made `--check`'s reconciliation false-red by one per constraint
+    verdict. This arm is the pin that stops the copy drifting back.
+    """
+
+    def test_the_audit_population_is_the_set_that_writes(self) -> None:
+        import importlib.util
+        from pathlib import Path
+
+        from tortoise.connection_dispatch import NAND_WRITING_VERDICTS
+
+        script = (Path(__file__).resolve().parent.parent
+                  / "docs/evidence/14911-nand-audit/enumerate_nand.py")
+        spec = importlib.util.spec_from_file_location("_enumerate_nand", script)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        assert module.NAND_WRITING_VERDICTS == NAND_WRITING_VERDICTS, (
+            "the audit's written-verdict set and `connection_dispatch`'s have drifted — "
+            "the audit would drop real writing decisions out of the population it calls "
+            "the one the counter counts")
+
+    def test_a_constraint_verdict_reaches_the_dispatch_population(self) -> None:
+        """The behavioural half: the POPULATION, not just the constant.
+
+        A receipt carrying one constraint verdict and one lexical contradiction must
+        yield both rows; pre-fix it yielded only the lexical one, and the constraint
+        operator fell through to `graph_only`.
+        """
+        import importlib.util
+        from pathlib import Path
+
+        script = (Path(__file__).resolve().parent.parent
+                  / "docs/evidence/14911-nand-audit/enumerate_nand.py")
+        spec = importlib.util.spec_from_file_location("_enumerate_nand2", script)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+
+        artifact = {"receipts": [{"doc_id": "d1", "result": {"connection_dispatch": {
+            "nand": [
+                {"a": "A takes 60% of the budget.", "b": "B takes 70%.",
+                 "verdict": "incompatible_under_constraint",
+                 "constraint": {"constraint_id": "budget-cap"}},
+                {"a": "X.", "b": "not X.", "verdict": "contradiction"},
+                {"a": "A.", "b": "B.", "verdict": "held"},
+            ]}}}]}
+        got = module.dispatch_nand_rows(artifact)
+        assert sorted(r["verdict"] for r in got) == [
+            "contradiction", "incompatible_under_constraint"], got
+        assert any(r.get("constraint") for r in got), (
+            "the structured `constraint` record must travel — class (d) is defined as "
+            "recording WHICH constraint, and a row without it cannot be scored as (d)")
+        assert len(module.dispatch_nand_rows(artifact, verdict=None)) == 3, (
+            "`verdict=None` still means EVERY decision; narrowing the writing set must "
+            "not collapse the held/neutral join")

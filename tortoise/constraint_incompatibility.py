@@ -1194,6 +1194,17 @@ _COUNT = re.compile(
     + "|".join(sorted(_COUNT_UNITS, key=len, reverse=True)) + r")\b",
     re.IGNORECASE)
 
+#: ⛔ THE UNITS THIS MODULE CAN ACTUALLY TYPE, as one exported set (#14978 review round 42,
+#: P1). A declaration naming anything else is a rule that can NEVER fire — the arithmetic
+#: only ever produces `pct`, `pct:<pool>` and the `_COUNT_UNITS` values — so
+#: `declared_constraints.validate_constraint_rows` refuses it at load instead of reporting
+#: a clean pack. Exporting it HERE, rather than re-spelling the closed set in the
+#: validator, is what stops the two drifting: measured pre-fix, a `sumBound` with
+#: `unit: people` (the natural spelling the template's own prose uses — "20 seats against
+#: 25 people") loaded CLEAN and the rule was dead, while `unit: person` fired; the same
+#: for `%` / `percent` / `PCT` against `pct`.
+EXTRACTABLE_UNITS: frozenset[str] = frozenset({"pct"} | set(_COUNT_UNITS.values()))
+
 #: Words that carry no information about WHICH pool a share belongs to. Stripped
 #: from the captured noun so "the 2027 budget" and "the budget" compare equal
 #: while "the budget" and "the headcount" do not.

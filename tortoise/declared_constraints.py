@@ -22,9 +22,11 @@ error naming what is missing.
 ⚠️ **The two CARDINALITY kinds are the exception, and it is stated here rather than
 left to a reader's inference** (#14978 review NEW-5). `exclusive` and `singleOwner`
 are answered by :func:`slot_cardinality` — "can this kind hold one value?", decided
-once per kind instead of once per pair by a model — and that function's only caller
-at this head is `evals/claim-relations`. **The capture path does not consult it yet**,
-so a pack declaring either is validated and honoured by nothing in the product. They
+once per kind instead of once per pair by a model — and that function has NO caller
+outside the unit tests at this head (#14978 review round 42, P2: an earlier wording named
+`evals/claim-relations`, and `rg` finds it only under `tests/`). **Neither the capture
+path nor the eval consults it yet**, so a pack declaring either is validated and honoured
+by nothing. They
 are kept in the vocabulary because refusing them would delete a designed feature;
 the wiring is tracked on #14924. `sumBound` and `capacity` are computed and gated;
 the cardinality half is not.
@@ -208,15 +210,25 @@ def _row_on(row: Mapping) -> str:
     return str(value or "").strip()
 
 
-def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
+def validate_constraint_rows(rows: Iterable[Any], namespace: str,
+                            declared_kinds: Iterable[str] | None = None) -> list[str]:
     """Errors for a manifest's ``ontology.constraints`` block.
 
     Fail-closed and specific: a malformed constraint is a LOAD error. A constraint
     that cannot be read is worse than none — the pack's author believes the engine
     enforces something it does not.
+
+    ``declared_kinds`` is this pack's own kind vocabulary (the union of the five
+    ``KIND_FIELDS`` axes). It is OPTIONAL because callers that hold no vocabulary cannot
+    grade ``on`` — but when it IS supplied, a ``on`` naming a kind in THIS pack's own
+    namespace that the pack never declares is a load error rather than a rule that can
+    never fire (#14978 review round 42, P2). Registered relations are already resolved
+    this way; constraints were not, so ``on: myapp:kindThisPackNeverDeclares`` validated
+    clean in every direction.
     """
     errors: list[str] = []
     seen: set[str] = set()
+    known_kinds = {str(k) for k in (declared_kinds or ()) if str(k).strip()}
     for i, row in enumerate(rows or ()):
         where = f"{namespace}.constraints[{i}]"
         if not isinstance(row, Mapping):
@@ -240,6 +252,21 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
             errors.append(
                 f"{where}: missing `on` (the kind the constraint ranges over) — "
                 'quote the key as "on" if your YAML front end folds it to a boolean')
+        elif declared_kinds is not None:
+            # ⛔ `on` IS RESOLVED, NOT MERELY PRESENT (#14978 review round 42, P2). The
+            # only arm was a presence test, so a constraint could name a kind its own
+            # pack never declares and validate "✓ Clean" — the "accepted but not
+            # implemented is worse than a refused one" hazard this function exists to
+            # prevent. Scoped to THIS pack's namespace on purpose: a bare name or another
+            # pack's namespace may resolve against the installed catalog, which this
+            # validator is not given, and guessing there would be a false block.
+            target = str(_row_on(row) or "").strip()
+            prefix, _, bare = target.partition(":")
+            if bare and prefix == namespace and bare not in known_kinds:
+                errors.append(
+                    f"{where}: `on` names {target!r}, but this pack declares no kind "
+                    f"{bare!r} in its own namespace — the constraint can never fire. "
+                    f"Declared kinds: {sorted(known_kinds)}")
         # ⛔ `comparator` is validated for EVERY kind that consumes it (#14978 review
         # NEW-6). It used to be checked inside the `sumBound` branch alone while
         # `_declared_verdict`'s capacity branch read it too — so `comparator: banana`
@@ -257,6 +284,8 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
                 errors.extend(_bound_errors(row.get("bound"), where, "sumBound"))
             if not str(row.get("unit") or "").strip():
                 errors.append(f"{where}: `sumBound` needs `unit`")
+            else:
+                errors.extend(_unit_errors(row.get("unit"), where))
         if kind == "capacity":
             if row.get("bound") is None:
                 errors.append(f"{where}: `capacity` needs `bound`")
@@ -264,6 +293,8 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
                 errors.extend(_bound_errors(row.get("bound"), where, "capacity"))
             if not str(row.get("unit") or "").strip():
                 errors.append(f"{where}: `capacity` needs `unit`")
+            else:
+                errors.extend(_unit_errors(row.get("unit"), where))
             mapped = row.get("capacityByUnit")
             if mapped is not None and not isinstance(mapped, Mapping):
                 errors.append(f"{where}: `capacityByUnit` must be a mapping of capacity unit → demand unit")
@@ -286,6 +317,14 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
                         f"unit {capacity_unit!r} — it is inert as written. The key is "
                         f"the CAPACITY's unit and the value is the demand unit that "
                         f"counts against it (e.g. `capacityByUnit: {{{capacity_unit}: person}}`)")
+                else:
+                    # ⛔ AND THE MAPPED VALUES ARE UNITS TOO (#14978 review round 42, P1):
+                    # a demand unit the extractor cannot produce makes that entry inert in
+                    # exactly the way a dead `unit` does, and the arithmetic builds its
+                    # demand set from these values — so `{seat: people}` was a rule that
+                    # loaded clean and never matched a real quantity.
+                    for _key, _value in mapped.items():
+                        errors.extend(_unit_errors(_value, f"{where}.capacityByUnit[{_key}]"))
         scope = row.get("scope")
         if scope is not None:
             values = [scope] if isinstance(scope, str) else list(scope)
@@ -302,6 +341,36 @@ def validate_constraint_rows(rows: Iterable[Any], namespace: str) -> list[str]:
                 elif name not in _SCOPES:
                     errors.append(f"{where}: unknown scope {[name]} — one of {list(_SCOPES)}")
     return errors
+
+
+def _unit_errors(unit: Any, where: str) -> list[str]:
+    """A ``unit`` the arithmetic can actually TYPE, or the reason it cannot.
+
+    ⛔ A DEAD UNIT IS THE ``bound: "abc"`` DEFECT ONE FIELD OVER (#14978 review round
+    42, P1), and it is the more insidious half: a non-numeric bound RAISES at read time,
+    while a unit outside the extractor's vocabulary loads CLEAN and the rule simply never
+    fires. Measured on the shipped engine's own closed set: a `sumBound` of 50 `pct`
+    fires on `40 % + 30 %`, and the identical rule written `%`, `percent` or `PCT` is
+    SILENT; a `capacity` of 40 `person` fires on `20 + 25 people`, and `people` — the
+    spelling the template's OWN prose uses ("20 seats against 25 people") — is silent.
+    ``nand_candidates``' declared-unit generator then contributes nothing either, because
+    it compares the quantity's canonical unit against the declared string, so the pack
+    believes a rule is enforced and neither the candidate source nor the arithmetic leg
+    ever sees it, with no diagnostic anywhere.
+
+    The set is imported from :mod:`tortoise.constraint_incompatibility` rather than
+    re-spelled here, so the validator and the arithmetic cannot drift.
+    """
+    from .constraint_incompatibility import EXTRACTABLE_UNITS
+
+    name = str(unit or "").strip()
+    if name in EXTRACTABLE_UNITS:
+        return []
+    return [
+        f"{where}: `unit` {name!r} is not one the arithmetic can type — one of "
+        f"{sorted(EXTRACTABLE_UNITS)}. A unit outside that set loads clean and the rule "
+        "can never fire (the canonical spellings are `pct`, `seat`, `person`, `hour`, "
+        "`fte`, `day`, `slot`; write `people` as `person`)"]
 
 
 def _bound_errors(bound: Any, where: str, kind: str) -> list[str]:

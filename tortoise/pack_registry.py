@@ -2151,7 +2151,17 @@ class PackRegistry:
             else:
                 from .declared_constraints import validate_constraint_rows
 
-                errors.extend(validate_constraint_rows(_constraint_rows, ns or "<pack>"))
+                # ⛔ THE PACK'S OWN KIND VOCABULARY IS PASSED IN (#14978 review round 42,
+                # P2): a constraint's `on` was validated only for presence, so
+                # `on: myapp:kindThisPackNeverDeclares` loaded "✓ Clean" and could never
+                # fire. Relations are already resolved against this same vocabulary; the
+                # constraint block was the one declaration surface that was not.
+                _declared_kinds = {
+                    str(_k).strip() for _axis in KIND_FIELDS
+                    for _k in (ont.get(_axis) or ())
+                    if isinstance(_k, str) and _k.strip()}
+                errors.extend(validate_constraint_rows(
+                    _constraint_rows, ns or "<pack>", declared_kinds=_declared_kinds))
         for _kf in KIND_FIELDS:
             if _kf in ont and not isinstance(ont[_kf], list):
                 errors.append(f"ontology.{_kf} must be a list — got "

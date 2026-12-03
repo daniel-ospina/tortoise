@@ -2134,10 +2134,12 @@ def _triage_one(
             # model answer is not overruled on a category error.
             # ⚠️ THIS DOES NOT CLOSE THE SLOT QUESTION, and an earlier cut of this
             # comment wrongly implied it did (#14978 review round 5):
-            # `slot_cardinality` (the CONSTRAINT-side reader) has NO product caller —
-            # `rg` finds it only in `evals/claim-relations` — so a pack declaring a slot
-            # `singleOwner`/`exclusive` still does not suppress anything on the capture
-            # path. That gap is recorded as remaining work, not claimed as done.
+            # `slot_cardinality` (the CONSTRAINT-side reader) has NO caller at all
+            # outside the unit tests — `rg` finds it under `tests/` only, not in
+            # `evals/claim-relations` as an earlier cut of this comment said (corrected
+            # #14978 review round 42) — so a pack declaring a slot `singleOwner`/`exclusive`
+            # still does not suppress anything on the capture path. That gap is recorded
+            # as remaining work, not claimed as done.
             record |= {
                 "verdict": answer, "label": answer, "band": "choice",
                 "cardinality_hint": "many",

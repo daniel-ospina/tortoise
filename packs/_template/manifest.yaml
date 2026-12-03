@@ -258,19 +258,29 @@ ontology:
   #                       in `unit` (needs `bound`, `unit`, optional `comparator`)
   #   type: capacity      a capacity in `unit` against demand stated in a unit it
   #                       maps to (needs `bound`, `unit`, `capacityByUnit`)
+  #                       `unit` and every `capacityByUnit` value must be a unit the
+  #                       arithmetic can type (`pct`, `seat`, `person`, `hour`, `fte`,
+  #                       `day`, `slot`) — anything else is a LOAD error, because a
+  #                       rule that can never fire is worse than no rule. Write
+  #                       `people` as `person`.
   #   type: exclusive     instances of `on` cannot both hold
   #   type: singleOwner   exactly one holder (the `exclusive` case, arity one)
   #                       ⛔ THESE TWO ARE ANSWERED, NOT YET ENFORCED IN CAPTURE
-  #                       (#14978 review NEW-5). They answer "can this kind hold one
-  #                       value?" via `declared_constraints.slot_cardinality`, whose
-  #                       only caller today is `evals/claim-relations` — the capture
-  #                       path does not consult it yet, so declaring one changes
-  #                       nothing in the pipeline until that wiring lands (#14924).
-  #                       `sumBound` and `capacity` ARE computed and gated.
+  #                       (#14978 review NEW-5, corrected round 42). They answer "can
+  #                       this kind hold one value?" via
+  #                       `declared_constraints.slot_cardinality`, which today has NO
+  #                       caller outside the unit tests — not the capture path and not
+  #                       `evals/claim-relations` either (an earlier wording named the
+  #                       eval as a caller; `rg` finds it only under `tests/`). So
+  #                       declaring one changes nothing in the pipeline until that
+  #                       wiring lands (#14924). `sumBound` and `capacity` ARE computed
+  #                       and gated.
   #
   # common keys:
   #   id            unique inside the namespace
-  #   on            the kind the constraint ranges over (prefixed: myapp:thing)
+  #   on            the kind the constraint ranges over (prefixed: myapp:thing). A
+  #                 `on` naming a kind in THIS pack's own namespace that the pack does
+  #                 not declare is a LOAD error — the rule could never fire.
   #   scope         [period] — what must MATCH before two statements are comparable
   #                 at all, on ANY kind. It is what stops "60 % in Q1" and "70 % in
   #                 Q2" from being added together. ⛔ Closed to what the engine
