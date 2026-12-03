@@ -19116,23 +19116,33 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # (review rounds 9 and 10, measured: `== 1` redded a split status/body fetch;
     # a `1 <= n < 3` band redded a loop without its early `break`, where a
     # correct body costs three probes for a `200`).
-    # ⛔ IT IS WRITTEN AFTER A COMPLETED `-o` WRITE, never before, and it records
-    # the DOCUMENT that was written — a line printed from the contract alone would
-    # say "200 plain" for a request whose body went to `/dev/null`, or for a
-    # redirect where nothing is written at all, i.e. it would report a delivery
-    # that never happened (round 11, measured).
+    # ⛔ IT IS WRITTEN WHERE THE DOCUMENT IS ACTUALLY HANDED OVER — to an `-o`
+    # file, or to the CALLER on stdout (`curl URL > file` is a correct body too,
+    # and a record that only saw `-o` false-RED it, round 12 measured) — and
+    # never from the contract alone: a line printed before the write would say
+    # "200 markerless" for a request whose document went to `/dev/null`, or for a
+    # redirect where nothing is delivered at all (round 11, measured).
+    record() {
+      if [ "$body" = "plain" ]; then
+        printf '%s %s markerless\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
+      else
+        printf '%s %s marked\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
+      fi
+    }
     if [ "$loc" = "-" ] && [ -n "$out" ] && [ "$out" != "/dev/null" ]; then
       if printf '%s' "$document" > "$out"; then
-        if [ "$body" = "plain" ]; then
-          printf '%s %s markerless\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
-        else
-          printf '%s %s marked\n' "$url" "$code" >> "${STUB_DELIVERED:-/dev/null}"
-        fi
+        record
+      else
+        # Real curl: 23 = write error. Reported, never silently served.
+        echo "harness-error: cannot write $out" >&2
+        exit 23
       fi
     fi
     if [ -z "$fmt" ]; then
       if [ "$loc" = "-" ] && { [ -z "$out" ] || [ "$out" = "/dev/null" ]; }; then
         printf '%s' "$document"
+        # `/dev/null` delivered nothing to the caller; a bare stdout did.
+        if [ -z "$out" ]; then record; fi
       fi
       exit 0
     fi
@@ -19418,8 +19428,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # assertion below), which is what that path is FOR.
         delivered = (tmp_path / "markerless" / "delivered.txt").read_text().splitlines()
         assert delivered, (
-            "the stub recorded no delivered response at all — $STUB_DELIVERED is "
-            "unwired, so this arm graded a harness, not the gate")
+            "the stub recorded no delivery at all, so this arm graded nothing: "
+            "either the product URL was never fetched, the body never read the "
+            "document (a status-only request delivers none), or the record is "
+            f"unwired: out={out[-400:]!r}")
         assert "https://premiselabs.co/tortoise 200 markerless" in delivered, (
             "the product URL was never DELIVERED a `200` carrying the markerless "
             "document, so this arm graded the status branch (or a harness "
