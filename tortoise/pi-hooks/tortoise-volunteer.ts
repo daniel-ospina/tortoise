@@ -1,4 +1,4 @@
-// tortoise-hook-version: 34
+// tortoise-hook-version: 35
 // Tortoise volunteering-memory seam for Pi — the per-turn READ half
 // (epic #2080, issue #2119).
 //
@@ -10,6 +10,14 @@
 // `hook_install.contract_version_for("pi")` reads both markers and refuses to
 // answer when they disagree, so a half-upgraded pair is a repo defect the
 // tests catch rather than an install that silently half-works.
+//
+// Generation 35 (#15002): the READ half's bytes move so the pair can share one
+// contract number, and again for three comment corrections (#15030 measured the
+// false claim they carried) — the behaviour change is entirely in
+// `tortoise-capture.ts` (its own status lines no longer reach the console, and
+// the store-sync sweep resolves a CLI instead of a bare PATH lookup). A
+// marker-only edit still changes the sha256, so this is a NEW generation, not a
+// re-pin: an installed generation-34 pair must read STALE ("reinstall").
 // `hook_install._grade_optional_artifact` grades an INSTALLED copy of this
 // file whenever it is present (absent is not drift — a capture-only install
 // never opted into injection), so a stale read seam reads as `stale-artifact`:
@@ -362,7 +370,10 @@ export interface VolunteerDeps {
    *  `~/.tortoise`. Injected explicitly by a row that wants the path itself. */
   statusPath?: string;
   /** #13039: where the `volunteer: …` health line goes. Defaults to
-   *  `console.log` (the channel `tortoise-capture.ts` uses). A test asserts the
+   *  `console.log`, which is a LOG channel only in a headless `pi -p` run (there
+   *  `takeOverStdout()` makes stdout stderr, so a lane captures it). In an
+   *  interactive session nothing redirects it and the line lands in the pane —
+   *  the #15019 defect, still open on this half (#15030). A test asserts the
    *  line through this seam instead of patching a global. */
   logImpl?: (line: string) => void;
   /** Clock seam, so a status record's timestamps are pinnable. */
@@ -1721,9 +1732,13 @@ export default function tortoiseVolunteer(
   const logLine =
     deps.logImpl ??
     ((line: string): void => {
-      // Pi surfaces extension stdout in its session log — the same channel and
-      // the same `[tortoise-<half>] <line>` shape `tortoise-capture.ts` uses,
-      // so one grep finds both halves of the seam.
+      // `console.log` is this half's channel, and it is a LOG channel only in a
+      // headless run: Pi's `takeOverStdout()` runs only when
+      // `appMode !== "interactive"`, so there stdout IS stderr and a lane captures
+      // it. In an interactive session nothing redirects it, so the line lands in
+      // the pane the TUI owns — the #15019 defect, still open on this half
+      // (#15030). It is NOT "surfaced in Pi's session log" (nothing in Pi patches
+      // `console`); see the capture half's "Where this extension's own words go".
       try {
         console.log(`[tortoise-volunteer] ${line}`);
       } catch {
