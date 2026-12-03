@@ -655,6 +655,23 @@ def test_the_new_placement_is_order_identical_on_random_pages():
     assert beyond_the_edge > 50, beyond_the_edge
 
 
+def _tag_between_spy(real, seen: list, entered: list, at_tail: list):
+    """A passthrough around `_tag_between` that records the LIVE tag list.
+
+    Defined outside the loop that installs it: a closure built inside the loop
+    closes over the loop variables, which `ruff` (B023) reads as late binding.
+    """
+
+    def spy(tag: list[int], s: int, nx: int) -> int | None:
+        seen.append(tag)
+        entered.append(1)
+        if nx == -1:
+            at_tail.append(1)
+        return real(tag, s, nx)
+
+    return spy
+
+
 def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     """R4: the tail branch and the relabel response, at page level.
 
@@ -665,38 +682,47 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
     the fail-closed guard. So the differential above cannot be relied on to pin
     it; the set of order keys can: after the pass, no two rows may share one.
 
+    ⛔ The fixture is PARAMETERISED over the successor's position, because with
+    the successor mid-page the tail branch is NEVER REACHED (measured: 0 of 101
+    `_tag_between` calls) — a mid-page-only fixture would leave this pin
+    vacuous for the very defect its name is about, and the plan's Task 2
+    requires BOTH positions. The `hub_at = n - 1` arm asserts the tail branch
+    was entered, so the fixture cannot silently stop covering it.
+
     The keys are read through a passthrough around `_tag_between`, which is
     handed the LIVE tag list; the object survives the call, so its contents are
     the final keys. (The relabel-path twin is pinned by the call count in the
-    next test.)
+    next test, and the relabel's OWN effect by the unit pin after it.)
     """
     n = 200
-    rows = _page(n, shape="fan_in")
-    hub = next(i for i, r in enumerate(rows) if r["id"] == "pt_hub")
-    assert hub == n // 2                     # successor mid-page: the tail is elsewhere
-    real = ranking._tag_between
-    seen: list[list[int]] = []
-    entered: list[int] = []
+    for hub_at in (n // 2, n - 1):
+        rows = [r for r in _page(n, shape="fan_in") if r["id"] != "pt_hub"]
+        rows.insert(hub_at, _row("pt_hub", 1.0))
+        assert next(i for i, r in enumerate(rows) if r["id"] == "pt_hub") == hub_at
+        real = ranking._tag_between
+        seen: list[list[int]] = []
+        entered: list[int] = []
+        at_tail: list[int] = []
+        ranking._tag_between = _tag_between_spy(real, seen, entered, at_tail)
+        try:
+            out = ranking._superseded_below_successor([dict(r) for r in rows])
+        finally:
+            ranking._tag_between = real
+        assert entered, "the placement never called _tag_between — nothing was pinned"
+        assert len(out) == n and {r["id"] for r in out} == {r["id"] for r in rows}
+        assert [r["content"] for r in out] == [
+            r["content"] for r in _reference_placement([dict(r) for r in rows])]
+        keys = seen[-1]
+        assert len(keys) == n, keys
+        assert len(set(keys)) == n, (
+            f"two rows share an order key with the successor at {hub_at} — a tail "
+            "insertion read tag[-1] instead of adding SPACE (duplicates: "
+            f"{sorted(k for k in set(keys) if keys.count(k) > 1)})")
+        if hub_at == n - 1:
+            assert at_tail, (
+                "the tail branch was never entered even with the successor LAST — "
+                "this arm is vacuous, so it pins nothing")
 
-    def spy(tag: list[int], s: int, nx: int) -> int | None:
-        seen.append(tag)
-        entered.append(1)
-        return real(tag, s, nx)
-
-    ranking._tag_between = spy
-    try:
-        out = ranking._superseded_below_successor([dict(r) for r in rows])
-    finally:
-        ranking._tag_between = real
-    assert entered, "the placement never called _tag_between — nothing was pinned"
-    assert len(out) == n and {r["id"] for r in out} == {r["id"] for r in rows}
-    assert [r["content"] for r in out] == [
-        r["content"] for r in _reference_placement([dict(r) for r in rows])]
-    keys = seen[-1]
-    assert len(keys) == n, keys
-    assert len(set(keys)) == n, (
-        "two rows share an order key — a tail insertion read tag[-1] instead of "
-        f"adding SPACE (duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)})")
 
 
 def test_the_relabel_branch_is_entered_when_a_gap_closes():
@@ -762,6 +788,46 @@ def test_the_tag_arithmetic_bisects_and_signals_an_exhausted_gap():
     # A gap of 1 cannot be bisected: signal (None), never a duplicate key.
     tight = [0, 1]
     assert ranking._tag_between(tight, 0, 1) is None
+
+
+def test_the_relabel_re_spaces_in_LIST_order_not_array_order():
+    """R4: WHAT the relabel writes — the property a call count cannot see.
+
+    `_relabel_tags` must walk `nxt` from `head`, not the tag array's own order.
+    After placements the two orders DIVERGE, and an array-order relabel keeps
+    every other pin in this file green (measured: the array-order mutant passes
+    all 23 cases, because on the 200-row fan-in pages the permutation is close
+    to identity) while leaving a replaced row ABOVE its own successor on a page
+    where it is not. So the property is pinned directly, on a fixture whose list
+    order is deliberately not its array order.
+    """
+    tag = [0, 0, 0, 0]
+    nxt = [3, -1, 0, 1]                     # list order: 2 -> 0 -> 3 -> 1
+    ranking._relabel_tags(tag, 2, nxt)
+    assert tag == [SPACE, 3 * SPACE, 0, 2 * SPACE], (
+        f"relabel wrote {tag} — array order, not list order (the list walks "
+        "2 -> 0 -> 3 -> 1, so index 2 takes 0 and index 1 takes 3 * SPACE)")
+
+
+def test_a_real_valued_page_limit_is_served_like_the_shipped_guard():
+    """`limit` arrives from JSON: `2.0` is a FLOAT, not an int.
+
+    The shipped guard compared a POSITION against `page_limit` (`there >=
+    page_limit`), so any real was accepted. `edge` is an INDEX, so a real must
+    be normalised with `ceil`, never truncated: for `2.5` the last SERVED
+    position is 2. Without that, the tagged loop raised `TypeError: list
+    indices must be integers or slices, not float` where the shipped code
+    answered — reachable from the MCP door, whose only limit gate is a range
+    check that admits `2.0` (#15076 review P2).
+    """
+    rows = _page(6, shape="chain")
+    for page_limit in (0.5, 2.0, 2.5, 3.0, 5.5):
+        want = [r["content"] for r in
+                _reference_placement([dict(r) for r in rows], page_limit=page_limit)]
+        got = [r["content"] for r in
+               ranking._superseded_below_successor([dict(r) for r in rows],
+                                                   page_limit=page_limit)]
+        assert got == want, (page_limit, want, got)
 
 
 def test_the_widest_reachable_pool_resolves_within_the_wait_bound():
