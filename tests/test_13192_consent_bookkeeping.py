@@ -599,7 +599,7 @@ _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9
 #: `${NAME:-literal}` / `${NAME:=literal}` / `${NAME-literal}` — bash substitutes the
 #: literal when the name is unbound or (for `:` forms) empty. Decidable from the text.
 _PARAM_DEFAULT_RE = re.compile(
-    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=])([^}]*)\}")
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=+?])([^}]*)\}")
 #: `` `cmd` `` is `$(cmd)` in bash (`bash(1)`, COMMAND SUBSTITUTION: "the command … may be
 #: replaced by `` `command` ``"), so the two spellings are ONE class and folding only the
 #: modern one left the same ledger close GREEN (#15023 review — MEASURED). The opening
@@ -1076,7 +1076,9 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
     intersection of the two classes this change claims to close read GREEN.
 
     **Modelled:** `NAME=<literal>` / `NAME="<literal>"`, chains of those, `${NAME:-literal}`,
-    `${NAME:=literal}` and `${NAME=literal}` (both of the LAST TWO assign, `:-` does not), and
+    `${NAME:=literal}`, `${NAME=literal}` (the LAST TWO assign, `:-` does not), the
+    `+`/`?` operators `${NAME+word}` / `${NAME:+word}` / `${NAME:?word}` (an ALTERNATE and a
+    MESSAGE — neither carries the value the step's argument does), and
     `$(echo <literal…>)` / `$(printf '%s' <literal…>)` — plus the
     `` `echo …` `` / `` `printf '%s' …` `` spelling of either, which bash treats as the same
     command substitution (see `_BACKTICK_SUBST_RE`).
@@ -1172,6 +1174,30 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
         if op == "=" and name not in env:
             env[name] = default
             bound = default
+        # ⛔ THE ALTERNATE/MESSAGE OPERATORS ARE THE OTHER HALF OF THE SAME CLASS (#15023
+        # review cycle 5, P2 — MEASURED). POSIX: `${parameter+word}` expands to `word` when
+        # the parameter is SET (even if empty) and to nothing otherwise; `${parameter:+word}`
+        # needs it set-and-non-null; `${parameter:?word}` expands to the VALUE or aborts the
+        # command with `word` as the message. Leaving them outside `_PARAM_DEFAULT_RE` left
+        # them as literal tokens that match nothing, so the pin certified GREEN on all three
+        # while bash really handed the substrate the verb — ground truth, a recording stub
+        # substituted for the substrate:
+        #
+        #     v=;         auto-file-issue.sh "${v+resolve}"  --title t -> STUB GOT: resolve --title t
+        #     v=1;        auto-file-issue.sh "${v:+resolve}" --title t -> STUB GOT: resolve --title t
+        #     v=resolve;  auto-file-issue.sh "${v:?boom}"     --title t -> STUB GOT: resolve --title t
+        #     (unset)     auto-file-issue.sh "${v+resolve}"  --title t -> STUB GOT:  --title t
+        #     (unset)     auto-file-issue.sh "${v:?boom}"     --title t -> bash: v: boom, rc=1
+        #
+        # ⛔ `?` RETURNS THE VALUE, NEVER `default`: the message is not what bash expands on
+        # the success path, and returning it would be a NEW false BLOCK. On the FAILURE path
+        # bash aborts the command, so nothing runs and the empty string is the true reading.
+        if op in ("+", ":+"):
+            hit = bound is not None if op == "+" else bool(bound)
+            return default if hit else ""
+        if op in ("?", ":?"):
+            hit = bound is not None if op == "?" else bool(bound)
+            return bound if hit else ""
         if op in (":-", ":="):          # `:` forms: unbound OR empty → default
             return bound if bound else default
         return bound if bound is not None else default   # bare forms: only unbound
@@ -4947,6 +4973,17 @@ class TestARedReadingStillFailsLoudly:
             # `$1`), and folding it would be a NEW false block.
             ': "${verb_probe=resolve}"; '
             'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x --why y',
+            # ⛔ THE ALTERNATE AND MESSAGE OPERATORS (#15023 review cycle 5, P2 — MEASURED).
+            # `${parameter+word}` expands to `word` when the parameter is SET (empty counts),
+            # `${parameter:+word}` when it is set and NON-NULL, and `${parameter:?word}` to
+            # the VALUE (the message is only used when it aborts). All three carry the verb
+            # into `$1` while `_PARAM_DEFAULT_RE`'s `(:?[-=])` class matched none of them.
+            'verb_probe=; '
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe+resolve}" --title x --why y',
+            'verb_probe=1; '
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe:+resolve}" --title x --why y',
+            'verb_probe=resolve; '
+            'bash .github/scripts/auto-file-issue.sh "${verb_probe:?boom}" --title x --why y',
             # the substituion's OWN argument list may carry more than the verb; bash's word
             # splitting still hands the substrate `resolve` as `$1` (#15023 review, P3)
             'bash .github/scripts/auto-file-issue.sh $(echo resolve --title x) --why y',
@@ -5096,6 +5133,22 @@ class TestARedReadingStillFailsLoudly:
             # to skip; and a `)` inside quotes is LITERAL, so the span must not end there.
             'bash .github/scripts/auto-file-issue.sh $(echo -- resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(echo "res)olve") --title x',
+            # ⛔ AN ALTERNATE ON AN UNSET PARAMETER EXPANDS TO NOTHING (#15023 review cycle 5,
+            # P3 — MEASURED): bash hands the substrate an empty `$1`, so folding this to
+            # `resolve` would be a NEW false BLOCK. `${parameter:?word}` on an unset
+            # parameter ABORTS the command instead of expanding, which is the same READING
+            # for a lexical scan — nothing runs. Both are NEGATIVE controls for the rows
+            # above, not decoration.
+            'bash .github/scripts/auto-file-issue.sh "${benign_probe+resolve}" --title x',
+            'bash .github/scripts/auto-file-issue.sh "${benign_probe:?boom}" --title x',
+            # ⛔ THE `:?` FAILURE PATH (#15023 review cycle 5, P3 — MEASURED). On an UNSET
+            # parameter `${p:?word}` does not expand — bash ABORTS the command with `word` as
+            # its diagnostic, so no argument is ever handed over. That makes the MESSAGE text
+            # prose, and substituting it (the pre-fix reading, which fell through to the bare
+            # `bound if bound is not None else default` return) turned a message that NAMES a
+            # route into a false BLOCK. This row reds if the `?` branch is removed.
+            'bash .github/scripts/auto-file-issue.sh "${benign_probe:?af_resolve needs a title}" '
+            '--title x',
             # a `printf` directive with NO operand, and one that is not `resolve`
             'bash .github/scripts/auto-file-issue.sh $(printf \'%d\' 42) --title x',
             # ⛔ THE OTHER DIRECTION OF THE MULTI-COMMAND FOLD (#15023 review, P1): bash's
@@ -5405,6 +5458,15 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # the `:=` twin was RED — a false PASS held open by the operator spelling.
         ': "${verb_probe=resolve}"; '
         'bash .github/scripts/auto-file-issue.sh "$verb_probe" --title x',
+        # ⛔ `${NAME+word}` / `${NAME:+word}` / `${NAME:?word}` — the ALTERNATE/MESSAGE
+        # operators (#15023 review cycle 5, P2 — MEASURED). Each expands to something the
+        # step then passes as `$1`: `word` when the parameter is set (`:+`: set and non-null),
+        # and for `:?` the VALUE itself. `_PARAM_DEFAULT_RE` matched none of them, so all
+        # three read GREEN while bash resolved the ledger (recording stub: `STUB GOT: resolve
+        # --title t`).
+        'verb_probe=; bash .github/scripts/auto-file-issue.sh "${verb_probe+resolve}" --title x',
+        'verb_probe=1; bash .github/scripts/auto-file-issue.sh "${verb_probe:+resolve}" --title x',
+        'verb_probe=resolve; bash .github/scripts/auto-file-issue.sh "${verb_probe:?boom}" --title x',
         # …a two-link chain, so a depth-1 expansion is not enough to see the verb
         'chain_probe=resolve; link_probe="$chain_probe"; '
         'bash .github/scripts/auto-file-issue.sh "$link_probe" --title x',
