@@ -639,9 +639,31 @@ def test_sweep_census_peak_is_reseeded_on_a_population_definition_change(shared_
         org_ids=["team_a"],
     )
     assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"]), res["incidents"]
+    # ⛔ The FLAG is the half that cannot be inferred from the stored peak: this
+    # run declined to compare across definitions, so it did not judge the census
+    # at all, and `sweep_resolutions` must not read it as recovery evidence for
+    # an open ENUM_DELTA. Deleting the emission kept every test green, because
+    # this test asserted only the peak (and the resolver test feeds the flag in
+    # synthetically).
+    assert res.get("census_definition_reseeded") is True, res
     state = read_ops_state(store)
     assert state["census_peak"] == 1, state
     assert state["census_peak_source"] == _stamp(reg, eligible=True), state
+    # …and the two 0-org returns publish it on their own paths, which no test
+    # reached before. Each is seeded with the OTHER definition's stamp so the arm
+    # genuinely re-seeds.
+    for cfg, want in ((_config(), "no_teams"),
+                      (_config(org_sweep_enabled=True), "no_eligible_teams")):
+        store.upload(OPS_STATE_KEY, json.dumps({
+            "last_team_count": 112, "census_peak": 112,
+            "census_peak_source": _stamp(reg)
+            if cfg.org_sweep_enabled else _stamp(reg, eligible=True),
+        }).encode())
+        res0 = run_backup_sweep(
+            db=proj.db, registry=reg, storage=store, config=cfg, org_ids=[],
+        )
+        assert res0["status"] == want, (want, res0)
+        assert res0.get("census_definition_reseeded") is True, (want, res0)
 
 
 def test_sweep_suppression_above_half_does_not_rebaseline(monkeypatch, shared_proj):
