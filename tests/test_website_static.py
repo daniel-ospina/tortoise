@@ -16307,24 +16307,43 @@ def _hero_video_inline_background(html: str) -> str | None:
         return None
     image: str | None = None
     colour: str | None = None
+    image_rank = colour_rank = None
     for attribute in _inline_style_attributes(tag):
         declarations = attribute.partition("=")[2].strip().strip("\"'")
-        for decl in _css_blanked(declarations).split(";"):
-            name, sep, value = decl.partition(":")
+        for order, decl in enumerate(_css_blanked(declarations).split(";")):
+            name, sep, raw = decl.partition(":")
             if not sep:
                 continue
             prop = name.strip().lower()
-            value = value.strip()
+            # ⛔ IMPORTANCE-AWARE (#15049 review 12, finding 6, measured). Raw
+            # text made this the only importance-blind reader in the class:
+            # `background: #060b14 !important; background: #000` reported
+            # `#000`, so the bar row stayed GREEN while a browser painted the
+            # near-navy smudge on the pillar bars. Ranked by
+            # `(important, order)` inside the attribute, the way the cascade
+            # orders two declarations of one property.
+            important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
+            value = re.sub(r"\s*!\s*important\s*$", "", raw,
+                           flags=re.IGNORECASE).strip()
+            rank = (1 if important else 0, order)
             if prop == "background-image":
-                image = None if value.lower() == "none" else value
+                if image_rank is None or rank > image_rank:
+                    image_rank = rank
+                    image = None if value.lower() == "none" else value
             elif prop == "background-color":
-                colour = value
+                if colour_rank is None or rank > colour_rank:
+                    colour_rank = rank
+                    colour = value
             elif prop == "background":
                 # The shorthand resets every longhand, so it decides both
                 # slots: `background: #000` clears an earlier image, and
                 # `background: url(x) #000` keeps the image on top.
-                colour = value
-                image = value if _BACKGROUND_IMAGE_RE.search(value) else None
+                if image_rank is None or rank > image_rank:
+                    image_rank = rank
+                    image = value if _BACKGROUND_IMAGE_RE.search(value) else None
+                if colour_rank is None or rank > colour_rank:
+                    colour_rank = rank
+                    colour = value
     return image if image is not None else colour
 
 
@@ -16611,9 +16630,18 @@ def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
         members = [
             member for member in _selector_list_members(prelude)
             if _targets_hero_video(member)
-            and not any(
-                pseudo.lower() in _negations_blanked(member).lower()
-                for pseudo in FULLSCREEN_PSEUDO_CLASSES)
+            # ⛔ NO PSEUDO-CLASS AT ALL, NOT "does not name a modelled
+            # spelling" (#15049 review 12, finding 1, measured). The substring
+            # test counted `#video:-moz-full-screen`, `:full-screen` and
+            # `:-webkit-fullscreen` members as INLINE declarations, so appending
+            # one to an otherwise correct page reds the owner's-ruling row with
+            # a message that is false for that page — the rule is inert and the
+            # inline frame is untouched. Measured on all three real pages. It
+            # also falsified the docstring's claim that this reader and the
+            # fullscreen reader cannot disagree about what a browser applies.
+            # The `inert` bucket in `_fullscreen_rule_members` uses the same
+            # predicate, so the two cannot drift again.
+            and not _PSEUDO_CLASS_RE.search(_negations_blanked(member))
         ]
         if not members:
             continue
