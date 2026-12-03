@@ -2561,23 +2561,72 @@ class TestARedReadingStillFailsLoudly:
                     found.append((i, norm))
             return found
 
-        # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S OWN BODY (#14969 follow-up review, P2 and
-        # cycle 2 P3 — FALSE BLOCKS measured). None of these resolves anything until it is
-        # CALLED: the first cut excluded only `resolve_ledger` by NAME, so hoisting the
-        # inert definition above the guard, defining an uncalled helper whose body calls
-        # it, or hoisting a `resolve_all()` wrapper that is only CALLED inside the guard
-        # each red the pin on a behaviourally identical artifact. The called sites inside
-        # the guard still count, so the non-vacuity leg still holds.
-        def_spans = []
+        # ⛔ EXCLUDE EVERY FUNCTION DEFINITION'S OWN BODY, BUT FOLLOW THE TAINT (#14969
+        # follow-up review, P2 and cycle 2/3 P3 — THREE FALSE BLOCKS and ONE FALSE PASS
+        # measured across the cuts of this pin). A definition resolves nothing until it is
+        # CALLED, so its body is not an entry point — but if a name-independent exemption
+        # simply DROPS every body, then a wrapper hoisted above the guard and CALLED ON THE
+        # RED ARM goes invisible (MEASURED: the previous head red it, the exempt-everything
+        # cut certified it at `39 passed` while the step really ran two ledger searches).
+        # So the exemption is paired with a TAINT: a function whose body reaches a resolve
+        # is a resolve ENTRY POINT too, and a CALL to it outside the guard reds — which also
+        # keeps the non-vacuity leg alive for the refactor that MOVES the three calls into
+        # a wrapper (its call inside the guard counts).
+        defs: list[tuple[str, int, int]] = []
         for i, ln in enumerate(lines):
-            if re.match(r"\s*[A-Za-z_]\w*\(\)\s*\{", ln):
+            m = re.match(r"\s*([A-Za-z_]\w*)\(\)\s*\{", ln)
+            if m:
                 _indent = len(ln) - len(ln.lstrip())
                 _end = next((j for j in range(i + 1, len(lines))
                              if lines[j].strip() == "}"
                              and len(lines[j]) - len(lines[j].lstrip()) == _indent), i)
-                def_spans.append((i, _end))
-        calls = [(i, text) for i, text in _resolve_lines()
-                 if not any(a <= i <= b for a, b in def_spans)]
+                defs.append((m.group(1), i, _end))
+
+        def _mentions_resolve(txt: str) -> bool:
+            return ("resolve_ledger" in txt
+                    or ("auto-file-issue.sh" in txt
+                        and re.search(r"\bresolve\b", txt) is not None))
+
+        # A body is tainted when it reaches a resolve, directly or through another tainted
+        # helper — one fixpoint, so a two-level wrapper is graded the same as a one-level one.
+        tainted = {name for name, a, b in defs
+                   if _mentions_resolve("\n".join(lines[a:b + 1]))}
+        changed = True
+        while changed:
+            changed = False
+            for name, a, b in defs:
+                if name in tainted:
+                    continue
+                body = "\n".join(lines[a:b + 1])
+                if any(re.search(rf"(?<![\w-]){re.escape(t)}\b", body) for t in tainted):
+                    tainted.add(name)
+                    changed = True
+
+        def _calls_a_tainted_helper(norm: str) -> bool:
+            # ⛔ NO PARENTHESIS REQUIRED (#14969 follow-up review, cycle 3 P2 — MEASURED):
+            # bash calls a no-arg function as a bare word (`resolve_all`), so requiring
+            # `name(` left exactly the wrapper-call case this taint exists to catch green.
+            return any(re.search(rf"(?<![\w-]){re.escape(t)}\b", norm) is not None
+                       for t in tainted)
+
+        def_spans = [(a, b) for _, a, b in defs]
+
+        def _in_a_def(i: int) -> bool:
+            return any(a <= i <= b for a, b in def_spans)
+
+        # ⛔ ORDER MATTERS: a DEFINITION BODY IS NEVER AN ENTRY POINT, even when the whole
+        # function fits on one line and therefore also carries the resolve token (MEASURED:
+        # an `or`-joined predicate let a one-line `resolve_all() { resolve_ledger …; }`
+        # above the guard count as an entry point and false-red the inert definition).
+        calls: list[tuple[int, str]] = [(i, text) for i, text in _resolve_lines()
+                                        if not _in_a_def(i)]
+        # …and a CALL to a TAINTED helper IS one, which is what keeps a wrapper hoisted
+        # above the guard from hiding a resolve it is CALLED on the red arm to perform.
+        calls += [(i, " ".join(text.split())) for i, text in _logical_lines()
+                  if not _in_a_def(i)
+                  and not " ".join(text.split()).startswith("#")
+                  and _calls_a_tainted_helper(" ".join(text.split()))]
+        calls = sorted(set(calls))
         inside = [i for i, _ in calls if start < i < end]
         outside = [(i, text) for i, text in calls if not start < i < end]
         assert inside, (
