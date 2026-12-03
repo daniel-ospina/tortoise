@@ -24587,6 +24587,47 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "that fetches a different page — the UNSAFE direction this "
                 f"lexicon exists to prevent: {refused!r}")
 
+        # ⛔ AND THE SHORT LEXICON GETS THE SAME LITERAL INVENTORY, ONE LETTER AT A
+        # TIME. The comment above `_VALUE_SHORT` says a missing entry is the UNSAFE
+        # direction, but only six of its 27 letters had a case (an earlier round
+        # pinned `D` alone). Measured, review round 24: deleting `H`, `E`, `d`,
+        # `X`, `m`, `F`, `A`, `b`, `c`, `u`, `x`, `T`, `K`, `U`, `r`, `z`, `Y`,
+        # `y`, `o` or `w` EACH left the class `12 passed`, and the loss is not
+        # arithmetic — with `H` gone, `_curl_url_words('curl -s -H
+        # "$CANONICAL_PRODUCT_URL" "$PRODUCT_PAGE_URL"')` returns BOTH words, so
+        # a line that sends the reference as a header and fetches a DIFFERENT page
+        # is SELECTED as the product-page read and every drive grades the wrong
+        # line green. The neighbouring `-H` case does not cover it: its value is
+        # `Referer: $CANONICAL_PRODUCT_URL`, which is refused with or without `H`.
+        # The literal string is written out here for the same reason the long
+        # inventory is: a loop over `_VALUE_SHORT` shrinks with the set it watches.
+        value_short_inventory = "oweEHdXmAbcuxTFEKUrzYytDCQP"
+        short_missing = sorted(set(value_short_inventory) - set(self._VALUE_SHORT))
+        assert not short_missing, (
+            f"`_VALUE_SHORT` no longer lists {short_missing} as VALUE-TAKING. The "
+            "walk then treats the letter as a BOOLEAN, its value becomes a "
+            "positional URL, and a body fetching a DIFFERENT page can be "
+            "SELECTED as the product-page read — the UNSAFE direction this "
+            "lexicon exists to prevent. The inventory is literal above because a "
+            "loop over the set cannot detect a deletion from the set")
+        for letter in sorted(set(value_short_inventory)):
+            body_letter = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"',
+                f'"$PRODUCT_PAGE_URL" -{letter} "$CANONICAL_PRODUCT_URL"'))
+            assert body_letter != body, (
+                f"the witness for `-{letter}` is void: the rewrite changed nothing")
+            refused = ""
+            try:
+                self._status_read_span(body_letter)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"`-{letter}` is listed in `_VALUE_SHORT` as VALUE-TAKING, but "
+                "its value was not walked past: the canonical URL was taken as a "
+                "positional URL argument and the line was SELECTED over a body "
+                "that fetches a different page — the UNSAFE direction this "
+                f"lexicon exists to prevent: {refused!r}")
+
         # ⛔ A COMMENT IS NOT PART OF THE COMMAND, so a read that MENTIONS the URL
         # in a comment while its ARGUMENT is some other variable must not be
         # selected. `_closing_paren` already skips comments when it locates the
