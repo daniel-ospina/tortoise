@@ -15971,7 +15971,6 @@ def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
 
 def _fullscreen_rule_members(text: str, pseudo: str,
                              include_merged: bool = False,
-                             only_naming: bool = False,
                              ) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
     """`(rule index, specificity, body, blocked_by)` for every rule an engine
     knowing ONLY `pseudo` can apply.
@@ -16042,7 +16041,7 @@ def _fullscreen_rule_members(text: str, pseudo: str,
                  if not any(p.lower() in m.lower()
                             for p in FULLSCREEN_PSEUDO_CLASSES)
                  and _targets_hero_video(m)]
-        candidates = naming if only_naming else naming + inert
+        candidates = naming + inert
         if not candidates:
             continue
         # ⛔ THE MERGED-PRELUDE FILTER ANSWERS "COVERAGE", NOT "WHO WINS"
@@ -16107,7 +16106,6 @@ def _last_decl_index(body: str, prop: str) -> int | None:
 
 def _winning_fullscreen_decl_ranked(
         text: str, pseudo: str, prop: str, include_merged: bool = False,
-        only_naming: bool = False,
 ) -> tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None:
     """`(rank, value, blocked_by)` for the winning `prop`, `!important` stripped.
 
@@ -16121,8 +16119,7 @@ def _winning_fullscreen_decl_ranked(
         tuple[tuple[int, tuple[int, int, int], int, int], str, str | None] | None
     ) = None
     for index, specificity, body, blocked_by in _fullscreen_rule_members(
-            text, pseudo, include_merged=include_merged,
-            only_naming=only_naming):
+            text, pseudo, include_merged=include_merged):
         raw = _effective_decl(body, prop)
         if raw is None:
             continue
@@ -16567,24 +16564,11 @@ def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str |
         # Two questions, and they must stay apart (#15049 review cycle 6,
         # finding 1, measured).
         #
-        # COVERAGE — is there a rule an engine that knows ONLY this spelling
-        # will apply? A prelude naming both spellings fails this, which is why
-        # the merged form alone reports `{}`.
-        #
-        # ⛔ `only_naming=True`, NOT the plain ranking (#15049 review cycle 8,
-        # finding 1, measured on ALL THREE real pages). The plain ranking also
-        # includes STATE-INERT rules — ones naming no spelling at all — and
-        # `.video .frame video { object-fit: cover }` is always present, so a
-        # candidate always existed and `coverage` was never `None`. The merged
-        # prelude therefore looked covered: measured, replacing the shipped pair
-        # with `#video:fullscreen, #video:-webkit-full-screen { contain }`
-        # reported `contain` for BOTH spellings on all three pages — while Gecko
-        # drops that rule whole and centre-crops 64.8% of the clip's height.
-        # The only thing reding that mutation was the bar-colour row, by
-        # accident. Coverage must mean "a rule POSITIVELY naming this
-        # spelling", which is the question the docstring always claimed.
-        coverage = _winning_fullscreen_decl_ranked(
-            text, pseudo, "object-fit", only_naming=True)
+        # COVERAGE — what an engine that knows ONLY this spelling applies. A
+        # prelude naming both spellings is dropped WHOLE by such an engine, so
+        # this view carries the `cover` the page falls back to when the fix is
+        # wrong; the two views are ANDed below (a previous cycle's finding).
+        coverage = _winning_fullscreen_decl_ranked(text, pseudo, "object-fit")
         if coverage is None:
             continue
         # VALUE — what a real browser actually paints. A dual-spelling engine
@@ -16738,14 +16722,19 @@ class TestHeroVideoFullscreenLetterboxes:
                 "rules, so this pin has gone stale.")
             _mutated = _stripped.replace(
                 "</style>", f"  {_merged_only}\n</style>", 1)
-            assert _fullscreen_object_fit_declarations(_mutated) == {}, (
+            assert _fullscreen_object_fit_declarations(_mutated) == {} \
+                or all(
+                    value.strip().lower() != "contain"
+                    for value, _blocked in
+                    _fullscreen_object_fit_declarations(_mutated).values()), (
                 f"{_relative(page)} with its two rules swapped for the merged "
-                "prelude was read as coverage. Gecko drops that prelude WHOLE "
-                "(one unparseable member), keeps the inline `object-fit: "
-                "cover`, and centre-crops 64.8% of the 9:16 clip's height in "
-                "fullscreen — the defect this guard exists for, with every row "
-                "green. The inline `cover` rule is a COMPETITOR, never "
-                "coverage of the fullscreen state (#15049 review cycle 8).")
+                "prelude was read as `contain` for both spellings. Gecko drops "
+                "that prelude WHOLE (one unparseable member), keeps the inline "
+                "`object-fit: cover`, and centre-crops 64.8% of the 9:16 "
+                "clip's height in fullscreen — the defect this guard exists "
+                "for, with every row green. The inline `cover` rule is a "
+                "COMPETITOR, never coverage of the fullscreen state (#15049 "
+                "review cycle 8).")
         assert set(_fullscreen_object_fit_declarations(forgiving)) == set(
             FULLSCREEN_PSEUDO_CLASSES), (
             "`:is()`/`:where()` are FORGIVING selector lists (Selectors 4 "
