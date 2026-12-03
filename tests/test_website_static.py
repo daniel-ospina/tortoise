@@ -19637,7 +19637,8 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 (opened, body[opened.start():end],
                  body[end:].split("\n", 1)[0]))
         spanned = [entry for entry in spans
-                   if re.fullmatch(r"[ \t]*(?:#.*)?", entry[2])]
+                   if re.fullmatch(r"[ \t]*(?:#.*)?",
+                                   entry[2].rstrip("\r"))]
         # ⛔ THE REST OF THE PRECONDITION IS SEMANTIC, NOT SPELLING. The variant body
         # below hardcodes this URL and relies on the retry loop's success guard, so
         # both are asserted on the MATCHED line — and NOT the rest of its spelling,
@@ -19655,9 +19656,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # exits 0). Grade the PROPERTY: the fetch TARGETS the canonical URL, and the
         # substitution cannot fail under `-e`.
         canonical = re.search(
-            r'(?m)^\s*CANONICAL_PRODUCT_URL="(https://[^"]+)"\s*$', body)
-        literal = f'"{canonical.group(1)}"' if canonical else None
-        targets = ('"$CANONICAL_PRODUCT_URL"', '"${CANONICAL_PRODUCT_URL}"')
+            r'''(?m)^\s*CANONICAL_PRODUCT_URL=(?P<q>["'])(?P<url>https://[^"']+)(?P=q)\s*$''',
+            body)
+        # ⛔ EVERY SPELLING THAT NAMES THE URL, quoted or not: an UNQUOTED
+        # `$CANONICAL_PRODUCT_URL` is valid shell for a whitespace-free URL, and the
+        # refusal below PRINTS the line it is denying, so refusing one is a message
+        # that contradicts its own evidence (measured, review round 5).
+        targets = (
+            "$CANONICAL_PRODUCT_URL", "${CANONICAL_PRODUCT_URL}",
+            '"$CANONICAL_PRODUCT_URL"', '"${CANONICAL_PRODUCT_URL}"')
+        binding = canonical.group("q") if canonical else ""
+        literal = (f'{binding}{canonical.group("url")}{binding}'
+                   if canonical else None)
 
         def _targets(entry: tuple[re.Match[str], str, str]) -> bool:
             text = entry[1]
@@ -19669,14 +19679,16 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             # A read that targets the URL but whose line carries MORE THAN ONE
             # command is refused for what THE TEST cannot do — never with a message
             # that asserts a defect in a correct workflow.
-            compound = next((entry for entry in spans if _targets(entry)), None)
-            if compound is not None:
+            trailing = next((entry for entry in spans if _targets(entry)), None)
+            if trailing is not None:
                 raise AssertionError(
                     "the `Host preflight` status read that targets the canonical "
-                    "URL carries MORE THAN ONE command on its line, and this drive "
-                    "rewrites exactly one status read — replacing the substitution "
-                    "alone would leave a body it never grades: "
-                    f"{compound[1]!r}")
+                    "URL has TEXT AFTER its substitution on the same line, and this "
+                    "drive rewrites exactly one status read — it does not parse "
+                    "shell, so it cannot tell a success guard (`|| true`), a "
+                    "redirect (`2>/dev/null`) or a comment from a SECOND read, and "
+                    "replacing the substitution alone would re-scope that text "
+                    f"rather than grade it: {trailing[1]!r} + {trailing[2]!r}")
             raise AssertionError(
                 "no `$(curl …)` assignment in `Host preflight` targets the canonical "
                 "product URL — neither `$CANONICAL_PRODUCT_URL` nor the identical "
@@ -19713,12 +19725,21 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             if quote == "'":
                 if char == "'":
                     quote = ""
+            elif quote == "ansi":
+                # `$'…'`: here a backslash DOES escape the quote, unlike in `'…'`
+                if char == "\\":
+                    index += 1
+                elif char == "'":
+                    quote = ""
             elif quote == '"':
                 if char == "\\":
                     index += 1
                 elif char == '"':
                     quote = ""
             elif char == "\\":
+                index += 1
+            elif char == "$" and body.startswith("$'", index):
+                quote = "ansi"
                 index += 1
             elif char in "'\"":
                 quote = char
@@ -19742,10 +19763,11 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         here; the cheapest way to clear it is to weaken the guard, which is how the
         finding was produced in the first place.
 
-        This assertion is what keeps the anchor widened: re-pin any of the seven
-        spellings it accepts and it reds. The three below the variant table are the
-        complement — what a widened anchor must still REFUSE, and with an honest
-        message.
+        This assertion is what keeps the anchor widened: re-pin any of the nine
+        spellings it accepts and it reds. The block below the variant table is the
+        complement: two more CORRECT spellings it must still SPAN, then the one
+        shape it must REFUSE — and with a message about the DRIVE's limit, never
+        an untrue claim about the workflow.
         """
         body = _deploy_step("Host preflight").get("run") or ""
         old, indent, name = self._status_read_span(body)
@@ -19797,6 +19819,34 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "a TRAILING COMMENT on the status-read line breaks the span or the "
             "no-op-guard assertion — the comment is not part of the command, and "
             "the guard message must not claim `|| true` was removed")
+        # ⛔ THE SCANNER ITSELF, PINNED. `_closing_paren` exists because a flat
+        # `find(")")` truncates the span; without the cases below, REVERTING it to
+        # exactly that (or dropping its quote state) left all nine tests green —
+        # the mechanism was unpinned code (measured by mutation, review round 5).
+        paren_in_arg = old.replace("-w '%{http_code}'",
+                                   "-w '%{http_code} (%{redirect_url})'")
+        assert paren_in_arg != old
+        assert self._status_read_span(body.replace(old, paren_in_arg)) == (
+            paren_in_arg, indent, name), (
+            "a `)` inside a QUOTED curl argument ended the substitution early: the "
+            "span is being closed at the first `)` instead of at the one that "
+            "balances `$(`, so the drive would replace half a command")
+        nested = old.replace('"$CANONICAL_PRODUCT_URL"',
+                             '"$(printf %s "$CANONICAL_PRODUCT_URL")"')
+        assert nested != old
+        assert self._status_read_span(body.replace(old, nested)) == (
+            nested, indent, name), (
+            "a NESTED `$( … )` inside the status read ended the substitution at the "
+            "inner `)` — the scan is counting characters, not depth, so a correct "
+            "body is spanning half a command and the drive would grade a fragment")
+        ansi = old.replace("-w '%{http_code}'", r"-w $'%{http_code}\''")
+        assert ansi != old
+        assert self._status_read_span(body.replace(old, ansi)) == (
+            ansi, indent, name), (
+            "a `$'…'` ANSI-C quoted argument closed the substitution early: inside "
+            "ANSI-C quoting a backslash DOES escape the quote, and the scan models "
+            "only plain `'…'`")
+
         compound_line = (
             f"{old}; SECOND=$(curl -s -o /dev/null -w '%{{http_code}}' "
             '"$CANONICAL_PRODUCT_URL" || true)')
@@ -19806,11 +19856,36 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             self._status_read_span(body.replace(old, compound_line))
         except AssertionError as error:
             refusal = str(error)
-        assert "MORE THAN ONE command" in refusal, (
+        assert "TEXT AFTER its substitution" in refusal, (
             "a line carrying a SECOND command after the status read was not "
             "refused for the limit of this drive — the drive rewrites one read, so "
             "it must say so rather than assert a defect in a correct workflow: "
             f"{refusal!r}")
+        # ⛔ AND THE MESSAGE MUST NOT CLAIM A SECOND COMMAND. `|| true` and
+        # `2>/dev/null` are ONE command each, so a body with either outside the
+        # substitution is not "more than one command" — an earlier wording said it
+        # was, about a correct workflow (measured, review round 5). The drive still
+        # refuses them (replacing the substitution alone would re-scope the tail),
+        # and what is pinned here is that it says WHICH of the two it is doing.
+        for label, tail in (("success guard", " || true"),
+                            ("redirect", " 2>/dev/null || true")):
+            try:
+                self._status_read_span(
+                    body.replace(old, old.replace(" || true)", ")" + tail)))
+            except AssertionError as error:
+                message = str(error)
+                assert "MORE THAN ONE" not in message, (
+                    f"the refusal for a {label} after the substitution claims the "
+                    "line carries more than one command, which is false — it is "
+                    f"ONE command the drive declines to re-scope: {message}")
+                assert "TEXT AFTER its substitution" in message, (
+                    f"the refusal for a {label} after the substitution does not say "
+                    f"what the drive actually cannot do: {message}")
+            else:
+                raise AssertionError(
+                    f"a {label} after the substitution was ACCEPTED, so the drive "
+                    "replaced the substitution and silently re-scoped that text "
+                    "onto the wrong command")
 
     def test_the_stub_models_curls_write_out_so_a_stdout_capture_body_passes(
         self, tmp_path: Path,
