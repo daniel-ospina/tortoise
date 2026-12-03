@@ -19174,7 +19174,7 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # healthy AND the stale arm. (`deploy-pages.yml:598` spells the same write-out
     # idiom but passes `-o /dev/null`, so ITS document never reaches stdout.)
     # %{http_code} and %{redirect_url} are curl's whole surface HERE, so both are
-    # substituted and the result is printed with printf %b so the format's escapes
+    # substituted and the result is printed with printf %b so the FORMAT's escapes
     # behave as curl's do. A missing location is curl's EMPTY redirect_url, not a
     # literal dash.
     # ⛔ SUBSTITUTED BY PARAMETER EXPANSION, NOT BY sed (MEASURED). A `sed`
@@ -19188,9 +19188,24 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # same defect `sed` has (MEASURED: `?a=1&b=2` came back
     # `?a=1%{redirect_url}b=2`). It is turned OFF for this substitution, and the
     # shell is old-bash tolerant about the option name.
+    # ⛔ AND `%b` MUST NOT SEE A BACKSLASH THAT CAME FROM THE VALUE (MEASURED).
+    # `printf %b` interprets escapes in the WHOLE string it is handed, and curl
+    # interprets them ONLY in the format — a substituted value comes back
+    # byte-for-byte. So `-w '%{http_code} %{redirect_url}'` over a location
+    # carrying a backslash-`n` escape printed a real NEWLINE, backslash-`t` a
+    # real TAB and a doubled backslash a single one: a body comparing the target
+    # exactly false-REDed. Both values are therefore backslash-escaped BEFORE
+    # substitution, so `%b` collapses the doubling back to the exact bytes curl
+    # returns; the format keeps its own escapes. (Checked a backslash-`d`
+    # escape: an UNRECOGNISED escape survives `%b` by accident, which is why a
+    # sample ending in one cannot see this defect at all — the drive in this
+    # class carries a backslash-`n`, a backslash-`t` and a doubled backslash for
+    # that reason.)
     shopt -u patsub_replacement 2>/dev/null || true
-    rendered="${fmt//%\\{http_code\\}/$code}"
-    rendered="${rendered//%\\{redirect_url\\}/$location_for_fmt}"
+    esc_code="${code//\\\\/\\\\\\\\}"
+    esc_loc="${location_for_fmt//\\\\/\\\\\\\\}"
+    rendered="${fmt//%\\{http_code\\}/$esc_code}"
+    rendered="${rendered//%\\{redirect_url\\}/$esc_loc}"
     printf '%b' "$rendered"
     """
 
@@ -19546,10 +19561,15 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     ) -> None:
         """⛔ THE HARNESS'S OWN BOUND IS DRIVEN HERE, because nothing else does.
 
-        The stub renders curl's `-w` format — its LITERAL text and its escapes —
-        and every committed body in this class passes `-w '%{http_code}'` with no
-        literal text, so no other drive observes the rendering at all. Without
-        this test the render can be deleted and the class stays 6/6 green, while a
+        The stub renders curl's `-w` format — its LITERAL text and its escapes.
+        A committed body DOES pass literal text in the format
+        (`deploy-pages.yml`'s `Poll deploy completion` polls
+        `-w '%{http_code} %{redirect_url}'`, and the `Host preflight` HOP read
+        spells the same), but none of those drives can tell the RENDER from the
+        guess it replaced: the stub that guessed printed
+        `printf '%s %s' "$code" "$loc"` for a redirect, which emits the same
+        single space, so they stayed green with the render deleted. Without this
+        test the render can be deleted and the class stays green, while a
         body that captures the document from STDOUT with a leading-newline
         write-out — the shape this repo's own guards use
         (`.github/scripts/check-migration-drift:91`) — false-REDs a correct deploy:
@@ -19586,37 +19606,56 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     ) -> None:
         """A substituted value must come back VERBATIM, metacharacters included.
 
-        Curl does not interpret a value it substitutes, so a `redirect_url`
-        carrying `&`, `|` or a backslash must survive untouched. A `sed`
-        replacement re-reads it (`&` splices the match, the delimiter truncates)
-        and `printf %b` re-interprets a backslash — measured: a query string came
-        back as `?a=1%{redirect_url}b=2`, which would red a body that compares an
-        exact target. Driven against the stub directly, because that is the
-        surface that broke.
+        Curl interprets escapes in the FORMAT only, never in a value it
+        substitutes, so a `redirect_url` carrying `&`, `|` or a backslash must
+        survive untouched. A `sed` replacement re-reads it (`&` splices the
+        match, the delimiter truncates) and `printf %b` re-interprets a backslash
+        — measured: a query string came back as `?a=1%{redirect_url}b=2`, and a
+        location carrying a `\\n` escape came back with a real NEWLINE in it,
+        which reds a body that compares an exact target. Driven against the stub
+        directly, because that is the surface that broke.
+
+        ⛔ EVERY SAMPLE BELOW IS ONE `%b` WOULD CHANGE. A location that merely
+        ends in `\\d` survives `%b` by accident (an unrecognised escape is
+        emitted verbatim), so an assertion built on one cannot see this defect at
+        all — measured on the pre-fix stub: `\\n` → a newline, `\\t` → a tab,
+        `\\\\` → a single backslash, `\\d` → unchanged.
         """
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         stub = bin_dir / "curl"
         stub.write_text(textwrap.dedent(self.CURL_STUB))
         stub.chmod(0o755)
-        location = "https://premiselabs.co/tortoise?a=1&b=2|c\\d"
-        stub_file = tmp_path / "contract.txt"
-        stub_file.write_text(f"https://x.example/ {301} {location} -\n")
-        env = dict(os.environ)
-        env.update({
-            "STUB_FILE": str(stub_file),
-            "PROBE_LOG": str(tmp_path / "probes.txt"),
-            "STUB_DELIVERED": str(tmp_path / "delivered.txt"),
-            "GITHUB_ENV": str(tmp_path / "env.txt"),
-            "RUNNER_TEMP": str(tmp_path),
-        })
-        proc = subprocess.run(
-            [str(stub), "-s", "-o", "/dev/null",
-             "-w", "%{http_code} %{redirect_url}", "https://x.example/"],
-            capture_output=True, text=True, env=env, timeout=30)
-        assert proc.stdout == f"301 {location}", (
-            "the stub mangled a substituted write-out value — curl returns it "
-            f"verbatim: expected {f'301 {location}'!r}, got {proc.stdout!r}")
+        # `&`/`|` are sed's re-read and its delimiter; the rest are the escapes
+        # `%b` WOULD interpret inside a value, plus a doubled backslash, whose
+        # two must not collapse to one. The `\\d` sample is last: it is the one
+        # that survives `%b` either way, kept so the discriminating samples are
+        # visible next to the non-discriminating one.
+        locations = [
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\d\\necho",
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\d\\techo",
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\\\d",
+            "https://premiselabs.co/tortoise?a=1&b=2|c\\d",
+        ]
+        for index, location in enumerate(locations):
+            stub_file = tmp_path / f"contract-{index}.txt"
+            stub_file.write_text(f"https://x.example/ {301} {location} -\n")
+            env = dict(os.environ)
+            env.update({
+                "STUB_FILE": str(stub_file),
+                "PROBE_LOG": str(tmp_path / f"probes-{index}.txt"),
+                "STUB_DELIVERED": str(tmp_path / f"delivered-{index}.txt"),
+                "GITHUB_ENV": str(tmp_path / f"env-{index}.txt"),
+                "RUNNER_TEMP": str(tmp_path),
+            })
+            proc = subprocess.run(
+                [str(stub), "-s", "-o", "/dev/null",
+                 "-w", "%{http_code} %{redirect_url}", "https://x.example/"],
+                capture_output=True, text=True, env=env, timeout=30)
+            assert proc.stdout == f"301 {location}", (
+                "the stub mangled a substituted write-out value — curl returns "
+                "it verbatim, interpreting escapes in the FORMAT only: "
+                f"expected {f'301 {location}'!r}, got {proc.stdout!r}")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
