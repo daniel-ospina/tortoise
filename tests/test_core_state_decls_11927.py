@@ -40,7 +40,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: I001
-import tortoise.status_folds as status_folds
 from tortoise.lifecycle_vocabulary import (
     LIFECYCLE_ENDING_WORDS,
     is_lifecycle_ending,
@@ -317,11 +316,12 @@ class TestCoreDeclarationCompiles:
 
     def test_a_core_declaration_does_not_disturb_pack_kinds(self):
         class _Pack:
-            object_kinds = ["thing"]
-            kind_defs = {"thing": {"pipeline": {
-                "stages": [{"id": "done", "label": "Done", "order": 0,
-                            "slot": "terminal", "outcome": "completed"}]},
-                "folds": [{"event": "thingDone", "stage": "done"}]}}
+            def __init__(self) -> None:
+                self.object_kinds = ["thing"]
+                self.kind_defs = {"thing": {"pipeline": {
+                    "stages": [{"id": "done", "label": "Done", "order": 0,
+                                "slot": "terminal", "outcome": "completed"}]},
+                    "folds": [{"event": "thingDone", "stage": "done"}]}}
 
         idx = build_status_fold_index({"a": _Pack()},
                                       core_decls={"goal": GOAL_DECL})
