@@ -9495,6 +9495,21 @@ test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line 
     null,
     "an empty token shifts the argument list — refused, not silently dropped",
   );
+  // ⛔ AN OPERATOR CHARACTER IS WHY `_cmdQuote` QUOTES AT ALL — and a space-only
+  // test cannot see it. In a VERBATIM command line an unquoted `&` is a command
+  // separator, so `--exclude-session-id abc&calc.exe` becomes a SECOND command
+  // inside the owner's process. This token carries an operator and NO space, so
+  // the `\s` branch alone does not quote it; only the operator class does.
+  // MUTATION THAT REDS THIS: narrow `_cmdQuote`'s class from `[\s"&|<>^()]` to
+  // `\s` — measured, this row is the only one in the suite that reds (the rest of
+  // suite stays 306/0 against that mutant, which is how the gap was found).
+  const withOperator = sweepSpawnArgs(
+    cli!, ["store-sync", "--exclude-session-id", "abc&calc.exe"],
+  );
+  assert.ok(Array.isArray(withOperator) && withOperator.length === 4,
+    "an operator-bearing token is REPRESENTABLE — quoted, not refused");
+  assert.ok(String(withOperator![3]).includes('"abc&calc.exe"'),
+    `an unquoted & would be a command separator inside the owner's process: ${withOperator![3]}`);
 });
 
 test("#15026: PATH resolves DIRECTORY-major, like cmd.exe and libuv", () => {
