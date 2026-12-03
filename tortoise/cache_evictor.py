@@ -1673,6 +1673,32 @@ def evict(
 SelectedResolver = Callable[[Candidate], int | None]
 
 
+def _held_reason(held_record, held_leased, held_pinned, held_unanswerable,
+                 unresolvable) -> str:
+    """Compose the all-held reason from the causes that are PRESENT.
+
+    ⛔ A FIXED SENTENCE WOULD NAME A CAUSE THAT MAY NOT EXIST. Every all-held exit
+    in :func:`evict_selected` shares one return, and "a reader leased it" is only
+    one of six possible causes; reporting it when the truth is "the record cannot
+    serve any of them" sends the operator to wait for a read instead of to the
+    record or to ``unpin``.
+    """
+    parts = []
+    if held_record:
+        parts.append(f"{len(held_record)} held (the record cannot serve them)")
+    if held_leased:
+        parts.append(f"{len(held_leased)} leased by a live reader")
+    if held_pinned:
+        parts.append(f"{len(held_pinned)} pinned")
+    if held_unanswerable:
+        parts.append(f"{len(held_unanswerable)} pin unanswerable")
+    if unresolvable:
+        parts.append(f"{len(unresolvable)} unresolvable (no id could be read)")
+    if not parts:  # defensive: nothing planned for an unstated cause
+        parts.append("no candidate could be planned")
+    return "; ".join(parts) + " — nothing was removed"
+
+
 def evict_selected(
     graph: Any,
     candidates: Sequence[Candidate],
@@ -1828,8 +1854,13 @@ def evict_selected(
     if not planned:
         return EvictionReport(
             verdict="HELD",
-            reason=("every candidate is held (a reader leased it between the probe "
-                    "and the delete) — nothing was removed"),
+            # ⛔ THE REASON IS COMPOSED FROM THE CAUSES THAT ARE ACTUALLY PRESENT.
+            # `planned` is empty for EVERY all-held cause — pinned, pin predicate
+            # unanswerable, record cannot serve, unresolvable, keyless, lease race —
+            # and a fixed sentence naming only the lease race sends the operator to
+            # wait for a read that will never arrive (review P2, measured).
+            reason=_held_reason(held_record, held_leased_out, held_pinned,
+                                held_pin_unanswerable, unresolvable),
             planned=tuple(),
             skipped_record_cannot_serve=tuple(held_record),
             skipped_leased=tuple(held_leased_out),
@@ -1837,8 +1868,15 @@ def evict_selected(
             skipped_pin_unanswerable=tuple(held_pin_unanswerable),
             dry_run=False,
         )
-    removed, survivors, invalidated = _delete_nodes(
-        graph, planned, key_prop,
+    # ⛔ A STORE FAULT HERE IS A REPORT, NOT A TRACEBACK — the same containment
+    # `evict()` puts around this exact call. `_delete_nodes` RE-RAISES a statement
+    # fault because a raising delete may already have removed rows, and unguarded
+    # that fault escaped after `planned` was decided: the caller lost the whole
+    # record of a mutation that may have committed. This module's contract is
+    # "never raise" for a store fault.
+    try:
+        removed, survivors, invalidated = _delete_nodes(
+            graph, planned, key_prop,
         # ⛔ BOTH spellings of the handle's name, because the projection exposes
         # `graph_name` and NOT `name` (`FalkorProjection.graph_name`). With
         # `name` alone a door following this module's own example passes a handle
@@ -1846,8 +1884,23 @@ def evict_selected(
         # returns False, and the deleted nodes stay servable on the degraded read
         # path — the exact `#13123` false PASS, reported as a warning no caller
         # keys on.
-        snapshot_graph=(getattr(graph, "name", None)
-                        or getattr(graph, "graph_name", None)))
+            snapshot_graph=(getattr(graph, "name", None)
+                            or getattr(graph, "graph_name", None)))
+    except Exception as exc:  # noqa: BLE001 — a store fault aborts, never raises
+        return EvictionReport(
+            verdict="UNVERIFIED",
+            reason=(
+                f"the delete raised ({type(exc).__name__}: {exc}) — the statement "
+                "may have removed rows and its effect is UNVERIFIED; "
+                f"{len(planned)} node(s) were planned"),
+            planned=tuple(planned),
+            skipped_record_cannot_serve=tuple(held_record),
+            skipped_leased=tuple(held_leased_out),
+            skipped_pinned=tuple(held_pinned),
+            skipped_pin_unanswerable=tuple(held_pin_unanswerable),
+            delete_unverified=True,
+            dry_run=False,
+        )
     # ⛔ CAPPED AT THE STATEMENT'S OWN COUNT, exactly as `evict` does
     # (`actually_deleted = [...] [:removed]`). `survivors` is a complement query, so
     # a node a PEER removed inside the probe→delete window is ABSENT from it and
@@ -1874,9 +1927,10 @@ def evict_selected(
     # all-held batch (planned empty, removed 0) — so the first spelling returned
     # `EVICTED` with `reason="0 node(s) removed; 1 pinned"`, and a monitor keying
     # on the verdict word read a success over a batch that deleted nothing.
-    if not planned:
-        verdict = "HELD"
-    elif unverified:
+    # ⚠️ NO `if not planned` HERE: every all-held cause already returned above, so
+    # such a branch could never execute — it was dead code that made the composed
+    # reason below look reachable when it was not (review P2).
+    if unverified:
         verdict = "PARTIAL"
     else:
         verdict = "EVICTED"

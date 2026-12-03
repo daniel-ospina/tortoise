@@ -468,9 +468,12 @@ def make_room(
     ledger = folded if folded is not None else fold()
     ranked = rank(ledger, now=now, tenant=tenant)
     report.considered = len(ranked)
-    #: Keys the selector will not offer because their shape is unclassified — the
-    #: count is of the ones ABOVE the floor (i.e. the ones actually being held
-    #: back by that rule), which is what the field claims to report.
+    #: ⛔ NO SHAPE IS HELD BACK FOR BEING UNCLASSIFIED — an unclassified key is
+    #: BOOSTED (:data:`UNCLASSIFIED_BOOSTER`) so it leaves LAST, which is
+    #: protection by ORDER, not by refusal. This field therefore reports the thing
+    #: that actually happened: unclassified keys that stayed resident because they
+    #: are HOT (``heat > hot_floor``) — the ones a reader is using. The previous
+    #: comment claimed the selector declined them, which it never did (review P2).
     report.skipped_unclassified = sum(
         1 for c in ranked if not c.classified and c.heat > hot_floor)
 
@@ -481,7 +484,7 @@ def make_room(
         if not chosen:
             report.reason = (
                 "no evictable candidates left: every remaining key is in the "
-                "working set, pinned, or unclassified"
+                "working set, already attempted, or pinned"
             )
             break
         report.passes = pass_no
@@ -498,7 +501,16 @@ def make_room(
         for prop, group in by_prop.items():
             outcome = evict_selected(
                 graph,
-                [Candidate(node_id=-1, key=c.key, population=c.label) for c in group],
+                # ⛔ `population` CARRIES THE GRAPH LABEL (`Point`), NOT the
+                # ledger family (`point`). It is the field a `record_probe` keys
+                # its per-label record lookup on, and everywhere else this module
+                # derives the label from the family precisely because they differ
+                # (`graph_label`). Feeding the family asked the record for a
+                # population that does not exist, so a correct probe answered
+                # False for every candidate and the whole feature was a silent
+                # no-op — fail-closed, but invisible (review P2).
+                [Candidate(node_id=-1, key=c.key,
+                           population=graph_label(c.label)) for c in group],
                 record_probe=record_probe,
                 key_prop=prop,
                 pinned=pinned,
@@ -559,7 +571,11 @@ def _resolver(graph: Any, chosen: Sequence[ScoredKey]) -> Callable[[Candidate], 
     """
     from .graph_key_restore import _quote_identifier
 
-    by_pair = {(c.label, c.key): c for c in chosen}
+    #: ⛔ KEYED ON THE GRAPH LABEL, matching `Candidate.population` as
+    #: `make_room` builds it. Keyed on the FAMILY, the lookup silently missed
+    #: every candidate ("Object" != "object") and the whole batch came back
+    #: unresolvable — fail-closed, and completely invisible.
+    by_pair = {(graph_label(c.label), c.key): c for c in chosen}
 
     def resolve(candidate: Candidate) -> int | None:
         item = by_pair.get((candidate.population, candidate.key or ""))
