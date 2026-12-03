@@ -1469,12 +1469,36 @@ def _stdout_redirected(cmd: str) -> bool:
         if ch == "&" and cmd.startswith("&>", i):
             return True
         if ch == ">":
+            # ⛔ `<>` IS NOT A STDOUT REDIRECT (#15023 review round 17, P1 — MEASURED). It
+            # opens fd 0 for read/write, so `echo resolve <>/dev/null` still writes `resolve`
+            # into the substitution (stub: `ARG1=[resolve]`). Its `>` is the SECOND HALF of
+            # the operator; reading it as a bare redirect skipped the command and folded a
+            # LATER word into the verb position — which was a REGRESSION against the parent
+            # head, so the fd test is not allowed to be the only guard.
+            if i > 0 and cmd[i - 1] == "<":
+                i += 1
+                continue
+            # ⛔ `{fd}>` ALLOCATES A DESCRIPTOR >= 10, DECIDED AT RUN TIME (#15023 review
+            # round 17, P1 — MEASURED): `echo resolve {fd}>/dev/null` writes `resolve` into
+            # the pipe (`ARG1=[resolve]`), so this is never fd 1. The `}` immediately before
+            # the operator is what identifies the form.
+            if i > 0 and cmd[i - 1] == "}":
+                i += 1
+                continue
             # The fd number, if written, sits immediately before the operator.
             j = i - 1
             while j >= 0 and cmd[j].isdigit():
                 j -= 1
-            if cmd[j + 1:i] in ("", "1"):
-                return True
+            digits = cmd[j + 1:i]
+            if digits == "":
+                return True                 # a bare `>` IS fd 1
+            # ⛔ LEADING ZEROS ARE STILL fd 1 (#15023 review round 17, P2 — MEASURED):
+            # `echo resolve 01>/dev/null` sends stdout to the file, so bash passes NO verb
+            # from that command and `01` is descriptor 1. Refusing it folded a sibling word
+            # and read GREEN. But `00` is fd 0 and `10` is fd 10, so the zeros must be
+            # STRIPPED rather than the run matched to a literal `"1"`.
+            if digits.lstrip("0") == "1":
+                return True                 # `1>`, `01>`, `001>`
         i += 1
     return False
 
@@ -5739,7 +5763,7 @@ class TestARedReadingStillFailsLoudly:
                 "a line bash does NOT resolve on was read as a red-arm resolve — a false "
                 f"BLOCK: {m2e_safe!r}. Got: {m2e_safe_out!r}")
 
-        # ---- (m2f) a command that REDIRECTS ITS OWN STDOUT contributes no word ----------
+        # ---- (m2g) a command that REDIRECTS ITS OWN STDOUT contributes no word ----------
         # ⛔ MEASURED AT `69721ca8cd59` (#15023 review round 16, P1): `_first_word_of`
         # skipped a redirection only when the redirect WAS the emitted word, so a redirect in
         # the ARGUMENT position went unseen and its other argument was folded into the verb
@@ -5750,11 +5774,11 @@ class TestARedReadingStillFailsLoudly:
         # The `>&2` member is the ordinary "diagnose to stderr, then do the thing" idiom, i.e.
         # reachable by an ORDINARY edit rather than a deliberately constructed spelling, which
         # is the line this file draws between closing and declaring a false PASS.
-        for m2f_seen in (
+        for m2g_seen in (
             f'{_B} "$(echo hi >/dev/null; echo resolve)" --title t',
             f'{_B} "$(echo found >&2; echo resolve)" --title t',
             f'{_B} "$(printf hi >/dev/null; echo resolve)" --title t',
-            f'{_B} "$(echo hi >>/tmp/m2f.log; echo resolve)" --title t',
+            f'{_B} "$(echo hi >>/tmp/m2g.log; echo resolve)" --title t',
             f'{_B} "$(echo hi &>/dev/null; echo resolve)" --title t',
             f'{_B} "$(echo -n hi >/dev/null; echo resolve)" --title t',
             # UNQUOTED too: the fold is not a quoted-only path.
@@ -5772,12 +5796,12 @@ class TestARedReadingStillFailsLoudly:
             f'{_B} $(echo hi 3>&1 >/dev/null; echo resolve) --title t',
             f'{_B} $(echo hi >/dev/null 2>&1; echo resolve) --title t',
         ):
-            _, m2f_out = _ledger_resolve_scan(script + "\n" + m2f_seen + "\n")
-            assert m2f_out, (
+            _, m2g_out = _ledger_resolve_scan(script + "\n" + m2g_seen + "\n")
+            assert m2g_out, (
                 "a side-effect command that REDIRECTS ITS OWN STDOUT was folded into the verb "
                 "position, hiding the later command's live red-arm resolve — bash captures "
-                f"nothing from it and passes `resolve` to the substrate: {m2f_seen!r}. "
-                f"Got: {m2f_out!r}")
+                f"nothing from it and passes `resolve` to the substrate: {m2g_seen!r}. "
+                f"Got: {m2g_out!r}")
 
         # …and the row DISCRIMINATES in the direction that matters: the word the pre-fix fold
         # PREPENDED is still the emitter's own argument, and reverting the diversion predicate
@@ -5832,27 +5856,72 @@ class TestARedReadingStillFailsLoudly:
         # skipping it would manufacture a false BLOCK on a shape bash really resolves
         # (`$(echo resolve 2>/dev/null)` — stub: `ARG1=[resolve]`). A `>` inside quotes is
         # text, not an operator.
-        for m2f_fd in ("echo resolve 2>/dev/null", "echo resolve 3>/dev/null",
+        for m2g_fd in ("echo resolve 2>/dev/null", "echo resolve 3>/dev/null",
                        "echo resolve 2>&1", "echo 'a > b'"):
-            assert _stdout_redirected(m2f_fd) is False, (
-                f"{m2f_fd!r} redirects fd 2/3 only (or not at all): stdout still reaches the "
+            assert _stdout_redirected(m2g_fd) is False, (
+                f"{m2g_fd!r} redirects fd 2/3 only (or not at all): stdout still reaches the "
                 "substitution, so skipping it would be a false BLOCK")
-        for m2f_kept in (
+        for m2g_kept in (
             f'{_B} "$(echo resolve 2>/dev/null)" --title t',
             f'{_B} "$(echo resolve 3>/dev/null)" --title t',
             f'{_B} "$(echo resolve 2>&1)" --title t',
         ):
-            _, m2f_kept_out = _ledger_resolve_scan(script + "\n" + m2f_kept + "\n")
-            assert m2f_kept_out, (
+            _, m2g_kept_out = _ledger_resolve_scan(script + "\n" + m2g_kept + "\n")
+            assert m2g_kept_out, (
                 "stdout still reaches the substitution here, so bash passes `resolve` — "
-                f"GREEN would be a false PASS: {m2f_kept!r}. Got: {m2f_kept_out!r}")
+                f"GREEN would be a false PASS: {m2g_kept!r}. Got: {m2g_kept_out!r}")
         # …and the mirror: when EVERY stream is discarded the substitution is empty, so this
         # is a correct GREEN (stub: `ARG1=[]`) and must not be claimed as a red-arm resolve.
-        _, m2f_empty = _ledger_resolve_scan(
+        _, m2g_empty = _ledger_resolve_scan(
             script + "\n" + f'{_B} "$(echo resolve >&2)" --title t' + "\n")
-        assert m2f_empty == [], (
+        assert m2g_empty == [], (
             "`$(echo resolve >&2)` captures nothing, so bash passes NO verb — a false "
-            f"BLOCK: {m2f_empty!r}")
+            f"BLOCK: {m2g_empty!r}")
+
+        # ⛔ AND THE FD TEST ITSELF WAS WRONG TWICE (#15023 review round 17, P1/P2 — MEASURED
+        # at `11e86348e688`). `_stdout_redirected` compared the digit run to a literal
+        # `("", "1")`, which is neither the shell's rule nor the one its own docstring
+        # stated, and it fired on operators that never touch fd 1 at all:
+        #
+        #   `$(echo resolve <>/dev/null; echo x)`      -> helper True  · bash stdout KEPT, `ARG1=[resolve]`
+        #   `$(echo resolve {fd}>/dev/null; echo x)`   -> helper True  · bash stdout KEPT, `ARG1=[resolve]`
+        #   `$(echo hi 01>/dev/null; echo resolve)`   -> helper False · bash stdout GONE, `ARG1=[resolve]`
+        #
+        # `<>` opens fd 0 for read/write; `{fd}>` allocates a RUN-TIME descriptor >= 10; and
+        # `01` IS descriptor 1. So the first two were REGRESSIONS against the parent (skipping
+        # the command folded a later word into the verb slot) and the third was the same
+        # false PASS the block exists to close, merely spelled with a leading zero.
+        #
+        # UNQUOTED on purpose: quoted, `"$(echo resolve <>/dev/null; echo x)"` is ONE word
+        # `resolve x`, which is NOT the verb — the unquoted form is the one bash word-splits
+        # into `resolve x …` and really resolves, so it is the one that can fail open.
+        for m2g_fdshape in (
+            f"{_B} $(echo resolve <>/dev/null; echo x) --title t",
+            f"{_B} $(echo resolve {{fd}}>/dev/null; echo x) --title t",
+            f"{_B} $(echo hi 01>/dev/null; echo resolve) --title t",
+            f"{_B} $(echo hi 001>/dev/null; echo resolve) --title t",
+        ):
+            _, m2g_fd_out = _ledger_resolve_scan(script + "\n" + m2g_fdshape + "\n")
+            assert m2g_fd_out, (
+                "an fd spelling the shell treats as descriptor 1 (or as fd 0 / a run-time "
+                "fd) was mis-classified, hiding a live red-arm resolve — the recording stub "
+                f"receives `resolve` as `$1`: {m2g_fdshape!r}. Got: {m2g_fd_out!r}")
+        # …and the helper agrees with bash on which descriptor the operator names, in BOTH
+        # directions — this is the assertion that fails if the fd test regresses either way.
+        for m2g_cmd, m2g_want in (
+            ("echo resolve <>/dev/null", False),        # fd 0 read/write: stdout KEPT
+            ("echo resolve {fd}>/dev/null", False),     # run-time fd >= 10: stdout KEPT
+            ("echo resolve 01>/dev/null", True),        # `01` IS fd 1
+            ("echo resolve 001>/dev/null", True),
+            ("echo resolve 1>/dev/null", True),
+            ("echo resolve >/dev/null", True),
+            ("echo resolve 00>/dev/null", False),       # `00` is fd 0
+            ("echo resolve 10>/dev/null", False),
+        ):
+            assert _stdout_redirected(m2g_cmd) is m2g_want, (
+                f"`{m2g_cmd}`: stdout "
+                + ("leaves" if m2g_want else "stays in")
+                + f" the pipe to bash, so the helper must say {m2g_want}")
 
         # ---- (m2f) a RESPELled CALL to a resolving helper is still a call -----------------
         # ⛔ THE HELPER NAME WAS SEARCHED ON THE RAW LINE (#15023 review round 11, P1 —
