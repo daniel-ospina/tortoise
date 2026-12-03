@@ -17872,18 +17872,31 @@ def _attribute_value(attrs: str, name: str) -> str | None:
     for token in _ATTR_TOKEN_RE.finditer(attrs):
         if token.group(1).strip().lower() != name:
             continue
-        value = (token.group(2) or "").strip()
+        # ⛔ CSS WHITESPACE ONLY (space, TAB, LF, CR, FF) — `str.strip()` uses
+        # PYTHON's Unicode set, which includes U+00A0 and U+2003 (#15049 review
+        # 21, finding 2, measured). `media="screen\u00a0"` then normalizes to
+        # `screen` and is ACCEPTED, while a browser keeps the character, reads an
+        # unknown media type and replaces the query with `not all` — the sheet is
+        # dead and the guard certified it.
+        value = _CSS_WS_RE.sub(" ", token.group(2) or "").strip(" ")
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
         return value
     return None
 
 
-#: The ONLY `media` values that leave the sheet unconditionally live for a
-#: screen visitor. Anything else — a feature test, a negation, a range, another
-#: media type — makes the sheet CONDITIONAL or dead, and the crop is not
-#: conditional.
-_UNCONDITIONAL_MEDIA = frozenset({"", "all", "screen"})
+#: CSS whitespace (CSS Syntax 3 §3.3): space, TAB, LF, CR, FORM FEED — and
+#: nothing else. `\v` (U+000B) and the Unicode spaces are NOT CSS whitespace, so
+#: `str.split()`/`str.strip()` normalize in the WRONG direction here.
+_CSS_WS_RE = re.compile(r"[\t\n\f\r ]+")
+
+#: The media types that are TRUE for every visitor, so a member naming one makes
+#: the query LIST unconditionally true — no media-type restriction and no feature
+#: test. (`not print` and an always-true feature test are deliberately NOT
+#: accepted: this is a CONDITIONALITY test, not an evaluator — see the docstring
+#: below. `""` is deliberately NOT a member value: an empty LIST is true, but an
+#: empty MEMBER of a list is `not all` — a FALSE member.)
+_UNCONDITIONAL_MEDIA = frozenset({"all", "screen"})
 
 
 def _media_attribute_value_if_conditional(attrs: str) -> str | None:
@@ -17919,19 +17932,41 @@ def _media_attribute_value_if_conditional(attrs: str) -> str | None:
     *"An empty media query list evaluates to true"*) and reding every condition
     keeps the guard's own answer CONSISTENT, and it fails CLOSED on anything it
     cannot parse.
+
+    ⛔ THE LIST SEMANTICS ARE THE SPEC'S, NOT A LOOP OVER MEMBERS (#15049
+    review 21, findings 1 and 2, both measured). Media Queries 4 §2.1: *"A media
+    query list is true if any of its component media queries are true, and false
+    only if all of its component media queries are false."* So:
+
+    * ONE true member makes the LIST true, and `all, print` / `screen,,` are
+      therefore unconditional — `media="all, print"` ALWAYS applies. Reding it
+      was a false block.
+    * an EMPTY member is *not* "no condition": §3.2 replaces a grammar mismatch
+      with `not all`, and the note is explicit that it *"does not wipe out an
+      entire media query list, just the problematic media query"*. Measured in
+      Chrome 155: `media=","` → `mediaText = 'not all, not all'`, rule does NOT
+      apply; `media=",,"` and `media=" , "` likewise. Reading those as
+      unconditional was a FALSE PASS over a dead sheet — the exact class this
+      whole change exists to close.
     """
     value = _attribute_value(attrs, "media")
     if value is None:
         return None                       # no attribute: initial value `all`
-    for query in value.split(","):
-        words = " ".join(query.split()).lower()
-        if not words:
-            continue                      # an empty member is not a condition
+    spelling = _CSS_WS_RE.sub(" ", value).strip(" ")
+    if not spelling:
+        return None                       # the empty LIST is true (MQ4 §2.1)
+    for query in spelling.split(","):
+        words = _CSS_WS_RE.sub(" ", query).strip(" ").lower()
         if words.startswith("only "):
-            words = words[5:].strip()
-        if words not in _UNCONDITIONAL_MEDIA:
-            return value.strip()
-    return None
+            words = words[5:].strip(" ")
+        if words in _UNCONDITIONAL_MEDIA:
+            return None                   # ANY true member makes the LIST true
+        # an empty member, a condition, a negation or an unknown media type
+        # — none of them is TRUE for every visitor, so keep looking
+    # The CSS-trimmed SPELLING, not `value.strip()`: Python's strip would hide a
+    # trailing U+00A0 (the very character that made the query dead) from the
+    # failure message that quotes it back.
+    return spelling
 
 
 def _conditional_hero_style_holder(page: str) -> tuple[str, str] | None:
@@ -17988,11 +18023,22 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     """
     blanked = _css_blanked(page)
     inert = [_m.span() for _m in _INERT_CONTENT_SPAN_RE.finditer(blanked)]
+    # ⛔ A `<script>` BODY IS NOT MARKUP (#15049 review 21, finding 5, measured).
+    # `_css_blanked` strips HTML/CSS comments and nothing else, so a `<style>`
+    # written into a JS string — `<script>var s='<style media="print">…` — was
+    # matched as a real sheet and REDed a page whose fix is intact and live.
+    # Blanked HERE rather than in `_css_blanked` because that stripper feeds every
+    # reader in this module, and a semantic change there is its own measurement
+    # pass; this is the one caller that matches MARKUP tags, which is what makes
+    # a string inside a script look like markup.
+    script = [_m.span() for _m in
+              re.finditer(r"<script\b[^>]*>.*?</script\s*>", blanked,
+                          re.IGNORECASE | re.DOTALL)]
     braces = [end - 1 for _start, end in
               _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
     for match in _STYLE_ELEMENT_RE.finditer(blanked):
-        if any(start <= match.start() < end for start, end in inert):
+        if any(start <= match.start() < end for start, end in inert + script):
             continue
         block_start, block_end = match.start(2), match.end(2)
         if any(block_start <= brace < block_end for brace in braces):
@@ -18739,6 +18785,44 @@ class TestHeroVideoFullscreenLetterboxes:
                 "\"An empty media query list evaluates to true.\"")
         assert _media_attribute_value_if_conditional("") is None, (
             "no `media` attribute at all is the initial value `all`.")
+        # ⛔ THE SPEC'S LIST SEMANTICS, BOTH HALVES (#15049 review 21, findings
+        # 1-2, both measured). MQ4 §2.1: "A media query list is true if any of
+        # its component media queries are true". So ONE unconditional member
+        # makes the whole sheet unconditional — `media="all, print"` ALWAYS
+        # applies — while an EMPTY member is `not all` (§3.2's note: a mismatch
+        # "does not wipe out an entire media query list, just the problematic
+        # media query"), so a list of nothing but empty members is DEAD.
+        for list_true in (' media="all, print"', ' media="print, all"',
+                          ' media="screen,,"', ' media="all,"',
+                          ' media="only screen, print"'):
+            assert _media_attribute_value_if_conditional(list_true) is None, (
+                f"`{list_true.strip()}` contains an unconditional member, so "
+                "the LIST is always true (MQ4 §2.1) and the sheet applies — "
+                "reding it REDs a correct page.")
+        for dead_list in (' media=","', ' media=",,"', ' media=" , "'):
+            assert _media_attribute_value_if_conditional(dead_list) is not None, (
+                f"`{dead_list.strip()}` is a list of EMPTY members. Each is a "
+                "grammar mismatch, replaced by `not all` (MQ4 §3.2), and the "
+                "list is false only if EVERY member is false — so the sheet is "
+                "dead, `contain` never applies and the crop is live. Measured "
+                "in Chrome 155: `media=\",\"` → mediaText `'not all, not all'`, "
+                "rule does not apply.")
+        # ⛔ AND CSS WHITESPACE IS NOT PYTHON WHITESPACE (#15049 review 21,
+        # finding 2, measured). A trailing U+00A0 / U+2003 / U+3000 / U+000B is
+        # part of the media TYPE, which a browser reads as unknown → `not all`
+        # → dead sheet. `str.strip()` would have removed it and accepted the
+        # page. Form feed (U+000C) IS CSS whitespace, so it stays accepted.
+        for unicode_space in ('\u00a0', '\u2003', '\u2028', '\u3000', '\u000b'):
+            assert _media_attribute_value_if_conditional(
+                f' media="screen{unicode_space}"') is not None, (
+                f"a trailing U+{ord(unicode_space):04X} is NOT CSS whitespace, "
+                "so the media type is unknown, the query is `not all` and the "
+                "sheet is dead — while Python's `strip()` removes it and "
+                "accepts the page.")
+        assert _media_attribute_value_if_conditional(
+            ' media="screen\u000c"') is None, (
+            "form feed IS CSS whitespace (CSS Syntax 3 §3.3), so this is plain "
+            "`screen` and must stay accepted.")
         # ⛔ EVERY one of these leaves the crop live somewhere (or everywhere) —
         # including the two that the previous, evaluator-shaped predicate read
         # GREEN: an UNKNOWN FEATURE and an impossible range. MQ4 §3.2: "A media
@@ -18854,6 +18938,32 @@ class TestHeroVideoFullscreenLetterboxes:
                 "the row PASSED with the hero rules parked in "
                 "`<style media=\"print\">` — the sheet never applies, `cover` "
                 "is live and 64.8% of the clip's height is cropped.")
+
+        # ⛔ AND THE ACCEPT SIDE, WHICH IS THE HALF A PRESENCE-CHECK GETS WRONG
+        # (#15049 review 21, finding 3, measured). Without this phase a predicate
+        # that merely tests whether a `media` ATTRIBUTE EXISTS on the holder —
+        # the false BLOCK this PR removed twice — passes both phases above, while
+        # a correct page carrying `media=""` or `media="screen"` false-REDs. So
+        # the same mutation, with an UNCONDITIONAL query, must stay GREEN.
+        for benign_value in ('', 'screen', 'all'):
+            benign_holder = (original[:target.start()]
+                             + f'<style media="{benign_value}"'
+                             + original[target.end(1):])
+            assert benign_holder != original, (
+                f"the `media=\"{benign_value}\"` holder mutation did not apply.")
+            accepted = tmp_path / f"holder-{benign_value or 'empty'}.html"
+            accepted.write_text(benign_holder, encoding="utf-8")
+            monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [accepted])
+            try:
+                self.test_every_hero_video_page_letterboxes_for_both_pseudo_classes()
+            except AssertionError as exc:
+                raise AssertionError(
+                    f"the row RED a correct page whose holding sheet says "
+                    f"`media=\"{benign_value}\"` — that value leaves the sheet "
+                    "unconditional for a screen visitor, so this is the false "
+                    f"BLOCK a presence-check predicate reintroduces: {exc}")
+            finally:
+                monkeypatch.setattr(module, "HERO_VIDEO_PAGES", [benign])
 
     def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
         """Both spellings must resolve `object-fit` to `contain` at base scope.
