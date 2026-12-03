@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/cmux.kbg-7860-indicator-1796329562-p3304487-2182b5a9",
+  "_sha": "4424e0d59b1e5e6d2107212995733869ff460e06",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/7860-indicator.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/7860-indicator"
+    },
+    {
+      "kind": "sha",
+      "value": "f906e98aa7a941e6c6addb54fa8a94a3833497c2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/7860-indicator"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1442,
+  "ended_at": 1796331004,
+  "exit_code": 0,
+  "heartbeat_at": 1796331004,
+  "host": "cmux",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "cmux.kbg-7860-indicator-1796329562-p3304487-2182b5a9",
+  "lease_until": 1796367604,
+  "pid": 3304487,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1796329562,
+  "state": "DONE",
+  "tag": "7860-indicator",
+  "worktree": "/home/cmux/tortoise/.worktrees/7860-indicator"
+}
