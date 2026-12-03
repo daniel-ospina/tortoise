@@ -610,9 +610,39 @@ _CEILING_POSTMODIFIER = re.compile(
 #: role and the exemption is refused. This also settles the version-number truncation a
 #: narrower sentence split would have fixed (`as the ceiling for version 2.0 IS separate`,
 #: `as the cap on v2.0 WAS set at 20`) by not depending on the split at all.
-#: ⚠️ RESIDUAL, fail-closed: a postmodifier that names a YEAR or a version
-#: (`as the ceiling for the 2027 contract`) is refused, so that ceiling is not read.
-_CEILING_CARRIES_A_VALUE = re.compile(r"\d")
+#: ⛔ AND IT MUST NOT DEPEND ON A SENTENCE SPLIT (#15045 re-review, P2). The first cut ran the
+#: value test on the sentence-split tail, so EVERY ABBREVIATION in contract prose — `Acme Inc.`,
+#: `Ltd.`, `per Sched. 2` — truncated the tail BEFORE the digit and the fabrication walked
+#: straight back in:
+#:
+#:     "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Inc. at 20."
+#:     -> wrote `12 > 8`, on a sentence that states the ceiling is 20
+#:
+#: The test now reads a bounded window from the marker with NO split at all, which is why the
+#: version/abbreviation class can be closed without a second abbreviation lexicon.
+#:
+#: ⛔ AND A VALUE IS NOT ALWAYS DIGITS (#15045 re-review, P2): `at a hundred seats`, `agreed at a
+#: score`, `at a dozen seats`, `at XX seats`, `agreed at half the pool` all state a DIFFERENT
+#: ceiling with no digit, and `_digitise` only folds number words 0-99. The quantity determiner
+#: and the roman numeral are the two ways a value is written without digits.
+#:
+#: ⚠️ RESIDUAL, fail-closed, and WIDER than "a year or a version" — the earlier text named a
+#: narrower class than the guard refuses, which is how a reader concludes the trade is known when
+#: it is not: ANY reference carrying a number loses the ceiling, so `as the ceiling in section 2`,
+#: `for the 3 sites`, `for the 2027 contract`, `in Q3 2027`, `for the 12-month term` are all
+#: refused. A lost conflict, never a wrong one.
+_CEILING_CARRIES_A_VALUE = re.compile(
+    r"\d"
+    # a quantity determiner or a number noun: `a hundred`, `half`, `a dozen`, `a score`
+    r"|\b(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozen|score"
+    r"|hundred|thousand|million|half|quarter|third)\b"
+    # …or a roman numeral (`at XX seats`)
+    r"|\b[IVXLC]{1,6}\b",
+    re.IGNORECASE)
+#: How far past the marker a value may sit. Bounded, because the test is deliberately blind to
+#: sentence boundaries: a value can be separated from its marker by an abbreviation, and the cost
+#: of the bound is a refused ceiling rather than a fabricated one.
+_CEILING_VALUE_WINDOW = 120
 
 _CEILING_PREDICATE = re.compile(
     r"\b(?:"
@@ -651,14 +681,18 @@ def _ceiling_marker_governs(after: str) -> bool:
     if match is None:
         return False
     rest = after[match.end():]
-    # The part of the sentence that follows the marker. ⛔ SPLIT ON A SENTENCE STOP, NOT ON
-    # ANY FULL STOP (#15045 review, P2): `version 2.0` truncated the "sentence" BEFORE the
-    # predicate that would have refused the grant, so a version number inside the window
-    # turned a correct refusal into a fabrication.
-    sentence = re.split(r"[.!?](?=\s|$)", rest, maxsplit=1)[0]
-    if _CEILING_CARRIES_A_VALUE.search(sentence):
+    # ⛔ THE VALUE TEST RUNS ON THE UNSPLIT WINDOW (#15045 re-review, P2). Splitting first let an
+    # abbreviation (`Inc.`, `Ltd.`, `Sched.`) truncate the tail before the digit, which re-opened
+    # the fabrication through the one spelling contract prose is full of.
+    if _CEILING_CARRIES_A_VALUE.search(rest[:_CEILING_VALUE_WINDOW]):
         # The marker is being given its OWN value here, so it is not describing the figure.
         return False
+    # The part of the sentence that follows the marker, for the PREDICATE test. ⛔ A PLAIN
+    # SENTENCE STOP, NOT `[.!?](?=\s|$)` (#15045 re-review, P3): requiring whitespace after the
+    # stop SILENCED a real ceiling in extracted/OCR text, where a full stop often has no space
+    # (`as the ceiling.The team is growing.`). `version 2.0` no longer needs the narrow split,
+    # because the VALUE TEST above catches its digit without splitting at all.
+    sentence = re.split(r"[.!?]", rest, maxsplit=1)[0]
     if not sentence.replace(")", "").replace(",", "").strip():
         # The marker ends the sentence, or is closed by a parenthetical/commas that carry no
         # words: `… as the ceiling.` / `… as the cap)` / `… as the cap,`.
@@ -863,12 +897,13 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
     # and `_ceiling_marker_governs` for the one exception — which is a FUNCTION and not a
     # lookahead because attachment is not punctuation (#15045).
     if (_PASSIVE_GRANT_AFTER.match(after[:64])
-            # ⛔ 256, NOT 160 (#15045 review, P3 — the residual is pre-existing, but the
-            # window is cheap to widen and `after` is already bounded by the row): a marker
-            # behind a longer postmodifier was cut off and a real ceiling refused. Still
-            # BOUNDED, because a marker a thousand characters later is not a postmodifier of
-            # this figure.
-            and not _ceiling_marker_governs(after[:256])):
+            # ⛔ 160, AND NOT 256 (#15045 re-review, P2). Widening it to 256 to catch a marker
+            # behind a longer postmodifier admitted a FOREIGN marker instead: measured, a marker
+            # 150-199 characters away — introduced by another subject's clause — granted the
+            # exemption and fabricated `12 > 8` where the 160 window abstained. A marker more than
+            # 160 characters from the figure is not a postmodifier of it, which is exactly what
+            # the bound is for; a real ceiling cut off by it is the cheaper error.
+            and not _ceiling_marker_governs(after[:160])):
         return False
     # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
     # plain `search` over 96 characters found a pool noun in an UNRELATED clause —

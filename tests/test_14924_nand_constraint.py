@@ -5302,8 +5302,15 @@ class TestTheCeilingExemptionCannotBeTheFabricationItReplaced:
     ⛔ THE GUARD MOVED AND THIS PARAGRAPH DID NOT (#15045 review, P3): it named a mutant —
     "drop the `(?=\s*(?:[,.;:)]|$))` lookahead" — that `_ceiling_marker_governs` REPLACED, so
     the named mutant no longer existed and these rows passed for a different reason. The rows
-    stay, because they are the class; the mutant they name now is the real one: **drop the
-    `_CEILING_POSTMODIFIER` gate** and the seven fabricate again.
+    stay, because they are the class; the mutant they name now is **drop the
+    `_CEILING_POSTMODIFIER` gate**, and it reddens ONE of the seven — ⛔ not the seven, which this
+    paragraph claimed until a re-review measured it (#15045). The discriminators are spread across
+    three guards: two rows are refused by the VALUE test (`was set at 20`, `stood at 20`), four
+    never matched `_CEILING_POSTMODIFIER` in the first place (`allows`, `requires`, `dictates`),
+    one by `_CEILING_PREDICATE` (`for contractors is separate`), and only the bare-noun row
+    (`as the ceiling figure`) depends on this gate. A mutation count that overstates is the same
+    defect as a pin that cannot fail: it tells the next reader the guard is the only thing between
+    them and the fabrication, when it is not.
     """
 
     CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
@@ -5609,6 +5616,16 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "as the ceiling for version 2.0 is separate.",
         "as the cap on v2.0 was set at 20.",
         "as the ceiling for version 2.0 is 20.",
+        # …an ABBREVIATION truncates a sentence split before the digit, which is why the value
+        # test reads an UNSPLIT window (#15045 re-review, P2). Contract prose is full of these.
+        "as the ceiling agreed by Acme Inc. at 20.",
+        "as the ceiling issued by Acme Ltd. at 20.",
+        "as the ceiling per Sched. 2 at 20.",
+        # …and a VALUE is not always digits: a quantity determiner or a roman numeral states one
+        # too, and `_digitise` only folds number words 0-99 (#15045 re-review, P2).
+        "as the ceiling at a hundred seats.", "as the ceiling agreed at a score.",
+        "as the ceiling at a dozen seats.", "as the ceiling at XX seats.",
+        "as the ceiling agreed at half the pool.",
     )
     #: An ADJECTIVE postmodifier states the ceiling without stating a number, so it grants.
     ADJECTIVAL = (
@@ -5624,14 +5641,75 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         `per` — the prepositions that INTRODUCE a ceiling's value — plus an `-ed` participle
         named a DIFFERENT ceiling in the same sentence and the allocation became the ceiling.
 
-        ⛔ MUTANT: remove `_CEILING_CARRIES_A_VALUE` from `_ceiling_marker_governs` and all
-        seventeen rows mint `12 > 8` again.
+        ⛔ MUTANT: remove `_CEILING_CARRIES_A_VALUE` from `_ceiling_marker_governs` and ALL
+        twenty-five rows mint `12 > 8` again. ⛔ MEASURED, and the two earlier cuts of this
+        paragraph were both wrong in opposite directions: the first said "all seventeen", the
+        second said "FOURTEEN of the twenty-two" and claimed the three `version 2.0` rows still
+        refused because the predicate gate sees `is`/`was` in their tail. They do not — with the
+        value test removed every single row grants, the version rows included. The tail of a
+        `2.0` row is TRUNCATED BY THE SENTENCE SPLIT at the dot inside the number itself —
+        `for version 2.0 is separate.` splits to `for version 2`; `on v2.0 was set at 20.` to
+        `on v2` — which `_CEILING_POSTMODIFIER` admits and in which `_CEILING_PREDICATE` finds no
+        verb, so the predicate that was supposed to refuse it is never reached (measured). The
+        row count is 25, not 22: the three
+        abbreviation rows (`Acme Inc.`, `Ltd.`, `per Sched.`) were added after that sentence was
+        written. A mutation count that overstates is the same defect as a pin that cannot fail —
+        but so is one that UNDERSTATES, which is what "fourteen" did here: it told the next
+        reader four rows survive this guard when none do.
         """
         demand = "Twelve people need access to the Acme licence."
         for marker in self.CARRIES_A_VALUE:
             ceiling = f"The Acme licence has 8 seats reserved {marker}"
             assert check_pair(ceiling, demand, constraints=[self.CAP20]) is None, (
                 f"the marker names its own value, so the figure is an ALLOCATION: {ceiling!r}")
+
+    def test_a_foreign_marker_outside_the_window_never_grants(self) -> None:
+        """⛔ THE WINDOW IS 160 AND MUST NOT GROW (#15045 re-review, P2).
+
+        Widening it to 256 to catch a marker behind a longer postmodifier admitted a marker that
+        is NOT a postmodifier of this figure at all: another subject's clause introduces it, 150-199
+        characters away, and it granted the exemption — fabricating `12 > 8` where the 160 window
+        abstained. A marker farther than 160 characters is not modifying this figure; a real
+        ceiling cut off by the bound is the cheaper error.
+
+        ⛔ MUTANT: change the call site to `after[:256]`.
+        """
+        # ⛔ THE ROW HAS TO LAND IN THE 161-200 BAND AND BE MEASURED THERE, which is where the
+        # two windows disagree (#15045 re-review): at <=160 BOTH grant (pre-existing, and 145 is
+        # inside the bound), and a jump to ~214 leaves the band by a different route. Landing in
+        # it needs a padded filler rather than a repeated one — a first cut of this test used
+        # `filler * n` (107 -> 214), skipped the band, and could not fail for the mutant it names.
+        filler = (" and the vendor's operations team in the Lisbon office handles the paperwork "
+                  "for every renewal cycle")
+        demand = "Twelve people need access to the Acme licence."
+        landed = 0
+        for pad in range(0, 56):
+            row = (f"The Acme licence has 8 seats reserved{filler}{'x' * pad} "
+                   f"has a headcount target that serves as the ceiling.")
+            after = row[row.index("8 seats") + len("8 seats"):]
+            offset = after.index("as the ceiling")
+            if not 161 <= offset <= 200:
+                continue
+            landed += 1
+            assert check_pair(row, demand, constraints=[self.CAP20]) is None, (
+                f"a FOREIGN marker {offset} chars from the figure granted the exemption")
+        assert landed >= 20, f"the rows never reached the 161-200 band (landed={landed})"
+
+    def test_a_missing_space_after_the_stop_does_not_silence_the_ceiling(self) -> None:
+        r"""⛔ EXTRACTED AND OCR TEXT DROP THE SPACE AFTER A FULL STOP (#15045 re-review, P3).
+
+        A split on `[.!?](?=\s|$)` refused `… as the ceiling.The team is growing.`, losing a real
+        `35 > 30` on an input class this module is fed constantly. The split is a plain `[.!?]`
+        again — and it does not re-open `version 2.0`, because the VALUE test reads an unsplit
+        window and its digit is enough to refuse.
+
+        ⛔ MUTANT: restore `[.!?](?=\s|$)` and this row goes silent.
+        """
+        demand = "Thirty-five people need access to the Acme licence."
+        for tail in ("as the ceiling.The team is growing.", "as the ceiling. The team is growing."):
+            ceiling = f"The Acme licence has 30 seats reserved {tail}"
+            assert check_pair(ceiling, demand, constraints=[self.CAP]) is not None, (
+                f"a missing space after the stop silenced a real ceiling: {ceiling!r}")
 
     def test_an_adjectival_postmodifier_still_states_the_ceiling(self) -> None:
         demand = "Thirty-five people need access to the Acme licence."
