@@ -17503,32 +17503,6 @@ def _css_strings_blanked(css: str) -> str:
     return _CSS_STRING_RE.sub(lambda m: " " * len(m.group(0)), css)
 
 
-def _has_raw_bang(blanked: str) -> bool:
-    r"""`True` when `blanked` holds a `!` that is a DELIM-TOKEN.
-
-    `blanked` must already have had its strings replaced (`_css_strings_blanked`),
-    so a `!` surviving here is STRUCTURE. It is a DELIM-TOKEN — and therefore
-    fatal to the `<selector-list>` (css-syntax-3 §8.1) — only when it is NOT
-    escaped. A backslash-escaped `\!` that CONTINUES an ident is a valid ident
-    code point (§4.3.7), so the rule parses and the ENGINE KEEPS IT; a dangling
-    `\!` (nothing to continue) is fatal — see the loop in `_bang_is_fatal`.
-
-    ⛔ THIS DISTINCTION IS THE DIFFERENCE BETWEEN A SKIP AND A FALSE PASS (#15049
-    review 28, finding 1, MEASURED). Measured with Chromium at `62e5917a16`:
-    `[data-x=a\!b]:fullscreen, #video:fullscreen { object-fit: cover }` keeps
-    the rule (`cssRules` n=1, serialised `[data-x="a!b"]:fullscreen, …`), while
-    `#video:fullscreen!important, #video:fullscreen` drops it (n=0). Skipping on
-    ANY `!` swallowed the first and reported `contain` over a live `cover`.
-
-    Backslash PARITY, not presence: `\\!` is a `\` escaped by a `\`, leaving the
-    `!` RAW, while `\\\!` re-escapes it. Only an ODD run escapes the `!`.
-    """
-    for index, char in enumerate(blanked):
-        if char == "!" and _is_raw_bang_at(blanked, index):
-            return True
-    return False
-
-
 def _is_unescaped_at(text: str, index: int) -> bool:
     """Is the character at `index` UNESCAPED (an ODD backslash run escapes it)?"""
     backslashes = 0
@@ -17632,7 +17606,7 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
     before asking, because the answer is the same with or without a `!` and this
     early-return could not express that. Each is declared:
 
-    What counts as RAW is `_has_raw_bang`'s question, not this one: an ESCAPED
+    What counts as RAW is `_is_raw_bang_at`'s question, not this one: an ESCAPED
     `\!` that CONTINUES an ident is a valid ident code point (§4.3.7), the rule
     is KEPT, and skipping it would swallow a later competitor (#15049 review 28,
     finding 1). The DANGLING form is fatal — see the loop below.
@@ -17700,7 +17674,11 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
                 previous = structural[cursor:cursor + 1]
                 continues_ident = bool(previous) and (
                     previous.isalnum() or previous in "-_")
-                starts_ident = bool(previous) and previous in ",>+~("
+                # The characters that can INTRODUCE an ident: a member/
+                # selector separator (`(`, `,`), an id/class/pseudo/
+                # namespace sigil, or the nesting `&`. Combinators do NOT:
+                # `, + \\!x` builds no rule in Chrome (measured).
+                starts_ident = bool(previous) and previous in ",(.#:|&"
                 if brackets == 0 and not (continues_ident or starts_ident):
                     return True
                 if enclosing:
@@ -19179,6 +19157,16 @@ class TestHeroVideoFullscreenLetterboxes:
       competitor at equal specificity) — PRE-EXISTING, identical at base. It is
       the same "this reader does not unescape identifiers" limit as the
       escaped-pseudo-class residual below; closing it needs an unescape pass.
+    * ⚠️ A `:is()`/`:where()` MEMBER THAT ONLY **MENTIONS** A SPELLING IS STILL
+      CREDITED (`_has_only_fullscreen_state` blanks the call when a spelling
+      appears anywhere in its arguments). Measured in Chrome:
+      `#video:is(:fullscreen:hover)` keeps a selector that matches NO element
+      (`matchesHero = false`) while this reader credits `contain`, so
+      `#video:is(:fullscreen:hover, :-webkit-full-screen:hover) { object-fit:
+      contain }` over the inline `cover` page reports both spellings `contain`
+      and the row goes GREEN with the crop live. PRE-EXISTING (identical before
+      this PR) and owned by #15133, whose fix is member-level reduction in the
+      CREDITING arm — a different seam from the `!`/escape arm this PR hardens.
     * `_css_strings_blanked` decides where a string ENDS with a regex that also
       treats a quote preceded by a backslash as an OPENER, so a prelude such as
       `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
@@ -19544,6 +19532,24 @@ class TestHeroVideoFullscreenLetterboxes:
             "a TOP-LEVEL `\\!` starts a valid ident, the rule keeps its "
             "fullscreen member and matches the hero — got "
             f"{_fullscreen_object_fit_declarations(_escaped_top_level)}.")
+        # ⛔ AND THE IDENT INTRODUCERS ARE PINNED ONE BY ONE (#15049 review 38,
+        # P3, MEASURED): `#`, `.`, `:` and `&` can all BEGIN an ident, so an
+        # escaped `!` after them is NOT dangling — Chrome keeps `#\!x` and `.\!x`
+        # and the rule matches the hero. A COMBINATOR cannot: `, + \!x` builds
+        # no rule (measured), so it stays refused.
+        for _introducer, _expect_credit in (("#", True), (".", True),
+                                           (":", True), ("+", False)):
+            _sheet = ("<style>#video:is(:fullscreen!important, :fullscreen), "
+                      f"{_introducer}\\!x {{ object-fit: contain }}</style>")
+            _got = _fullscreen_object_fit_declarations(_sheet)
+            if _expect_credit:
+                assert _got == {":fullscreen": ("contain", None)}, (
+                    f"`{_introducer}\\!x` begins a legal ident, so the rule "
+                    f"keeps its fullscreen member — got {_got}.")
+            else:
+                assert _got == {}, (
+                    f"`{_introducer}\\!x` introduces nothing an engine can "
+                    f"parse, so the rule is coverage for nothing — got {_got}.")
         _escaped_dangling_only = (
             "<style>#video:is(:fullscreen)\\! "
             "{ object-fit: contain }</style>")
@@ -19741,9 +19747,10 @@ class TestHeroVideoFullscreenLetterboxes:
         # `contain` over a live `cover`. So the arm must NOT skip a prelude whose
         # only `!` is escaped. ⛔ THIS ROW IS THE ONE THAT DISCRIMINATES THE
         # ESCAPE, and the mutant is `_is_raw_bang_at` — make it `return True` and
-        # it REDs, reporting `contain` instead of `cover`. (`_has_raw_bang` alone
-        # is NOT the mutant: it is a fast path, and the loop re-checks parity, so
-        # reverting only it changes nothing — #15049 review 30, P3.)
+        # it REDs, reporting `contain` instead of `cover`. (The loop's own parity
+        # check is the sole decider — there is no separate fast path to revert,
+        # since the raw-bang early return was removed to make the ESCAPE scan
+        # reachable — #15049 reviews 30/37.)
         assert _fullscreen_object_fit_declarations(
             "#video:fullscreen { object-fit: contain }\n"
             "[data-x=a\\!b]:fullscreen, #video:fullscreen "
