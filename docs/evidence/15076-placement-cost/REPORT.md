@@ -68,7 +68,7 @@ The two tag helpers exist to make two **order-invisible** defects pinnable:
 
 ## 3. The proof (re-runnable: `measure.py`, `--pages`, `--width`)
 
-```
+```text
 differential: 20000 seeded random pages
   mismatches=0 (pages with page_limit=10961) in 2.2s
 

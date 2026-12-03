@@ -46,8 +46,8 @@ them. Nothing below depends on those files; every load-bearing branch is stated 
 | 30 000 rows / 15 000 scattered pairs (worst travel) | 74.883 s (re-measured 74.9 s) |
 
 **Why `n` is not exotic.** `_recall_state` builds its pool as `tortoise/sdk.py:51205` —
-`        pool = max(limit * 3, 30)` — and `limit` is bounded at `tortoise/sdk.py:51175` —
-`        if limit < 1 or limit > 10000:` — so **30 000 is the widest reachable pool** and a single chain
+`pool = max(limit * 3, 30)` — and `limit` is bounded at `tortoise/sdk.py:51175` —
+`if limit < 1 or limit > 10000:` — so **30 000 is the widest reachable pool** and a single chain
 there spends 158 s against the **10 s** bound pinned by #3834. The existing regression pin only goes to
 `n = 300` (`tests/test_14721_superseded_never_outranks.py:375` —
 `def test_a_large_pool_resolves_within_the_wait_bound():`), where the quadratic term is invisible
@@ -100,7 +100,7 @@ verbatim in meaning:
 
 New mechanism, exactly as validated:
 
-```
+```text
 nxt, prv : index-linked list over ann, head = 0
 tag[i]   : strictly increasing along the list, page-relative order key
 edge     : the index of the row currently at position page_limit-1
@@ -112,7 +112,7 @@ row index k : a position in ``ann``; its successor's row index is ``s = where[su
 the validated prototype (stated here in full, with its clamp and both gates — a `/tmp` path is not an
 authority a dispatched builder can read, since the child's `/tmp` did not contain it):
 
-```
+```text
 if page_limit is None or page_limit >= n:  edge = None   # no page is being cut
 elif page_limit <= 0:                     edge = -2      # nothing served: guard always fires
 else:                                     edge = page_limit - 1
@@ -382,8 +382,8 @@ exit": read the remaining issues, fix the plan, **re-run the review cycle**, and
 work bounds and both fan-in relabel counts). It returned **5 findings, none a design defect**, all
 verified at source and applied here:
 
-1. **P1 — the tail pin as written could pass on the mutant it exists to kill.** `_tag_between(tag, s, -1)
-   > tag[s]` is satisfied by the mutant whenever `s` is not the last index (verified: correct and mutant
+1. **P1 — the tail pin as written could pass on the mutant it exists to kill.**
+   `_tag_between(tag, s, -1) > tag[s]` is satisfied by the mutant whenever `s` is not the last index (verified: correct and mutant
    both return `2 * SPACE` at `s = 0`). Corrected to the fixture `s = len(tag) - 1` and an **equality**
    assertion, and the order-silent tail mutant is now ALSO caught at page level by the
    **no-two-rows-share-a-key** assertion on both fan-in pages (36 / 134 duplicate tags measured on it
