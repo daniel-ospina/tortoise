@@ -306,6 +306,34 @@ def _bash_fn_char_start(text: str, name: str) -> int:
     first, _last = _bash_fn_line_span(lines, name)
     return sum(len(ln) for ln in lines[:first])
 
+#: Characters after which a `#` BEGINS a word, and therefore a comment. GNU Bash Reference
+#: Manual §3.1.3: "a word beginning with `#` introduces a comment. A word begins at the
+#: beginning of a line, after unquoted whitespace, or after an operator."
+_COMMENT_AFTER = (" ", "\t", ";", "|", "&", "(", "{")
+
+
+def _hash_begins_a_word(pending: str, line: str) -> bool:
+    """True when `line`'s leading `#` starts a WORD — i.e. bash reads it as a comment.
+
+    ⛔ BASH'S RULE IS PER-WORD, NOT PER-LINE (#15023 review, P1 — MEASURED, a FALSE
+    PASS). `line.strip().startswith("#")` is the LINE rule, and it is wrong exactly where
+    a DELETED backslash-newline glues the `#` onto the previous word: with the step
+    written as
+
+        _t=1\
+        #; bash .github/scripts/auto-file-issue.sh resolve --title "$drift_title" --why x
+
+    bash deletes the pair, reads `_t=1#; bash …` — the `#` begins NO comment, so the
+    resolve RUNS (verified: the shell printed its own sentinel). A line rule discards the
+    line, the pin reports GREEN, and `origin/main`'s own pin catches the same mutant — so
+    it is a regression, not a residual. Ambiguity resolves to JOIN: over-joining can only
+    over-RED (category B), while dropping a line hides a resolve (category A).
+    """
+    if not line.strip().startswith("#"):
+        return False
+    return pending == "" or pending.endswith(_COMMENT_AFTER)
+
+
 def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     """Join the step's `\\` continuations, keeping each logical line's FIRST index.
 
@@ -322,7 +350,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     buf, start = "", None
     for i, ln in enumerate(lines):
-        if ln.strip().startswith("#"):
+        if _hash_begins_a_word(buf, ln):
             # ⛔ A BASH COMMENT ENDS AT ITS OWN LINE even with a trailing `\\`,
             # so it must not swallow the next physical line — that is the P2
             # false PASS this branch exists to close. Flush any pending join
@@ -2862,8 +2890,14 @@ class TestARedReadingStillFailsLoudly:
         """
         lines = _script().splitlines()
 
+        # ONE join, shared by the entry-point scan AND the taint body scan. Re-deriving a
+        # body from RAW lines gave the comment rule a second, divergent implementation
+        # (`ln.strip().startswith("#")`, the LINE rule), so the wrapper route re-opened the
+        # same false pass this scan closes.
+        _logical = _step_logical_lines(lines)
+
         def _logical_lines() -> list[tuple[int, str]]:
-            return _step_logical_lines(lines)
+            return _logical
 
         start, end = _green_arm_line_span(lines)
 
@@ -2912,10 +2946,12 @@ class TestARedReadingStillFailsLoudly:
             # alert) taint a helper that resolves nothing, so a legitimate red-arm call was
             # reported as "a ledger resolve is reachable from a RED reading". BOTH readers
             # of a body go through this — the direct scan below AND the fixpoint's
-            # helper-name scan, which carried the identical flaw one round later. Same skip
-            # `_logical_lines` applies to the step: a comment ends at its own line.
-            return "\n".join(ln for ln in lines[a:b + 1]
-                             if not ln.strip().startswith("#"))
+            # helper-name scan. It reads the SAME `_logical` the entry-point scan reads, so
+            # the comment rule has ONE implementation: a second, raw-line copy is how the
+            # mid-word `#` false pass came back through the wrapper route.
+            return "\n".join(text for i, text in _logical
+                             if a <= i <= b
+                             and not text.lstrip().startswith("#"))
 
         def _mentions_resolve(txt: str) -> bool:
             return _mentions_a_ledger_resolve(txt)
@@ -3204,3 +3240,25 @@ class TestTheStepScanIsReadLikeBash:
     def test_a_fi_that_does_not_parse_is_an_assertion_not_a_skip(self):
         with pytest.raises(AssertionError, match="does not parse"):
             _green_arm_line_span(['if [ "${RC:-}" = "0" ]; then', "fi && echo oops"])
+
+    def test_a_hash_glued_mid_word_is_NOT_a_comment(self):
+        r"""A deleted backslash-newline glues the `#` onto the previous WORD.
+
+        GNU Bash Reference Manual §3.1.3: a word BEGINS at the start of a line, after
+        unquoted whitespace, or after an operator. `_t=1\` ⏎ `#; … resolve …` therefore
+        has no comment at all — bash runs the resolve. Reading the line as a comment
+        dropped it and the pin reported GREEN (MEASURED; `origin/main` caught it).
+        """
+        joined = _step_logical_lines(["x=1\\", "#; resolve_ledger t"])
+        assert len(joined) == 1, (
+            "the `\\`-newline pair is DELETED, so `#` lands immediately after `x=1` — it "
+            "begins no word, so bash does not treat the line as a comment and must not "
+            "be discarded here")
+        assert joined[0] == (0, "x=1#; resolve_ledger t")
+
+    def test_a_hash_after_whitespace_is_a_comment(self):
+        r"""The control: `#` after a SPACE does begin a word, so the line is a comment."""
+        joined = _step_logical_lines(["x=1 \\", "#; resolve_ledger t"])
+        assert len(joined) == 2, (
+            "a `#` after unquoted whitespace begins a word, so it IS a comment and must "
+            "stay its own line — over-joining here would over-red a genuine comment")
