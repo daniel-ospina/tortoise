@@ -19563,16 +19563,18 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "the tortoise half was enabled off a host map that was never "
             "compared (no answer from the subdomain)")
 
-    # ⛔ THE STATUS READ'S *SHAPE*, NOT ITS SPELLING. `.` never crosses a line,
-    # so the argument run is spelled `\\[\s\S]` (a `\`+newline continuation,
-    # which swallows the newline with it) or any non-backslash character — never
-    # a bare newline. See `_status_read_span` for the three CORRECT spellings the
-    # token this replaced refused.
+    # ⛔ THE STATUS READ'S *SHAPE*, NOT ITS SPELLING. This pins only WHERE the
+    # substitution OPENS (`<NAME>=[optional "]$( optional-ws curl`); where it
+    # CLOSES is found by `_closing_paren`, which scans with quote and NESTING
+    # state. An argument RUN cannot decide that: `(?:\\[\s\S]|[^\\\n])*?` has to
+    # guess which `)` ends the substitution, so a line carrying a SECOND command
+    # after it matched WHOLE and the drive replaced the compound line, silently
+    # DELETING the other read instead of refusing a body it cannot model
+    # (measured at PR #15044's review). See `_status_read_span` for the correct
+    # spellings the token this replaced refused.
     _STATUS_READ = re.compile(
         r'(?m)^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
-        r'(?P<quote>"?)\$\(curl'
-        r'(?P<args>(?:\\[\s\S]|[^\\\n])*?)'
-        r'\)(?P=quote)[ \t]*$')
+        r'(?P<quote>"?)\$\([ \t]*curl(?=[ \t\\])')
 
     def _status_read_span(self, body: str) -> tuple[str, str, str]:
         """(the whole line, its indent, its variable name) for the status read.
@@ -19597,18 +19599,45 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 
         ⛔ WHICH LINE: the step carries MORE THAN ONE `$(curl …)` assignment
         (`HOP=` reads the tortoise host, and that is a different question), so the
-        span is the one that TARGETS THE CANONICAL URL. Selecting the first
-        generic match would grade the wrong line — measured before this was
-        added: the anchor picked `HOP=$(curl … https://tortoise.premiselabs.co/ …)`
-        and rewrote the propagation read instead of the product-page read.
+        span is selected by the PROPERTY — the one that TARGETS THE CANONICAL URL —
+        not by document order. At this head document order happens to agree (the
+        product-page read is the FIRST `$(curl …)` assignment in the step), so
+        order is deliberately NOT the reason: the property is what keeps grading
+        the product-page read if the step is reordered or a read is added above
+        it, and an unfiltered anchor would rewrite whichever `$(curl …)` came
+        first — `HOP=` is equally a candidate.
+
+        ⛔ A TRAILING COMMENT IS PART OF A CORRECT LINE, so it is excluded from the
+        span rather than refused (measured: `… || true) # note (see above)` red
+        the no-op-guard assertion, whose message then claimed the guard was
+        gone). A SECOND COMMAND on the same line is NOT modelled — the drive
+        rewrites one read — so it is refused with a message that says the TEST
+        cannot span the line, never one that says the workflow is wrong.
         """
-        matches = list(self._STATUS_READ.finditer(body))
-        assert matches, (
+        opens = list(self._STATUS_READ.finditer(body))
+        assert opens, (
             "the `Host preflight` status read is no longer a `<NAME>=$(curl …)` "
             "assignment (any curl-legal spelling, quoted or continued), so this "
             "test cannot find what it must rewrite — it would otherwise patch a "
             f"body it does not understand and grade nothing: "
             f"{[ln for ln in body.splitlines() if 'curl' in ln]!r}")
+
+        # (the open-match, the whole substitution, what follows it on its last
+        # line) for every `$(curl …)` assignment whose `)` could be located.
+        spans: list[tuple[re.Match[str], str, str]] = []
+        for opened in opens:
+            end = self._closing_paren(body, opened.end())
+            if end is None:
+                continue  # unterminated — not a candidate, and never a crash
+            if opened.group("quote"):
+                if not body.startswith(opened.group("quote"), end):
+                    continue
+                end += 1
+            spans.append(
+                (opened, body[opened.start():end],
+                 body[end:].split("\n", 1)[0]))
+        spanned = [entry for entry in spans
+                   if re.fullmatch(r"[ \t]*(?:#.*)?", entry[2])]
         # ⛔ THE REST OF THE PRECONDITION IS SEMANTIC, NOT SPELLING. The variant body
         # below hardcodes this URL and relies on the retry loop's success guard, so
         # both are asserted on the MATCHED line — and NOT the rest of its spelling,
@@ -19629,28 +19658,78 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             r'(?m)^\s*CANONICAL_PRODUCT_URL="(https://[^"]+)"\s*$', body)
         literal = f'"{canonical.group(1)}"' if canonical else None
         targets = ('"$CANONICAL_PRODUCT_URL"', '"${CANONICAL_PRODUCT_URL}"')
-        match = next(
-            (candidate for candidate in matches
-             if any(form in candidate.group(0) for form in targets)
-             or (literal is not None and literal in candidate.group(0))),
-            None)
-        old = match.group(0) if match is not None else ""
-        assert match is not None, (
-            "no `$(curl …)` assignment in `Host preflight` targets the canonical "
-            "product URL — neither `$CANONICAL_PRODUCT_URL` nor the identical "
-            "literal that step binds"
-            f"{f' ({literal})' if literal else ''} — so the variant body this test "
-            "substitutes would fetch a different URL and grade nothing: "
-            f"{[m.group(0) for m in matches]!r}")
+
+        def _targets(entry: tuple[re.Match[str], str, str]) -> bool:
+            text = entry[1]
+            return (any(form in text for form in targets)
+                    or (literal is not None and literal in text))
+
+        chosen = next((entry for entry in spanned if _targets(entry)), None)
+        if chosen is None:
+            # A read that targets the URL but whose line carries MORE THAN ONE
+            # command is refused for what THE TEST cannot do — never with a message
+            # that asserts a defect in a correct workflow.
+            compound = next((entry for entry in spans if _targets(entry)), None)
+            if compound is not None:
+                raise AssertionError(
+                    "the `Host preflight` status read that targets the canonical "
+                    "URL carries MORE THAN ONE command on its line, and this drive "
+                    "rewrites exactly one status read — replacing the substitution "
+                    "alone would leave a body it never grades: "
+                    f"{compound[1]!r}")
+            raise AssertionError(
+                "no `$(curl …)` assignment in `Host preflight` targets the canonical "
+                "product URL — neither `$CANONICAL_PRODUCT_URL` nor the identical "
+                f"literal that step binds{f' ({literal})' if literal else ''} — so "
+                "the variant body this test substitutes would fetch a different URL "
+                f"and grade nothing: {[entry[1] for entry in spans]!r}")
+        opened, old, _rest = chosen
         unquoted = old.rstrip()
-        if match.group("quote"):
+        if opened.group("quote"):
             unquoted = unquoted[:-1].rstrip()
         unquoted = re.sub(r"[ \t]*\\\n[ \t]*", " ", unquoted)
         assert re.search(r"\|\|\s*(?:true|:)\s*\)$", unquoted), (
             "the `Host preflight` status read no longer ends in a no-op success "
             "guard (`|| true` or `|| :`), which the retry loop depends on — "
             f"without one a failed attempt ends the step under `bash -e`: {old!r}")
-        return old, match.group("indent"), match.group("name")
+        return old, opened.group("indent"), opened.group("name")
+
+    @staticmethod
+    def _closing_paren(body: str, start: int) -> int | None:
+        """Index just past the `)` that CLOSES the `$(` opened before `start`.
+
+        Quote- and nesting-aware, so a `)` inside a quoted argument (a `-w`
+        format, a URL) or inside a nested `$( … )` does not end the substitution
+        early — the two shapes a flat argument RUN gets wrong in opposite
+        directions: it stops at the first `)` (truncating the span) or, with an
+        end-of-line anchor, runs to the LAST one (swallowing a second command).
+        Returns None when the substitution is unterminated.
+        """
+        depth = 1
+        quote = ""
+        index = start
+        while index < len(body):
+            char = body[index]
+            if quote == "'":
+                if char == "'":
+                    quote = ""
+            elif quote == '"':
+                if char == "\\":
+                    index += 1
+                elif char == '"':
+                    quote = ""
+            elif char == "\\":
+                index += 1
+            elif char in "'\"":
+                quote = char
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+            index += 1
+        return None
 
     def test_the_status_read_anchor_accepts_every_correct_spelling(self) -> None:
         """The anchor above pins the PROPERTY; it must not be re-narrowed to a token.
@@ -19663,8 +19742,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         here; the cheapest way to clear it is to weaken the guard, which is how the
         finding was produced in the first place.
 
-        This assertion is what keeps the anchor widened: re-pin any of the five
-        spellings and it reds.
+        This assertion is what keeps the anchor widened: re-pin any of the seven
+        spellings it accepts and it reds. The three below the variant table are the
+        complement — what a widened anchor must still REFUSE, and with an honest
+        message.
         """
         body = _deploy_step("Host preflight").get("run") or ""
         old, indent, name = self._status_read_span(body)
@@ -19698,6 +19779,38 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
                 "been re-narrowed to a token, so a correct re-spelling of this "
                 "workflow would red a required check with an untrue message")
             assert got_name == ("PRODUCT_CODE" if label == "renamed" else name)
+
+        # ⛔ TWO MORE CORRECT SPELLINGS, measured at PR #15044's review, and one
+        # shape that is OUTSIDE the drive's model. The first two must SPAN, and the
+        # second one's span must EXCLUDE the comment the drive does not own; the
+        # third must refuse for what the TEST cannot do, never with a message that
+        # asserts a defect in a workflow that is correct.
+        spaced = f"{indent}{name}=" + args.replace("$(curl", "$( curl", 1)
+        assert self._status_read_span(body.replace(old, spaced)) == (
+            spaced, indent, name), (
+            "`$( curl … )` — a space after the substitution's opening paren, which "
+            "bash accepts — is refused: the anchor is still pinned to the `$(curl` "
+            "TOKEN, and its message claims it takes 'any curl-legal spelling'")
+        commented = f"{old}  # note (see above)"
+        assert self._status_read_span(body.replace(old, commented)) == (
+            old, indent, name), (
+            "a TRAILING COMMENT on the status-read line breaks the span or the "
+            "no-op-guard assertion — the comment is not part of the command, and "
+            "the guard message must not claim `|| true` was removed")
+        compound_line = (
+            f"{old}; SECOND=$(curl -s -o /dev/null -w '%{{http_code}}' "
+            '"$CANONICAL_PRODUCT_URL" || true)')
+        # (`pytest` is deliberately not imported — see the module's import block.)
+        refusal = ""
+        try:
+            self._status_read_span(body.replace(old, compound_line))
+        except AssertionError as error:
+            refusal = str(error)
+        assert "MORE THAN ONE command" in refusal, (
+            "a line carrying a SECOND command after the status read was not "
+            "refused for the limit of this drive — the drive rewrites one read, so "
+            "it must say so rather than assert a defect in a correct workflow: "
+            f"{refusal!r}")
 
     def test_the_stub_models_curls_write_out_so_a_stdout_capture_body_passes(
         self, tmp_path: Path,
