@@ -372,10 +372,10 @@ corpus rather than quoting it.
 ### 7b. Before → after per median document, with the arithmetic shown
 
 1. the re-sent embed region is **solved** per S4 call: `23,176.0` (provider `prompt_tokens`
-   per call) − `8,562` (the S4 static render) − `2,109.5` (S1's story, re-sent) − `93` (the
+   per call) − `8,593` (the S4 static render) − `2,078.5` (S1's story, re-sent) − `93` (the
    #10311 untrusted-data envelope) = **12,411.5** tokens (this bundle prints `12,412` — the
    same solve at whole-token precision). Every term is subtracted because each is charged to
-   its OWN row in §1; omitting the last two gives 14,614.0, **which is not this region**.
+   its OWN row in §1; omitting the last two gives 14,583.0, **which is not this region**.
 2. S4 takes **1.14** calls per document over 50 documents ⇒
    `12,411.5 × 1.14` = **14,149.1 tokens/document** (§4a's 14,149 is the same quantity at
    that display precision);
