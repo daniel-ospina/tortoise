@@ -2019,6 +2019,79 @@ def test_a_LOG_half_failure_does_not_DISPLACE_the_crash_token(tmp_path):
     assert status["reason"] == "entry_failed", status
 
 
+def test_a_SPOOL_half_RAISE_survives_the_next_pass(tmp_path):
+    """The spool's OTHER crash path — an exception escaping `flush_spool` — is held too.
+
+    `run_sweep`'s `except Exception` arm persists `{"error": "<Type>: <msg>"}` — the
+    actionable TEXT, which can never be a TOKEN, so `_SPOOL_HOLD_REASONS` could not
+    match it and the next no-evidence pass erased it. That is the identical
+    "survives one interval" rule the rest of this hold exists to enforce, on the one
+    spool-half failure that carries the cause. Measured before the fix: pass1
+    `{ok: false, reason: 'OSError: …'}`, pass2 `{filed: 0, attempted: 0,
+    held_by_backoff: 1}` -> `{ok: true, reason: null}`, while the `entry_failed`
+    control was held.
+
+    MUTATION THAT REDS THIS: drop the `spool_raised` marker (payload key, the hold's
+    `or prior.get("spool_raised")`, or `"raised": True` on the arm) -> the second
+    write clears it.
+    """
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    raised = {"ok": False,
+              "log": {"ok": True, "errors": [], "shipped": 0},
+              "spool": {"error": "OSError: [Errno 28] No space left on device",
+                        "raised": True}}
+    write_sweep_status(raised, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, status
+    assert status["spool_raised"] is True, status
+
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False, "the spool-half raise survived one interval only"
+    assert "OSError" in str(status["reason"]), status
+
+
+def test_a_FUTURE_held_at_does_not_pin_the_red(tmp_path):
+    """The age test is two-sided: a stamp from the FUTURE releases, it does not hold.
+
+    A one-sided `now - at <= MAX` is satisfied for the whole distance by a stamp in
+    the future, so a backwards clock step, a hand-edited record or one copied from
+    another box held `store-sync FAILED (entry_failed)` indefinitely on a REPAIRED
+    box — the false-BLOCK direction the bound exists to remove. The same tree already
+    guards the future side (`_flush_one`: "the safe reading of an unusable window is
+    'retry now'").
+
+    MUTATION THAT REDS THIS: `return (time.time() - at) <= _HOLD_MAX_AGE_SECONDS`
+    -> the second write keeps the red.
+    """
+    import time as _time
+
+    from tortoise.store_sync import write_sweep_status
+
+    cursor = tmp_path / "store-sync"
+    write_sweep_status({"ok": False, "log": {"ok": True, "errors": [], "shipped": 0},
+                        "spool": {"filed": 0, "attempted": 2, "error": "entry_failed"}},
+                       cursor)
+    record = json.loads((cursor / "sweep-status.json").read_text())
+    assert record["ok"] is False
+
+    # A stamp a LONG way in the future (a backwards clock step, say).
+    record["held_at"] = _time.time() + 10 * 365 * 24 * 3600
+    (cursor / "sweep-status.json").write_text(json.dumps(record), encoding="utf-8")
+
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    write_sweep_status(quiet, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is True, (
+        f"a future stamp held the red for ever on a repaired box: {status}")
+    assert status["reason"] is None, status
+
+
 def test_a_benign_per_file_refusal_cannot_MASK_the_crash(tmp_path):
     """`errors[0]` used to win over `spool.error` for a routine, unactionable refusal.
 

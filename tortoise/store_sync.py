@@ -340,7 +340,7 @@ def run_sweep(
                 )
                 _record_spool_outcome(receipt, summary_obj)
         except Exception as exc:  # a broken spool must not kill the log half
-            receipt["spool"] = {"error": f"{type(exc).__name__}: {exc}"}
+            receipt["spool"] = {"error": f"{type(exc).__name__}: {exc}", "raised": True}
             receipt["ok"] = False
     # ── #6388: the THIRD substrate ───────────────────────────────────────────
     # `~/.tortoise/session-events/` — the day-addressed JSONL `reflect-hook`
@@ -816,12 +816,21 @@ def _hold_is_fresh(held: dict) -> bool:
     writer always stamps one, so an absent one is corrupt, and the bounded failure
     mode is the safe one (the next crash re-arms within one sweep). The verdict is
     cheap to re-arm and expensive to pin.
+
+    ⛔ The test is TWO-SIDED. A stamp in the FUTURE would satisfy a one-sided age
+    test for its whole distance, so a backwards clock step, a hand-edited record or
+    a record copied from another box would hold `store-sync FAILED (entry_failed)`
+    indefinitely on a REPAIRED box — the false-BLOCK direction this bound exists to
+    remove. The same tree already guards the future side elsewhere (`_flush_one`:
+    "the safe reading of an unusable window is 'retry now'"); the fleet's
+    `READ_PERSIST_FUTURE_SKEW_MS` drops a future stamp rather than trusting it.
     """
     try:
         at = float(held.get("held_at") or held.get("at"))
     except (TypeError, ValueError):
         return False
-    return (time.time() - at) <= _HOLD_MAX_AGE_SECONDS
+    age = time.time() - at
+    return 0 <= age <= _HOLD_MAX_AGE_SECONDS
 
 
 def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
@@ -867,13 +876,15 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         # `{filed: 0, attempted: 0, held_by_backoff: 1}` -> `{ok: true, reason:
         # null}` with the crashing entry still unfiled. The log reason is re-derived
         # on the next sweep anyway, so resolving the spool crash first loses nothing.
-        # Only the hold's OWN tokens are hoisted: benign/events precedence below is
-        # untouched, and a non-crash `spool.error` (e.g. a raw exception message)
-        # still loses to a log verdict as before.
+        # Only the hold's OWN verdicts are hoisted — its token, and a spool-half
+        # RAISE (see `spool_raised` in the payload): benign/events precedence below
+        # is untouched, and a non-crash `spool.error` still loses to a log verdict.
         spool_error = None
         if receipt.get("ok") is False:
             _spool = receipt.get("spool")
-            if isinstance(_spool, dict) and str(_spool.get("error")) in _SPOOL_HOLD_REASONS:
+            if isinstance(_spool, dict) and (
+                    str(_spool.get("error")) in _SPOOL_HOLD_REASONS
+                    or _spool.get("raised")):
                 spool_error = _spool.get("error")
         reason = (spool_error
                   or log.get("worker_status")
@@ -936,6 +947,18 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
             # completion, which is a heartbeat, not a status.
             "ok": bool(receipt.get("ok")),
             "reason": reason,
+            # ⛔ A SPOOL-HALF RAISE IS ITS OWN VERDICT CLASS, and it must survive the
+            # next pass or it dies on the exact "one interval" rule the rest of this
+            # hold exists for. `run_sweep`'s `except Exception` arm above persists the
+            # exception TEXT as the reason (`OSError: [Errno 28] No space left on
+            # device`), which can never be a TOKEN — so `_SPOOL_HOLD_REASONS` cannot
+            # match it and the very next no-evidence pass ERASED it (measured: pass1
+            # `{ok: false, reason: 'OSError: …'}`, pass2 `{filed: 0, attempted: 0,
+            # held_by_backoff: 1}` -> `{ok: true, reason: null}`, while the control
+            # with `entry_failed` was held). The flag is what lets the reader carry it
+            # WITHOUT weakening the set that gates token-based carries.
+            "spool_raised": bool(isinstance(receipt.get("spool"), dict)
+                                 and receipt["spool"].get("raised")),
             "shipped": log.get("shipped", 0),
             "at": time.time(),
         }
@@ -1122,7 +1145,19 @@ def write_sweep_status(receipt: dict, cursor_dir: Path | str | None) -> None:
         if no_evidence or waiting > 0:
             prior = _prior_failure(target)
             if (prior is not None
-                    and str(prior.get("reason")) in _SPOOL_HOLD_REASONS
+                    and (str(prior.get("reason")) in _SPOOL_HOLD_REASONS
+                         # ⛔ A spool-half RAISE (`run_sweep`'s `except Exception` arm)
+                         # persists the exception TEXT — `OSError: [Errno 28] No space
+                         # left on device` — which can never be a TOKEN, so the set
+                         # above cannot match it and the next quiet pass ERASED it.
+                         # Measured: pass1 `{ok: false, reason: 'OSError: …'}`, pass2
+                         # `{filed: 0, attempted: 0, held_by_backoff: 1}` ->
+                         # `{ok: true, reason: null}`, while the `entry_failed`
+                         # control was held. Carried on its own marker rather than by
+                         # widening the set, which would also carry LOG tokens — and
+                         # those are correctly refused, because the log half
+                         # re-derives its own reason on every sweep.
+                         or prior.get("spool_raised"))
                     and _hold_is_fresh(prior)):
                 held = prior
         if held is not None:

@@ -293,6 +293,11 @@ verdict never implies data loss and never blocks a retry; it only stops the
     whose `.meta.json` were undecodable. A receipt whose spool half never ran at all
     (`--no-spool`, a consent `declined`) is the same no-evidence case and is covered
     by the same rule.
+    A spool half that RAISED instead of returning is carried on its own marker
+    (`spool_raised`), not a token: `run_sweep`'s `except Exception` arm persists the
+    exception TEXT (`OSError: … No space left on device`), which no token set can
+    match — without the marker that verdict was erased by the next quiet pass while
+    the `entry_failed` control was held.
 
   `filed == 0` over an empty spool is permanent, and a red that nothing can
   clear is the false-BLOCK direction. The write itself is never suppressed: the
