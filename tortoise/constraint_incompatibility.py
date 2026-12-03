@@ -1000,7 +1000,12 @@ _CEILING_PREDICATE = re.compile(
 #: A `,` is here with `;` and `:` because all three close the phrase; the ONE word a following
 #: `, …` may introduce is a postmodifier (`… as the ceiling, as amended`), and that arm is
 #: reached only when no terminator closes the phrase first.
-_CEILING_CLAUSE_TERMINATOR = re.compile(r"[,;:!?]")
+#: ⛔ `)` IS A TERMINATOR TOO, AND OMITTING IT WAS A MEASURED RECALL GAP (#15045 review, P2).
+#: A bracketed complement is closed by its bracket, so `… as the ceiling), amounts vary` states
+#: the same thing as `… as the ceiling, amounts vary` — but only the comma spelling was granted,
+#: and base `de39a8bba55` records BOTH. One fact, two spellings, two answers is this module's
+#: named class of defect, so the bracket is in the class rather than described in a comment.
+_CEILING_CLAUSE_TERMINATOR = re.compile(r"[,;:!?)]")
 #: ⛔ A NUMERAL THAT CANNOT BE A CAPACITY (#15045 review, P1). The value test asks "does the
 #: clause after the marker state a value", and a CROSS-REFERENCE or a DATE answers a different
 #: question — `see schedule 2`, `per clause 12`, `signed 1 March` name a document location or a
@@ -1029,18 +1034,19 @@ _CEILING_NONVALUE_NUMERAL = re.compile(
     r"\b(?:schedules?|sections?|clauses?|articles?|annex(?:es)?|appendi(?:x|ces)|exhibits?"
     r"|pages?|items?|tables?|paras?|paragraphs?|recitals?|steps?|notes?|references?)\s+"
     r"(?:[A-Z]{1,3}\b\.?|\d+(?:\.\d+)*)"
+    # ⛔ AND THE REFERENCE MUST READ LIKE ONE (#15045 review, P2). `notes 20` is only a
+    # cross-reference when what FOLLOWS is a place-in-document continuation — punctuation, the
+    # end of the clause, or a function word (`schedule 2 of the agreement`). Without this
+    # lookahead `notes 20 seats` / `schedule 20 seats` were read as references and the numeral
+    # was stripped, so a VALUE sitting behind a document noun walked through: the same class as
+    # `figure 20`, one noun over. A unit word after the number means it is a quantity, not a
+    # location.
+    r"(?=\s*$|\s*[.,;:)]|\s+(?:of|in|at|for|to|on|per|and|or|as|which|that|is|was)\b)"
     # a DATE, either spelling: `1 March`, `12 Jan.`, `1/3/2025`, `2025-03-01`.
     r"|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b\.?"
     r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b"
     r"|\b\d{4}-\d{2}-\d{2}\b",
     re.IGNORECASE)
-#: What must sit immediately after the marker for the phrase to be READ as closed: the terminator
-#: itself. Callers `lstrip()` the tail first, so leading spaces are already gone. `)` is NOT here
-#: — the empty-tail test below already handles `… as the cap)`, and a closing bracket followed by
-#: more text is not a clause segment.
-_CEILING_MARKER_PHRASE_CLOSED = re.compile(r"^[,;:!?]")
-
-
 def _ceiling_marker_governs(after: str) -> bool:
     """Whether an `as the <ceiling noun>` in ``after`` is ATTACHED to the figure before it.
 
@@ -1176,11 +1182,14 @@ def _ceiling_marker_governs(after: str) -> bool:
         return False
     # ⛔ A CLAUSE TERMINATOR AFTER THE MARKER ENDS THE MARKER'S NOUN PHRASE (#15045 review, P1).
     # The tests below ask "is the ONE word after the marker a postmodifier", which is the right
-    # question only while the phrase CONTINUES. When the phrase is closed by `,` `;` `:` `!` `?`
-    # or `)`, the next word belongs to a NEW clause segment and cannot make the marker a subject.
-    # That is exactly what the `;`/`:` note in the empty-tail test below already reasons for the
-    # case where NOTHING follows; the reach here is the same rule with content after the
-    # terminator. It runs AFTER the value test above, so a following clause that states a value
+    # question only while the phrase CONTINUES. When the phrase is closed by any of
+    # `_CEILING_CLAUSE_TERMINATOR` — `,` `;` `:` `!` `?` `)` — the next word belongs to a NEW
+    # clause segment and cannot make the marker a subject. That is exactly what the `;`/`:` note
+    # in the empty-tail test below already reasons for the case where NOTHING follows; the reach
+    # here is the same rule with content after the terminator, and the test is that NOTHING BUT
+    # WHITESPACE precedes it in the statement tail (so `… as the ceiling , x` counts and
+    # `… agreed in the contract, x` does not).
+    # It runs AFTER the value test above, so a following clause that states a value
     # (`; the contract sets it at 20`) has already refused: 8 does not become the ceiling of a
     # licence whose stated ceiling is 20.
     # ⚠️ What is NOT checked here: whether the following clause is ABOUT the marker. Once no
@@ -1189,7 +1198,7 @@ def _ceiling_marker_governs(after: str) -> bool:
     # clause, and a non-numeral clause (`… as the ceiling, amounts vary`) DOES therefore leave the
     # figure as the ceiling. That is the module's stated preference applied as written: a stated
     # ceiling is the reading, and no number contradicts it.
-    if _terminator is not None and _CEILING_MARKER_PHRASE_CLOSED.match(rest.lstrip()):
+    if _terminator is not None and not wide[:_terminator.start()].strip():
         return True
     if not tail.replace(")", "").replace(",", "").replace(";", "").replace(":", "").strip():
         # The marker ends the statement, or is closed by punctuation that carries no words:
