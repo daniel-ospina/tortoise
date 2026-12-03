@@ -206,10 +206,15 @@ def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | No
     a code-carrying close returns `None`: the caller must treat it as a fail-closed
     no-exemption, exactly like an unclosed body.
 
-    ⛔ DISCLOSED BOUNDARY: quotes and comments are not parsed, so a `}` inside a string or
-    a `# …` note moves the depth. Its direction is fail CLOSED — a premature close ends the
-    span EARLY, which grades the rest of the body (a possible false block), never frees a
-    line (a false pass).
+    ⛔ DISCLOSED BOUNDARY: heredocs are not modelled. Everything else that can hide a
+    brace is handled — quotes and `#` notes are tracked, so a brace in text moves NO
+    depth. Direction check, both ways: an unclosed quote or an unbalanced `{` leaves the
+    walk unsettled, which returns `None` (no span, the body graded — a possible false
+    block); a span can only be FREED by a walk that ends early, and every early end here
+    returns `None` rather than a line. `{` was the inflating direction in the first cut —
+    a brace in a string or a comment pushed the real close out of reach and freed the code
+    AFTER the definition (MEASURED) — which is why the walk now uses the file's own quote
+    and comment state machines instead of raw characters.
 
     ONE implementation for every caller — the span helpers and the red-arm pin's
     def-span collection — because two copies of this scan is how the `
@@ -218,10 +223,41 @@ def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | No
     """
     del indent          # see the docstring: indentation carries no meaning in bash
     depth = 0
+    quote: str | None = None
+    escaped = False
     for j in range(opened, len(lines)):
         line = lines[j]
-        for k, ch in enumerate(line):
-            if ch == "{":
+        prefix = ""
+        k = 0
+        while k < len(line):
+            ch = line[k]
+            if escaped:
+                escaped = False
+            elif quote is not None:
+                # ⛔ A BRACE INSIDE A QUOTE IS TEXT, NOT A BRACE (#15023 review, P1 —
+                # MEASURED). A RAW character walk counted a `{` inside `'a{'` or inside a
+                # `# … {` note, so the depth never returned to 0 at the definition's real
+                # close and the walk ran PAST it — the span then covered the code that
+                # followed and `_in_a_def` exempted it: a top-level `resolve_ledger …`
+                # read as "definition body" and the pin certified GREEN a red reading
+                # bash really runs. (The mirror case, a stray `}`, is fail-closed; a `{`
+                # is the INFLATING direction, which is why the first cut's "never frees a
+                # line" claim was true of one brace and inverted for the other.)
+                if quote == '"' and ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+            elif ch == "\\":
+                escaped = True
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "#" and (not prefix.strip()
+                                 or (prefix.endswith(_METACHAR_AFTER)
+                                     and _final_char_is_unquoted(prefix))):
+                # a `#` that BEGINS A WORD comments out the rest of THIS line, so a brace
+                # after it is text. Same rule `_hash_begins_a_word` applies to a line.
+                break
+            elif ch == "{":
                 depth += 1
             elif ch == "}":
                 depth -= 1
@@ -231,6 +267,11 @@ def _bash_fn_close_index(lines: list[str], opened: int, indent: int) -> int | No
                     return j if code == "" else None
                 if depth < 0:
                     return None
+            prefix += ch
+            k += 1
+        # ⛔ AN OPEN QUOTE AT END OF LINE KEEPS THE STRING OPEN — that is legal bash, and
+        # the state is carried to the next line. If it never closes, the loop ends and
+        # `None` is returned: unreadable -> no span -> fail closed.
     return None
 
 
@@ -3489,6 +3530,21 @@ class TestAFunctionDefinitionIsReadInEverySpellingBashAccepts:
         # unreadable, so the definition gets NO span and its code stays graded.
         assert _bash_fn_def_spans(
             ["f() {", "  echo hi", '}; bash x.sh resolve "$t"', "{", "  :", "}"]) == []
+
+    #: ⛔ A BRACE INSIDE A QUOTE OR A `#` NOTE IS TEXT, NOT A BRACE (#15023 review, P1 —
+    #: MEASURED). The first depth walk counted raw characters, so `echo 'a{'` pushed the
+    #: real close out of reach and the span swallowed the code AFTER the definition — a
+    #: top-level `resolve_ledger …` read as "definition body" and certified GREEN, while
+    #: bash keeps the quoted brace inert and RUNS that resolve. The mirror case (a stray
+    #: `}`) was already fail-closed; `{` is the INFLATING direction, which is why "never
+    #: frees a line" was true of one brace and inverted for the other.
+    @pytest.mark.parametrize("body_line", ["  echo 'a{'", '  echo "a{"', "  : # a { note"])
+    def test_a_brace_in_a_quote_or_a_comment_moves_no_depth(self, body_line):
+        lines = ["f() {", body_line, "}", 'resolve_ledger "$t" "closing" || true', "}"]
+        assert _bash_fn_def_spans(lines) == [("f", 0, 2)], (
+            "the brace in the body is TEXT: the definition closes at line 3, so the "
+            "resolve on line 4 is OUTSIDE it and must be graded — a longer span frees "
+            "a resolve bash really runs")
 
     #: ⛔ `af_resolve` IS A SUPPORTED ROUTE, NOT AN OBFUSCATION (#15023 review, P2 —
     #: MEASURED): the substrate takes library-only sourcing, so this needs no trickery —
