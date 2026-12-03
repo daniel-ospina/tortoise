@@ -45,37 +45,49 @@ jobs:
     # post step cannot be bounded: an earlier draft of this comment read it that way and said so
     # outright, which was false (#15069 review, P1).
     #
-    # ⛔ THE NARROW INSTRUMENT DOES EXIST, and the SETUP-NODE STEP BELOW NOW CARRIES IT
-    # (`timeout-minutes: 15`). Verified in the runner's own source rather than from prose docs: the
-    # runner carries the step's bound onto the action (`ActionRunner.cs`: `public TemplateToken
-    # Timeout => Action?.TimeoutInMinutes;`), registers the post hook from that SAME step
-    # (`actionRunner.Action = Action; … ExecutionContext.RegisterPostJobStep(actionRunner)`), and
-    # `StepsRunner` enqueues every post step onto the ORDINARY step queue (`while
-    # (jobContext.PostJobSteps.TryPop(out var postStep)) { jobContext.JobSteps.Enqueue(postStep); }`),
-    # where each dequeued step — post steps included — passes through
-    # `EvaluateStepTimeout(step.Timeout, …)` → `ExecutionContext.SetTimeout(…)`. So a bound on the
-    # `uses:` step bounds that action's MAIN phase AND its POST phase.
+    # ⛔ THE NARROW INSTRUMENT EXISTS — AND IS DELIBERATELY NOT USED HERE. A `timeout-minutes`
+    # declared on the `uses: actions/setup-node@v4` STEP does bound that action's POST phase, not only
+    # its main one. Verified in the runner's own source rather than from prose docs: the runner
+    # carries the step's bound onto the action (`ActionRunner.cs`: `public TemplateToken Timeout =>
+    # Action?.TimeoutInMinutes;`), registers the post hook from that SAME step (`actionRunner.Action =
+    # Action; … ExecutionContext.RegisterPostJobStep(actionRunner)`), and `StepsRunner` enqueues every
+    # post step onto the ORDINARY step queue (`while (jobContext.PostJobSteps.TryPop(out var postStep))
+    # { jobContext.JobSteps.Enqueue(postStep); }`), where each dequeued step — post steps included —
+    # passes through `EvaluateStepTimeout(step.Timeout, …)` → `ExecutionContext.SetTimeout(…)`.
     #
-    # The step bound is the instrument that ends a cache-save park without spending any of the job's
-    # real-work budget and without putting the four in-job `Post-deploy — …` gates at risk: it can
-    # fire only on the one action that stalls. 15 is measured — the healthy save is 2s (run
-    # 47125547296) and the park below is 13m42s and STILL RUNNING when a manual cancel ended it, so
-    # the bound is ~7x the observed stall and 450x the healthy save.
+    # It is NOT adopted, on two measurements (#15069 review round 6 — these invert an earlier draft
+    # that did adopt it at 15, and that value was a false red waiting to happen):
     #
-    # The JOB bound is kept as the BACKSTOP, because a step bound covers only the action it is
-    # declared on: the checkout, `setup-python`, the `npx --yes wrangler` upload and every other
-    # action's post hook would otherwise still be bounded by nothing in this workflow.
+    #  1. A SAFE VALUE CANNOT BIND. This step's recorded HEALTHY saves are not all 2s: run
+    #     37348573400 (run and `deploy` job BOTH `success`) spent **12m48s** in it — cache saved
+    #     17:49:39Z for a post step that began 17:36:51Z — with 574s and 499s elsewhere. A bound must
+    #     therefore clear ~13m with a margin, and this repo's own rule for exactly this is
+    #     `docs/ops/ci-wall-clock.md:488`: the cap is the observed SUM × 1.5, rounded UP to the next
+    #     10m — 769s × 1.5 → **20 min**. A 15-minute bound would have KILLED that green run.
+    #  2. AT 20 MINUTES IT CANNOT FIRE FIRST. On the measured park the post step does not START until
+    #     714s into the job (job 14:24:58Z → post step 14:36:52Z), so a 20-minute step bound would have
+    #     had to fire at 714 + 1200 = 1914s — AFTER this job's 1500s (25m) cap. It beats the cap only
+    #     on runs whose post step begins within the first ~10 minutes, i.e. the runs least likely to
+    #     park. And the polarity differs: a killed STEP concludes the job `failure` (RED), while the
+    #     job cap concludes `cancelled` (non-red) — the semantic this repo reads as "bounded, not
+    #     broken" (#11063's own root issue is the opposite: a silence, never a red).
+    #
+    # So the JOB bound stays the instrument. A step bound here would add a false-red risk on the
+    # 12m48s class of healthy save in exchange for a deadline that cannot fire first. If this job's
+    # cap ever rises past ~35 minutes that reasoning inverts and the step bound becomes the better
+    # instrument — recorded here so that change is a decision rather than a rediscovery.
     #
     # Measured on this workflow 2026-12-03 (run 47126056579, sha b1a861a30ad4): the job started
     # 14:24:58Z and had every real step green by 14:36:33Z (11m35s of JOB clock, 3m12s of it the
     # checkout; the four `Post-deploy — …` gates are inside that, the post steps are not), then
     # `Post Run actions/setup-node@v4` — the npm-cache save — ran 14:36:52Z → 14:50:34Z, **13m42s
-    # inside one post step**, in a job whose median completion is **45s** over n=58 successful
-    # executions of THIS JOB
-    # (min 34s, max 365s — method-free figures that three independent reviewers reproduced exactly).
-    # No percentile is quoted, here or below: this sample's 90th percentile is 67s or 71s depending
-    # on the index convention, and a figure two readers compute differently is the defect class this
-    # comment has been reviewed for twice. The job only concluded at 14:51:26Z (14m34s after that
+    # inside one post step**, in a job whose median completion is **45s** over the most recent 58
+    # successful executions of THIS JOB (2026-11-04 → 2026-12-03; min 34s, max 365s — method-free
+    # figures that three independent reviewers reproduced exactly, and the window is part of the
+    # method, not a footnote: over the full 593-successful-execution population the same job's median
+    # is 35s and its max 1258s). Two index conventions for the 90th percentile disagree here (67s vs
+    # 71s), so neither is quoted as the figure — a number two readers compute differently is the
+    # defect class this comment has been reviewed for twice. The job only concluded at 14:51:26Z (14m34s after that
     # post step began) because a manual `gh run cancel` was the only thing that ended it. The SAME
     # step in run 47125547296 — created 2m40s earlier, identical `cache: npm` config — took
     # **2 seconds**.
@@ -113,9 +125,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        # #11063 / #15069 review P1: the bound that reaches this action's POST step — the npm-cache
-        # save — without touching the job's real-work budget. See the job comment above.
-        timeout-minutes: 15
         with:
           node-version: '22'
           cache: npm
@@ -1193,14 +1202,23 @@ jobs:
     # also ends `cancelled`. A deadline that can fire on a pathological run is strictly better than
     # an unbounded park that always does.
     #
-    # Measured: median 69s over n=58 successful executions of THIS JOB (min 52s, max 932s — that max
-    # is a real success for this job, run 45856593110 at 15m32s, whose RUN-level conclusion is
-    # `failure` because `verify-legal`/`verify-blog` failed; a sample of "successful runs" cannot
-    # contain it, which is why the label is the job's — #15069 review, P3). 50 of the 58 exceed a
-    # `cache: npm` at its setup-node — the same shape that stalled in `deploy` on run 47126056579
-    # (#11063). No percentile is quoted: this sample's 90th percentile is 92s at index 51 of 58 or
-    # 97s under strict nearest-rank, and a figure that moves with the convention is the defect class
-    # this comment keeps being reviewed for.
+    # Measured: median 69s over the most recent **58 successful executions of THIS JOB**
+    # (2026-11-04 → 2026-12-03; min 52s, max 932s — that max is a real success for this job, run
+    # 45856593110 at 15m32s, whose RUN-level conclusion is `failure` because
+    # `verify-legal`/`verify-blog` failed; a sample of "successful runs" cannot contain it, which is
+    # why the label is the job's — #15069 review, P3). The WINDOW is part of the method: over the
+    # full 524-successful-execution population the same job's median is 51s. 50 of the 58 exceed a
+    # minute. 15 steps, `cache: npm` at its setup-node — the same shape that stalled in `deploy` on
+    # run 47126056579 (#11063). The 90th percentile is 92s at index 51 of 58 or 97s under strict
+    # nearest-rank, so NEITHER convention is quoted as the figure — a number two readers compute
+    # differently is the defect class this comment keeps being reviewed for.
+    #
+    # ⛔ NO STEP-LEVEL BOUND ON THIS JOB EITHER — see the `deploy:` comment above for the two
+    # measurements that decide it. This job's cap (30m) WOULD leave room for a binding 20-minute step
+    # bound on a fast post-step start, but the same step's healthy saves reach 12m48s (run
+    # 37348573400), so the value is fixed at the repo's 1.5× house margin and it still only converts
+    # a park into a RED (a killed step fails the job) rather than into the non-red `cancelled` this
+    # repo reads as "bounded". Bounded silence is what this PR buys; a new red surface is not.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -1292,10 +1310,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: 367c7ecf27e1b1b092d04fe9915a1e56
       - uses: actions/setup-node@v4
-        # #11063 / #15069 review P1: the only bound that can fire on this job WITHOUT deleting its
-        # four in-job gates — a step bound kills the one action that stalls and runs no other step
-        # differently. The 30-minute job cap below stays the backstop for every other stall.
-        timeout-minutes: 15
         with:
           node-version: '22'
           cache: npm

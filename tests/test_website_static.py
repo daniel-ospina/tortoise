@@ -27231,10 +27231,12 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     JOB clock, 3m12s of which was the checkout, with the four `Post-deploy — …` gates inside that
     figure and the post steps after it. Then `Post Run actions/setup-node@v4` — the npm-cache save —
     began at 14:36:52Z and ran to 14:50:34Z: **13m42s inside one post step**, in a job whose median
-    completion is **45s** over n=58 successful executions of THIS JOB (min 34s, max 365s — method-free
-    figures, and three independent reviewers reproduced all four exactly). No percentile is quoted here or in the
-    workflow comment: the sample's 90th percentile is 67s or 71s depending on which index convention
-    is used, and a figure two readers compute differently is the defect class this docstring has now
+    completion is **45s** over the most recent 58 successful executions of THIS JOB
+    (2026-11-04 → 2026-12-03; min 34s, max 365s) — method-free figures that three independent
+    reviewers reproduced exactly, and the WINDOW is part of the method rather than a footnote: over
+    the full 593-execution population the same job's median is 35s and its max 1258s. The two index
+    conventions for the 90th percentile disagree here (67s vs 71s), so neither is quoted as the
+    figure; a number two readers compute differently is the defect class this docstring has now
     been reviewed for twice. The job itself only
     concluded at 14:51:26Z (14m34s after that post step began) because a manual `gh run cancel` was
     the only thing that ended it. The SAME step in run 47125547296 — created 2m40s earlier with the
@@ -27253,10 +27255,15 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         `EvaluateStepTimeout(step.Timeout, …)` → `ExecutionContext.SetTimeout(…)`). ⛔ An earlier
         revision of this docstring said a post step "CANNOT CARRY A STEP BOUND AT ALL" and that
         "the only bound is the JOB's" — false, and load-bearing false: it is the reason a
-        gate-deleting JOB cap was the only instrument considered (#15069 review, P1). Both
-        `actions/setup-node` steps now carry `timeout-minutes: 15`, and
-        `test_the_setup_node_steps_bound_the_post_step_narrowly` pins that so a later edit cannot
-        silently drop the narrow bound and leave the job cap alone again.
+        gate-deleting JOB cap was taken to be the only instrument (#15069 review, P1). The
+        instrument IS available and is still NOT used here, for two measured reasons — a safe value
+        must clear this step's HEALTHY 12m48s save (run 37348573400, run and job both `success`),
+        and at the repo's 1.5x house margin (20m) it would fire at 1914s on the measured park, i.e.
+        AFTER `deploy`'s 1500s cap, so it cannot end a park earlier; while its polarity is RED where
+        the job cap's is non-red `cancelled`. An earlier draft of THIS change did set it at 15 — a
+        value within 1.17x of a healthy save, i.e. a false red — and it was withdrawn.
+        `test_no_step_level_bound_is_set_on_the_cache_saving_action` pins the withdrawal so
+        re-adding it must redo that arithmetic rather than rediscover the 15-minute mistake.
         This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
         charged against this job's `timeout-minutes` … with no timeout of its own" — is the
         JOB-clock half, and its tail is true of a `uses:` step that declares none, which is what
@@ -27468,27 +27475,31 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: by the joint pin. `deploy` 695s = 11m35s of JOB clock on run 47126056579 (the run this bound is
     #: derived from, `deploy-pages.yml` `deploy:` comment). `deploy-dashboard` 92s = the sample at
     #: index 51 of 58 (`round((n-1)*0.9)`, the nearest observation to the 90th percentile; strict
-    #: nearest-rank is 97s and changes no verdict below) over n=58 successful executions of THIS JOB
-    #: (its own comment;
+    #: nearest-rank is 97s and changes no verdict below) over the most recent 58 successful
+    #: executions of THIS JOB (2026-11-04 → 2026-12-03; its own comment;
     #: median 69s). Neither is the slowest sample — the
     #: dashboard's slowest SUCCESS was 932s, and a pin on that would demand a 38-minute cap, i.e. it
     #: would grade the outlier instead of the work.
     MEASURED_REAL_WORK_SECONDS: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
-    def test_the_setup_node_steps_bound_the_post_step_narrowly(self) -> None:
-        """The NARROW instrument, pinned (#15069 review, P1).
+    def test_no_step_level_bound_is_set_on_the_cache_saving_action(self) -> None:
+        """The narrow instrument is available and DELIBERATELY unused — pinned as a DECISION.
 
-        A JOB-level cap is the tool of last resort on this workflow: on `deploy-dashboard` it deletes
-        the four in-job gates when it fires, and on `deploy` it deletes that job's four
-        `Post-deploy — …` steps. The instrument that fires on the ONE action that stalls — its POST
-        cache-save — and touches no other step is the `uses:` step's own `timeout-minutes`, which the
-        runner carries onto the action and applies to the post phase as well as the main one.
-        Removing it must RED rather than quietly leave the job cap as the only bound again.
+        A `timeout-minutes` on the `uses: actions/setup-node@v4` step does bound that action's POST
+        phase (the npm-cache save), so the obvious move is to bound the step instead of the job.
+        Round 6 measured why that is the wrong trade here and an earlier draft's `15` was a false red
+        waiting to happen — the arithmetic is in the `deploy:` comment and summarised:
 
-        The band is measured, not chosen: the healthy save is 2s (run 47125547296) and the park this
-        change is about ran 13m42s and was still going when a manual cancel ended it, so >= 5 is
-        ~150x the healthy save and <= 15 stays at or under the job floor — a step bound must never
-        be the binding constraint on the job's real work.
+          * this step's HEALTHY saves reach 12m48s (run 37348573400, run and job both `success`), so
+            a safe bound is the repo's 1.5x house margin -> 20m;
+          * on the measured park the post step does not start until 714s into the job, so a 20m step
+            bound would fire at 1914s — AFTER `deploy`'s 25m (1500s) cap. It cannot fire first;
+          * and its polarity is the opposite of the job cap's: a killed STEP fails the job (RED),
+            while the job cap concludes `cancelled`, which this repo reads as bounded-not-broken.
+
+        So a step bound here adds a red surface without ending any park earlier. If someone adds one
+        back, this must red and force them to redo the arithmetic — including the job-cap offset —
+        rather than quietly reintroducing the 15-minute false red.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
@@ -27499,28 +27510,20 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
             assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
             steps = job.get("steps")
             assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
-            setup_node = [
-                step for step in steps
-                if isinstance(step, dict)
-                and str(step.get("uses", "")).startswith("actions/setup-node")
-            ]
-            assert len(setup_node) == 1, (
-                f"`jobs.{job_name}` has {len(setup_node)} `actions/setup-node` steps — this pin "
-                "expects exactly one, the one whose POST step saves the npm cache")
-            bound = setup_node[0].get("timeout-minutes")
-            assert isinstance(bound, int) and not isinstance(bound, bool), (
-                f"`jobs.{job_name}`'s `actions/setup-node` step declares no integer "
-                f"`timeout-minutes` ({bound!r}). That step's POST phase is the npm-cache save, and a "
-                "post step cannot carry its own bound — it inherits THIS step's. Without it the only "
-                "instrument left is the job cap, which on `deploy-dashboard` DELETES the four "
-                "in-job gates when it fires (#15069 review, P1)")
-            assert 5 <= bound <= 15, (
-                f"`jobs.{job_name}`'s `actions/setup-node` step is bounded at {bound} minutes, "
-                "outside the measured band: below 5 it is within reach of a healthy save on a "
-                "saturated runner (the healthy one is 2s, but the sibling HF-model cache save in "
-                "`python-ci.yml` measured ~9 min), and above 15 it can no longer end the observed "
-                "13m42s park before the JOB cap does — which is the gate-deleting instrument this "
-                "step exists to spare (#15069 review, P1)")
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                if not str(step.get("uses", "")).startswith("actions/setup-node"):
+                    continue
+                assert "timeout-minutes" not in step, (
+                    f"`jobs.{job_name}`'s `actions/setup-node` step carries "
+                    f"`timeout-minutes: {step.get('timeout-minutes')!r}`. That step's POST phase is "
+                    "the npm-cache save and it CAN be bounded this way (a post step inherits its "
+                    "`uses:` step's bound — ActionRunner.Timeout / StepsRunner.EvaluateStepTimeout), "
+                    "but on this workflow it is the wrong instrument and a 15-minute value reds a "
+                    "healthy 12m48s save (run 37348573400). Redo the two measurements in the "
+                    "`deploy:` comment — the 1.5x house margin AND the post-step offset against each "
+                    "job's cap — before adding it back (#15069 review round 6)")
 
     #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
     #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
