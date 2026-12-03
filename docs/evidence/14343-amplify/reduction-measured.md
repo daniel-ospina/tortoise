@@ -199,15 +199,15 @@ Both statements are true and **neither is a reducible-by-reference saving** — 
 reference is not something a model can dereference across stages. Stated with the measured
 numbers rather than as a slogan:
 
-**S1's story** — 2,110 tokens as the later stages see it (narrative alone; the corpus's 9
+**S1's story** — 2,078 tokens as the later stages see it (narrative alone; the corpus's 9
 documents carrying a SOURCE TRANSCRIPT tail have it subtracted, per the bundle's §1):
 
 | where | measured | reducible how |
 |---|---|---|
 | S1's **output** | 2,798 completion tokens/doc (the whole S1 output) | not by rendering — it is the model's own emission |
-| S2's **user message** | 1.16 calls × (2,110 + 93 envelope) | only by **caching**, not by removing |
-| S4's `{story}` slot | 1.14 calls × (2,110 + 93 envelope) | only by **caching**, not by removing |
-| **input total** | **5,066 tokens/doc** | — |
+| S2's **user message** | 1.16 calls × (2,078 + 93 envelope) | only by **caching**, not by removing |
+| S4's `{story}` slot | 1.14 calls × (2,078 + 93 envelope) | only by **caching**, not by removing |
+| **input total** | **4,994 tokens/doc** | — |
 
 Both later stages genuinely need the narrative (S2 maps it, S4 gap-reviews against it), so
 "don't re-send it" means "make the re-read cheap", i.e. **prompt caching** — which `#14277`
@@ -372,10 +372,10 @@ corpus rather than quoting it.
 ### 7b. Before → after per median document, with the arithmetic shown
 
 1. the re-sent embed region is **solved** per S4 call: `23,176.0` (provider `prompt_tokens`
-   per call) − `8,562` (the S4 static render) − `2,109.5` (S1's story, re-sent) − `93` (the
+   per call) − `8,593` (the S4 static render) − `2,078.5` (S1's story, re-sent) − `93` (the
    #10311 untrusted-data envelope) = **12,411.5** tokens (this bundle prints `12,412` — the
    same solve at whole-token precision). Every term is subtracted because each is charged to
-   its OWN row in §1; omitting the last two gives 14,614.0, **which is not this region**.
+   its OWN row in §1; omitting the last two gives 14,583.0, **which is not this region**.
 2. S4 takes **1.14** calls per document over 50 documents ⇒
    `12,411.5 × 1.14` = **14,149.1 tokens/document** (§4a's 14,149 is the same quantity at
    that display precision);
