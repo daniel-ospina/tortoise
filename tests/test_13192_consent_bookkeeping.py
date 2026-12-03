@@ -97,6 +97,34 @@ def _script() -> str:
     raise AssertionError(f"no run step starting with {STEP_PREFIX!r}")
 
 
+def _bash_fn_line_span(lines: list[str], name: str) -> tuple[int, int]:
+    """The [first, last] LINE indices of a `name() { … }` shell function in the step.
+
+    ⛔ INDENTATION-DERIVED, LIKE THE ARM PINS (#14969 review, P2). Three arms that drive
+    the EXTRACTED `resolve_ledger` located the end with a hard-coded
+    `text.index("\\n  }\\n", start)`, which assumed the closing brace sits at exactly two
+    spaces of the YAML-parsed script. A semantics-free re-indent of the green arm then
+    raised `ValueError: substring not found` — a false BLOCK whose traceback blamed the
+    test rather than the cosmetic edit. The closing brace is the first `}` at the SAME
+    indent as the definition line, which survives any uniform re-indent.
+    """
+    start = next(i for i, ln in enumerate(lines)
+                 if ln.strip().startswith(f"{name}() {{"))
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    end = next(j for j in range(start + 1, len(lines))
+               if lines[j].strip() == "}"
+               and len(lines[j]) - len(lines[j].lstrip()) == indent)
+    return start, end
+
+
+def _bash_fn_script_span(text: str, name: str) -> tuple[int, int]:
+    """The [start, end) CHARACTER span of a `name() { … }` function in the step text."""
+    lines = text.splitlines(keepends=True)
+    first, last = _bash_fn_line_span(lines, name)
+    return (sum(len(ln) for ln in lines[:first]),
+            sum(len(ln) for ln in lines[:last + 1]))
+
+
 def _bash(script: str, *, env: dict, cwd: Path) -> subprocess.CompletedProcess:
     """Run the step the way the RUNNER does: `bash -e -c` (see module docstring)."""
     base = {k: v for k, v in os.environ.items()
@@ -2174,8 +2202,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         as a line of its own and fails.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
-        end = script.index("\n  }\n", start) + len("\n  }\n")
+        start, end = _bash_fn_script_span(script, "resolve_ledger")
         fn = script[start:end]
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
@@ -2215,8 +2242,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         `while IFS= read -r line` — this pin then loses `last reason` and fails.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
-        end = script.index("\n  }\n", start) + len("\n  }\n")
+        start, end = _bash_fn_script_span(script, "resolve_ledger")
         fn = script[start:end]
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
@@ -2259,8 +2285,7 @@ class TestAGreenReadingIsNeverReddenedByBookkeeping:
         and fails.
         """
         script = _script()
-        start = script.index("resolve_ledger() {")
-        end = script.index("\n  }\n", start) + len("\n  }\n")
+        start, end = _bash_fn_script_span(script, "resolve_ledger")
         fn = script[start:end]
         sub = tmp_path / ".github" / "scripts"
         sub.mkdir(parents=True)
@@ -2400,10 +2425,14 @@ class TestARedReadingStillFailsLoudly:
         step's own source, not how any sentence reads. Every `resolve_ledger` call and
         every `auto-file-issue.sh resolve` invocation must sit INSIDE the
         `if [ "${RC:-}" = "0" ]` block that gates the green arm, so any resolve added
-        outside that guard reds here — in ANY spelling, INCLUDING the `\`-continuation
+        outside that guard reds here — in ANY spelling, INCLUDING the `\\`-continuation
         wrapping this file uses for every long substrate call. The block's extent is read
         from the guard's own indentation, which is what makes this robust to the arm being
-        re-indented as a whole.
+        re-indented as a whole. The helper's own DEFINITION is excluded from the count: a
+        shell function resolves nothing until it is CALLED, so hoisting the inert
+        `resolve_ledger() { … }` above the guard is behaviourally identical and stays green
+        (#14969 review, P2 — the first cut excluded only the signature line and false-blocked
+        that artifact).
         """
         lines = _script().splitlines()
 
@@ -2462,12 +2491,19 @@ class TestARedReadingStillFailsLoudly:
             for i, text in _logical_lines():
                 norm = " ".join(text.split())
                 if ("auto-file-issue.sh resolve" in norm
-                        or ("resolve_ledger" in norm
-                            and not norm.startswith("resolve_ledger()"))):
+                        or "resolve_ledger" in norm):
                     found.append((i, norm))
             return found
 
-        calls = _resolve_lines()
+        # ⛔ EXCLUDE THE DEFINITION'S OWN BODY (#14969 review, P2 — a FALSE BLOCK). The
+        # helper invokes the substrate once, INSIDE its braces; counting that line as an
+        # entry point red the pin on a behaviourally identical artifact (hoisting the inert
+        # definition above the guard, which is idiomatic bash and what happens the moment a
+        # second green reading is added). Filtering only the signature line is not enough —
+        # the body is what carries the substrate call.
+        def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+        calls = [(i, text) for i, text in _resolve_lines()
+                 if not def_first <= i <= def_last]
         inside = [i for i, _ in calls if start < i < end]
         outside = [(i, text) for i, text in calls if not start < i < end]
         assert inside, (
