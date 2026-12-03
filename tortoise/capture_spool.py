@@ -737,8 +737,11 @@ class FlushSummary:
         about deferrals ALONE, not about a MIXED pass: an entry can raise before the
         POST (turn read, digest) without incrementing ``attempted``, so a pass with
         one such entry and one transport-deferred entry is a crash (``attempted=1,
-        deferred=1, failures=1`` satisfies ``failures >= attempted -
-        capacity_refusals``) and it SHOULD be — nothing was filed, and an entry did
+        failures=1`` satisfies ``failures >= attempted - capacity_refusals`` — and
+        note ``deferred`` reads **2**, not 1, because the raising arm bumps it too;
+        the comparison does not use that number, so it is stated here only to stop
+        a future reader from "correcting" it back) and it SHOULD be — nothing was
+        filed, and an entry did
         raise. The reason token then names ``entry_failed``, which is the one grep
         that leads to the exception text; the outage half is #15053's verdict to
         carry, not this flag's. And a pass can be both a crash and a LOSS (an unlinked

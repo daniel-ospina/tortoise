@@ -1845,6 +1845,57 @@ def test_a_TARGETED_pass_that_FILED_its_target_still_cannot_erase(tmp_path):
     assert status["reason"] is None, status
 
 
+def test_the_RAISE_marker_is_WIRED_to_a_REAL_raising_spool(monkeypatch, tmp_path):
+    """The `raised` marker the whole hold depends on has a PRODUCER, and it is pinned.
+
+    Every row above hand-builds the receipt (`"raised": True` as a literal), so they
+    pin the WRITER's branch and not the WIRING — exactly the gap
+    `test_the_hold_is_WIRED_to_a_REAL_receipt` closes for `attempted`, and
+    `test_the_PRODUCTION_spool_call_site_is_wired` for the call site. Measured on the
+    pre-fix tree: deleting `, "raised": True` from `run_sweep`'s `except Exception`
+    arm left the whole battery green (353 passed) while the raise's verdict died on the
+    very next pass — the #15064 bug restored by a one-token revert.
+
+    MUTATION THAT REDS THIS: drop `"raised": True` from the `except` arm -> the
+    receipt's spool half carries only `error`, `spool_raised` persists False, and the
+    quiet pass below clears the red.
+    """
+    from tortoise import capture_spool, store_sync
+    from tortoise.store_sync import run_sweep
+
+    def boomer(*_a, **_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setenv("TORTOISE_CAPTURE", "1")
+    # Log half healthy, so nothing masks the spool verdict.
+    monkeypatch.setattr(store_sync, "run_worker", lambda **kw: {
+        "ok": True, "errors": [], "files": [], "shipped": 0, "skipped": 0})
+    # `flush_spool` is imported INSIDE `run_sweep` (`from tortoise.capture_spool import
+    # flush_spool`), so the defining module is the patch target.
+    monkeypatch.setattr(capture_spool, "flush_spool", boomer)
+    _spool_fixture(monkeypatch, tmp_path, session_ids=("sess-boom",))
+    cursor = tmp_path / "store-sync"
+
+    receipt = run_sweep(spool=True, api_key="k", node="/nonexistent/node")
+    assert receipt["ok"] is False, receipt
+    assert receipt["spool"]["raised"] is True, (
+        f"the raising arm did not mark itself, so no hold can carry it: {receipt['spool']}")
+    assert "No space left" in str(receipt["spool"]["error"]), receipt["spool"]
+
+    store_sync.write_sweep_status(receipt, cursor)
+    status = json.loads((cursor / "sweep-status.json").read_text())
+    assert status["ok"] is False and status["spool_raised"] is True, status
+
+    # …and it must survive the quiet passes that follow, not just one.
+    quiet = {"ok": True, "log": {"ok": True, "errors": [], "shipped": 0},
+             "spool": {"filed": 0, "attempted": 0, "held_by_backoff": 1}}
+    for n in range(1, 4):
+        store_sync.write_sweep_status(quiet, cursor)
+        status = json.loads((cursor / "sweep-status.json").read_text())
+        assert status["ok"] is False, f"the raise was cleared after {n} quiet pass(es): {status}"
+        assert "No space left" in str(status["reason"]), status
+
+
 def test_the_PRODUCTION_spool_call_site_is_wired(monkeypatch, tmp_path):
     """The `api_key` branch — the only one the product actually runs — is pinned.
 
