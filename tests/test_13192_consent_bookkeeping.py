@@ -854,7 +854,7 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
     return None
 
 
-def _bash_code_text(line: str, mid_word_before: bool = False) -> str | None:
+def _bash_code_text(line: str) -> str | None:
     r"""`line` with `#` comments and quoted spans blanked out — the text bash TOKENIZES.
 
     ⛔ A QUOTED WORD IS NOT A RESERVED WORD, AND THIS IS WHAT THE SCAN RELIES ON
@@ -877,7 +877,14 @@ def _bash_code_text(line: str, mid_word_before: bool = False) -> str | None:
     # after ANY `)`, deleting an `if`/`fi` that bash tokenizes and hiding text the scan
     # needed. An UNREADABLE line is `None` (the caller raises), which is the direction that
     # cannot manufacture a GREEN.
-    _readable, _cut = _comment_start(line, mid_word_before)
+    # ⛔ NO `mid_word_before` PARAMETER HERE, ON PURPOSE (#15098 review round 5, P3 —
+    # MEASURED). The carried word state is a PHYSICAL-line fact, and this function is only
+    # ever asked about a JOINED logical line (`_step_logical_lines`/`_step_logical_spans`),
+    # where `_comment_start` re-derives it in the walk. A parameter that no caller ever
+    # passes is the "mechanism no assertion can falsify" this file deletes elsewhere, so it
+    # was dropped rather than kept as a wish: measured, every one of the 26 call sites uses
+    # the one-argument form.
+    _readable, _cut = _comment_start(line)
     if not _readable:
         return None
     if _cut is not None:
@@ -1231,7 +1238,22 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
             buf += _piece
             continue
         out.append((start, buf + _piece))
-        buf, start = "", None
+        # ⛔ THE CARRIED WORD STATE DIES WITH THE LOGICAL LINE (#15098 review round 5, P0/A —
+        # MEASURED, end-to-end). `_mid` means "bash is in the middle of a WORD", and that
+        # can only be true ACROSS a `\`+newline join: a plain newline ENDS the word, so a
+        # `#` at the start of a fresh physical line is always a comment. Carrying the state
+        # past this flush made `# note \` read as MID-WORD whenever the PREVIOUS line ended
+        # in a word, so the comment was not cut, its trailing `\` joined the NEXT line, and
+        # the joined text started with `#` — which `_ledger_resolve_scan` skips whole:
+        #
+        #     fi
+        #     # note \
+        #     bash .github/scripts/auto-file-issue.sh resolve --title t --why COMMENT-CONT || true
+        #
+        #     bash -n -> rc 0 ; `outside == []` GREEN at this head, and
+        #     `[(204, '… resolve …')]` at the base — the `# … \` false PASS round 7 closed,
+        #     re-opened by the carried state.
+        buf, start, _mid = "", None, False
     if start is not None:
         out.append((start, buf))
     return out
@@ -1247,7 +1269,11 @@ def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | 
         (echo hi)# x; echo AFTER          -> prints `hi` only: `#` IS a comment
         $(true)#note ; echo AFTER         -> `#note: command not found`, then AFTER
         echo $((1 << 2))#c ; echo AFTER   -> prints `4#c`: `#` is mid-word
-        f() { :; }#c ; echo AFTER         -> `#c` is a word, then the `;` runs AFTER
+        f() { :; }#c ; echo AFTER         -> rc 2, `unexpected end of file`: `}#c` is ONE
+                                             word, so the `}` is not the reserved word and
+                                             the body never closes — NOTHING runs. (#15098
+                                             review round 5, P3 — the earlier "then the `;`
+                                             runs AFTER" was MEASURED false.)
 
     A `)` that closes `$( … )`/`$(( … ))` CONTINUES the word; a `)` that closes a BARE
     subshell is an operator. Treating every `)` as a boundary cut the rest of the line —
@@ -1437,7 +1463,9 @@ def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tupl
             continue
         segs.append((len(buf), len(buf) + len(_code_piece), i))
         out.append((first, last, buf + _code_piece, segs))
-        buf, segs, first, last = "", [], None, None
+        # Same rule as `_step_logical_lines`: the newline ends the word, so the state cannot
+        # cross a logical-line boundary (#15098 review round 5, P0/A — MEASURED).
+        buf, segs, first, last, _mid = "", [], None, None, False
     if first is not None:
         out.append((first, last, buf, segs))
     return out
@@ -9786,8 +9814,32 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             assert _parameter_expansion_end(_line, 4) == len(_line), (
                 "an argument `case` opened a `case` construct, so every later `)` was "
                 f"suppressed and bash's extent was refused: {_line!r}")
-            assert _bash_code_text(_line) is not None, (
-                f"a `bash -n`-clean line must be READABLE, not refused: {_line!r}")
+        # ⛔ THE `${…}`-WRAPPED FORM ABOVE CANNOT GRADE READABILITY — THIS ROW WAS VACUOUS
+        # FOR EXACTLY THAT (#15098 review round 5, P2 — MEASURED). `_comment_start` skips a
+        # `${…}` WHOLE, so `_bash_code_text` on a wrapped line never reaches the `case`
+        # refusal: the `is not None` assertion that used to sit here could not fail, and
+        # deleting the refusal left it passing. The UNWRAPPED spelling is the one that
+        # reaches it, and `_comment_start`'s documented contract is to REFUSE rather than
+        # model the pattern phases (`$(case q in x) …` makes the substitution's `)`
+        # ambiguous) — so the contract is asserted instead of wished away.
+        # ⛔ MEASURED COST, RECORDED RATHER THAN HIDDEN: all three shapes below are `bash -n`
+        # rc 0 and the BASE reads them, so the refusal turns a readable line into the arm
+        # reader's "cannot be read as code …" diagnosis. Narrowing the refusal to a
+        # COMMAND-POSITION `case` would restore them, and it is DECLINED ON PURPOSE: that is
+        # a second model of "where is command position" in a file that deleted
+        # `_at_command_position` for precisely that reason, and the checked-in step has no
+        # `case` inside `$( … )` (measured: 0 lines), so the cost lands on a shape the
+        # artifact never uses. Fail-CLOSED, never a false PASS.
+        for _unwrapped in ("  : $(echo case)", '  : $(grep -c case "$f")',
+                           "  : $(echo case in)"):
+            assert _bash_code_text(_unwrapped) is None, (
+                "`case` inside a substitution is REFUSED by the documented contract, not "
+                "guessed — a readable answer here would mean a second phase model: "
+                f"{_unwrapped!r}")
+        assert _bash_code_text("  : ${x:-$(echo case in)}") is not None, (
+            "and the `${…}`-wrapped spelling IS readable — because the expansion is "
+            "skipped whole, which is exactly why that assertion cannot stand in for the "
+            "unwrapped one above")
 
     def test_a_pattern_group_inside_a_case_keeps_the_extent(self):
         r"""⛔ THE IDIOMATIC `(pattern)` SPELLING DOES NOT OPEN A PAREN GROUP IN `$(…)`, AND A
@@ -9844,7 +9896,16 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         one — it sees an unpaired `case` and calls the prefix a pattern list).
         """
         for _line in ("  : ${x:-$(if :; then case q in x) echo } ;; esac; fi)}",
-                      "  : ${x:-$(do case q in x) echo } ;; esac)}",
+                      # ⛔ A BARE `do` HAS NO OPENER AND bash REFUSES IT (#15098 review round
+                      # 5, P3 — MEASURED): `bash -n -c '… $(do case …) …'` is rc 127, so the
+                      # `do` ENTRY was graded by a script bash rejects — a shape that
+                      # demonstrates no hazard. ⛔ AND `while :; do` IS NOT A SUBSTITUTE: the
+                      # `;` before `do` already set command position, so dropping `do` from
+                      # the word list left the row GREEN (measured). The `)` of an
+                      # ARITHMETIC `for` head is the shape that decides: it ends at `_cmd =
+                      # False`, so `do` is the only word that can put `case` in command
+                      # position — `bash -n` rc 0, and removing `do` reds this row.
+                      "  : ${x:-$(for ((i=0;i<1;i++)) do case q in x) echo } ;; esac; done)}",
                       "  : ${x:-$( { case q in x) echo } ;; esac; } )}",
                       "  : ${v:-$(! case q in x) echo } ;; esac)}",
                       "  : ${v:-$(time case q in x) echo } ;; esac)}",
@@ -9855,6 +9916,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 f"position, so the `case` after it opened nothing: {_line!r}")
             assert _bash_code_text(_line) is not None, (
                 f"a `bash -n`-clean line must be READABLE, not refused: {_line!r}")
+            _parse = subprocess.run(["bash", "-n", "-c", _line],
+                                    capture_output=True, text=True)
+            assert _parse.returncode == 0, (
+                "the row must grade a shape bash ACCEPTS — a script bash rejects proves "
+                f"nothing about command position: {_parse.stderr.strip()} :: {_line!r}")
 
     def test_a_comment_after_a_continuation_is_not_a_comment(self):
         r"""⛔ BASH JOINS BEFORE IT TOKENIZES, SO THE WORD STATE CROSSES THE JOIN (#15098
@@ -9891,6 +9957,79 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         _, outside = _ledger_resolve_scan("\n".join(mutant))
         assert outside, (
             f"a red-arm resolve hidden behind a `#` that continues a word: {outside!r}")
+
+    def test_the_carried_word_state_dies_at_the_end_of_a_logical_line(self):
+        r"""⛔ A NEWLINE ENDS THE WORD, SO A COLUMN-0 `#` ON A FRESH LINE IS ALWAYS A COMMENT
+        (#15098 review round 5, P0/A — MEASURED, end-to-end).
+
+        `_mid` records that bash is inside a WORD, and that can only be true ACROSS a
+        `\`+newline join — `printf ':\n# note \\\necho RAN\n' | bash` prints `RAN`, because
+        the comment ends at the newline and its trailing `\` continues nothing. Both joiners
+        carried the state past the flush anyway, so after ANY line ending in a word the next
+        line's leading `#` read as MID-WORD and was not cut:
+
+            fi
+            # note \
+            bash .github/scripts/auto-file-issue.sh resolve --title t --why COMMENT-CONT || true
+
+        `bash -n` is rc 0 on that mutant, the joined logical line STARTS with `#`, and
+        `_ledger_resolve_scan` skips such a line whole — measured at this head `outside == []`
+        GREEN while the base reports `[(204, '… resolve --title t --why COMMENT-CONT || true')]`,
+        i.e. a REAL red-arm resolve certified GREEN. `_step_logical_lines` also joined the
+        comment ONTO the resolve line, where the base keeps the two separate.
+        """
+        # The state IS real across a join: the piece before it ends inside a word.
+        _code, _cont, _mid = _continuation_piece("          : a\\")
+        assert (_cont, _mid) == (True, True), (
+            "a `\\` join leaves bash inside a word — that state is real and must cross it")
+        # …and it must NOT survive the flush that ENDS the logical line.
+        assert [t for _i, t in _step_logical_lines(["fi", "# note \\", "echo NEXT"])] == [
+            "fi", "", "echo NEXT"], (
+            "the word state leaked past the end of a logical line, so a column-0 comment "
+            "was read as mid-word and swallowed the next physical line")
+        assert [t for _f, _l, t, _s in _step_logical_spans(
+            ["fi", "# note \\", "echo NEXT"])] == ["fi", "", "echo NEXT"], (
+            "the same leak blanks the arm/else walk's joined text, which starts with `#`")
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant.insert(_end + 1, "# note \\")
+        mutant.insert(
+            _end + 2,
+            "bash .github/scripts/auto-file-issue.sh resolve --title t --why COMMENT-CONT "
+            "|| true")
+        _parse = subprocess.run(["bash", "-n"], input="\n".join(mutant),
+                                capture_output=True, text=True)
+        assert _parse.returncode == 0, (
+            "the mutant must be a script bash ACCEPTS — a construction bash rejects "
+            f"demonstrates no hazard: {_parse.stderr.strip()}")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            "a red-arm resolve hidden behind a `#` that is NOT mid-word (it is at the "
+            f"start of a fresh physical line, so bash ends the comment there): {outside!r}")
+
+    def test_a_nested_expansion_inside_a_substitution_is_skipped_whole(self):
+        r"""⛔ A `${…}` INSIDE `$( … )` IS NOT CODE EITHER, SO A `)` IN IT CLOSES NOTHING
+        (#15098 review round 5, P2 — MEASURED).
+
+        The `${…}` skip in the `$(…)` walk shipped with NO row that reaches it: deleting the
+        branch left the whole suite `177 passed`, and the extent it protects is
+        false-PASS-capable in the measured direction — `: ${x:-$(echo ${y:-)})}` is
+        `bash -n` rc 0 and ends at 25 (bash's extent), while the neutered walk ends at 23 and
+        reads the tail `)}` as CODE.
+
+        This file forbids keeping a mechanism no assertion can falsify, so the row exists.
+        """
+        for _line in ("  : ${x:-$(echo ${y:-)})}",
+                      "  : ${x:-$(case q in x) echo ${y:-)} ;; esac)}"):
+            _parse = subprocess.run(["bash", "-n", "-c", _line],
+                                    capture_output=True, text=True)
+            assert _parse.returncode == 0, (
+                f"the row must be `bash -n`-clean: {_parse.stderr.strip()} :: {_line!r}")
+            assert _parameter_expansion_end(_line, 4) == len(_line), (
+                "a `)` inside a NESTED `${…}` was read as the substitution's own closer, so "
+                f"the extent was cut short and the tail read as code: {_line!r}")
 
     def test_a_case_inside_a_substitution_is_refused_not_guessed(self):
         r"""⛔ A `case` INSIDE `$( … )` MAKES THE `)` AMBIGUOUS — REFUSE (#15098 review round
