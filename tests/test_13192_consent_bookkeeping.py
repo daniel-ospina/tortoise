@@ -347,9 +347,12 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         if end is not None:
             break
     assert end is not None, (
-        f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` at "
-        f"its own nesting depth (depth was {depth} at the end of the step) — the block this "
-        "pin measures is unreadable, so no verdict here is evidence")
+        f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` "
+        f"THIS SCAN CAN READ (depth was {depth} at the end of the step). The line may close "
+        "the block in bash and still be unreadable here: this scan reads only `fi`, "
+        "optionally followed by `; …` or `# …`, so a legal closer such as `fi && …` or "
+        "`fi 2>/dev/null` raises rather than spanning wrongly. The block this pin measures "
+        "is unreadable, so no verdict here is evidence")
     return start, end
 
 
@@ -643,6 +646,17 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # "the step defines no `name() {`" — the scan does not care about that function, so
         # a spelling it cannot span-read is SKIPPED rather than raised (#15022 review
         # cycle 10, P2 — MEASURED: `bookkeep () {` raised a false AssertionError).
+        #
+        # ⛔ THE COMMENT THAT STOOD HERE CLAIMED THE SCAN "DOES NOT CARE" — IT DOES
+        # (#15022 review cycle 16, P3 — MEASURED). Skipping is safe only while the spelling
+        # is not enumerated at all. `rp(){`, `rp()   {` and `rp () {` ARE enumerated by the
+        # regex above and then fail ``_bash_fn_line_span`` (whose locator is the canonical
+        # `name() {`), so the span is NOT excluded and NOT tracked: a call to such a helper
+        # on the red arm reads GREEN (direction A), and the same helper hoisted and never
+        # called reds the pin on its own body line (direction B). Declared residual, with
+        # the fix, in #15040; the shape does not exist in the checked-in step (its only
+        # definition is the canonical `resolve_ledger() {`), which is why this is a
+        # follow-up rather than a block.
         try:
             _first, _last = _bash_fn_line_span(lines, _name)
         except AssertionError:
@@ -3463,10 +3477,12 @@ class TestARedReadingStillFailsLoudly:
         # ---- (h1c) the ARM-SPAN GRAMMAR, graded on every shape it tolerates -----------
         # ⛔ A TOLERANCE GRADED BY NOTHING IS THE CLASS THIS FILE FORBIDS (#15022 review
         # cycle 15, P2 — MEASURED). The scan tolerates five shapes the checked-in arm does
-        # not contain, and every one of them truncates or widens the arm when its
-        # tolerance is dropped. Reverting each tolerance left the suite at `40 passed`
-        # because no crafted arm carried the shape — so each shape below is inserted into
-        # the REAL arm and the SHIPPED span is asserted unmoved.
+        # not contain, and dropping any one of their tolerances makes the derived span MOVE
+        # or the arm UNREADABLE (three of the five RAISE, which is why this sentence says
+        # both; an earlier cut claimed all five truncate or widen, which is false —
+        # #15022 review cycle 16, P3). Reverting each tolerance left the suite at
+        # `40 passed` because no crafted arm carried the shape — so each shape below is
+        # inserted into the REAL arm and the SHIPPED span is asserted unmoved.
         #
         # The discrimination is by construction, not by a parallel re-derivation: the
         # assertion calls `_green_arm_line_span` itself, so deleting the tolerance (or
@@ -3503,16 +3519,35 @@ class TestARedReadingStillFailsLoudly:
                 [*_shaped[:_got[1] + 1],
                  f'resolve_ledger "crafted" "after {_label}"',
                  *_shaped[_got[1] + 1:]]) + "\n"
-            _crafted_at = _got[1] + 1        # 0-based index of the appended line
-            _in, _out = _ledger_resolve_scan(_live)
+            _live_in, _out = _ledger_resolve_scan(_live)
             assert any(_label in _t for _i, _t in _out), (
                 f"a live resolve written after an arm containing {_label} was not "
                 f"reported OUTSIDE it — the span this row grades is not the span the "
                 f"scan uses. Got outside={_out!r}")
-            assert _crafted_at not in _in, (
-                f"the crafted resolve for {_label} was also counted INSIDE the arm — "
-                f"the two readings must partition, and an entry point counted on both "
-                f"sides means the arm boundary is wrong. Got inside={_in!r}")
+
+        # ⛔ THE ARM'S BOUNDARY IS EXCLUSIVE, AND THAT IS GRADED SEPARATELY (#15022 review
+        # cycle 16, P3 — MEASURED). An earlier cut asserted `_crafted_at not in _in` here;
+        # that cannot fail, because `outside` is defined as the negation of `inside` and
+        # the crafted line sits one past the boundary the assertion inspects — a vacuous
+        # assertion of exactly the class this file forbids. The boundary has its own row
+        # instead: the arm's closing `fi` line can carry `; resolve_ledger …` in bash, and
+        # it must be OUTSIDE. Under an INCLUSIVE boundary
+        # (`guard_start <= i <= guard_end`) that call counts inside and this row reds.
+        _on_fi = list(lines)
+        _on_fi[guard_end] = _on_fi[guard_end] + '; resolve_ledger "t" "on the fi line"'
+        _on_fi_span = _green_arm_line_span(_on_fi)
+        assert _on_fi_span == (guard_start, guard_end), (
+            "appending `; resolve_ledger …` to the arm's own `fi` line moved the derived "
+            f"span: {_on_fi_span} != {(guard_start, guard_end)}")
+        _on_fi_in, _on_fi_out = _ledger_resolve_scan("\n".join(_on_fi) + "\n")
+        assert any("on the fi line" in _t for _i, _t in _on_fi_out), (
+            "a resolve written on the arm's CLOSING `fi` line was not reported OUTSIDE the "
+            "arm — the boundary is inclusive, so a red-arm resolve on that line is counted "
+            f"as an entry point INSIDE it (a false PASS). Got outside={_on_fi_out!r}, "
+            f"inside={_on_fi_in!r}")
+        assert guard_end not in _on_fi_in, (
+            "the arm's closing `fi` line was counted INSIDE the arm — the derived boundary "
+            f"is inclusive. Got inside={_on_fi_in!r}")
 
         # ---- (h1d) a closer this scan cannot read fails LOUDLY, and says why -----------
         # ⛔ THE FAIL-CLOSED DIRECTION, GRADED (#15022 review cycle 15, P3 — MEASURED).
@@ -3526,7 +3561,7 @@ class TestARedReadingStillFailsLoudly:
         for _closer in ("fi && echo done", "fi 2>/dev/null"):
             _loud = [ln if i != guard_end else " " * (len(ln) - len(ln.lstrip())) + _closer
                      for i, ln in enumerate(lines)]
-            with pytest.raises(AssertionError, match="has no closing"):
+            with pytest.raises(AssertionError, match="THIS SCAN CAN READ"):
                 _green_arm_line_span(_loud)
 
         # (h2) the WRAPPED `\`-continuation spelling outside the guard. Row (b) appends an
