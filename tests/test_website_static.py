@@ -19162,20 +19162,36 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     fi
     # (the write-out below appends to whatever was already printed — a body with
     # `-w` AND no `-o` gets the document and then the format, as real curl does)
-    # ⛔ THE FORMAT IS RENDERED, NOT GUESSED FROM (round 14, MEASURED against
-    # curl 8.5.0). This used to print the code (or code+location) and DROP
-    # everything else the format carries — its literal text and its escapes — so a
-    # body written the way this repo already writes one (a leading-newline
-    # write-out, as `.github/workflows/deploy-pages.yml:598` spells it) got the
-    # document GLUED to the code where curl separates them, and the arm false-REDed
-    # a CORRECT body: measured, a body splitting on that newline read
-    # the whole document as the status and red the healthy AND the stale arm.
+    # ⛔ THE FORMAT IS RENDERED, NOT GUESSED FROM (MEASURED against curl 8.5.0).
+    # This used to print the code (or code+location) and DROP everything else the
+    # format carries — its literal text and its escapes — so a body that captures
+    # the document from STDOUT with a leading-newline write-out (the shape the
+    # repo's own guards use: `.github/scripts/check-migration-drift:91` and
+    # `check-migration-append-only:274` both write `-w` with a leading newline and
+    # `sed '$d'` the body back off) got the document GLUED to the code where curl
+    # separates them, and the arm false-REDed a CORRECT body: measured, a body
+    # splitting on that newline read the whole document as the status and red the
+    # healthy AND the stale arm. (`deploy-pages.yml:598` spells the same write-out
+    # idiom but passes `-o /dev/null`, so ITS document never reaches stdout.)
     # %{http_code} and %{redirect_url} are curl's whole surface HERE, so both are
     # substituted and the result is printed with printf %b so the format's escapes
     # behave as curl's do. A missing location is curl's EMPTY redirect_url, not a
     # literal dash.
-    printf '%b' "$(printf '%s' "$fmt" \
-      | sed -e "s|%{http_code}|$code|g" -e "s|%{redirect_url}|$location_for_fmt|g")"
+    # ⛔ SUBSTITUTED BY PARAMETER EXPANSION, NOT BY sed (MEASURED). A `sed`
+    # replacement re-reads the VALUE: `&` splices the whole match in, the `|`
+    # delimiter truncates, and `printf %b` then re-interprets a backslash inside a
+    # substituted url — so a contract location carrying a query string came back
+    # mangled (`?a=1%{redirect_url}b=2`) and would red a body that compares the
+    # target exactly. Expansion has no metacharacter semantics and no delimiter.
+    # ⛔ AND `&` IS SPECIAL IN A REPLACEMENT EVEN HERE: bash 5.2's
+    # `patsub_replacement` splices the MATCH for an `&` in the replacement, the
+    # same defect `sed` has (MEASURED: `?a=1&b=2` came back
+    # `?a=1%{redirect_url}b=2`). It is turned OFF for this substitution, and the
+    # shell is old-bash tolerant about the option name.
+    shopt -u patsub_replacement 2>/dev/null || true
+    rendered="${fmt//%\\{http_code\\}/$code}"
+    rendered="${rendered//%\\{redirect_url\\}/$location_for_fmt}"
+    printf '%b' "$rendered"
     """
 
     def _run_step(
@@ -19524,6 +19540,83 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         assert "TORTISE_HOST_CHECK=1" not in env_text, (
             "the tortoise half was enabled off a host map that was never "
             "compared (no answer from the subdomain)")
+
+    def test_the_stub_models_curls_write_out_so_a_stdout_capture_body_passes(
+        self, tmp_path: Path,
+    ) -> None:
+        """⛔ THE HARNESS'S OWN BOUND IS DRIVEN HERE, because nothing else does.
+
+        The stub renders curl's `-w` format — its LITERAL text and its escapes —
+        and every committed body in this class passes `-w '%{http_code}'` with no
+        literal text, so no other drive observes the rendering at all. Without
+        this test the render can be deleted and the class stays 6/6 green, while a
+        body that captures the document from STDOUT with a leading-newline
+        write-out — the shape this repo's own guards use
+        (`.github/scripts/check-migration-drift:91`) — false-REDs a correct deploy:
+        measured, `TARGET_CODE` then reads the whole document.
+
+        The variant body below is the committed one with ONLY its status read
+        rewritten to that shape. It is CORRECT, so it must take the healthy path.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        old = ("  TARGET_CODE=$(curl -s --max-time 20 -o \"$ROOT_MARKER_FILE\" "
+               "-w '%{http_code}' \"$CANONICAL_PRODUCT_URL\" || true)")
+        assert old in body, (
+            "the `Host preflight` status read is no longer the shape this test "
+            "rewrites, so it would grade nothing: "
+            f"{[ln for ln in body.splitlines() if 'TARGET_CODE=$(curl' in ln]!r}")
+        stdout_capture = (
+            "  _raw=$(curl -s --max-time 20 -w '\\n%{http_code}' "
+            "\"$CANONICAL_PRODUCT_URL\" || true)\n"
+            "  TARGET_CODE=\"${_raw##*$'\\n'}\"\n"
+            "  printf '%s' \"${_raw%$'\\n'*}\" > \"$ROOT_MARKER_FILE\"")
+        (tmp_path / "stdout-capture").mkdir()
+        rc, out, env_text, _probes = self._run_step(
+            body.replace(old, stdout_capture), self.PREFLIGHT_CONTRACT,
+            tmp_path / "stdout-capture")
+        assert (rc, "TORTISE_HOST_CHECK=1" in env_text) == (0, True), (
+            "a CORRECT body that captures the document from stdout with a "
+            "leading-newline write-out did not take the healthy path "
+            f"(rc={rc}, export={'TORTISE_HOST_CHECK=1' in env_text}) — the stub "
+            "did not render the format's literal text, so the document was glued "
+            f"to the status: out={out[-400:]!r}")
+
+    def test_the_stub_renders_a_write_out_value_without_mangling_it(
+        self, tmp_path: Path,
+    ) -> None:
+        """A substituted value must come back VERBATIM, metacharacters included.
+
+        Curl does not interpret a value it substitutes, so a `redirect_url`
+        carrying `&`, `|` or a backslash must survive untouched. A `sed`
+        replacement re-reads it (`&` splices the match, the delimiter truncates)
+        and `printf %b` re-interprets a backslash — measured: a query string came
+        back as `?a=1%{redirect_url}b=2`, which would red a body that compares an
+        exact target. Driven against the stub directly, because that is the
+        surface that broke.
+        """
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "curl"
+        stub.write_text(textwrap.dedent(self.CURL_STUB))
+        stub.chmod(0o755)
+        location = "https://premiselabs.co/tortoise?a=1&b=2|c\\d"
+        stub_file = tmp_path / "contract.txt"
+        stub_file.write_text(f"https://x.example/ {301} {location} -\n")
+        env = dict(os.environ)
+        env.update({
+            "STUB_FILE": str(stub_file),
+            "PROBE_LOG": str(tmp_path / "probes.txt"),
+            "STUB_DELIVERED": str(tmp_path / "delivered.txt"),
+            "GITHUB_ENV": str(tmp_path / "env.txt"),
+            "RUNNER_TEMP": str(tmp_path),
+        })
+        proc = subprocess.run(
+            [str(stub), "-s", "-o", "/dev/null",
+             "-w", "%{http_code} %{redirect_url}", "https://x.example/"],
+            capture_output=True, text=True, env=env, timeout=30)
+        assert proc.stdout == f"301 {location}", (
+            "the stub mangled a substituted write-out value — curl returns it "
+            f"verbatim: expected {f'301 {location}'!r}, got {proc.stdout!r}")
 
     def test_the_poll_confirms_a_healthy_deploy_and_reds_an_unsatisfiable_one(
         self, tmp_path: Path,
