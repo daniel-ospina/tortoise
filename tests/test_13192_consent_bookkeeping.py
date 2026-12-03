@@ -539,7 +539,28 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # `origin/main`'s literal-substring needle RED them on the same artifact. That was a
 # REGRESSION against the base commit, and it is not a dataflow class: the fix is the
 # character class, so the verb stops where the shell stops it.
-_SUBSTRATE_CALL_RE = re.compile(r"""auto-file-issue\.sh\s+([^\s;|&<>()]+)""")
+#: ⛔ A REDIRECTION BETWEEN THE PATH AND THE VERB IS NOT AN ARGUMENT (#15023 review, P1 —
+#: MEASURED at `c5f70841a7c64`). `2>/dev/null` leaves argv unchanged — bash passes the verb
+#: as `$1` exactly as it would without it (recording stub: `resolve --title x`) — but the
+#: token class excludes `>`/`<`, so the capture took `2` as "the FIRST argument after the
+#: script path" and every one of these read GREEN on the real step:
+#:
+#:     bash …/auto-file-issue.sh 2>/dev/null resolve --title x
+#:     bash …/auto-file-issue.sh </dev/null resolve --title x
+#:     bash …/auto-file-issue.sh 2>>/tmp/l resolve --title x
+#:     v=resolve; bash …/auto-file-issue.sh 2>/dev/null "$v" --title x
+#:
+#: The mirror shape `resolve>/dev/null` IS graded (row m2c), so the graded half made the
+#: ungraded half read as covered — and `2>/dev/null` is the ordinary stderr-suppression
+#: idiom, not a constructed obfuscation. Redirections are therefore skipped the way the
+#: shell skips them — an optional fd number, an operator, and its target — and only then is
+#: the verb taken. `[0-9]*(?:…)` still requires the SAME shell word as before, so "the verb
+#: is the FIRST argument after the path" is unchanged (`file --title "resolve the drift"`
+#: stays out, row m3).
+_REDIRECTION = (r"""(?:[0-9]*(?:&>>|&>|<<<|<<|<>|>>|>&|<&|>|<)\s*"""
+                r"""(?:&\s*[0-9-]+|[^\s;|&<>()]+)\s*)""")
+_SUBSTRATE_CALL_RE = re.compile(
+    r"""auto-file-issue\.sh\s+(?:""" + _REDIRECTION + r""")*([^\s;|&<>()]+)""")
 #: `$'…'` / `$"…"` introduce a QUOTED WORD whose `$` is not part of the word's value:
 #: `re$'solve'` is `resolve` to bash (measured: `bash -c 'v=re$'"'"'solve'"'"'; echo "$v"'`
 #: prints `resolve`). Dropping the `$` and keeping the quote lets the single strip below do
@@ -1127,7 +1148,12 @@ def _first_word_of(body: str, env: dict[str, str] | None = None) -> str | None:
     not a word bash passes to the next command.
     """
     for cmd in _split_commands(body):
-        word = _emitted_word(cmd)
+        # ⛔ THE BINDINGS MUST BE FORWARDED (#15023 review, P1 — MEASURED at `c5f70841a7c64`).
+        # `env` was accepted here and never used, so this fallback classified the emitter
+        # WITHOUT the step's bindings: `$(echo "$v"; echo hi)` discarded `echo "$v"` as "a
+        # possible option" and prepended `hi` — a word from a LATER command — while bash
+        # really passed `resolve` as `$1` (recording stub: `resolve hi --title x`).
+        word = _emitted_word(cmd, env)
         if word is None:
             continue
         bare = _unquoted(word)
@@ -5110,6 +5136,38 @@ class TestARedReadingStillFailsLoudly:
         assert m2c_neg == [], (
             f"`resolve2` was read as a resolve entry point — over-match: {m2c_neg!r}")
 
+        # ---- (m2d) a REDIRECTION between the path and the verb is NOT an argument ------
+        # ⛔ MEASURED AT `c5f70841a7c64` (#15023 review, P1): `2>/dev/null` leaves argv
+        # unchanged, but the token class excluded `>`/`<`, so the capture took `2` as "the
+        # FIRST argument after the script path" and every row below read GREEN on the real
+        # step while a recording stub at `.github/scripts/auto-file-issue.sh` printed
+        # `resolve --title x`. MEASURED now: each row is seen, so the fix is graded from the
+        # direction that matters — a revert to the unskipped capture greens all four.
+        for redirected in (
+            f"{_B} 2>/dev/null resolve --title x",
+            f"{_B} </dev/null resolve --title x",
+            f"{_B} 2>>/tmp/l resolve --title x",
+            f"{_B} 2>&1 resolve --title x",
+            'v=resolve; ' + f'{_B} 2>/dev/null "$v" --title x',
+        ):
+            _, m2d_outside = _ledger_resolve_scan(script + "\n" + redirected + "\n")
+            assert m2d_outside, (
+                "a redirection between the script path and the verb hid a live red-arm "
+                "resolve — a redirection is not an argument, so argv is unchanged and "
+                f"bash reaches the ledger: {redirected!r}. Got: {m2d_outside!r}")
+        # …and skipping the redirection does NOT make the SAFE arm an entry point: the
+        # dispatcher's `file` verb is still `file`, and a redirection target named after the
+        # verb is still not the verb.
+        for m2d_safe in (
+            f"{_B} 2>/dev/null file --title x",
+            f'{_B} 2>/dev/null file --title "resolve the drift"',
+            f"{_B} >/tmp/x 2>&1 file --title x",
+        ):
+            _, m2d_safe_out = _ledger_resolve_scan(script + "\n" + m2d_safe + "\n")
+            assert m2d_safe_out == [], (
+                "the redirection skip turned the dispatcher's SAFE `file` arm into an "
+                f"entry point — a false BLOCK: {m2d_safe!r}. Got: {m2d_safe_out!r}")
+
         # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
         # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
         # `bash …/auto-file-issue.sh file --title "resolve the drift" …`, so a legitimate
@@ -5682,7 +5740,6 @@ class TestARedReadingStillFailsLoudly:
                 "a ledger close written through the substrate's OWN LIBRARY ROUTE went "
                 "ungraded — it runs on the RED arm and closes the standing ledger issue on "
                 f"the reading that says the drift is real: {library_route!r}")
-            # ⛔ NON-VACUITY, asserted rather than claimed: the helper-name-only reading
             # ⛔ NON-VACUITY, asserted rather than claimed: the PRE-FIX reading cannot see a
             # single one of these rows, which is why each of them read GREEN before
             # `_LIBRARY_ROUTE_RE` existed.
@@ -5853,6 +5910,24 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # `echo` and left `printf` GREEN.
         'x_probe=$(echo $(bash .github/scripts/auto-file-issue.sh resolve --title t))',
         'x_probe=$(printf %s $(bash .github/scripts/auto-file-issue.sh resolve --title t))',
+        # ⛔ A REDIRECTION BETWEEN THE PATH AND THE VERB IS NOT AN ARGUMENT (#15023
+        # review, P1 — MEASURED at `c5f70841a7c64`, 80 passed). `2>/dev/null` does not
+        # change argv, but the capture stopped at `>` and took `2` as the verb, so the pin
+        # certified GREEN while a recording stub printed `resolve --title x`. `2>/dev/null`
+        # is the ordinary stderr-suppression idiom, not an obfuscation.
+        'bash .github/scripts/auto-file-issue.sh 2>/dev/null resolve --title x',
+        'bash .github/scripts/auto-file-issue.sh </dev/null resolve --title x',
+        'bash .github/scripts/auto-file-issue.sh 2>>/tmp/l resolve --title x',
+        'verb_probe=resolve; '
+        'bash .github/scripts/auto-file-issue.sh 2>/dev/null "$verb_probe" --title x',
+        # ⛔ THE MULTI-COMMAND FOLD MUST SEE THE STEP'S BINDINGS (#15023 review, P1 —
+        # MEASURED at the same head). `_first_word_of` accepted `env` and never forwarded
+        # it, so the emitter in this body was classified WITHOUT the bindings: `echo "$v"`
+        # was discarded as "a possible option" and a word from the LATER command (`hi`) was
+        # prepended as if it were what bash passes — GREEN, while the stub printed
+        # `resolve hi --title x`, i.e. `$1` is `resolve`.
+        'verb_probe=resolve; '
+        'bash .github/scripts/auto-file-issue.sh $(echo "$verb_probe"; echo hi) --title x',
     ])
     def test_the_pin_refuses_it(self, mutant, tmp_path, monkeypatch):
         body = WORKFLOW.read_text(encoding="utf-8")
