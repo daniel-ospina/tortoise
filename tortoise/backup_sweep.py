@@ -2727,7 +2727,19 @@ def _drop_purged_graphs_from_ops_state(storage, org_id: str,
             logger.warning("purge ops-state read failed for %s: %s",
                            org_id, e)
             return
-        if not isinstance(prev, dict):
+        if not isinstance(prev, dict) or not prev:
+            # ⛔ `not prev` is not cosmetic (review R5-P2). `read_ops_state`
+            # folds an UNPARSABLE object to `{}`, and the write below replaced
+            # the whole object with its three graph fields — erasing
+            # `census_peak`, `census_peak_source` and `last_team_count` and
+            # leaving a VALID object behind. The next sweep's probe would then
+            # see a well-formed roll-up, report NO corruption, read a peak of 0
+            # and re-seed the watermark from that run's population: the silent
+            # disarm this change exists to prevent, laundered through the purge
+            # ride-along, which runs for every org that exists. There is nothing
+            # to drop in an empty/absent object, so the only correct answer is
+            # to write nothing and let the sweep's own loud corrupt arm report
+            # the condition.
             return
         keys = {f"{org_id}:{gid}" for gid in graph_ids}
         failures = [
