@@ -60,8 +60,29 @@ Three contracts this module owns:
    safe — what is left is reader confusion, which must be visible rather than
    silent.
 
+4. **A fold never writes a lifecycle ENDING.** (#11927) ``deprecated`` and
+   ``superseded`` are final — nothing clears them — while a fold is an
+   automatic write that no verb has to agree to, and it does not even pass
+   through the lifecycle write door (the live arm is raw Cypher). So a fold's
+   ``status`` target may promote (``draft`` → ``live``) but may never be an
+   ending, or a spelling that maps to one (``archived`` / ``retracted`` /
+   ``outdated``). A reversible close belongs on the POSITION axis: a
+   ``terminal``-slot stage, which ``advance_stage(..., reopen=True)`` clears.
+   `lifecycle_vocabulary.is_lifecycle_ending` is the one reader of that
+   question.
+
+5. **A CORE kind declares in core, not in a pack.** (#11927) A pack may not
+   declare a core kind, so ``CORE_KIND_STATE_DECLS`` is the core-owned home for
+   the same declaration shape, compiled through the same
+   :func:`_compile_state_surface` under the ``core:<kind>`` alias. The table is
+   deliberately EMPTY here — which stages a core kind's pipeline ships with is a
+   declaration to fill in, not a design question (lifecycle plan §9).
+
 This module imports nothing from ``pack_registry`` (which imports IT), so the
-dependency is one-directional and cycle-free.
+dependency is one-directional and cycle-free. That is also why the core table's
+VALIDATION lives in ``pack_registry.validate_core_kind_state_decls``: the two
+vocabularies it is checked against (``CANONICAL_OBJECT_KINDS``,
+``CANONICAL_EVENT_KINDS``) are declared there.
 """
 from __future__ import annotations
 
