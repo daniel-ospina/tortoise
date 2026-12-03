@@ -5019,10 +5019,19 @@ def _terminal_point_sql(alias: str) -> str:
     lesson is why it is worth stating: it reads `props` BECAUSE there is no
     column to read. `public.point` has no `is_closed` and no `pipeline_slot`
     column, and neither name is in the schema's `chk_point_props_no_derived`
-    refusal list, so `_split_properties` has exactly one destination for a
-    carried marker — the `props` tail, under its journal name — which is the
-    same carrier the rest of this layer already reads (`record_vector`,
-    `props.get("isClosed")`). Without these two arms the record's gate answered
+    refusal list, so the `props` tail is the marker's only **column-less**
+    destination — the same carrier the rest of this layer already reads
+    (`record_vector`, `props.get("isClosed")`). ⛔ "Column-less" is not "live":
+    the split's other destinations still apply (`drop`, `_STORED_ONLY_IF_COLUMNED`,
+    `GENERATED_COLUMNS`, `DERIVED_COLUMNS`, the refusal arm), plus
+    `_RECORD_ONLY_KEYS` and each effect's `from_payload`/`renames` upstream — and
+    any one of them eating this name makes the arm INERT with the schema
+    assertions still green (review cycles 2 and 3 each measured a different path
+    to that). `tests/test_record_projection.py::
+    test_the_position_axis_is_read_from_the_props_carrier` drives a REAL
+    `PointRevised` record and requires both names in the emitted `props`
+    parameter; that test, not this paragraph, is what keeps the carrier live.
+    Without these two arms the record's gate answered
     the LIFECYCLE axis only while the fold answered both, so a point ended by
     `isClosed` (the durable marker; `sdk.update_knowledge(point_id,
     isClosed=True)` stores it verbatim on a `:Point`) or by a `terminal`
@@ -5050,12 +5059,19 @@ def _terminal_point_sql(alias: str) -> str:
             # TRUTHY non-boolean. `isClosed` is exactly the marker that rides
             # the props passthrough VERBATIM (`live.py:184-190`, "THIS ONE IS
             # REACHABLE"), so that value class is storable, not hypothetical.
-            # The FALSY non-boolean class (`0`, `0.0`, `""`) stays out of
-            # contract and this arm follows CYPHER there, not `bool()` — the
-            # record rebuilds what the Cypher legs materialised, and `live.py`
-            # states that residual as inherited from #13034 with intake
-            # normalisation as its fix. `nullif(..., 'null'::jsonb)` is what
-            # keeps a JSON `null` (and an absent prop) coalescing to `false`.
+            # The FALSY non-boolean class (`0`, `0.0`, `""`) is NOT out of
+            # contract the way `outdated` is — `live.py:176-199` says so
+            # explicitly: `isClosed` is the marker that rides the props
+            # passthrough VERBATIM (`update_knowledge(id, isClosed=0)` STORES the
+            # integer), so this class is REACHABLE, the residual is INHERITED
+            # from #13034, and the fix is intake normalisation — not a cast
+            # here. This arm therefore follows CYPHER (the record rebuilds what
+            # the Cypher legs materialised), and the intra-layer consequence is
+            # stated rather than hidden: on that class `record_vector`'s `bool()`
+            # leg still reads LIVE, so the chain MOVE and the vector leg disagree
+            # — exactly the inherited #13034 asymmetry, not a new one.
+            # `nullif(..., 'null'::jsonb)` is what keeps a JSON `null` (and an
+            # absent prop) coalescing to `false`.
             f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROPS[0]}', "
             f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
             f"OR coalesce({alias}.props ->> '{_POSITION_PROPS[1]}', '') "
@@ -5076,8 +5092,13 @@ def _supersede_chain_cte(org_id: str, graph_id: str,
     Columns: `node_key` (this hop), `next_id` (its successor, NULL at the end),
     `depth` (1 = `src`), `path` (the cycle guard — Postgres forbids a second
     reference to the recursive CTE, so the walk carries its own path), and
-    `terminal` (`live.is_terminal_status` for THIS hop, which is what
-    `_src_is_terminal` reads on the graph side).
+    `terminal` — `_terminal_point_sql` for THIS hop, i.e. the POSITIVE-direction
+    fold of `live._terminal_expression`, the De Morgan dual of
+    `live._terminal_excluded`, which is what `_src_is_terminal` reads on the
+    graph side. ⛔ NOT `live.is_terminal_status`: that Python arm answers the
+    falsy-non-boolean class differently from the Cypher arms (#13034's inherited
+    residual, `live.py:176-199`) and this column must match what the Cypher legs
+    materialised.
     """
     terminal = _terminal_point_sql("n")
     return (

@@ -2436,9 +2436,8 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     1. both arms are in the predicate, **by their full literal** including the
        COALESCE DEFAULTS — the invariant that a row carrying neither prop is
        unaffected (#15122 review, P2: pinning only arm *presence* let a flipped
-       default turn EVERY row terminal while all three presence assertions
-       still passed, which is the mutation that would delete the record's whole
-       point table through the chain MOVE);
+       default turn EVERY prop-less row terminal, and the chain MOVE then
+       re-parents `public.relation` rows at every point that has a successor);
     2. the slot literal IS `live.TERMINAL_STAGE_SLOT` (restated for the
        STANDALONE load, pinned to the canonical declaration so it cannot drift);
     3. the prop NAMES are the ones the WRITER emits — `pipeline.stage_move_props`
@@ -2467,13 +2466,14 @@ def test_the_position_axis_is_read_from_the_props_carrier():
         f"OR coalesce(p.props ->> '{rp._POSITION_PROPS[1]}', '') "
         f"= '{TERMINAL_STAGE_SLOT}'"
         in predicate), predicate
-    # The DEFAULTS are the whole "every existing row keeps its verdict" claim:
-    # a flipped default makes every prop-less row terminal, and the `moved`
-    # conjunct then fires on every relation at every point.
-    assert "coalesce(nullif(p.props -> 'isClosed'" in predicate, predicate
-    assert "'false'::jsonb" in predicate, predicate
-    assert (f"coalesce(p.props ->> '{rp._POSITION_PROPS[1]}', '')"
-            in predicate), predicate
+    # The defaults ARE the "every existing row keeps its verdict" claim: a
+    # flipped default makes every prop-less row terminal, so the `moved` conjunct
+    # fires at every point that HAS a successor and a resolvable destination (the
+    # MOVE re-parents `public.relation` rows between points — `public.point` is
+    # only READ). That consequence is already pinned by the full-literal
+    # assertions above; no weaker substring restatement is needed here.
+    # (Cycle 3: three such substrings stood here — they were strict substrings of
+    # the literals above, so they could only fail after this test already had.)
     # The predicate is COMPOSED, not written once: a dropped paren is a syntax
     # error the DB-free suite cannot otherwise see (it emits a string), and the
     # arms above are spliced at the tail of that composition.
@@ -2495,24 +2495,44 @@ def test_the_position_axis_is_read_from_the_props_carrier():
             prop, "gained a COLUMN — the props tail is no longer its carrier")
         assert prop not in refused, (prop, "the schema refuses it as a props key")
     # ⛔ NO COLUMN AND NOT REFUSED IS NECESSARY, NOT SUFFICIENT (#15122 review
-    # cycle 2, P2, measured): `_split_properties` runs THREE drop paths BEFORE
-    # the tail — `_STORED_ONLY_IF_COLUMNED`, the door's `drop` set (for a point
-    # mutation that is `never_store["point"] | {"cache_tier"}`), and
-    # `GENERATED_COLUMNS` — plus the pre-split `_RECORD_ONLY_KEYS` strip. Any one
-    # of them eating `isClosed` leaves `props -> 'isClosed'` always NULL again:
-    # the arm goes INERT and #15116's resurrection returns, with every assertion
-    # above still green (each of the four mutations was measured: tail without
-    # `isClosed`, column/refused assertions pass). So ask the SPLITTER, not the
-    # schema, and ask it through the doors a point mutation actually uses.
+    # cycles 2 and 3, both measured): `_split_properties` runs drop paths BEFORE
+    # the tail — `_STORED_ONLY_IF_COLUMNED`, the effect's own `drop` set, and
+    # `GENERATED_COLUMNS` — plus the pre-split `_RECORD_ONLY_KEYS` strip and the
+    # per-effect `from_payload`/`renames` filter upstream of it. Any one of them
+    # eating `isClosed` leaves `props -> 'isClosed'` always NULL: the arm goes
+    # INERT and #15116's resurrection returns, with every assertion above green.
+    #
+    # So drive a REAL record through the door that carries a marker on a Point —
+    # `PointRevised` (`from_payload=None`, so extras ride the flat payload
+    # verbatim and the split is a PATCH) — and require both props in the emitted
+    # `props` parameter. One assertion covers `_RECORD_ONLY_KEYS`, `renames`,
+    # `from_payload`, `drop=effect.drop`, `patch=True`,
+    # `_STORED_ONLY_IF_COLUMNED` and `GENERATED_COLUMNS` together, which is why
+    # it is the pin and the splitter loop below is only a restatement.
+    marker = {"isClosed": True, "pipelineSlot": TERMINAL_STAGE_SLOT}
+    emitted_sql = rp.mutations_for(
+        {"type": "PointRevised", "id": "01ABC", **marker, "new_content": "x"},
+        org_id="o", graph_id="g")
+    props_params = [p for s in emitted_sql for p in s.params
+                    if isinstance(p, str) and p.startswith("{")]
+    assert props_params, [s.sql for s in emitted_sql]
+    carried = json.loads(props_params[0])
+    assert set(rp._POSITION_PROPS) <= set(carried), (carried, props_params[0])
+    assert carried["isClosed"] is True, carried
+
+    # …and the splitter itself, over EVERY `drop` any record effect declares:
+    # the drop sets are read from the declarations rather than hardcoded, so a
+    # future `drop=` addition is covered without editing this test.
     cols_map, refused_map = rp.table_columns(), rp.refused_props_names()
-    point_drops = {"cache_tier"}
+    declared_drops = {"cache_tier"}
     for mutation in rp.RECORD_MUTATIONS.values():
         effect = getattr(mutation, "effect", None)
-        point_drops |= set(getattr(effect, "never_store", {}).get("point", ()))
-    marker = {"isClosed": True, "pipelineSlot": TERMINAL_STAGE_SLOT}
-    for drop in (frozenset(), rp._RECORD_ONLY_KEYS, frozenset(point_drops)):
+        declared_drops |= set(getattr(effect, "drop", ()) or ())
+        declared_drops |= set(getattr(effect, "never_store", {}).get("point", ()))
+    for drop in (frozenset(), rp._RECORD_ONLY_KEYS, frozenset(declared_drops)):
         col_values, tail = rp._split_properties(
-            "point", marker, columns=cols_map, refused=refused_map, drop=drop)
+            "point", marker, columns=cols_map, refused=refused_map,
+            drop=drop, patch=True)
         assert set(tail) == set(rp._POSITION_PROPS), (drop, col_values, tail)
         assert col_values == {}, (drop, col_values)
 
