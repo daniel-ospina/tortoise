@@ -757,12 +757,14 @@ def test_a_fan_in_page_can_never_hand_two_rows_the_same_order_key():
         keys = seen[-1]
         assert len(keys) == n, keys
         assert len(set(keys)) == n, (
-            f"two rows share an order key with the successor at {hub_at} — the "
-            "final key set is unique only if the gap-exhaustion signal reaches "
-            "`_relabel_tags` (measured: an ARRAY-order relabel is what reds THIS "
-            "check), so a duplicate here means that signal was ignored rather "
-            "than acted on. The TAIL branch is graded at its own call, above. "
-            f"Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+            f"two rows share an order key with the successor at {hub_at} — "
+            "either the gap-exhaustion signal was IGNORED (nothing called "
+            "`_relabel_tags` and retried), or `_relabel_tags` re-spaced in "
+            "ARRAY order instead of list order (measured: an array-order "
+            "relabel reds THIS check with the signal fully honoured), so read "
+            "the caller's `new is None` retry path AND `_relabel_tags`' "
+            "`head`/`nxt` walk. The TAIL branch is graded at its own call, "
+            f"above. Duplicates: {sorted(k for k in set(keys) if keys.count(k) > 1)}")
         if hub_at == n - 1:
             assert at_tail, (
                 "the tail branch was never entered even with the successor LAST — "
