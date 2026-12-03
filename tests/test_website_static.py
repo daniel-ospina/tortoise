@@ -16877,18 +16877,94 @@ def _hero_video_rules(
             # `!`, so the wider test cannot false-block. An ESCAPED identifier
             # (`:full\73 creen`) remains a DECLARED RESIDUAL — not decoded, so it
             # is refused rather than credited; write the pseudo-class literally.
-            # ⛔ ANY `!` TAIL — NOT ONLY THE LOWER-CASE `important` (#15049
-            # review 27, MEASURED). CSS Syntax 3 §9 makes the `!important` marker
-            # an ASCII case-INSENSITIVE match, so `!Important`, `!IMPORTANT` and
-            # even the typo `!importnat` are the SAME family: measured, Chrome
-            # builds no rule for any of them (`cssRules` empty), yet all three
-            # were credited — both fullscreen rules dead, the inline `cover` crop
-            # shipping, and the certifying row GREEN (measured on
+            # ⛔ ANY RAW `!` OUTSIDE A STRING INVALIDATES THE WHOLE RULE, NOT
+            # JUST A TRAILING ONE (#15049 reviews 27 and 28, MEASURED). A `!` in
+            # a selector is a `<delim-token>` that NO selector grammar accepts,
+            # so the `<selector-list>` fails and §8.1 invalidates the whole rule
+            # — which is why `!Important`, `!IMPORTANT`, the typo `!importnat`
+            # and a bare `!` are the SAME family, and why the position of the
+            # offending member is irrelevant. (The case-insensitivity of the
+            # `!important` marker is §5.5.6 *Consume a declaration*, but that
+            # section governs a DECLARATION'S VALUE and never a prelude: it
+            # explains nothing about this arm. `!foo` is equally fatal, and the
+            # reason is §8.1 alone.) Measured, Chrome builds no rule for any of
+            # them (`cssRules` empty) while all were credited, the inline `cover`
+            # crop shipping with the certifying row GREEN (measured on
             # `investors.html` with the two hero preludes spelled `!Important`).
-            # No valid selector ends with `!` plus name characters, so the wider
-            # test cannot false-block; `object-fit: contain !important` is a
-            # DECLARATION and is still credited.
-            if re.search(r"!\s*[-\w]*\s*$", prelude):
+            #
+            # ⛔ THE ARM IS NOT TAIL-ANCHORED, because the DEFECT is not (#15049
+            # review 28, finding 1, MEASURED). CSS Syntax 3 §8.1 *Style rules*: the
+            # prelude is parsed as a `<selector-list>`, and "if this returns
+            # failure, the ENTIRE style rule is invalid" — so an invalid member
+            # ANYWHERE in the list kills the whole rule. A tail-anchored test
+            # credited `#video:fullscreen!important, #video:fullscreen` (the tail
+            # member parses, so the anchor never fired) while Chrome dropped the
+            # rule whole, and the same held for `!imp.ortant` (`[-\w]` stops at
+            # the `.`). Measured here at `62e5917a16`: both shapes credited
+            # `contain`.
+            #
+            # ⛔ STRINGS ARE BLANKED FIRST, so the test sees only STRUCTURE. A `!`
+            # inside a quoted attribute value
+            # (`[data-x="a!b"]:fullscreen`) is a `<string-token>`, so the prelude
+            # is VALID CSS and is RETAINED rather than refused. The blanking
+            # preserves length and this arm returns the prelude unchanged.
+            # (`_fullscreen_object_fit_declarations` still reports no coverage for
+            # that spelling, because the reader does not recognise an
+            # ATTRIBUTE-qualified prelude at all — a SEPARATE, pre-existing limit,
+            # measured: `[data-x="ab"]:fullscreen`, with no `!` anywhere, is
+            # equally uncredited. The claim here is only that this arm does not
+            # reject it.)
+            #
+            # ⛔ SKIPPING IS SAFE ONLY FOR A **RAW** `!` (#15049 review 28,
+            # finding 1, MEASURED — this was a live false PASS in the first cut
+            # of this arm). A raw `!` is a `<delim-token>`: the `<selector-list>`
+            # fails, §8.1 makes the engine drop the rule WHOLE, so a skipped rule
+            # can never be a later competitor. An **ESCAPED** `!` (`\!`) is a
+            # valid ident code point (css-syntax-3 §4.3.7), so the rule PARSES and
+            # is KEPT — and skipping it swallows a rule that can WIN. Measured
+            # with Chromium at `62e5917a16`:
+            #
+            #   [data-x=a\!b]:fullscreen, #video:fullscreen { object-fit: cover }
+            #     -> n=1, KEPT (serialised `[data-x="a!b"]:fullscreen, …`)
+            #   #video:fullscreen!important, #video:fullscreen { … }
+            #     -> n=0, DROPPED
+            #
+            # Over
+            #   `#video:fullscreen { object-fit: contain }` plus that first row,
+            # the tail-anchored arm and a blanket `"!" in prelude` both answered
+            # `contain` — certifying the letterbox while the engine keeps the
+            # later `cover` at equal specificity and paints the crop. So the arm
+            # skips only a RAW `!` and falls through otherwise; an escaped-bang
+            # prelude is then read as the ordinary selector it is (and if the
+            # reader cannot decode the escape, it refuses it — the same
+            # fail-closed direction as the escaped pseudo-class above).
+            #
+            # A DECLARATION's `!important` never reaches this arm: it is judged by
+            # `_declarations` against the block, so the priority marker on the
+            # value stays credited in both spellings, spaced and not.
+            #
+            # ⛔ AND A RAW `!` INSIDE A FORGIVING FUNCTION IS NOT FATAL EITHER
+            # (#15049 review 29, P1, MEASURED BOTH WAYS). `:is()`/`:where()` take a
+            # `<forgiving-selector-list>` (Selectors 4 §4.2/§4.4): the bad MEMBER
+            # is dropped and the rule is still BUILT. Skipping it was a false PASS
+            # AND an over-block, measured with Chromium then this reader on
+            # `.video .frame video { cover }` + `#video:fullscreen { contain }` +
+            # `#video:is(:fullscreen!important, :fullscreen) { cover }`: Chrome
+            # compiles the third rule to `#video:is(:fullscreen)`, which TIES the
+            # plain rule on specificity and wins on source order, so the page
+            # CROPS — while this reader answered `contain`. The same rule ALONE
+            # letterboxes correctly and was REDded (`{}`) instead. `:not()`/`:has()`
+            # take a NON-forgiving list (measured: Chrome builds no rule), so they
+            # stay fatal.
+            #
+            # ⛔ AND A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+            # review 29, P3). The no-`<style>` fallback walks the WHOLE document,
+            # so a synthetic page-shaped buffer arrives with `<!doctype html>` — a
+            # `!` — inside its first prelude: that shape was credited at base and
+            # silently dropped by this arm. It is left to the arms that already
+            # speak about it.
+            _structural_prelude = _css_strings_blanked(prelude)
+            if _bang_is_fatal(_structural_prelude):
                 continue
             if not prelude or prelude.startswith("@"):
                 continue
@@ -16985,7 +17061,7 @@ def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
 
 
 def _names_spelling(selector: str, pseudo: str) -> bool:
-    """Does `selector` name `pseudo` as a WHOLE pseudo-class NAME?
+    r"""Does `selector` name `pseudo` as a WHOLE pseudo-class NAME?
 
     Boundary-anchored. A plain substring test reads `:-webkit-fullscreen` (no
     `-` before `screen`) and `:fullscreenx` as naming `:-webkit-full-screen` /
@@ -16993,9 +17069,22 @@ def _names_spelling(selector: str, pseudo: str) -> bool:
     is a plausible typo of the very spelling this PR mandates (#15049 review
     11, finding 2, measured). Negations are blanked first, so `:not(:fullscreen)`
     does not count as naming it.
+
+    ⛔ A BACKSLASH AFTER THE NAME CONTINUES THE IDENT, so the rule names
+    SOMETHING ELSE (#15049 review 29, P2, MEASURED). `:fullscreen\21` is the
+    ident `fullscreen!`, and `:fullscreen\61` is `fullscreena`; neither is a
+    known pseudo-class, so an engine drops the rule (measured in Chrome:
+    `cssRules` empty for both) — while a `(?![-\w])` boundary alone matched the
+    `fullscreen` prefix and CREDITED it. Removing a whole RULE by escaping its
+    name is the other half of the raw-`!` family this class exists to refuse, and
+    it was a live false PASS: `#video:fullscreen\21 { object-fit: contain }`
+    reported `contain` over a sheet with no live fullscreen rule at all. It is
+    refused rather than decoded — the same fail-closed direction as the escaped
+    pseudo-class (`:full\73 creen`) above, and for the same reason: this reader
+    does not unescape identifiers. Write the pseudo-class literally.
     """
     return re.search(
-        re.escape(pseudo) + r"(?![\w-])",
+        re.escape(pseudo) + r"(?![\w-]|\\)",
         _negations_blanked(selector), re.IGNORECASE) is not None
 
 
@@ -17348,6 +17437,88 @@ def _css_strings_blanked(css: str) -> str:
     it — a value is graded from the unblanked text.
     """
     return _CSS_STRING_RE.sub(lambda m: " " * len(m.group(0)), css)
+
+
+def _has_raw_bang(blanked: str) -> bool:
+    r"""`True` when `blanked` holds a `!` that is a DELIM-TOKEN.
+
+    `blanked` must already have had its strings replaced (`_css_strings_blanked`),
+    so a `!` surviving here is STRUCTURE. It is a DELIM-TOKEN — and therefore
+    fatal to the `<selector-list>` (css-syntax-3 §8.1) — only when it is NOT
+    escaped. A backslash-escaped `\!` is a valid ident code point (§4.3.7), so
+    the rule parses and the ENGINE KEEPS IT.
+
+    ⛔ THIS DISTINCTION IS THE DIFFERENCE BETWEEN A SKIP AND A FALSE PASS (#15049
+    review 28, finding 1, MEASURED). Measured with Chromium at `62e5917a16`:
+    `[data-x=a\!b]:fullscreen, #video:fullscreen { object-fit: cover }` keeps
+    the rule (`cssRules` n=1, serialised `[data-x="a!b"]:fullscreen, …`), while
+    `#video:fullscreen!important, #video:fullscreen` drops it (n=0). Skipping on
+    ANY `!` swallowed the first and reported `contain` over a live `cover`.
+
+    Backslash PARITY, not presence: `\\!` is a `\` escaped by a `\`, leaving the
+    `!` RAW, while `\\\!` re-escapes it. Only an ODD run escapes the `!`.
+    """
+    for index, char in enumerate(blanked):
+        if char == "!" and _is_raw_bang_at(blanked, index):
+            return True
+    return False
+
+
+#: Functions whose argument is a `<forgiving-selector-list>` (Selectors 4 §4.2
+#: `:is()`, §4.4 `:where()`, and its `:matches()` alias): an unparseable member
+#: is DROPPED and the rule is still BUILT. `:not()`/`:has()` are deliberately NOT
+#: here — they take a non-forgiving list, measured: Chrome builds no rule.
+_FORGIVING_ARGUMENT_FNS = frozenset({"is", "where", "matches"})
+
+
+def _bang_is_fatal(blanked: str) -> bool:
+    r"""Does a RAW `!` in `blanked` invalidate the ENTIRE style rule?
+
+    The POSITION does not matter (css-syntax-3 §8.1 invalidates the whole rule
+    when the `<selector-list>` fails, so the tail anchor under-covered), but the
+    SCOPE does: inside a FORGIVING function only the bad MEMBER is dropped.
+
+    ⛔ THIS DISTINCTION IS A MEASURED FALSE PASS AND OVER-BLOCK (#15049 review
+    29, P1) — see the call site in `_hero_video_rules` for the Chromium reading
+    and both directions. Two shapes are deliberately not fatal here, each
+    declared there: a `!` inside a quoted string (a `<string-token>`), and a
+    prelude that still carries markup (the no-`<style>` fallback path).
+
+    What counts as RAW is `_has_raw_bang`'s question, not this one: an ESCAPED
+    `\!` is a valid ident code point (§4.3.7), the rule is KEPT, and skipping it
+    would swallow a later competitor (#15049 review 28, finding 1).
+    """
+    if not _has_raw_bang(blanked):
+        return False
+    if "<" in blanked:
+        return False
+    enclosing: list[str] = []
+    for index, char in enumerate(blanked):
+        if char == "(":
+            cursor = index - 1
+            name = ""
+            while cursor >= 0 and (blanked[cursor].isalnum()
+                                   or blanked[cursor] in "-_"):
+                name = blanked[cursor] + name
+                cursor -= 1
+            enclosing.append(name.lower())
+        elif char == ")":
+            if enclosing:
+                enclosing.pop()
+        elif char == "!" and not _FORGIVING_ARGUMENT_FNS.intersection(
+                enclosing) and _is_raw_bang_at(blanked, index):
+            return True
+    return False
+
+
+def _is_raw_bang_at(blanked: str, index: int) -> bool:
+    """Is the `!` at `index` UNESCAPED (odd backslash run = escaped)?"""
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and blanked[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 0
 
 
 def _declarations(body: str) -> list[str]:
@@ -18714,9 +18885,47 @@ class TestHeroVideoFullscreenLetterboxes:
     above; a nested block that declares something else is still credited, so
     the arm cannot false-RED a page that nests an unrelated rule (measured, both
     directions).
-    ⛔ A TRAILING `!` IS REFUSED IN EVERY SPELLING the reader can see (bare,
-    and `!important` with or without the space) — measured, Chrome builds no
-    rule for any of them — so that family is CLOSED rather than a residual.
+    ⛔ A **RAW** `!` OUTSIDE A QUOTED STRING IS REFUSED IN EVERY SPELLING AND AT
+    EVERY POSITION (bare, `!important` with or without the space, any other
+    `!<name>` tail, and a non-trailing member of a selector list) — measured,
+    Chrome builds no rule for any of them, and css-syntax-3 §8.1 makes a failed
+    `<selector-list>` invalidate the ENTIRE rule. ⛔ THE POSITION IS NOT THE SCOPE,
+    THOUGH (`_bang_is_fatal`): inside a FORGIVING `:is()`/`:where()` only the bad
+    MEMBER is dropped and the rule is still BUILT, so such a rule is RETAINED —
+    measured BOTH WAYS (dropping it certified a live crop AND REDded a correct
+    page). So that family is CLOSED rather than a residual, bounded by four
+    DECLARED limits:
+
+    * a `!` inside a quoted attribute value is a `<string-token>`, so the
+      prelude is VALID CSS and this arm RETAINS it. It is NOT credited as
+      coverage — the reader does not recognise an ATTRIBUTE-qualified prelude
+      at all, measured: `[data-x="ab"]:fullscreen`, with no `!` anywhere, is
+      equally uncredited. That is a separate, pre-existing limit, and "credited"
+      would overstate this arm's guarantee.
+    * an ESCAPED `!` (`\\!`) is a valid ident code point (§4.3.7), so the engine
+      KEEPS the rule — this arm therefore does NOT skip it. Skipping it was a
+      live FALSE PASS caught in review (#15049 review 28, finding 1): measured
+      with Chromium, `[data-x=a\\!b]:fullscreen, #video:fullscreen` is n=1, and
+      skipping it certified `contain` over a later `cover` at equal specificity.
+      ⛔ AND THE REFUSAL THIS BULLET USED TO CLAIM IS NOW ENFORCED WHERE IT
+      BELONGS (#15049 review 29, P2, MEASURED): `_names_spelling` refuses a
+      pseudo-class name followed by a BACKSLASH, because `:fullscreen\21` is the
+      ident `fullscreen!` and `:fullscreen\61` is `fullscreena` — neither parses,
+      and a `(?![-\\w])` boundary alone CREDITED both (measured: `cssRules` empty
+      in Chrome, `contain` in this reader).
+    * a prelude that still carries MARKUP (`<` outside a string) is not a
+      selector, so the arm does not judge it (#15049 review 29, P3). The
+      no-`<style>` fallback walks the whole document, and
+      `<!doctype html>#video:fullscreen { object-fit: contain }` — a page-shaped
+      buffer whose FIRST prelude contains `<!doctype>` — was credited, then
+      silently dropped by this arm.
+    * `_css_strings_blanked` decides where a string ENDS with a regex that also
+      treats a quote preceded by a backslash as an OPENER, so a prelude such as
+      `#video\'x, #video:fullscreen!important, z'` can hide a raw `!` from this
+      arm (measured: Chromium drops that rule, `cssRules` n=0, while the reader
+      credits `contain`). PRE-EXISTING and owned by #15105, which records the
+      same root — that regex is not a string-token state machine. It is a limit
+      of the BLANKER, not of this arm's rule, and closing it is #15105's fix.
 
     ⛔ THIRD DECLARED LIMIT — an ESCAPED selector is not decoded (#15049
     review 25, finding 4). `#video:full\73 creen` is `#video:fullscreen` to an
@@ -18921,21 +19130,152 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"`{empty_member}` has an EMPTY member, which is invalid, so no "
                 "engine parses the rule and it is coverage for nothing — got "
                 f"{_fullscreen_object_fit_declarations(_empty_sheet)}.")
-        # ⛔ AND A TRAILING DELIM IS NOT A SELECTOR (#15049 review 25, finding
-        # 4, measured): `#video:fullscreen!` was credited while Chrome parses no
-        # rule at all.
+        # ⛔ AND A `!` ANYWHERE OUTSIDE A STRING IS NOT A SELECTOR (#15049
+        # reviews 25, 27 and 28, measured): `#video:fullscreen!` was credited
+        # while Chrome parses no rule at all, and so was every other `!<name>`
+        # tail. ⛔ THE POSITION IS NOT THE DEFECT (css-syntax-3 §8.1: a failed
+        # `<selector-list>` makes the ENTIRE rule invalid), so a NON-TRAILING `!`
+        # is pinned in the same loop — measured at `62e5917a16`, the tail-only
+        # test credited `#video:fullscreen!important, #video:fullscreen` while
+        # Chrome dropped the rule whole.
         for _delim in ("#video:fullscreen! { object-fit: contain }",
                        "#video:fullscreen!important { object-fit: contain }",
                        "#video:fullscreen !important { object-fit: contain }",
                        "#video:fullscreen!Important { object-fit: contain }",
                        "#video:fullscreen!IMPORTANT { object-fit: contain }",
-                       "#video:fullscreen!importnat { object-fit: contain }"):
+                       "#video:fullscreen!importnat { object-fit: contain }",
+                       # A non-trailing `!` at the HEAD and MID-LIST: these two
+                       # are the rows that DISCRIMINATE the position fix — the
+                       # tail-anchored arm credited both at `62e5917a16`.
+                       "#video:fullscreen!important, #video:fullscreen "
+                       "{ object-fit: contain }",
+                       "#video:fullscreen!imp.ortant, #video:fullscreen "
+                       "{ object-fit: contain }",
+                       # A TOTALITY pin, not a position pin: this member IS the
+                       # tail, so the tail-anchored arm already refused it. It
+                       # still catches REMOVAL of the arm, which is why it stays.
+                       "#video:fullscreen, #video:fullscreen!important "
+                       "{ object-fit: contain }",
+                       # ⛔ AN ESCAPED **NAME** IS THE SAME DEFECT, and the arm
+                       # cannot see it: `\21` is `!` and `\61` is `a`, both of
+                       # which CONTINUE the pseudo-class ident, so the rule names
+                       # `fullscreen!` / `fullscreena` — neither parses (measured:
+                       # Chrome `cssRules` empty) while a `(?![-\w])` boundary
+                       # alone credited them (#15049 review 29, P2). Closed in
+                       # `_names_spelling`, so these rows discriminate THAT arm.
+                       "#video:fullscreen\\21 { object-fit: contain }",
+                       "#video:fullscreen\\000021 { object-fit: contain }",
+                       "#video:fullscreen\\61 { object-fit: contain }",
+                       # A `:not()` list is NON-forgiving, so the whole rule dies
+                       # — the contrast with the `:is()` rows below.
+                       "#video:not(:fullscreen!important) "
+                       "{ object-fit: contain }"):
             assert _fullscreen_object_fit_declarations(_delim) == {}, (
                 f"`{_delim.split('{')[0].strip()}` is not a selector an engine "
-                "parses (Chrome's `cssRules` for it is EMPTY — §9 makes the "
-                "marker case-insensitive, so every `!<name>` tail is the same "
-                "family), so the rule is coverage for nothing — got "
+                "parses (Chrome's `cssRules` for it is EMPTY — a raw `!` is a "
+                "<delim-token> no selector grammar accepts, and css-syntax-3 "
+                "§8.1 makes a failed selector-list invalidate the WHOLE rule, "
+                "so every `!<name>` — trailing or not — is the same family), "
+                "so the rule is coverage for nothing — got "
                 f"{_fullscreen_object_fit_declarations(_delim)}.")
+        # ⛔ A RAW `!` INSIDE A FORGIVING FUNCTION IS NOT FATAL — measured BOTH
+        # WAYS (#15049 review 29, P1). `:is()`/`:where()` take a
+        # `<forgiving-selector-list>` (Selectors 4 §4.2/§4.4): the bad MEMBER is
+        # dropped and the rule is still BUILT. Skipping it was a FALSE PASS over
+        # a live crop AND an over-block on a correct page, so both directions are
+        # pinned here. ⛔ THESE ROWS RED if `_bang_is_fatal` is reverted to a
+        # prelude-wide test, which is the mistake they exist to prevent.
+        _forgiving = "#video:is(:fullscreen!important, :fullscreen)"
+        assert _fullscreen_object_fit_declarations(
+            f"{_forgiving} {{ object-fit: contain }}") == {
+                ":fullscreen": ("contain", None)}, (
+            "a `!` inside `:is()` is a FORGIVING-list failure: only that MEMBER "
+            "is dropped, the rule still builds and still letterboxes, so it "
+            "must be credited — got "
+            f"{_fullscreen_object_fit_declarations(_forgiving)}.")
+        _forgiving_competitor = (
+            ".video .frame video { object-fit: cover }\n"
+            "#video:fullscreen { object-fit: contain }\n"
+            f"{_forgiving} {{ object-fit: cover }}")
+        assert _fullscreen_object_fit_declarations(
+            _forgiving_competitor)[":fullscreen"] == ("cover", None), (
+            "Chrome builds that `:is()` rule as `#video:is(:fullscreen)`, which "
+            "TIES `#video:fullscreen` on specificity and wins on source order, "
+            "so the page CROPS. Dropping the rule certified the letterbox over "
+            "a live crop — got "
+            f"{_fullscreen_object_fit_declarations(_forgiving_competitor)}.")
+        # ⛔ AND A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+        # review 29, P3). The no-`<style>` fallback walks the WHOLE document, so
+        # a synthetic page-shaped buffer arrives with `<!doctype html>` — a `!` —
+        # inside its first prelude. Credited at base, silently dropped by the
+        # arm, so the arm now leaves such text to the arms that speak about it.
+        _markup_prelude = (
+            "<!doctype html>#video:fullscreen { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(_markup_prelude) == {
+            ":fullscreen": ("contain", None)}, (
+            "a prelude that still carries markup is not a selector, so the `!` "
+            "arm must not drop the rule — got "
+            f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
+        # ⛔ AND THE ESCAPE SIDE — THE OPPOSITE DIRECTION, AND THE BUG A
+        # BLANKET `"!" in prelude` SHIPPED (#15049 review 28, finding 1). An
+        # ESCAPED `!` is a VALID ident code point (css-syntax-3 §4.3.7), so the
+        # `<selector-list>` PARSES and the ENGINE KEEPS THE RULE — measured with
+        # Chromium at `62e5917a16`, `cssRules` n=1, serialised
+        # `[data-x="a!b"]:fullscreen, …`. Skipping it would swallow a rule that
+        # is a LATER COMPETITOR at equal specificity and wins, which certified
+        # `contain` over a live `cover`. So the arm must NOT skip a prelude whose
+        # only `!` is escaped. ⛔ THIS ROW IS THE ONE THAT DISCRIMINATES THE
+        # ESCAPE: revert `_has_raw_bang` to a blanket `"!" in prelude` and it
+        # REDs, reporting `contain` instead of `cover`.
+        assert _fullscreen_object_fit_declarations(
+            "#video:fullscreen { object-fit: contain }\n"
+            "[data-x=a\\!b]:fullscreen, #video:fullscreen "
+            "{ object-fit: cover }\n")[":fullscreen"] == ("cover", None), (
+            "a prelude whose only `!` is ESCAPED is a VALID selector, so an "
+            "engine keeps the rule and it competes: over a base `contain` rule "
+            "the later `cover` WINS and the guard must report the crop, not "
+            "skip the rule and certify the letterbox.")
+        # ⛔ AND THE ACCEPT SIDE: a `!` INSIDE A QUOTED ATTRIBUTE VALUE IS VALID
+        # CSS (it is a string token, not a delim token), so the PRELUDE must be
+        # RETAINED — the arm blanks strings first precisely so it refuses
+        # STRUCTURE, not text. Without this row a blanket `"!" in prelude` test
+        # would pass the loop above and silently drop a real rule. (The reader
+        # does not recognise an ATTRIBUTE-qualified prelude at all — measured,
+        # `[data-x="ab"]:fullscreen` with no `!` is equally uncredited — which
+        # is a SEPARATE, pre-existing limit, so the assertion is on the prelude
+        # the arm returns, and on the retained prelude it must not reject.)
+        _bang_in_string = (
+            '[data-x="a!b"]:fullscreen { object-fit: contain }')
+        assert [prelude for prelude, _body, _blocked in
+                _hero_video_rules(_bang_in_string)], (
+            "a `!` inside a quoted attribute value is a STRING token, so the "
+            "selector is not invalidated and the rule must be retained — got "
+            f"{_hero_video_rules(_bang_in_string)}.")
+        # ⛔ AND A DECLARATION'S `!important` IS NOT A PRELUDE (#15049 review 28):
+        # the arm reads PRELUDES, so the priority marker on the value must stay
+        # credited in BOTH spellings — spaced and not. Pinned here, because a
+        # comment claiming a pin is not a pin (`:18900` records the same lesson).
+        # ⛔ AND PINNED AGAINST A COMPETITOR, because the marker is otherwise
+        # INVISIBLE: `object-fit: contain!important` ALONE reads `contain`
+        # whether or not the reader sees the importance at all, so a reader that
+        # required whitespace before the `!` (css-syntax-3 §5.5.6 makes it
+        # optional) stayed green on all three spellings while a later plain
+        # `cover` beat the fix in a browser — measured: alone all three read
+        # `contain`; with the competitor below, `('contain', None)` today and
+        # `('cover', None)` under a space-requiring mutant.
+        for _decl_important in ("contain !important", "contain!important",
+                                "contain ! important"):
+            _decl_sheet = (
+                f"#video:fullscreen {{ object-fit: {_decl_important}; "
+                "object-fit: cover }")
+            assert _fullscreen_object_fit_declarations(_decl_sheet)[
+                ":fullscreen"] == ("contain", None), (
+                f"`object-fit: {_decl_important}` is a DECLARATION's priority "
+                "marker, not a prelude, so the arm must never see it and the "
+                "value must stay credited — and IMPORTANT, so it must out-rank "
+                "the later plain `cover` (a reader that missed the marker "
+                "would report `cover`, the inline crop) — got "
+                f"{_fullscreen_object_fit_declarations(_decl_sheet)}.")
         # ⛔ THE PRELUDE IS SCOPED TO THE SHEET, so markup and script text BEFORE
         # a `<style>` cannot invalidate a real rule (#15049 review 25, finding 2,
         # MEASURED — a regression this diff introduced). The un-scoped walk
