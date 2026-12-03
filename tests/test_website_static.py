@@ -19500,12 +19500,21 @@ class _ReachBlock:
     seen, so a `do` body's second statement is not graded.
     """
 
-    __slots__ = ("all_statements", "body_graded", "consumed_first", "kind",
-                 "reached")
+    __slots__ = ("all_statements", "body_graded", "chain", "consumed_first",
+                 "dead", "kind", "reached")
 
-    def __init__(self, kind: str, body_graded: bool, reached: bool,
-                 all_statements: bool = False) -> None:
+    def __init__(self, kind: str, body_graded: bool | None, reached: bool,
+                 all_statements: bool = False, dead: bool = False,
+                 chain: str = "unknown") -> None:
         self.kind = kind
+        self.dead = dead
+        # What the NEXT arm of this `if` chain knows: `certain` means every
+        # condition before it resolved FALSE, so it is reached whatever else
+        # happens; `dead` means a predecessor resolved TRUE, so nothing after it
+        # runs; `unknown` means at least one predecessor is undecided and this
+        # walk cannot say. Carried on the block because `elif`/`else` pop the
+        # PREVIOUS arm and must read what that arm left behind.
+        self.chain = chain
         self.body_graded = body_graded
         self.all_statements = all_statements
         self.reached = reached
@@ -19772,7 +19781,11 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
         # word, so `2>&1 exit 0` runs the exit (measured) — skipping the `&` and
         # its fd target is what lets the walk see the command after it.
         if token == "&":
-            i += 2
+            # `&>&`/`&>>` arrive as `&` + a redirection token, so only the bare
+            # `&` that introduces an fd target (`2>&1` → `&` + `1`) takes a word
+            # with it; the rest is a redirection whose own rule skips the target.
+            i += 1 if i + 1 < len(tokens) and tokens[i + 1].startswith((">", "<")) \
+                else 2
             continue
         if _REACH_ASSIGNMENT.fullmatch(token):
             i += 1
@@ -19786,23 +19799,22 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
             continue
         # A REDIRECTION may precede the command word (`>/dev/null exit 0`,
         # `2>/dev/null exit 0`) and bash runs the command anyway — the exit is
-        # unconditional. shlex hands an ATTACHED operator and its target back as
-        # ONE token, so the loop stopped there and reported no disarm while the
-        # step died before its first poll (measured). A SPACED one arrives as
-        # TWO tokens (`>` then `/dev/null`) and the loop broke on the target,
-        # which was measured FAIL-OPEN too: `> /dev/null exit 0` really runs the
-        # exit. Skip the target with an operator-only token.
+        # unconditional. The operator and its target come back as ONE token when
+        # they are glued, and as TWO when a blank separates them (`> /dev/null
+        # exit 0`), so a bare operator token must take its target with it —
+        # skipping only the operator left `/dev/null` as the “command word” and
+        # reported no disarm while the step died before its first poll (measured).
         if _REACH_REDIRECTION.match(token):
-            if (re.fullmatch(r"(?:\d+|&)?[<>]+", token) is not None
-                    and i + 1 < len(tokens)):
-                # `2>` + `&` + `1` is ONE redirection (`2>&1`): that `&` is the
-                # OPERATOR's, not a target and not a background separator, so it
-                # is skipped WITH its fd. Skipping it as the target (the plain
-                # `> /dev/null` shape) left the fd word as the command and lost
-                # the exit — measured on `2>&1 exit 0`.
-                i += 3 if tokens[i + 1] == "&" and i + 2 < len(tokens) else 2
+            # A BARE operator (`>`, `2>`, `>&`) takes its target from the NEXT
+            # token; a GLUED one (`>/dev/null`, `&>/dev/null`) carries it.
+            remainder = re.sub(r"^[<>]+", "", re.sub(r"^(?:\d+|&)", "", token))
+            if remainder in ("", "&") and i + 1 < len(tokens) \
+                    and tokens[i + 1] == "&":
+                # `2>` + `&` + `1`: the `&` glue and the fd target are separate
+                # tokens, so the whole redirection is three.
+                i += 3
             else:
-                i += 1
+                i += 2 if remainder in ("", "&") else 1
             continue
         break
     return i < len(tokens) and tokens[i] in ("exit", "break", "continue")
@@ -19986,6 +19998,14 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       single-iteration loop), so grading every statement would trade this gap for
       a false RED on correct shell — and the live shape is backstopped by
       `#14999`'s driven class, which reds it (measured);
+    - a COMPOUND command backgrounded with `&` (`{ exit 0; } &`,
+      `if true; then exit 0; fi &`, `for i in 1; do exit 0; done &`) is graded,
+      although bash runs it in a child and the step carries on (measured). The
+      `&`-background rule applies to the statement the `&` ENDS, and a compound's
+      body statement was already finished at the inner `;`; the realistic shapes
+      (`exit 0 &`, `cmd &`) are handled, and this one is declared instead of
+      modelled because threading "this whole compound is backgrounded" through the
+      block stack would widen the walk for a spelling no deploy step uses;
     - an `&&`/`||` whose LEFT operand is a SUBSHELL (`( true ) && exit 0`) or an
       ASSIGNMENT FROM A COMMAND SUBSTITUTION (`HOP=$(curl … || true) && exit 0`,
       which is the poll preflight's own line plus a suffix). The operand's status
@@ -20124,15 +20144,15 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 finish(background=(token == "&"))
                 operand = _reach_operand_constant(previous)
                 list_value = _reach_and_or_value(
-                    list_value, pending_op, operand)
-                # A CONDITION is an AND/OR list too: `if true && true; then
-                # exit 0; fi` can never skip its arm, and resolving only the
-                # LAST operand (`_reach_operand_constant(cond)`, which sees
-                # `['true', 'true']` because the operator is not appended to
-                # `cond`) reported it as conditional — measured FAIL-OPEN.
+                    list_value, pending_op, _reach_operand_constant(previous))
+                # A condition joined by `&&`/`||` is a LIST, and its operands never
+                # reach `cond` whole (the operators are statement separators), so
+                # `if true && true` looked like an unresolved condition and its arm
+                # went ungraded while bash always enters it (measured). The value
+                # the AND/OR rule already computed is carried onto the pending arm
+                # before the list is reset below.
                 if pending is not None:
-                    pending["value"] = _reach_and_or_value(
-                        pending.get("value"), pending_op, operand)
+                    pending["cond_list"] = list_value
                 stmt_unconditional = _reach_next_statement_unconditional(
                     list_value, token)
                 if token in ("&&", "||"):
@@ -20150,32 +20170,27 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 reached = arm.reached if arm is not None else _reach_graded_here(stack)
                 if token == "else":
                     pending = None
-                    # The `else` arm runs exactly when the condition does NOT hold,
-                    # so a condition the walk RESOLVED decides it too: `if false;
-                    # then :; else exit 0; fi` kills the step (measured) and was
-                    # hard-coded ungraded — a fail-open whose docstring built
-                    # `if false; then …; else exit 0; fi` green INTO the declared
-                    # scope, with a control locking it in. `cond_constant is None`
-                    # (a real guard) stays ungraded, which is the fail-closed arm.
-                    cond_constant = (arm.body_graded if arm is not None
-                                     else None)
-                    stack.append(_ReachBlock("else", cond_constant is False,
-                                             reached,
-                                             # A resolved-FALSE condition runs the
-                                             # `else` body from its FIRST statement
-                                             # to its LAST; without this the arm took
-                                             # the loop-body rule and only its first
-                                             # statement was graded, so a 2nd-line
-                                             # `exit 0` ran in bash and stayed green
-                                             # (measured).
-                                             all_statements=cond_constant is False))
+                    # `else` runs exactly when EVERY preceding condition resolved
+                    # FALSE, so the CHAIN decides it:
+                    #   - `certain` → the arm runs on every deploy that reaches
+                    #     the `if` (`if false; then :; else exit 0; fi` — measured)
+                    #     and it runs from its FIRST statement to its LAST;
+                    #   - `dead` → a predecessor resolved TRUE, so nothing after it
+                    #     runs (`if true; then :; elif false; then :; else exit 0;
+                    #     fi` never enters the else — measured, rc 0);
+                    #   - `unknown` → the fail-closed guard, which must not red.
+                    # Reading `arm.body_graded is False` as "resolved false"
+                    # graded an `else` behind a DEAD `elif`; the chain state is now
+                    # carried separately from the arm's own value.
+                    chain = arm.chain if arm is not None else "unknown"
+                    stack.append(_ReachBlock("else", chain == "certain", reached,
+                                             all_statements=chain == "certain",
+                                             dead=chain == "dead",
+                                             chain=chain))
                 else:
                     pending = {"graded": reached, "cond": [], "case": False,
-                               # An `elif` whose PREDECESSOR resolved TRUE is dead:
-                               # `if true; then :; elif true; then exit 1; fi` never
-                               # enters the second arm (measured: rc 0, next line
-                               # printed), so grading it is the false-RED direction.
-                               "dead": arm is not None and arm.body_graded is True}
+                               "chain": (arm.chain if arm is not None
+                                         else "unknown")}
                 continue
             if token == "case":
                 finish()
@@ -20198,18 +20213,31 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 cond = pending["cond"] if pending is not None else []
                 reached = (pending["graded"] if pending is not None
                            else _reach_graded_here(stack))
-                dead = bool(pending and pending.get("dead"))
-                # The list machine's verdict carries the OPERATORS; the token
-                # list cannot (a separator is not appended to `cond`), so prefer
-                # the former and fall back to the single-operand rule. A `dead`
-                # arm (an `elif` behind a predecessor that resolved TRUE) is
-                # `False` whatever its own condition says — bash never enters it.
-                cond_value = (pending.get("value") if pending is not None
-                              else None)
-                if cond_value is None:
-                    cond_value = _reach_operand_constant(cond)
-                stack.append(_ReachBlock("then", False if dead else cond_value,
-                                         reached, all_statements=True))
+                chain = (pending.get("chain", "certain")
+                         if pending is not None else "certain")
+                # A condition joined by `&&`/`||` never reaches `cond` whole (the
+                # operators are statement separators), so a CONSTANT list like
+                # `if true && true` resolved to None and its arm went ungraded
+                # while bash always enters it (measured). The value the AND/OR rule
+                # computed is carried on the pending arm.
+                constant = _reach_operand_constant(cond)
+                if constant is None and pending is not None:
+                    constant = pending.get("cond_list")
+                # An arm runs only when its condition holds AND the chain actually
+                # reaches it: `if [ -n "$HOME" ]; then :; elif true; then exit 0;
+                # fi` is measured GREEN (HOME is set), so a constant-true arm
+                # behind an UNDECIDED predecessor must not be graded.
+                body = chain == "certain" and constant is True
+                if chain == "dead" or constant is True:
+                    next_chain = "dead"
+                elif constant is False:
+                    next_chain = "certain" if chain == "certain" else "unknown"
+                else:
+                    next_chain = "unknown"
+                stack.append(_ReachBlock("then", body, reached,
+                                         all_statements=True,
+                                         dead=next_chain == "dead",
+                                         chain=next_chain))
                 pending = None
                 continue
             if token == "do":
@@ -20577,6 +20605,15 @@ class TestGatedStepsAreReachable:
         assert self._reach_disarms(
             "MAX_ATTEMPTS=3\nfor i in 1; do\ncontinue\nbreak\ndone") == [
             (2, "continue")]
+        # …and the reason it is graded is that the real anchor lives INSIDE the
+        # loop (the poll's acceptance compare). With the anchor OUTSIDE the loop a
+        # `continue`/`break` cannot end the step at all — measured: bash reaches
+        # a following command — so that spelling is a DECLARED over-catch, pinned
+        # here so the boundary is explicit rather than implied by the row above.
+        assert _unconditional_disarms_before(
+            "for i in 1; do\ncontinue\nPOLL\ndone", "POLL") == [(1, "continue")]
+        assert _unconditional_disarms_before(
+            "for i in 1; do\ncontinue\ndone\nPOLL", "POLL") == [(1, "continue")]
         # ...while a body's SECOND statement stays the declared residual.
         assert self._reach_disarms(
             "MAX_ATTEMPTS=3\nfor i in 1; do\necho poll\ncontinue\ndone") == []
@@ -20902,6 +20939,11 @@ class TestGatedStepsAreReachable:
         for before in (
                 "(\nexit 0\n)",
                 "exit 0 | cat",
+                # A COMPOUND backgrounded with `&` runs in a child too, but the
+                # `&`-background rule attaches to the statement the `&` ENDS and
+                # the body's statement was already finished at the inner `;`.
+                "{ exit 0; } &",
+                "if true; then exit 0; fi &",
         ):
             assert self._reach_disarms(before), (
                 f"{before!r} is a DECLARED over-catch (the exit runs in a child "
