@@ -16624,8 +16624,31 @@ _TEXT_REGION_TAGS = frozenset({"script", "style", "title", "textarea"})
 
 #: The closer for each region tag. `<noscript>`/`<template>` are ordinary
 #: containers (their content is markup); the rest are text to the closer or EOF.
+#: ⛔ THE SHAPE IS THE TOKENIZER'S END TAG, NOT `<name` + `\s*` + `>` (#15049
+#: review 36, finding 3, MEASURED). Two divergences, in OPPOSITE directions:
+#:   * `</style/>` and `</style x>` did not close AT ALL. WHATWG HTML §13.2.5:
+#:     `end-tag-with-trailing-solidus` is *"treated as a regular end tag"*, and
+#:     `end-tag-with-attributes` is an end tag whose attributes *"are ignored"*.
+#:     A browser closes the element; the old predicate ran the region on to the
+#:     NEXT `</style>` (or to EOF), so the markup between them was read as the
+#:     sheet's CSS — the over-block direction (a real later sheet is lost).
+#:   * `</style\u00a0>` DID close, which is the FAIL-OPEN direction. `\s` is
+#:     PYTHON's whitespace set and includes U+00A0/U+2003/U+3000/U+000B; HTML's
+#:     is TAB/LF/FF/CR/SPACE only, so `</style\u00a0>` is not an end tag at all
+#:     (the tag NAME becomes `style\u00a0`, which is not `style`) and RAWTEXT
+#:     continues. Ending the region early turns the tail into MARKUP, where a
+#:     `<style>` token becomes a sheet the browser never applies. The module
+#:     states this rule three times elsewhere (`_NON_CSS_SPACE_RE`,
+#:     `_CSS_WS_RE`, "`\s` IS PYTHON'S, AND IT IS NOT CSS'S"), so the closer
+#:     must obey it too. Measured against 15 shapes; the tag-name terminator is
+#:     whitespace, `/` or `>` and nothing else (`</stylex>` / `</style!x>` are
+#:     NOT end tags).
 _REGION_CLOSER_RE = {
-    name: re.compile(rf"</{name}\s*>", re.IGNORECASE)
+    name: re.compile(
+        rf"""</{name}
+             (?:[ \t\n\r\f]+ (?:[^>"']|"[^"]*"|'[^']*')*)?
+             [ \t\n\r\f]* /? >""",
+        re.IGNORECASE | re.VERBOSE)
     for name in ("script", "style", "title", "textarea", "noscript", "template")
 }
 
@@ -16654,9 +16677,16 @@ def _region_spans(text: str) -> list[tuple[str, int, int, int, int]]:
     windows off this pass means a `<style>` TOKEN inside a script body is never a
     sheet.
 
-    Declared residual: an UNCLOSED `<style>` is a text region to EOF, so nothing
-    after it can be read as markup — that is the same end-of-document condition
-    the `\Z` arms exist for, and a page in that state has no markup left.
+    Declared residuals, in both directions:
+
+    * an UNCLOSED `<style>` is a text region to EOF, so nothing after it can be
+      read as markup — that is the same end-of-document condition the `\Z` arms
+      exist for, and a page in that state has no markup left;
+    * the closer is the END-TAG shape the tokenizer defines (`</style>`, `</style
+      >`, `</style/>`, `</style x>`), so an END-TAG-shaped token whose name is
+      NOT exactly this tag (`</style\u00a0>`, `</stylex>`) does not close it —
+      the region continues, which is the fail-closed direction for a reader that
+      would otherwise end a sheet early and read its tail as markup.
     """
     regions: list[tuple[str, int, int, int, int]] = []
     for match in _REGION_OPEN_RE.finditer(text):
@@ -16913,6 +16943,19 @@ def _hero_video_rules(
             # PASSED, measured end to end). The `;` and raw-`!` arms below are the
             # same family; #15096's own doctrine already states the rule — "a
             # prelude that still carries markup is not a selector".
+            # ⛔ THE SEARCH IS ON THE RAW PRELUDE, AND BLANKING IT FIRST IS
+            # MEASURED TO CHANGE NOTHING (#15049 review 36, finding 2 — filed as
+            # an owned follow-up on #15105, deliberately NOT fixed here). A `<`
+            # inside a quoted attribute value (`a[href*="<"]:fullscreen`) is a
+            # `<string-token>`, so an engine keeps the rule this arm refuses. But
+            # such a prelude is ATTRIBUTE-qualified, and this reader never credits
+            # one at all — a separate, PRE-EXISTING limit: measured, the same
+            # selector spelled `[href="x"]` with no `<` anywhere also answers
+            # `('contain', None)`, and disabling this arm entirely on the `<`
+            # fixture leaves that answer identical. A blanked-string search would
+            # therefore buy an assertion no page behaviour can move — the
+            # dead-coverage defect this same review flags one row above — so the
+            # fix belongs with the attribute recogniser on #15105, not here.
             if _MARKUP_IN_PRELUDE_RE.search(prelude):
                 continue
             if ";" in prelude:
@@ -20932,6 +20975,68 @@ class TestHeroVideoFullscreenLetterboxes:
                 f"({conditional!r}): the tag name must end at `/` and `=`, not "
                 "only at whitespace, or the `media`/`type` condition disappears "
                 "and a dead sheet is certified as coverage.")
+        # ⛔ AND THE BOUNDS THEMSELVES ARE PINNED (#15049 review 36, finding
+        # 1). TWO of the three cases above cannot be reddened by reverting the
+        # fix that guards them: `_ATTR_TOKEN_RE`'s name class excludes `/`, so
+        # the MUTANT's `style/media="print"` still tokenises as
+        # `[('style', None), ('media', '"print"')]` and the row stays GREEN —
+        # only the `=` case is live. The `attrs` slice is the mechanism, so
+        # assert the slice rather than two downstream-tolerant end results.
+        assert _style_elements_holding_hero_fullscreen(
+            '<style/media="print">' + live_rule + "</style>") == [
+                '/media="print"'], (
+            "the attributes must be the opener's text BETWEEN the tag name and "
+            "its `>` — `/media=\"print\"` for this opener. A revert to "
+            "`opener[1:].split(None, 1)[0]` yields `style/media=\"print\"`, "
+            "which the tag tokenizer still happens to recover, so the "
+            "behavioural rows above cannot see that revert.")
+
+    def test_a_text_region_closes_only_where_the_tokenizer_closes_it(self):
+        r"""The closer is HTML's end-tag shape, not `<name` + `\s*` + `>`.
+
+        ⛔ TWO DIVERGENCES FROM THE TOKENIZER, IN OPPOSITE DIRECTIONS (#15049
+        review 36, finding 3, MEASURED). The closer used to be
+        `rf"</{name}\s*>"`, so:
+
+        * **`</style/>` and `</style x>` did not close at all.** WHATWG HTML
+          §13.2.5: `end-tag-with-trailing-solidus` — a `/` right before `>` —
+          is *"treated as a regular end tag"*, and `end-tag-with-attributes`
+          is an end tag whose attributes *"are ignored"*. A browser closes the
+          element there; this reader ran the region on to the NEXT `</style>`
+          (or to EOF), reading the markup between them as the sheet's CSS.
+        * **`</style\u00a0>` DID close, and that is the fail-open direction.**
+          `\s` is PYTHON's whitespace set, which includes U+00A0; HTML's is
+          TAB/LF/FF/CR/SPACE only, so `</style\u00a0>` is not an end tag at all
+          (the tag NAME becomes `style\u00a0`, which is not `style`) and the
+          region continues. Ending it early turns the tail into markup, where a
+          `<style>` token becomes a sheet the browser never applies. The module
+          states this rule three times elsewhere (`_NON_CSS_SPACE_RE`,
+          `_CSS_WS_RE`, "`\s` IS PYTHON'S, AND IT IS NOT CSS'S"), so a reader
+          is entitled to expect it from the closer too.
+
+        Asserted on the SPANS, because the spans are where both divergences
+        live — the downstream arms (the markup-prelude refusal, the inert
+        bucket) can mask the difference in a full-page answer.
+        """
+        assert [tag for tag, *_ in
+                _region_spans("<style>a{}</style/><style>b{}</style>")] == [
+                    "style", "style"], (
+            "`</style/>` — an end tag carrying a trailing solidus, which HTML "
+            "treats as a REGULAR end tag — did not close the region, so the "
+            "sheet after it was read as CSS text and never enumerated.")
+        assert [tag for tag, *_ in
+                _region_spans("<style>a{}</style x><style>b{}</style>")] == [
+                    "style", "style"], (
+            "`</style x>` — an end tag carrying attributes, which HTML parses "
+            "as an end tag with the attributes ignored — did not close the "
+            "region.")
+        assert [tag for tag, *_ in _region_spans(
+            "<style>a{}</style\u00a0><style>b{}</style>")] == ["style"], (
+                "`</style\\u00a0>` closed the region because the predicate used "
+                "Python's `\\s`; HTML whitespace is TAB/LF/FF/CR/SPACE, so that "
+                "is not an end tag and everything after it is still CSS text. "
+                "Ending the region early reads the tail as MARKUP, where a "
+                "`<style>` token becomes a sheet the browser never applies.")
 
     def test_a_quoted_attribute_does_not_move_the_sheet_window(self):
         r"""A `>` inside a quoted attribute must not start the sheet's content.
