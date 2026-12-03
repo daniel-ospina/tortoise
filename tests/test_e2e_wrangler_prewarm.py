@@ -2145,6 +2145,54 @@ def test_a_transient_index_failure_is_retried_and_never_called_a_corrupt_distrib
     assert "transient pip index/network failure" in output, output
     assert "ReadTimeoutError" in output, f"pip's own words were swallowed\n{output}"
     assert len(argv) == 3, f"expected the bounded 3 attempts, got {len(argv)}: {argv}"
+    # ⛔ `--timeout 60` is the headline of defect (a) and was graded by NOTHING:
+    # measured, deleting it left all 47 tests green (#15106 review round 5, P2).
+    assert all("--timeout 60" in call for call in argv), (
+        "the raised index timeout is not on every install — 15 s is what timed out on "
+        f"the measured run, so reverting it silently restores the defect; calls: {argv}"
+    )
+
+
+def test_the_retry_budget_fits_inside_the_job_cap() -> None:
+    """The retry loop must leave room to fail CLOSED inside `timeout-minutes`.
+
+    ⛔ P1 (#15106 review round 5): `--timeout 60` is not a bound on the step unless
+    pip's own retries are bounded too. With pip's DEFAULT `--retries 5`, one attempt
+    is five reads, so 3 attempts x 5 x 60 s + 2x10 s backoff = 920 s against this
+    job's 900 s `timeout-minutes` — the cap fires mid-third-attempt and concludes the
+    job `cancelled` (non-red) with no `cat "$log"` and no warning, i.e. the
+    fail-closed path is unreachable on the exact all-timeouts shape the step exists
+    for. Measured before this arm existed: dropping `--retries 1` left everything
+    green, because the suite stubs `sleep` and models no elapsed time and never the
+    enclosing cap.
+    """
+    run = _pricing_artifact_install_run()
+    job = (_load(WORKFLOWS / "ci.yml").get("jobs") or {})[PRICING_ARTIFACT_JOB]
+    cap_minutes = job["timeout-minutes"]
+    timeouts = [int(t) for t in re.findall(r"--timeout\s+(\d+)", run)]
+    retries = [int(t) for t in re.findall(r"--retries\s+(\d+)", run)]
+    # `if [ "$attempt" -lt 3 ]` — the loop's own bound.
+    attempt_bounds = [int(t) for t in re.findall(r"\s-lt\s+(\d+)", run)]
+    backoffs = [int(s) for s in re.findall(r"^\s*sleep\s+(\d+)", run, re.M)]
+
+    assert len(timeouts) == 1, (
+        f"exactly one `--timeout` may appear on the install — a second can shadow it: {timeouts}"
+    )
+    assert len(retries) == 1, (
+        "pip's `--retries` must be pinned explicitly — its DEFAULT (5) makes one attempt "
+        f"five index reads, which no `--timeout` value can fit inside a 15-minute cap: {retries}"
+    )
+    assert attempt_bounds, f"the retry loop's attempt bound is gone: {run[:400]}"
+    attempts = attempt_bounds[0]
+    # pip's `--retries N` is N retries AFTER the first read.
+    reads_per_attempt = retries[0] + 1
+    worst = attempts * reads_per_attempt * timeouts[0] + sum(backoffs) * (attempts - 1)
+    assert worst < cap_minutes * 60, (
+        f"the retry budget ({worst}s = {attempts} attempts x {reads_per_attempt} reads x "
+        f"{timeouts[0]}s + backoff) does not fit inside the {cap_minutes}-minute job cap, so "
+        "the cap fires FIRST and the step ends `cancelled` — non-red, no `cat \"$log\"`, no "
+        "diagnostic — instead of failing CLOSED with pip's own words"
+    )
 
 
 def test_the_wedged_prefix_still_takes_the_ignore_installed_fallback(tmp_path: Path) -> None:
@@ -2186,20 +2234,55 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
     baseline to excuse.
     """
     offenders = []
+    seen = 0
+    examined = 0
     for path in _workflow_paths():
         doc = _load(path)
         for job_name, step in _document_steps(doc):
             for number, line in enumerate(_run(step).splitlines(), start=1):
-                match = re.search(r'echo "::(?:warning|error|notice)::', line)
-                if not match:
-                    continue
-                # The message is the rest of the double-quoted span: a backtick there
-                # is live shell, unless it is escaped as \`.
-                if re.search(r"(?<!\\)`", line[match.end() :]):
-                    offenders.append(
-                        f"{path.name}:{job_name}:{number}: unescaped backtick at "
-                        f"`{line.strip()[:160]}`"
-                    )
+                # ⛔ KEYED ON THE WORKFLOW-COMMAND TOKEN, NOT ON `echo "` (#15106 review
+                # round 5, P2): keying the scan on the literal `echo "::` meant
+                # `echo -e "::warning::…` and `printf "::warning::…` were in NO
+                # population this arm examines — measured, the executed-substitution
+                # defect it exists to stop passed GREEN in both spellings. The emitter
+                # is what decides the quoting, so the TOKEN finds the line and the
+                # quoting is judged after it.
+                for match in re.finditer(r"::(?:warning|error|notice)::", line):
+                    seen += 1
+                    prefix = line[: match.start()]
+                    # A COMMENT is not shell text: `# … ::error::` inside a `run:` block is
+                    # documentation, and the token there is never emitted. (The original
+                    # scan keyed on `echo "::` and never reached these; widening the key
+                    # to the token does, so the exclusion has to be explicit.)
+                    if prefix.lstrip().startswith("#"):
+                        continue
+                    # A SINGLE-quoted span is literal shell text — a backtick there is
+                    # not executed, so `printf '::error::%s\n'` (the form used under
+                    # `.github/actions/*/provision.sh`) is clean and must not be flagged.
+                    if re.search(r"'$", prefix):
+                        continue
+                    examined += 1
+                    # The message is the rest of the double-quoted span: a backtick
+                    # there is live shell, unless it is escaped as \`.
+                    if re.search(r"(?<!\\)`", line[match.end() :]):
+                        offenders.append(
+                            f"{path.name}:{job_name}:{number}: unescaped backtick at "
+                            f"`{line.strip()[:160]}`"
+                        )
+    # ⛔ NON-VACUITY (#15106 review round 5, P2): without this floor the arm passes
+    # GREEN when it examines NOTHING — measured, a matcher narrowed to match no token
+    # at all left this test `1 passed`. Every sibling arm in this file refuses that
+    # shape (`boots == 5`, `checked >= 4`, `uploads_seen`), and the tree carries 417
+    # annotation tokens at this head (28 of them single-quoted), so 100 is a floor no
+    # honest population can fall under and no vacuous one can clear.
+    assert seen >= 100, (
+        f"only {seen} annotation token(s) found across {len(_workflow_paths())} workflow/action "
+        "files — the sweep is examining nothing and would report compliance it never measured"
+    )
+    assert examined >= 50, (
+        f"only {examined} of {seen} annotation tokens were in shell-text position — the quoting "
+        "test is examining nothing (a single-quoted span is literal; almost all are not)"
+    )
     assert not offenders, (
         "an annotation's own text is executed by the shell it is written in — escape the "
         "backtick (\\`) or drop it:\n  " + "\n  ".join(offenders)

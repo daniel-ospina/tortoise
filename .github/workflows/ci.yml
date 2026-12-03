@@ -760,10 +760,23 @@ jobs:
         # retried (bounded, then fails CLOSED with pip's own words), and no `echo` in
         # this step carries a backtick. `--timeout 60` is the pip-side half — the
         # index page for one dependency is a single read, and 15 s is not enough on a
-        # runner whose egress is slow. `tests/test_e2e_wrangler_prewarm.py` executes
-        # this script against a stub `pip` and asserts all three behaviours.
+        # runner whose egress is slow.
+        #
+        # ⛔ AND THE RETRY BUDGET IS SIZED INSIDE THIS JOB'S OWN CAP (#15106 review
+        # round 5, P1). `--timeout 60` alone is NOT a bound on the step: pip's default
+        # `--retries 5` makes ONE `pip_install` five reads, so one attempt would be
+        # 5x60 = 300 s and three attempts + 2x10 s backoff = 920 s — OVER this job's
+        # `timeout-minutes: 15` (900 s). The cap would fire during the THIRD attempt
+        # and conclude the job `cancelled` (non-red) with no `cat "$log"` and no
+        # warning — the advertised fail-closed path unreachable, on exactly the
+        # all-timeouts shape this step exists for, and a WORSE outcome than the red it
+        # replaces (75 s, with pip's words). `--retries 1` bounds one attempt to 2
+        # reads = 120 s, so the worst case is 3x120 + 2x10 = 380 s, 520 s inside the
+        # cap — and still MORE total network patience (6 reads) than the default's 5.
+        # `tests/test_e2e_wrangler_prewarm.py` executes this script against a stub
+        # `pip`, asserts all three behaviours, and grades this arithmetic.
         run: |
-          pip_install() { pip install -e . --quiet --timeout 60 "$@"; }
+          pip_install() { pip install -e . --quiet --timeout 60 --retries 1 "$@"; }
           log="$(mktemp)"
           attempt=1
           while :; do
