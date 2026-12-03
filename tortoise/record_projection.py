@@ -5033,13 +5033,31 @@ def _terminal_point_sql(alias: str) -> str:
     literals = ", ".join(f"'{status}'" for status in _TERMINAL_POINT_STATUSES)
     return (f"({alias}.status IN ({literals}) "
             f"OR coalesce({alias}.outdated, false) = true "
-            # The position axis, in the POSITIVE direction — the exact mirror of
+            # The position axis, in the POSITIVE direction — the mirror of
             # `_terminal_expression`'s two `<> false` / `= 'terminal'` arms. A
             # row carrying neither prop coalesces to `(false, '')` and is
             # unaffected by construction, so every existing row keeps its
             # verdict.
-            f"OR coalesce({alias}.props ->> '{_POSITION_PROPS[0]}', 'false') "
-            f"= 'true' "
+            #
+            # ⛔ `<> 'false'::jsonb` on the JSONB VALUE, never `->> = 'true'` on
+            # its TEXT (#15122 review, P2, measured): `->>` stringifies, so a
+            # stored `1`/`"yes"` became `'1'`/`'yes'` and read LIVE here while
+            # BOTH the Cypher arm (`coalesce(n.isClosed, false) <> false`, and
+            # Cypher orders Boolean below Number/String, so any non-boolean is
+            # `<> false`) and this layer's own `record_vector` leg (`bool()`, so
+            # truthy) called it ENDED — i.e. the text form reintroduced the
+            # delete-leg resurrection this arm exists to close, for every
+            # TRUTHY non-boolean. `isClosed` is exactly the marker that rides
+            # the props passthrough VERBATIM (`live.py:184-190`, "THIS ONE IS
+            # REACHABLE"), so that value class is storable, not hypothetical.
+            # The FALSY non-boolean class (`0`, `0.0`, `""`) stays out of
+            # contract and this arm follows CYPHER there, not `bool()` — the
+            # record rebuilds what the Cypher legs materialised, and `live.py`
+            # states that residual as inherited from #13034 with intake
+            # normalisation as its fix. `nullif(..., 'null'::jsonb)` is what
+            # keeps a JSON `null` (and an absent prop) coalescing to `false`.
+            f"OR coalesce(nullif({alias}.props -> '{_POSITION_PROPS[0]}', "
+            f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
             f"OR coalesce({alias}.props ->> '{_POSITION_PROPS[1]}', '') "
             f"= '{_TERMINAL_POINT_SLOT}')")
 

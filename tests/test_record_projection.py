@@ -2433,13 +2433,22 @@ def test_the_position_axis_is_read_from_the_props_carrier():
 
     Three things are pinned, and the third is the one that would rot quietly:
 
-    1. both arms are in the predicate;
+    1. both arms are in the predicate, **by their full literal** including the
+       COALESCE DEFAULTS — the invariant that a row carrying neither prop is
+       unaffected (#15122 review, P2: pinning only arm *presence* let a flipped
+       default turn EVERY row terminal while all three presence assertions
+       still passed, which is the mutation that would delete the record's whole
+       point table through the chain MOVE);
     2. the slot literal IS `live.TERMINAL_STAGE_SLOT` (restated for the
        STANDALONE load, pinned to the canonical declaration so it cannot drift);
     3. the prop NAMES are the ones the WRITER emits — `pipeline.stage_move_props`
        is asked rather than believed — AND neither has a COLUMN, which is what
        makes a `props` read live here while the `outdated` leg's was dead. If a
        column for either name is ever added, the placement moves and this reds.
+
+    The `isClosed` arm is pinned as the JSONB `<> 'false'` form on purpose: the
+    text form (`->> ... = 'true'`) reads a stored `1`/`"yes"` as LIVE while the
+    Cypher arm and this layer's own `record_vector` leg read it ENDED.
     """
     from tortoise import pipeline
     from tortoise.live import TERMINAL_STAGE_SLOT
@@ -2447,9 +2456,24 @@ def test_the_position_axis_is_read_from_the_props_carrier():
     assert rp._TERMINAL_POINT_SLOT == TERMINAL_STAGE_SLOT, (
         rp._TERMINAL_POINT_SLOT, TERMINAL_STAGE_SLOT)
     predicate = rp._terminal_point_sql("p")
-    assert f"props ->> '{rp._POSITION_PROPS[0]}'" in predicate, predicate
-    assert f"props ->> '{rp._POSITION_PROPS[1]}'" in predicate, predicate
-    assert f"= '{TERMINAL_STAGE_SLOT}'" in predicate, predicate
+    # BOTH ARMS BY FULL LITERAL, defaults included. `->` (JSONB) not `->>`
+    # (TEXT): the text form is the divergence the review measured.
+    assert (
+        f"OR coalesce(nullif(p.props -> '{rp._POSITION_PROPS[0]}', "
+        f"'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb "
+        in predicate), predicate
+    assert (f"props ->> '{rp._POSITION_PROPS[0]}'" not in predicate), predicate
+    assert (
+        f"OR coalesce(p.props ->> '{rp._POSITION_PROPS[1]}', '') "
+        f"= '{TERMINAL_STAGE_SLOT}'"
+        in predicate), predicate
+    # The DEFAULTS are the whole "every existing row keeps its verdict" claim:
+    # a flipped default makes every prop-less row terminal, and the `moved`
+    # conjunct then fires on every relation at every point.
+    assert "coalesce(nullif(p.props -> 'isClosed'" in predicate, predicate
+    assert "'false'::jsonb" in predicate, predicate
+    assert (f"coalesce(p.props ->> '{rp._POSITION_PROPS[1]}', '')"
+            in predicate), predicate
     # The predicate is COMPOSED, not written once: a dropped paren is a syntax
     # error the DB-free suite cannot otherwise see (it emits a string), and the
     # arms above are spliced at the tail of that composition.
