@@ -16263,6 +16263,3022 @@ class TestProductTeamsIdentity:
             "retire it, because /tortoise is not being rewritten")
 
 
+#: The two spellings of the fullscreen pseudo-class, as a rule prelude can
+#: write them. `:-webkit-full-screen` is not decoration: WebKit matched ONLY
+#: the prefixed form for years, and a browser that recognises neither
+#: pseudo-class drops the whole rule and keeps the inline `cover` — the
+#: pre-fix behaviour, which is why an absent rule is a crop, not a crash.
+#: ⛔ "A browser that knows neither" is NOT the case this list has to survive:
+#: an engine that knows ONE of the two (Firefox: `:fullscreen` since 64, never
+#: `:-webkit-full-screen`) drops the whole list too, and that engine is where
+#: the crop is live and nothing else in the page re-asserts `contain`. Read
+#: `_fullscreen_object_fit_declarations` for the consequence (#15049 F1/F2).
+FULLSCREEN_PSEUDO_CLASSES = (":fullscreen", ":-webkit-full-screen")
+
+#: Any pseudo-class at all, used to decide whether a member is state-INERT.
+#: A member carrying one (`:hover`, `:-moz-full-screen`, a typo like
+#: `:-webkit-fullscreen`) is not unconditional, so it must not supply coverage
+#: (#15049 review 11, finding 2, measured).
+_PSEUDO_CLASS_RE = re.compile(r"::?[-\w]+", re.IGNORECASE)
+
+#: Any spelling that LOOKS like a fullscreen pseudo-class, prefix or not, whole
+#: name or typo (`:fullscreen`, `:-webkit-full-screen`, `:-moz-full-screen`,
+#: `:full-screen`, `:fullscreenx`). Used to decide whether a rule is scoped to
+#: the FULLSCREEN state — the opposite question from state-inertness:
+#: `_PSEUDO_CLASS_RE` asks "does this rule depend on ANY state", this asks "is it
+#: fullscreen-only". Deliberately loose on the tail: a typo does not apply INLINE
+#: either (the rule is dropped whole), so treating it as fullscreen-scoped fails
+#: closed for the owner's-ruling row.
+_FULLSCREEN_ISH_RE = re.compile(r":-?[\w-]*full-?screen", re.IGNORECASE)
+
+#: The two FORGIVING selector lists in Selectors 4 §16.1. An unknown member
+#: inside one is dropped on its own and the rest still match, which is the
+#: opposite of a plain comma list — the distinction the coverage reader below
+#: has to make, or it would false-red the `:is()` form of a correct fix.
+_FORGIVING_SELECTOR_FN_RE = re.compile(r":(?:is|where)\(", re.IGNORECASE)
+
+#: Every page carrying the `.video .frame video` component, which is ONE
+#: component copied verbatim (the product-teams page's own comment says so).
+#: The fullscreen crop below is a property of that component, not of one page,
+#: so the guard covers all three rather than only the page the report named —
+#: otherwise fixing one page silently leaves the same defect live on two others.
+HERO_VIDEO_PAGES = (
+    PRODUCT_TEAMS_HTML,
+    INVESTORS_HTML,
+    REPO_ROOT / "website" / "design-partners-intro.html",
+)
+
+
+def _selector_list_members(prelude: str) -> list[str]:
+    """`prelude` split on the commas that separate TOP-LEVEL selectors.
+
+    Parenthesised content is not a separator site: `:is(a, b)` is ONE selector
+    whose comma lists its alternatives, and an engine that cannot parse one
+    alternative still matches through the others. Splitting there would read a
+    single forgiving selector as two members, which is the shape the coverage
+    reader must not confuse with a prelude that names two spellings in two
+    separate members.
+    """
+    members: list[str] = []
+    depth, start = 0, 0
+    for i, ch in enumerate(prelude):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            members.append(prelude[start:i])
+            start = i + 1
+    members.append(prelude[start:])
+    return [m for m in (m.strip() for m in members) if m]
+
+
+#: The two pseudo-classes whose ARGUMENTS NEGATE the state instead of describing
+#: it. `:not(:fullscreen)` applies when the element is NOT fullscreen, so it is
+#: the opposite of coverage — yet a substring test reads it as naming the state.
+#: Measured false PASS (#15049 review cycle 2, F1b) with
+#: `#video:not(:fullscreen) { object-fit: contain }`, which the guard scored as
+#: `contain` for BOTH spellings while the rule actually letterboxed the INLINE
+#: frame — reversing the owner's 2026-11-26 ruling and leaving the crop live.
+#: `:has()` is the same question — `#video:has(:fullscreen)` asks whether a
+#: DESCENDANT is fullscreen, and the hero `<video>` has no element children, so
+#: it can never match; `:not()` alone left it credited (#15049 review cycle 5,
+#: finding 1b, measured GREEN for both spellings).
+_NEGATION_FN_RE = re.compile(r":(?:not|has)\(", re.IGNORECASE)
+
+
+def _fn_args_blanked(selector: str, fn_re: re.Pattern) -> str:
+    """`selector` with the CONTENTS of every match of `fn_re` blanked out.
+
+    Shared by two opposite questions, which is why it takes the pattern: the
+    forgiving list (`:is(…)` / `:where(…)`) is blanked to answer "can this rule
+    PARSE at all?", and `:not(…)` is blanked to answer "does this rule APPLY in
+    the state it names?". Both need the arguments out of the way; neither can
+    use the other's pattern.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(selector):
+        m = fn_re.match(selector, i)
+        if not m:
+            out.append(selector[i])
+            i += 1
+            continue
+        open_paren = m.end() - 1
+        depth, j = 0, open_paren
+        while j < len(selector):
+            if selector[j] == "(":
+                depth += 1
+            elif selector[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(selector[i:open_paren + 1])
+        out.append(" " * max(0, j - open_paren - 1))
+        out.append(")" if j < len(selector) else "")
+        i = j + 1
+    return "".join(out)
+
+
+def _forgiving_selectors_blanked(selector: str) -> str:
+    """`selector` with the CONTENTS of every `:is(…)` / `:where(…)` blanked.
+
+    What survives is the part an engine must be able to parse for the rule to
+    apply at all. Inside a forgiving list an unknown pseudo-class costs its own
+    alternative and nothing else, so a spelling named only there cannot make the
+    rule unparseable — the opposite of the same spelling in a plain member.
+    """
+    return _fn_args_blanked(selector, _FORGIVING_SELECTOR_FN_RE)
+
+
+def _negations_blanked(selector: str) -> str:
+    """`selector` with the CONTENTS of every `:not(…)` and `:has(…)` blanked.
+
+    What survives names the state the rule applies IN. A spelling that appears
+    only inside `:not(…)` is a state the rule EXCLUDES, so crediting it is the
+    sign of the answer, not a near miss. `:has(…)` names a DESCENDANT
+    condition — in `.frame:has(#video:fullscreen)` the `:fullscreen` belongs to
+    `.frame` — so it is blanked for the same reason.
+    `#video:fullscreen:not(.paused)` is untouched by this (the spelling is
+    outside the negation) and stays green.
+    """
+    return _fn_args_blanked(selector, _NEGATION_FN_RE)
+
+
+#: `:has(...)` names a DESCENDANT condition, not the subject: in
+#: `.frame:has(#video:fullscreen)` the `:fullscreen` belongs to `.frame`. The
+#: blanking is `_negations_blanked`'s — `_NEGATION_FN_RE` already names
+#: `:not|:has` — so there is ONE owner of that predicate, not two (the second
+#: copy was #15049 review cycle 6, finding 5).
+
+#: The hero element is `<video id="video">`. The id must match EXACTLY: the
+#: component carries its own siblings `id="video-frame"` (a `<div>`, where
+#: `object-fit` is inert) and `id="video-play"` (a `<button>`), and a `\b`
+#: boundary treats `-` as one, so `#video\b` credited BOTH — measured with both
+#: spellings added to the real page text and the hero's own rules deleted, rows
+#: GREEN (#15049 review 3, finding 1).
+_HERO_VIDEO_ID_RE = re.compile(r"#video(?![\w-])")
+#: A bare `video` TYPE selector also reaches the hero — it is the only `<video>`
+#: on all three pages — but it does NOT win the cascade, so it is NOT a correct
+#: fix (#15049 review cycle 6, finding 4; the class docstring and the row at
+#: `test_every_hero_video_page_letterboxes_for_both_pseudo_classes` are the
+#: authority). `video:fullscreen` is `(0,1,1)`; the inline
+#: `.video .frame video { object-fit: cover }` is `(0,2,1)`, so `cover` wins in
+#: the fullscreen state and the 64.8%-height crop is live. This lookbehind lets
+#: the reader CREDIT the selector as reaching the hero; the specificity rank is
+#: what then reds it. `.video .frame video:fullscreen` `(0,3,1)` is the
+#: type-selector spelling that actually wins, and it stays green. The lookbehind
+#: keeps `.video` (the component's CLASS) out.
+_HERO_VIDEO_TYPE_RE = re.compile(r"(?<![\w.#-])video(?![\w-])")
+
+#: The legal `object-fit` keywords. A value outside this set is DROPPED by the
+#: UA, so it never competes with the sheet (#15049 review 16, finding 4).
+_OBJECT_FIT_KEYWORDS = ("fill", "contain", "cover", "none", "scale-down")
+
+
+#: ⛔ THERE IS NO `_LEGACY_PSEUDO_ELEMENT_RE` HERE ANY MORE, and the commit that
+#: first said so had NOT deleted it (#15049 review 17, finding 3: the message
+#: claimed "the dead one is deleted" while the branch still ran on every call —
+#: a claim about the record must be verified against the artifact, which is how
+#: this was caught). The branch was removed HERE, together with the constant.
+#: One owner remains: `_has_only_fullscreen_state` refuses any residual
+#: pseudo-class, so `#video:fullscreen:before` is not coverage — measured: with
+#: the branch gone `_targets_hero_video("#video:fullscreen:before")` is True and
+#: the class still REDs a page of `:before` rules, through that one owner.
+
+
+def _names_no_element(selector: str) -> bool:
+    """Does `selector`'s subject name NO type, id or class — only `*`, attributes
+    and pseudo-classes?
+
+    ⛔ SUCH A SUBJECT CAN MATCH THE HERO, so it is a CANDIDATE rather than "not
+    the hero" (#15049 review 16, finding 1, measured). `#video-frame >
+    *:fullscreen` matches the video — it IS a child of `#video-frame` and IS the
+    fullscreen element — at specificity `(1,1,0)`, TYING `#video:fullscreen` and
+    winning on order of appearance, so `cover` comes back and every row
+    certified the letterbox while `_targets_hero_video` discarded the rule. A
+    subject that DOES name a type/id/class keeps the narrow rules in
+    `_targets_hero_video`, so nothing that fails closed today starts failing
+    open.
+    """
+    stripped = re.sub(r"\[[^\]]*\]", " ", selector)
+    stripped = _functional_pseudos_blanked(
+        stripped, ("not", "is", "where", "has", "matches"))
+    stripped = re.sub(r"::?[\w-]+", " ", stripped)
+    stripped = stripped.replace("*", " ")
+    return not re.search(r"[A-Za-z0-9_.#-]", stripped)
+
+
+def _selector_subject(selector: str) -> str:
+    """The RIGHTMOST compound of `selector` — the element the rule styles.
+
+    Combinated on depth, so a descendant space inside `:is(:fullscreen,
+    :-webkit-full-screen)` is not a combinator. Reading that forgiving form as
+    subjectless would false-RED the documented equally-correct fix, and a guard
+    that reds a correct page is a guard a maintainer deletes.
+    """
+    stripped = selector.strip()
+    depth, cut = 0, 0
+    for i, ch in enumerate(stripped):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and (ch in ">+~" or ch.isspace()):
+            cut = i + 1
+    return stripped[cut:].strip()
+
+
+def _targets_hero_video(selector: str) -> bool:
+    """Does `selector`'s SUBJECT select the hero `<video id="video">`?
+
+    Three ways a purely textual match credits the WRONG element, all measured
+    with both spellings on the real page text (#15049 review 3, finding 1):
+
+    * `#video-frame` / `#video-play` — the component's own sibling ids, on a
+      `<div>` and a `<button>`. A `\b` boundary treats `-` as one, so the id
+      must be exact.
+    * `#video:fullscreen::backdrop` — the subject is the PSEUDO-ELEMENT, so the
+      rule styles the backdrop rather than the video.
+    * `.frame:has(#video:fullscreen)` — `:has()` names a descendant, so the
+      fullscreen state belongs to `.frame`.
+
+    ⛔ DECLARED LIMIT: an ANCESTOR chain is not modelled, because the correct
+    forms include one — `.video .frame video:fullscreen` is green on purpose —
+    and telling `.modal video:fullscreen` apart from it needs the DOM. So a bare
+    TYPE subject is credited whatever precedes it, and a rule whose ancestor
+    does not exist on the page (`.modal video:fullscreen` where the page has no
+    `.modal`) is therefore read as coverage (#15049 review 13, finding 2,
+    measured). Removing the ancestor would be the fix; that is a DOM question,
+    not a sheet one.
+    """
+    subject = _selector_subject(selector)
+    if "::" in subject:
+        return False                       # a pseudo-element, not the element
+    # ⛔ THE LEGACY ONE-COLON PSEUDO-ELEMENTS ARE NOT HANDLED HERE (#15049
+    # review cycle 6, finding 3 found them; review 16, finding 2 measured this
+    # rejection DEAD — removing it changed no row — and review 17, finding 3
+    # caught that the removal had not actually been made). `:before` is a
+    # residual pseudo-class, so `_has_only_fullscreen_state` refuses it, which
+    # is the ONE owner: a second check here graded nothing.
+    # `:has(…)` is blanked by `_negations_blanked` — ONE owner for that
+    # predicate, rather than a second `:has(` regex here (cycle 6, finding 5).
+    subject = _negations_blanked(subject)
+    if _HERO_VIDEO_ID_RE.search(subject):
+        return True
+    if not _HERO_VIDEO_TYPE_RE.search(subject):
+        # ⛔ A SUBJECT THAT NAMES NO ELEMENT IS A CANDIDATE, NOT "NOT THE HERO"
+        # (#15049 review 16, finding 1, measured): `#video-frame >
+        # *:fullscreen` matches the video at a tie with `#video:fullscreen` and
+        # wins on order, restoring the crop — invisible while it was discarded
+        # here. Anything that names a type/id/class keeps the narrow rules below.
+        return _names_no_element(subject)
+    # ⛔ A CLASS-QUALIFIED TYPE IS NOT THE HERO (#15049 review 9, finding 1,
+    # measured). `video.thumb` names SOME video on the page; crediting it let a
+    # `contain` on an unrelated element satisfy the page's `blocked_by`, so a
+    # conditional-only override read as unconditional. A bare `video` is still
+    # accepted (it is the only `<video>` here). Class-qualified forms are
+    # rejected, which fails CLOSED rather than open.
+    return "." not in subject
+
+
+#: Conditional group rules that can switch a nested style rule OFF are already
+#: enumerated by `_conditional_at_rule_spans` (#14683 review cycle 2/3) —
+#: `@media`, `@supports`, `@container`, `@layer`, `@scope`, `@starting-style`,
+#: ASCII case-insensitively. This guard reuses it rather than re-deriving the
+#: set: the first draft of THIS fix grew its own copy, shadowed the module-level
+#: name, and broke the #14683 margin reader that unpacks the original's
+#: 2-tuples — measured, 37 rows red. One owner per predicate.
+
+
+#: Markup containers whose contents NEVER apply in a JS-enabled browser.
+#: A rule parked in one is inert, not coverage (#15049 review 15, finding 3).
+_INERT_CONTENT_SPAN_RE = re.compile(
+    r"<(noscript|template)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
+    """Every style rule as `(prelude, body, blocked_by)`.
+
+    `blocked_by` names the conditional group rule the style rule is nested in
+    (`'@supports'`, `'@media'`, …), or `None` at base scope — the third element
+    the guard needs and `_css_all_rules` cannot supply.
+
+    The walk is REPEATED here rather than widened there on purpose:
+    `_css_all_rules` has exactly TWO call sites in this module, and it returns
+    a bare `inside_media` from a lowercase `@media` scan. Widening it would
+    silently change what every one of those rows means; this guard is the only
+    caller that needs each rule's POSITION, which is what pairs a rule with the
+    spans `_conditional_at_rule_spans` already returns.
+    """
+    blanked = _css_blanked(text)
+    conditional = _conditional_at_rule_spans(text)
+    # ⛔ AN INERT-CONTENT CONTAINER IS THE SAME CONDITION ONE LEVEL UP (#15049
+    # review 15, finding 3, measured). The class refuses a `<style media=…>`
+    # attribute, but `media` is one of several MARKUP-level conditions: a rule
+    # parked inside `<noscript><style> … </style></noscript>` (or `<template>`)
+    # never applies in any JS-enabled browser — i.e. to every real visitor,
+    # since these pages' play handler is JS — while every reader here reported it
+    # as the shipped fix. Measured: the pair moved into `<noscript>` left all six
+    # rows GREEN with the live sheet carrying no fullscreen rule.
+    inert = [
+        _match.span() for _match in
+        _INERT_CONTENT_SPAN_RE.finditer(blanked)]
+    out: list[tuple[str, str, str | None]] = []
+    for m in re.finditer(r"([^{}]+)\{", blanked):
+        prelude = m.group(1).strip()
+        if not prelude or prelude.startswith("@"):
+            continue
+        # ⛔ THE ANCHOR IS THE RULE'S `{`, NOT `m.start()` (#15049 review 18,
+        # finding 1, measured). `[^{}]+` begins at the character right after the
+        # PREVIOUS `}` — which is normally WHITESPACE — so a rule parked in an
+        # inert container was tested at an index one outside the container and
+        # KEPT. Measured: parking the shipped pair as
+        # `</style>\n<noscript><style>#video:fullscreen { object-fit: contain }`
+        # left `_fullscreen_object_fit_declarations` reporting `contain` (and
+        # `_winning_fullscreen_bar_colour` reporting `#000`) for `:fullscreen`
+        # over a page whose live sheet carries no fullscreen rule at all — the
+        # exact false PASS the `inert` bucket above exists to close, reachable
+        # by a newline. The `{` cannot precede its container's start, so it is
+        # the only anchor that is INSIDE for every shape.
+        brace = m.end() - 1
+        if any(start <= brace < end for start, end in inert):
+            continue
+        blocked_by: str | None = None
+        for start, end in conditional:
+            if start <= brace < end:
+                at_rule = re.match(r"@[\w-]+", blanked[start:])
+                blocked_by = at_rule.group(0).lower() if at_rule else "@conditional"
+                break
+        out.append((prelude, _brace_block(blanked, m.end() - 1), blocked_by))
+    return out
+
+
+#: The rank an unmodellable selector gets: out-ranks every real specificity, so
+#: an override this reader cannot model fails CLOSED (the page reds) instead of
+#: silently losing to a rule the reader mistook for weaker.
+_MOST_SPECIFIC = (1 << 30, 1 << 30, 1 << 30)
+
+#: `:where()` takes ZERO specificity and `:is()`/`:matches()` the maximum of their
+#: arguments (Selectors 4 §4.4 and §4.2), so those two are MODELLED instead of
+#: ranked maximally. Ranking them maximally was a false pass (#15049 review
+#: cycle 3, finding 4, measured): a blessed `:is(:fullscreen,
+#: :-webkit-full-screen)` rule above a later `#video:fullscreen { object-fit:
+#: cover }` read as the winner, while `:is()` is `(1,1,0)` — the same specificity
+#: as the plain rule — so the LATER rule ties and wins in a browser, and the crop
+#: is live while the guard is green.
+_FORGIVING_SPECIFICITY_FN_RE = re.compile(
+    r":(is|matches|where|not|has)\(", re.IGNORECASE)
+
+
+def _paren_close(text: str, open_index: int) -> int:
+    """Index of the `)` closing the `(` at `open_index`, or `len(text)`."""
+    depth = 0
+    for i in range(open_index, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(text)
+
+
+def _fullscreen_specificity(selector: str) -> tuple[int, int, int] | None:
+    """Specificity with `:where()` at ZERO and `:is()` at its arguments' max.
+
+    ⛔ `:not()`/`:has()` BELONG HERE TOO (#15049 review cycle 6, finding 2,
+    measured). Both take the specificity of their most specific argument
+    (Selectors 4 §4.3, §4.5), exactly like `:is()`. Ranking them MAXIMAL did
+    not fail closed in the direction that matters: when the unmodellable rule
+    IS the fix, it out-ranked everything and masked a stronger `cover` —
+    `.video .frame #video:fullscreen { object-fit: cover }` (1,3,0) beat
+    `#video:not(.paused):fullscreen { object-fit: contain }` (1,2,0) in a
+    browser while the guard read `contain`.
+
+    `None` (the caller's MAXIMAL rank — fail closed) is left for a selector this
+    counter still cannot read.
+    """
+    total = (0, 0, 0)
+    rest: list[str] = []
+    i = 0
+    while True:
+        found = _FORGIVING_SPECIFICITY_FN_RE.search(selector, i)
+        if not found:
+            break
+        open_index = found.end() - 1
+        close_index = _paren_close(selector, open_index)
+        rest.append(selector[i:found.start()])
+        i = close_index + 1
+        if found.group(1).lower() == "where":
+            continue
+        best = (0, 0, 0)
+        for alternative in _selector_list_members(
+                selector[open_index + 1:close_index]):
+            best = max(best, _fullscreen_specificity(alternative) or _MOST_SPECIFIC)
+        total = tuple(a + b for a, b in zip(total, best, strict=True))
+    rest.append(selector[i:])
+    base = _css_specificity("".join(rest))
+    if base is None:
+        return None
+    return tuple(a + b for a, b in zip(total, base, strict=True))
+
+
+def _names_spelling(selector: str, pseudo: str) -> bool:
+    """Does `selector` name `pseudo` as a WHOLE pseudo-class NAME?
+
+    Boundary-anchored. A plain substring test reads `:-webkit-fullscreen` (no
+    `-` before `screen`) and `:fullscreenx` as naming `:-webkit-full-screen` /
+    `:fullscreen`, though no engine parses either — and `:-webkit-fullscreen`
+    is a plausible typo of the very spelling this PR mandates (#15049 review
+    11, finding 2, measured). Negations are blanked first, so `:not(:fullscreen)`
+    does not count as naming it.
+    """
+    return re.search(
+        re.escape(pseudo) + r"(?![\w-])",
+        _negations_blanked(selector), re.IGNORECASE) is not None
+
+
+#: Functional pseudo-classes, whose arguments are conditions rather than the
+#: state the rule applies in. Blanked whole (name included) before a state
+#: question, so `:not(.paused)` does not read as a state qualifier.
+_FUNCTIONAL_PSEUDO_RE = re.compile(r":(?:not|has|is|where)\(", re.IGNORECASE)
+
+
+def _functional_pseudos_blanked(selector: str, names: tuple[str, ...],
+                               ) -> str:
+    """`selector` with the named functional pseudo-classes removed WHOLE.
+
+    Name, parentheses and arguments, replaced by spaces so positions survive.
+    Removing only the arguments leaves the `:not(` token behind, which would
+    then read as a state qualifier — and `#video:fullscreen:not(.paused)` is a
+    correct fix that must stay accepted. Only the caller's `names` are blanked:
+    `:not()` carries a NEGATIVE condition (safe to drop), while `:is()`/`:has()`
+    carry positive ones (see `_has_only_fullscreen_state`).
+    """
+    out: list[str] = []
+    i = 0
+    pattern = re.compile(
+        r":(?:" + "|".join(names) + r")\(", re.IGNORECASE)
+    while i < len(selector):
+        m = pattern.match(selector, i)
+        if not m:
+            out.append(selector[i])
+            i += 1
+            continue
+        open_paren = m.end() - 1
+        depth, j = 0, open_paren
+        while j < len(selector):
+            if selector[j] == "(":
+                depth += 1
+            elif selector[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(" " * (j + 1 - i))
+        i = j + 1
+    return "".join(out)
+
+
+def _has_only_fullscreen_state(selector: str, hero_tag: str = "") -> bool:
+    """Does `selector` restrict the element ONLY by a fullscreen spelling?
+
+    Blanks the modelled spellings, then asks whether ANY pseudo-class is left.
+    `#video:fullscreen` → yes; `#video:fullscreen:hover` → no (a browser applies
+    it only on hover, so crediting it is a false PASS — #15049 review 14,
+    finding 1, measured).
+
+    ⛔ ONLY `:not()` IS BLANKED, because its argument is a NEGATIVE condition:
+    blanking it is safe, and `#video:fullscreen:not(.paused)` is a correct fix
+    that must stay accepted. `:is()` / `:where()` are blanked ONLY when what
+    they hold is another spelling of the state — `:is(:fullscreen,
+    :-webkit-full-screen)` — because their other contents are POSITIVE
+    conditions: `#video:fullscreen:has(.played)` and
+    `#video:fullscreen:is(.paused)` can never match (the hero has no element
+    children and no class), so blanking them wholesale read a dead rule as
+    unconditional coverage (#15049 review 15, finding 2, measured). `:has()`
+    is never blanked for that reason.
+
+    ⛔ AND A CONDITION THE HERO **SATISFIES** IS NOT A CONDITION (#15049 review
+    17, finding 2, measured). Returning False for every qualifier treats "this
+    rule does not apply" as safe, which holds only for a rule declaring
+    `contain`. For a rule declaring `cover` it is the fail-OPEN direction, and
+    both shapes were measured GREEN over a live crop:
+
+    * `#video[playsinline]:fullscreen { object-fit: cover }` — `[playsinline]`
+      is an ATTRIBUTE the hero tag carries, so the rule applies, its specificity
+      is (1,2,0) (Selectors 4 §15 counts attribute selectors) and it beats the
+      shipped `#video:fullscreen` (1,1,0);
+    * `:is(#video):fullscreen { object-fit: cover }` — `:is()` takes its
+      argument's specificity, so this ties at (1,1,0) and wins on order
+      (Cascade 5 §6.1).
+
+    So `hero_tag` (the real `<video>` tag's text) decides: an attribute the tag
+    carries, and an `:is()`/`:where()` argument naming the hero, are blanks — no
+    condition at all. Absent-attribute and `:is(.paused)` shapes stay refused.
+    The default `""` keeps every caller that has no markup FAIL CLOSED.
+    """
+    stripped = _functional_pseudos_blanked(selector, names=("not",))
+    for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+        stripped = re.sub(re.escape(pseudo) + r"(?![\w-])", " " * len(pseudo),
+                          stripped, flags=re.IGNORECASE)
+    # `:is()`/`:where()` survive only if their contents are a state spelling;
+    # blank those, so `:is(:fullscreen, :-webkit-full-screen)` reads as clean.
+    for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+        if re.search(r":(?:is|where)\([^)]*" + re.escape(pseudo),
+                     selector, re.IGNORECASE):
+            stripped = _functional_pseudos_blanked(stripped,
+                                                   names=("is", "where"))
+            break
+    # `:is(#video)` / `:where(video)` name the hero itself — a satisfied
+    # condition, so blank it exactly like a spelling (review 17, finding 2).
+    if hero_tag:
+        for _m in _FORGIVING_SELECTOR_ARG_RE.finditer(stripped):
+            _open = _m.end() - 1
+            _call = stripped[_m.start():_paren_close(stripped, _open) + 1]
+            if _names_hero_selector(_call):
+                stripped = _functional_pseudos_blanked(
+                    stripped, names=("is", "where", "matches"))
+                break
+    if "[" in stripped:
+        # ⛔ AN ATTRIBUTE QUALIFIER IS A CONDITION ONLY WHEN THE HERO LACKS IT
+        # (#15049 review 14, finding 1 — `#video[data-letterbox]:fullscreen`
+        # does not apply; and review 17, finding 2 — `#video[playsinline]:
+        # fullscreen` DOES, at (1,2,0), and its `cover` was invisible).
+        for _m in _ATTRIBUTE_SELECTOR_RE.finditer(stripped):
+            if not _attribute_satisfied_by_tag(_m.group(0), hero_tag):
+                return False
+        stripped = _ATTRIBUTE_SELECTOR_RE.sub(" ", stripped)
+    return _PSEUDO_CLASS_RE.search(stripped) is None
+
+
+#: One attribute selector, `[name]`, `[name=value]`, `[name~="value"]`, …
+_ATTRIBUTE_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
+#: One `:is(...)` / `:where(...)` / `:matches(...)` call, arguments included.
+_FORGIVING_SELECTOR_ARG_RE = re.compile(r":(?:is|where|matches)\(", re.IGNORECASE)
+
+
+def _names_hero_selector(call: str) -> bool:
+    """Does this `:is(...)`/`:where(...)` call's ARGUMENT name the hero video?
+
+    `:is(#video)` is a POSITIVE condition the hero satisfies, so it is not a
+    condition at all — and `:is()` takes its argument's specificity, so such a
+    rule ties `#video:fullscreen` and wins on order (Cascade 5 §6.1). Only an
+    argument naming the hero is honoured; `:is(.paused)` names a class the hero
+    does not carry and stays refused (#15049 review 17, finding 2).
+    """
+    inner = call[call.index("(") + 1:]
+    return bool(re.search(r"#video(?![\w-])", inner))
+
+
+def _attribute_satisfied_by_tag(attribute_selector: str, tag: str) -> bool:
+    """Is `attribute_selector` (`[name]`, `[name=value]`, …) satisfied by `tag`?
+
+    A presence test for `[name]`; for `[name=value]` the value must match too
+    (case-INSENSITIVE, HTML attribute values being case-insensitive for these
+    names). An unparseable selector answers False — fail closed.
+    """
+    inner = attribute_selector[1:-1].strip()
+    m = re.match(r"([\w:-]+)\s*(?:([~^|$*]?=)\s*[\"']?([^\"']*)[\"']?)?$", inner)
+    if not m:
+        return False
+    name, op, value = m.group(1), m.group(2), (m.group(3) or "").strip()
+    found = re.search(
+        r"\b" + re.escape(name) + r"\s*=\s*[\"']?([^\"'\s>]*)", tag,
+        re.IGNORECASE)
+    if op is None:
+        return bool(found) or bool(re.search(r"\b" + re.escape(name) + r"\b",
+                                            tag, re.IGNORECASE))
+    if not found:
+        return False
+    have = found.group(1).lower()
+    want = value.lower()
+    if op == "=":
+        return have == want
+    return False
+
+
+def _hero_video_tag_text(html: str) -> str:
+    """`_hero_video_tag` or `""` — the `hero_tag` argument's shape."""
+    return _hero_video_tag(html) or ""
+
+
+def _fullscreen_rule_members(text: str, pseudo: str,
+                             include_merged: bool = False,
+                             ) -> list[tuple[int, tuple[int, int, int], str, str | None]]:
+    """`(rule index, specificity, body, blocked_by)` for every rule an engine
+    knowing ONLY `pseudo` can apply.
+
+    Three questions, all of them the ENGINE's rather than the page author's:
+
+    * does the rule actually SELECT the hero video (`_targets_hero_video`) — a
+      `:fullscreen` rule on some other element is not coverage for this clip;
+    * does a top-level member name this spelling POSITIVELY — a spelling inside
+      `:not(…)` is the state the rule excludes (`_negations_blanked`);
+    * can the prelude be parsed by an engine that knows only this spelling — a
+      plain comma list is all-or-nothing (Selectors 4 §3), so ONE member naming
+      the other spelling removes the WHOLE rule (Selectors 4 §16.1 makes
+      `:is()`/`:where()` the exception; `_forgiving_selectors_blanked` blanks
+      those).
+
+    All three were false PASSes in the form this reader first shipped, each
+    measured at #15049 review cycle 2 (F1a/F1b/F1c): `.modal:fullscreen`,
+    `#video:not(:fullscreen)`, and a `@supports` wrapper all scored as `contain`
+    coverage for both spellings while 64.8% of its height stayed cropped.
+
+    The specificity is the STRONGEST member that APPLIES IN THE FULLSCREEN STATE
+    — one that names this spelling positively, or one that names neither
+    spelling and so applies in every state. When two members of one rule both
+    apply, the more specific one is the one whose value a browser uses.
+
+    ⛔ A RULE THAT NAMES NO SPELLING STILL APPLIES IN FULLSCREEN (#15049 review
+    cycle 4, finding 1, measured). The question is not "does a fullscreen rule
+    say `contain`?" but "what does the video resolve to IN the fullscreen
+    state", and `.video .frame video { object-fit: cover }` is a candidate
+    there too. Leaving state-inert rules out made the guard blind to a
+    fullscreen rule that LOSES the cascade: rewriting the shipped rule as
+    `video:fullscreen` — `(0,1,1)`, which the class then blessed as a green
+    control — loses to `.video .frame video` `(0,2,1)`, so a browser keeps
+    `cover` and centre-crops 64.8% of the frame while all four rows passed.
+
+    A member that names a spelling ONLY inside `:not(…)` is not state-inert
+    either: `#video:not(:fullscreen)` does not apply in fullscreen at all.
+    """
+    out: list[tuple[int, tuple[int, int, int], str, str | None]] = []
+    for index, (prelude, body, blocked_by) in enumerate(_hero_video_rules(text)):
+        members = _selector_list_members(prelude)
+        # POSITIVE spelling only: `:not(:fullscreen)` names the state the rule
+        # excludes, so it is the opposite of coverage.
+        #
+        # ⛔ AND THE SPELLING MUST BE ON THE SUBJECT (#15049 review cycle 5,
+        # finding 1, measured). `:fullscreen` matches the element DISPLAYED
+        # fullscreen — never its ancestors — and the page fullscreens the
+        # `<video>` itself. Testing the WHOLE member therefore credited
+        # `#video-frame:fullscreen #video { object-fit: contain }`, where the
+        # pseudo-class sits on an ancestor that is not fullscreen: a browser
+        # never applies the rule, `cover` survives, and all four rows were
+        # GREEN. `_targets_hero_video` alone could not catch it, because the
+        # rightmost compound there IS `#video` and it does pass.
+        naming = [
+            m for m in members
+            if _names_spelling(_selector_subject(m), pseudo)
+            # ⛔ AND NOTHING ELSE ON THE SUBJECT (#15049 review 14, finding 1,
+            # measured). The `inert` bucket excluded `:hover`/`:focus`, but
+            # `naming` had no state filter, so
+            # `#video:fullscreen:hover { object-fit: contain }` was credited as
+            # fullscreen coverage — and a browser applies it only while the
+            # pointer is over the video, so all four rows went GREEN over the
+            # 64.8%-height crop. `:fullscreen:focus` and a `[data-letterbox]`
+            # qualifier the hero does not carry behave identically, and unlike
+            # the `.dark` residual this is reachable with one token.
+            # `#video:fullscreen:not(.paused)` must stay GREEN, so functional
+            # pseudo-classes are blanked (name and args) before the check.
+            and _has_only_fullscreen_state(_selector_subject(m),
+                                           hero_tag=_hero_video_tag_text(text))
+        ]
+        # ...and only on a member that selects the hero video.
+        naming = [m for m in naming if _targets_hero_video(m)]
+        # State-inert: carries NO pseudo-class at all, so it applies in
+        # fullscreen too and must be ranked against the fullscreen-scoped rules.
+        # Tested on the WHOLE member on purpose — a member that names a spelling
+        # anywhere (on an ancestor, say) is not state-inert, it is inapplicable,
+        # and the asymmetry with `naming` above is what keeps
+        # `#video-frame:fullscreen #video` out of both buckets.
+        #
+        # ⛔ "NO PSEUDO-CLASS AT ALL", NOT "names neither modelled spelling"
+        # (#15049 review 11, finding 2, measured). The substring test plus a
+        # vendor-name list let every UNPARSEABLE near-miss certify coverage:
+        # `#video:-webkit-fullscreen`, `#video:full-screen` and
+        # `#video:fullscreenx` are parsed by no engine, so a page that replaced
+        # the fix with one of them kept the crop while both spellings read
+        # `contain`. `:-webkit-fullscreen` is a plausible typo of the very
+        # spelling this PR mandates. Requiring the absence of ANY pseudo-class
+        # fails closed for all of them, and subsumes the vendor list — a
+        # `:hover`/`:focus` member is excluded for the same reason.
+        inert = [m for m in members
+                 if not _PSEUDO_CLASS_RE.search(_negations_blanked(m))
+                 and _targets_hero_video(m)]
+        candidates = naming + inert
+        if not candidates:
+            continue
+        # ⛔ THE MERGED-PRELUDE FILTER ANSWERS "COVERAGE", NOT "WHO WINS"
+        # (#15049 review cycle 6, finding 1, measured). A prelude naming BOTH
+        # spellings is unparseable to an engine that knows only ONE of them, so
+        # it is not coverage for either — `combined` alone must read `{}`.
+        # But it is NOT dead everywhere: `:-webkit-full-screen` is an ALIAS of
+        # `:fullscreen` in Blink and WebKit (MDN *Webkit extensions*; BCD lists
+        # it as Chrome's alternative name), so a dual-spelling engine DOES apply
+        # it and, being later, WINS. Excluding it from the ranking made the
+        # guard read `contain` off the shipped pair while Chromium painted the
+        # later merged `cover` — the 64.8%-height crop, every row green, for the
+        # exact prelude shape this PR's own F1 says not to write. Callers that
+        # want the VALUE a real browser shows pass `include_merged=True`.
+        if not include_merged:
+            # Boundary-anchored, so `:-webkit-fullscreen` (no `-` before
+            # `screen`) is NOT mistaken for the modelled `:-webkit-full-screen`
+            # and does not make a correct prelude look unparseable
+            # (#15049 review 11, finding 2). The `:is()`/`:where()` contents are
+            # BLANKED first: an unknown alternative inside a forgiving list costs
+            # only itself, so it must not make the prelude look unparseable.
+            parseable_parts = [_forgiving_selectors_blanked(m) for m in members]
+            if any(
+                _names_spelling(part, other)
+                for other in FULLSCREEN_PSEUDO_CLASSES
+                if other.lower() != pseudo.lower()
+                for part in parseable_parts
+            ):
+                continue
+        # ONE CANDIDATE PER MEMBER, EACH WITH ITS OWN SPECIFICITY. Collapsing a
+        # rule's members into one candidate at `max(...)` credited the STRONGEST
+        # member's rank to the whole rule, which is the wrong shape: a browser
+        # uses the specificity of the member that MATCHES.
+        #
+        # ⛔ THIS DOES **NOT** CLOSE THE NON-MATCHING-MEMBER HOLE (#15049 review
+        # cycle 6, finding 5 — measured AFTER this change, still GREEN). Given
+        # `#video:fullscreen, .video .frame #video.dark:fullscreen { contain }`
+        # followed by `#video:fullscreen { cover }`, a browser applies the FIRST
+        # member only: `.dark` does not match, so the real specificity is
+        # (1,1,0), the later rule ties and wins, and the crop is back — while
+        # this reader still reports `contain` from the (1,4,0) member. Ranking
+        # per member cannot fix that, because deciding whether `.dark` matches
+        # needs the DOM, which no reader in this class has. It is therefore a
+        # DECLARED RESIDUAL of the same class as the ancestor-chain one above,
+        # and it is not reachable by an edit to these pages: the hero `<video>`
+        # carries no class at all, only `id="video"`.
+        for member in candidates:
+            out.append((index, _fullscreen_specificity(member) or _MOST_SPECIFIC,
+                        body, blocked_by))
+    return out
+
+
+def _effective_decl_ranked(body: str, prop: str) -> tuple[bool, str] | None:
+    """`(important, value)` for the winning `prop` INSIDE one declaration block.
+
+    `_effective_decl` is last-wins, which is correct for the ordinary case and
+    WRONG once `!important` is involved: within one block an earlier
+    `object-fit: contain !important` beats a later plain `object-fit: cover`
+    (CSS Cascade 5 §6.1 — importance is compared BEFORE specificity and source
+    order). Grading `_effective_decl`'s answer made
+    `{ object-fit: cover !important; object-fit: contain }` read as `contain`
+    while a browser applies `cover` — the crop, live, with every row green — and
+    mirrored it into a false RED for the opposite order (#15049 review 5,
+    finding 3, both measured).
+
+    Ranked by `(important, source order)`. Importance is STRIPPED from the
+    value, so `contain !important` is the same fix rather than a different
+    string.
+    """
+    best: tuple[bool, int, str] | None = None
+    for order, declaration in enumerate(_css_blanked(body).split(";")):
+        name, sep, value = declaration.partition(":")
+        if not sep or name.strip().lower() != prop.lower():
+            continue
+        important = bool(re.search(r"!\s*important\s*$", value, re.IGNORECASE))
+        cleaned = re.sub(r"\s*!\s*important\s*$", "", value,
+                         flags=re.IGNORECASE).strip()
+        if best is None or (important, order) > (best[0], best[1]):
+            best = (important, order, cleaned)
+    return None if best is None else (best[0], best[2])
+
+
+def _last_decl_index(body: str, prop: str) -> int | None:
+    """Position of the LAST `prop` declaration inside one rule body, or `None`.
+
+    The tiebreak between two declarations in the SAME rule. `_effective_decl`
+    already returns the last one for a given property; this says WHERE it sits,
+    so a shorthand and a longhand from one block can be ordered against each
+    other the way a browser orders them.
+    """
+    found: int | None = None
+    for i, decl in enumerate(_css_blanked(body).split(";")):
+        name, sep, _value = decl.partition(":")
+        if sep and name.strip().lower() == prop.lower():
+            found = i
+    return found
+
+
+def _winning_fullscreen_decl_ranked(
+        text: str, pseudo: str, prop: str, include_merged: bool = False,
+) -> tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None:
+    """`(rank, value, blocked_by)` for the winning `prop`, `!important` stripped.
+
+    The rank is exposed so a caller can compare two DECLARATIONS of the same
+    CSS longhand against each other — `background` and `background-color` are
+    not two independent properties, they both set the bar's colour (CSS Cascade
+    5 §3, "Shorthand Properties"), so they must be ranked TOGETHER rather than
+    short-circuited in a fixed order.
+    """
+    winner: (
+        tuple[tuple[int, tuple[int, int, int], int, int], str, str | None] | None
+    ) = None
+    for index, specificity, body, blocked_by in _fullscreen_rule_members(
+            text, pseudo, include_merged=include_merged):
+        # The VALUE comes from the importance-aware read, not from
+        # `_effective_decl`'s last-wins answer — an earlier `!important`
+        # declaration is the one a browser applies.
+        ranked = _effective_decl_ranked(body, prop)
+        if ranked is None:
+            continue
+        important, value = ranked
+        # ⛔ THE DECLARATION INDEX IS PART OF THE RANK (#15049 review cycle 5,
+        # finding 1, both directions measured). Two declarations in ONE rule
+        # tie on rule index, and CSS then orders them by their position in the
+        # block: `background: #000; background-color: #060b14` paints the
+        # smudge while a rule-indexed rank kept the shorthand. Same walk and
+        # same ordering `_css_block_end_cascade` documents.
+        rank = (1 if important else 0, specificity, index,
+                _last_decl_index(body, prop) or 0)
+        # ⛔ A `var()`-INDIRECTED VALUE IS GRADED BY WHAT IT RESOLVES TO
+        # (#15049 review 17, finding 5, measured). `object-fit: var(--fit)` with
+        # `--fit: contain` renders correctly and used to RED with "the fullscreen
+        # rule ends its object-fit at 'var(--fit)', not contain … cover is the
+        # crop this override exists to undo" — a false block on a correct page.
+        # The bar-colour path has resolved variables since cycle 7 for exactly
+        # this reason; the object-fit path never did. An unresolvable or
+        # ambiguous variable keeps its own text and still REDs, which is the
+        # documented bar-colour behaviour.
+        if "var(" in value:
+            value = _variables_resolved(text, value)
+        if winner is None or rank > winner[0]:
+            winner = (rank, value, blocked_by)
+    return winner
+
+
+
+
+#: Anything that makes a `background` shorthand paint an IMAGE over the box
+#: (`url(…)`, any gradient, `image-set()`). Such a value may still carry a black
+#: colour token, but the bars are the image, not the colour (#15049 review
+#: cycle 6, finding 5).
+_BACKGROUND_IMAGE_RE = re.compile(
+    r"\burl\(|\bimage-set\(|(?:repeating-)?(?:linear|radial|conic)-gradient\(",
+    re.IGNORECASE)
+
+#: `var(--x[, fallback])` — this page already uses `var(--border)` two rules
+#: above the hero video, so a `background: var(--letterbox)` tidy-up is a
+#: plausible edit and a guard that reds it is a guard a maintainer deletes
+#: (#15049 review cycle 6, finding 4).
+_VAR_FN_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)", re.IGNORECASE)
+
+
+def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
+    """`value` with up to `depth` levels of `var(--x[, fallback])` resolved.
+
+    One level is what a page needs in practice (`--letterbox: #000`, then
+    `background: var(--letterbox)`); an unresolvable variable keeps its own
+    text, so the row still reds — naming the variable instead of pretending to
+    know its value.
+
+    ⛔ IT RESOLVES BY SCOPE, NOT BY FIRST MATCH (#15049 review cycle 7, finding
+    2, measured). A `re.search` takes the first `--x:` ANYWHERE in the page, so
+    `:root { --lb: #000 }` shadowed a LATER `:root { --lb: #060b14 }` and an
+    ancestor `.doc { --lb: … }` — both of which a browser applies — and the row
+    stayed green over the smudge. Resolution therefore requires exactly ONE
+    declaration of the variable, at base scope; anything else (absent, declared
+    twice, or declared inside an `@media`/`@supports` span) resolves to the
+    fallback or to the `var()` text, so the row reds and NAMES the variable
+    rather than guessing which declaration wins.
+    """
+    blanked = _css_blanked(text)
+    conditional = _conditional_at_rule_spans(text)
+
+    def replace(match: re.Match[str]) -> str:
+        name, fallback = match.group(1), match.group(2)
+        declarations = [
+            (m.start(), m.group(1).strip())
+            for m in re.finditer(
+                rf"{re.escape(name)}\s*:\s*([^;}}]+)", blanked)
+        ]
+        if len(declarations) == 1 and not any(
+                start <= declarations[0][0] < end for start, end in conditional):
+            return declarations[0][1]
+        return (fallback or match.group(0)).strip()
+
+    for _ in range(depth):
+        resolved = _VAR_FN_RE.sub(replace, value)
+        if resolved == value:
+            break
+        value = resolved
+    return value
+
+
+def _hero_video_inline_background(html: str) -> str | None:
+    """The bar colour a `style=` attribute ON the hero `<video>` tag wins with.
+
+    A style attribute out-ranks every normal-importance rule in the sheet (CSS
+    Cascade 5 §6.1), so `<video style="background:#060b14">` paints the pillar
+    bars the inline near-navy — the smudge the letterbox exists to remove —
+    while every sheet reader stays green (#15049 review cycle 8, finding 4,
+    measured). The class already models this exact mechanism one property over
+    (`_hero_video_inline_object_fit`); this is the bar-colour half of it.
+
+    ⛔ THE IMAGE AND THE COLOUR ARE INDEPENDENT LAYERS, NOT COMPETITORS
+    (#15049 review cycle 9, finding 1, measured). Ranking the three properties
+    by declaration index — what this helper first did — returns the COLOUR when
+    the image is declared first, and a browser paints the image ABOVE it
+    (CSS Backgrounds 3 §2.1: "the background color … is painted below all of
+    the other layers"), so `style="background-image:url(red.png);
+    background-color:#000"` certified black over tiled bars. Only the
+    `background` SHORTHAND resets the other longhands (§2.10) — `background-
+    color` never clears an image — so the fold below keeps them in separate
+    slots and returns the image when there is one, exactly as the sheet-side
+    reader does (:16440, veto at :16483).
+
+    Returns the `background-image` value when the attribute paints an image (an
+    image layer is a texture, not a flat bar — `_BACKGROUND_IMAGE_RE`), else the
+    `background` / `background-color` value (later declaration wins, as in a
+    rule body), else `None` — the tag sets no background, so the sheet's answer
+    stays in force.
+    """
+    tag = _hero_video_tag(html)
+    if tag is None:
+        return None
+    image: str | None = None
+    colour: str | None = None
+    image_rank = colour_rank = None
+    for attribute in _inline_style_attributes(tag):
+        declarations = attribute.partition("=")[2].strip().strip("\"'")
+        for order, decl in enumerate(_css_blanked(declarations).split(";")):
+            name, sep, raw = decl.partition(":")
+            if not sep:
+                continue
+            prop = name.strip().lower()
+            # ⛔ IMPORTANCE-AWARE (#15049 review 12, finding 6, measured). Raw
+            # text made this the only importance-blind reader in the class:
+            # `background: #060b14 !important; background: #000` reported
+            # `#000`, so the bar row stayed GREEN while a browser painted the
+            # near-navy smudge on the pillar bars. Ranked by
+            # `(important, order)` inside the attribute, the way the cascade
+            # orders two declarations of one property.
+            important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
+            value = re.sub(r"\s*!\s*important\s*$", "", raw,
+                           flags=re.IGNORECASE).strip()
+            rank = (1 if important else 0, order)
+            if prop == "background-image":
+                if image_rank is None or rank > image_rank:
+                    image_rank = rank
+                    image = None if value.lower() == "none" else value
+            elif prop == "background-color":
+                if colour_rank is None or rank > colour_rank:
+                    colour_rank = rank
+                    colour = value
+            elif prop == "background":
+                # The shorthand resets every longhand, so it decides both
+                # slots: `background: #000` clears an earlier image, and
+                # `background: url(x) #000` keeps the image on top.
+                if image_rank is None or rank > image_rank:
+                    image_rank = rank
+                    image = value if _BACKGROUND_IMAGE_RE.search(value) else None
+                if colour_rank is None or rank > colour_rank:
+                    colour_rank = rank
+                    colour = value
+    return image if image is not None else colour
+
+
+def _is_black_colour(value: str | None) -> bool:
+    """Is this `background` value black, in any spelling a page may use?
+
+    A colour recogniser for the letterbox bar, deliberately not a CSS parser.
+    All of `#000`, `#000000`, `black`, `rgb(0, 0, 0)`, `rgb(0 0 0)` and the
+    `rgba(0 0 0 / 1)` form leave the bars exactly as black as the shipped `#000`
+    does, so grading the literal string false-RED a correct page — the same
+    defect this row fixed for `object-fit !important` in #15049 review cycle 2,
+    re-shipped for the property it added (cycle 3, finding 2, measured:
+    `background-color: #000` and `background: black` both read RED).
+
+    A longer value may carry the colour among shorthand components
+    (`background: #000 url(…) no-repeat`), so the colour token is searched for
+    with boundaries rather than compared as the whole value. `#000000` must not
+    match inside `#00000080`, and `black` must not match inside `blacklist`.
+
+    ⛔ OPAQUE IS THE QUESTION, NOT THE SPELLING (#15049 review cycle 4, finding
+    3, measured). `#000000ff`, `#000f` (the 4-digit form), `rgb(0% 0% 0%)` and
+    `hsl(0 0% 0%)` are each exactly `#000` (CSS Color 4 §5.2 for the 8-digit
+    alpha pair, §4.1.1 for percentage components), and the first draft rejected
+    all four — false-RED with a message asserting the colour "is not black".
+    The SEMI-transparent forms (`#00000080`, `#0008`) are NOT black bars: they
+    let the page behind through, so they stay rejected.
+    """
+    if not value:
+        return False
+    # ⛔ AN IMAGE IS NOT A FLAT BAR (#15049 review cycle 6, finding 5, measured).
+    # A `background` shorthand carrying `url(…)` or a gradient paints that image
+    # across the element box, and with `contain` the footage is inset — so the
+    # pillar bars are exactly where the image shows. Matching the colour token
+    # inside such a value certified bars that are a texture, not the letterbox.
+    if _BACKGROUND_IMAGE_RE.search(value):
+        return False
+    return bool(re.search(
+        # hex: 3/4/6/8 digits, the alpha digits opaque only
+        # exactly the four legal LENGTHS — 5 and 7 digits are not colours, and
+        # a UA DROPS such a declaration, leaving the inline `#060b14` smudge
+        # while a loose `f{0,2}` read it as black (#15049 review cycle 5,
+        # finding 4, measured)
+        r"(?<![\w#-])(?:#000|#000f|#000000|#000000ff)(?![\w-])"
+        # keywords
+        r"|(?<![\w-])black(?![\w-])"
+        # rgb()/rgba(), comma or space syntax, integer or percentage channels
+        r"|rgba?\(\s*(?:0|0%)(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
+        r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # hsl()/hsla(): zero hue, saturation and lightness at 0%
+        r"|hsla?\(\s*0(?:deg)?(?:\s*,\s*|\s+)(?:0|0%)(?:\s*,\s*|\s+)"
+        r"(?:0|0%)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # the modern polar/rectangular black functions — opaque, and already
+        # listed as colours by `_COLOUR_TOKEN_RE` four lines down, so rejecting
+        # them was the inconsistency, not the spelling
+        r"|(?:lab|lch|oklab|oklch)\(\s*(?:0|0%)(?:\s*,\s*|\s+)(?:0|0%|0\.0+%?)"
+        r"(?:\s*,\s*|\s+)(?:0|0%|0deg|none|0\.0+)"
+        r"(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # ⛔ `color()` IS BLACK WHEN ITS CHANNELS ARE ZERO (#15049 review cycle 7,
+        # finding 4, measured). `color(display-p3 0 0 0)` is opaque black and
+        # `_COLOUR_TOKEN_RE` already lists `color(…)` among the colour tokens, so
+        # omitting it here rejected a correct page with a message asserting the
+        # colour "is not black" — a false BLOCK on the very property this row
+        # protects, and the same inconsistency the line above records.
+        r"|color\(\s*[-\w]+\s+(?:0|0%)(?:\s+|\s*,\s*)(?:0|0%)"
+        r"(?:\s+|\s*,\s*)(?:0|0%)"
+        r"(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)"
+        # ⛔ `hwb()` IS NOT IN THAT FAMILY (#15049 review cycle 6, finding 1,
+        # measured). Its 2nd/3rd components are whiteness and blackness mixed
+        # INTO the hue, so the zeros are the HUE's colour: CSS Color 4 §8.1
+        # `hwbToRgb(0,0,0)` is `rgb(255,0,0)` — pure RED — while black is
+        # `hwb(0 0% 100%)`. Reading `hwb(0 0% 0%)` as black certified a page
+        # with 467px of red pillar bars on each side.
+        r"|hwb\(\s*(?:-?[0-9.]+(?:deg)?|none)(?:\s*,\s*|\s+)(?:0|0%)"
+        # ⛔ A BARE `1` IS NOT 100% (#15049 review 10, finding 5, measured).
+        # `hwb()`'s blackness channel is a percentage; a bare `1` is 1% —
+        # essentially pure red — while `100` is the same 100% the percentage
+        # spelling means. Accepting `1` certified `hwb(0 0% 1)` as an opaque
+        # black bar, which is the `hwb(0 0% 0%)` mistake this family exists to
+        # reject. `100%` and `100` both stay accepted, so a correct page is not
+        # false-REDdened.
+        r"(?:\s*,\s*|\s+)(?:100%|100)(?:\s*[,/]\s*(?:1|1\.0|100%))?\s*\)",
+        value, re.IGNORECASE))
+
+#: Any colour-looking token, used to tell a `background` shorthand that SETS a
+#: colour from one that only clears it (`background: url(v.mp4)` sets
+#: `background-color` to its initial value).
+_COLOUR_TOKEN_RE = re.compile(
+    r"#[0-9a-f]{3,8}(?![\w-])|\b(?:black|white|transparent|currentcolor)\b"
+    r"|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)",
+    re.IGNORECASE)
+
+
+def _winning_fullscreen_bar_colour(
+        text: str, pseudo: str,
+) -> tuple[str, str | None] | None:
+    """The letterbox bar's colour for an engine knowing ONLY `pseudo`.
+
+    `background` and `background-color` are RANKED AGAINST EACH OTHER, not tried
+    in a fixed order (#15049 review cycle 4, finding 2, both directions
+    measured). `background` is a shorthand that sets `background-color` (CSS
+    Cascade 5 §3), so the two are declarations of the same longhand and the
+    later/stronger one wins:
+
+    * shorthand `background: #000` followed by a plain
+      `background-color: #060b14` paints the smudge, while a first-match reader
+      returned `#000` and stayed green — the false pass this row exists for;
+    * `background: url(v.mp4)` followed by `background-color: #000` paints black
+      bars, while a first-match reader returned `url(v.mp4)` and false-RED the
+      page.
+
+    A `background` shorthand carrying no colour sets the longhand to its initial
+    value, so it is reported as `transparent`; a `background-color` value is its
+    own colour. The caller asserts the winning colour is black.
+
+    ⛔ EVERY ENGINE THAT LOADS THE PAGE MUST BE RIGHT, so BOTH views are
+    computed (#15049 review cycle 6, findings 1 and 2, both measured).
+    `include_merged=False` is the engine that knows only ONE spelling (Gecko
+    drops a prelude naming both, whole); `True` is the engine where
+    `:-webkit-full-screen` is an alias (Blink/WebKit apply it). Reporting only
+    one of them left two false passes, one per direction:
+
+    * a merged prelude carrying ONLY the colour read as black bars for both
+      spellings, while Gecko dropped it and painted the inline `#060b14`
+      smudge — the exact regression the object-fit split closed one commit
+      earlier, left open one property over;
+    * and vice versa for a merged rule that BLACKENS over a black split rule.
+
+    ⛔ AND `background-image` IS READ TOO (finding 2). The shorthand check in
+    `_is_black_colour` catches `background: #000 url(…)`, but the more idiomatic
+    spelling is the LONGHAND: `background: #000; background-image: url(tex.png)`
+    stayed green while the bars are a texture. `background-image` sets a
+    different longhand from `background-color`, so it is not merged into the
+    colour rank — it is a separate, fail-closed veto: any rule reaching the
+    video in fullscreen that sets an image means the bars are that image.
+    """
+    views: list[tuple[str, str | None]] = []
+    for include_merged in (False, True):
+        winner: tuple[tuple[int, tuple[int, int, int], int], str, str | None] | None = None
+        for prop in ("background", "background-color"):
+            found = _winning_fullscreen_decl_ranked(
+                text, pseudo, prop, include_merged=include_merged)
+            if found is None:
+                continue
+            rank, value, blocked_by = found
+            # `var()` first: an unresolved variable would read as "not a colour"
+            # and red a page whose computed colour is exactly black (cycle 6,
+            # finding 4).
+            value = _variables_resolved(text, value)
+            colour = value if prop == "background-color" else (
+                value if _COLOUR_TOKEN_RE.search(value) or "var(" in value.lower()
+            else "an image layer, which is not a flat colour")
+            if winner is None or rank > winner[0]:
+                winner = (rank, colour, blocked_by)
+        if winner is not None:
+            views.append((winner[1], winner[2]))
+
+    image = _winning_fullscreen_decl_ranked(
+        text, pseudo, "background-image", include_merged=True)
+    if image is not None and image[1].strip().lower() != "none":
+        # ⛔ A WINNING `background` SHORTHAND RESETS THE IMAGE SLOT (#15049
+        # review 12, finding 5, measured). The veto below is right when the
+        # image actually applies — but `background` is a shorthand that resets
+        # `background-image` (CSS Backgrounds 3 §2.10), so a stronger/later
+        # `background: #000` clears an earlier `background-image: url(tex.png)`.
+        # Vetoing on PRESENCE alone REDdened a correct page whose bars are
+        # black. Only the shorthand resets it — `background-color` never does —
+        # so compare RANKS and veto only when the image declaration actually
+        # wins.
+        shorthand = _winning_fullscreen_decl_ranked(
+            text, pseudo, "background", include_merged=True)
+        if shorthand is None or image[0] > shorthand[0]:
+            return image[1], image[2]
+
+    if not views:
+        return None
+    for view in views:
+        if not _is_black_colour(view[0]):
+            return view
+    return views[0]
+
+
+def _hero_video_inline_object_fit(html: str) -> str | None:
+    """The `object-fit` set by a `style=` attribute ON the hero `<video>` tag.
+
+    An inline declaration out-ranks every selector in the sheet, so
+    `<video style="object-fit: contain">` letterboxes the INLINE frame against
+    the owner's 2026-11-26 ruling while every CSS reader stays green (#15049
+    review 3, finding 2, measured).
+
+    ⛔ THE TAG IS SEARCHED IN THE COMMENT-BLANKED HTML (#15049 review cycle 5,
+    finding 1c, measured). All THREE hero pages mention `<video>` in prose
+    inside an HTML comment ABOVE the real tag (measured: the tag regex
+    matched a bare `<video>` at offsets 15795/19023/28980 while the real
+    `<video id="video">` sits at 16317/50904/29788), so an unblanked search
+    returned the COMMENT's tag on every page — which carries no `style`
+    attribute, so this helper answered `None` for every input and a
+    `style="object-fit: contain"` on the real element could not be seen at
+    all. That is a false PASS on the ruling this row exists to hold, and it is
+    the same shape as `_css_blanked`'s own lesson: a reader handed WHOLE pages
+    must strip markup comments, because a rule quoted in prose is genuine
+    dead text that any scanner reads as live.
+    """
+    tag = _hero_video_tag(html)
+    if tag is None:
+        return None
+    for attribute in _inline_style_attributes(tag):
+        declarations = attribute.partition("=")[2].strip().strip("\"'")
+        # ⛔ IMPORTANCE-AWARE, like every other reader in this class (#15049
+        # review 9, finding 2, measured). `_effective_decl` is last-wins, so
+        # `style="object-fit: contain !important; object-fit: cover"` — the
+        # ordinary hardening, and the very edit this file's own `!important`
+        # docstring calls out — returned `cover` while a browser applies
+        # `contain`: the inline frame is LETTERBOXED and the row guarding the
+        # owner's 2026-11-26 ruling reports it intact.
+        ranked = _effective_decl_ranked(declarations, "object-fit")
+        if ranked is not None:
+            return ranked[1].strip()
+    return None
+
+
+def _hero_video_inline_object_fit_important(html: str) -> bool:
+    """Is the hero's inline `object-fit` declared `!important`?
+
+    An element-attached `!important` out-ranks an author style-rule `!important`
+    (CSS Cascade 5 §6.1 sorts ELEMENT-ATTACHED STYLES above style rules
+    "separately for normal and important declarations"), so it is UNBEATABLE
+    from the sheet and the only remedy is deleting the attribute. The fullscreen
+    row used to prescribe `contain !important` for every non-`contain` attribute
+    and went GREEN on its own advice over a live crop (#15049 review 15,
+    finding 1, measured).
+    """
+    tag = _hero_video_tag(html)
+    if tag is None:
+        return False
+    for attribute in _inline_style_attributes(tag):
+        declarations = attribute.partition("=")[2].strip().strip("\"'")
+        ranked = _effective_decl_ranked(declarations, "object-fit")
+        if ranked is not None:
+            return ranked[0]
+    return False
+
+
+def _hero_video_tag(html: str) -> str | None:
+    """The ONE `<video>` tag that carries `id="video"`, or `None`.
+
+    ⛔ THE SUBJECT MUST BE BOUND TO THE DOM (#15049 review cycle 6, finding 2,
+    measured). Every other reader in this class asks the STYLESHEET a question —
+    "does a rule reach `#video`?" — and none of them checks that the page still
+    HAS `<video id="video">`. Renaming the tag to `id="hero"` therefore left all
+    four rows green while `#video:fullscreen` matched nothing, the inline
+    `.video .frame video { cover }` applied, and the crop was live: the row's own
+    declared subject ("if the hero video's declaration block moved or was
+    renamed, this gate's subject is gone") was only half checked.
+
+    `_hero_video_inline_object_fit` had the mirror-image defect: it took the
+    FIRST `<video>` in the document, so a second one above the hero shadowed the
+    real tag and its `style=` attribute was read off the wrong element.
+    """
+    for match in re.finditer(r"<video\b[^>]*>", _css_blanked(html),
+                             re.IGNORECASE):
+        if re.search(r"\bid\s*=\s*[\"']?video[\"']?(?![\w-])", match.group(0)):
+            return html[match.start():match.end()]
+    return None
+
+
+# ⛔ DECLARED LIMIT — an `object-fit` assigned at RUNTIME from script is NOT
+# read (#15049 review 8, findings 2 and 3). An inline declaration out-ranks the
+# sheet whether it arrives as a `style=` ATTRIBUTE or as a property write, so
+# `video.style.objectFit = 'contain'` in the play handler would letterbox the
+# 224px frame against the owner's 2026-11-26 ruling, and
+# `video.style.objectFit = 'cover'` would restore the fullscreen crop — both
+# invisible here, because `_hero_video_inline_object_fit` reads the HTML
+# attribute and no CSS reader can see a runtime write.
+#
+# A first attempt read `\.style.objectFit = …` textually and failed any value
+# containing `contain`. It was REMOVED rather than extended, for three measured
+# reasons: it caught one of four idiomatic spellings
+# (`setProperty('object-fit', …)` and `style.cssText = …` were invisible, and a
+# value held in a variable read as the variable NAME, so
+# `var v = 'contain'; video.style.objectFit = v` passed); it was not bound to an
+# ELEMENT, so `document.querySelector('.logo').style.objectFit = 'contain'`
+# REDdened the owner's-ruling row over a different element — a false block, the
+# direction this guard must not fail in; and it was one-sided, so a runtime
+# `'cover'` that defeats the fix was not flagged. A partial reader here is worse
+# than none: it advertises coverage the guard does not have. Closing it properly
+# needs the page's script evaluated against the hero element, which is not a
+# static-sheet question.
+
+
+def _inline_object_fit_winner(css: str) -> tuple[str, str] | None:
+    """The `object-fit` the hero video RESOLVES TO while NOT in fullscreen.
+
+    The owner's 2026-11-26 ruling is about THIS value, and grading only the
+    `.video .frame video` rule missed both shapes that actually change it —
+    both measured with EVERY row green over a letterboxed inline frame (#15049
+    review 3, finding 2):
+
+    * a base-scope `#video { object-fit: contain }`, whose specificity
+      `(1,0,0)` out-ranks `.video .frame video` `(0,2,1)`;
+    * `style="object-fit: contain"` on the element, which out-ranks both
+      (`_hero_video_inline_object_fit`).
+
+    So this reads the CASCADE WINNER among every rule that selects the hero and
+    does NOT restrict itself to the fullscreen state — the same ranking the
+    fullscreen reader uses, so the two cannot disagree about what a browser
+    applies. Conditional scope is NOT skipped: a guard that ignored a
+    `@media`-wrapped `contain` would be blind to a narrow-viewport letterbox,
+    and this module's stated asymmetry is to over-block rather than fail open.
+
+    The hoist the old docstring claimed to catch (moving `contain` onto the
+    inline rule) is not the natural edit. Deleting the pseudo-class off the
+    shipped `#video:fullscreen` rule IS, and that was invisible.
+
+    Returns `(value, where)` or `None` if nothing declares `object-fit`.
+    """
+    winner: tuple[tuple[int, tuple[int, int, int], int], str, str] | None = None
+    for index, (prelude, body, _blocked_by) in enumerate(_hero_video_rules(css)):
+        members = [
+            member for member in _selector_list_members(prelude)
+            if _targets_hero_video(member)
+            # ⛔ NOT FULLSCREEN-SCOPED, rather than "no pseudo-class at all"
+            # (#15049 review 13, finding 1, measured). "No pseudo-class" was too
+            # strong and made this reader BLIND to `#video:not(:fullscreen) {
+            # object-fit: contain }` — a rule that applies precisely INLINE,
+            # with specificity (1,1,0) beating `.video .frame video` (0,2,1), so
+            # a browser letterboxes the 224px frame while the owner's-ruling row
+            # stayed GREEN. That is the P1 shape this class exists to catch, and
+            # the previous commit had caught it. The question is whether the
+            # member names a fullscreen-ish spelling POSITIVELY — `:not(…)`
+            # arguments are blanked first, so `:not(:fullscreen)` counts as
+            # inline while `:-moz-full-screen` / `:-webkit-fullscreen` do not.
+            and not _FULLSCREEN_ISH_RE.search(_negations_blanked(member))
+        ]
+        if not members:
+            continue
+        # ⛔ IMPORTANCE-AWARE (#15049 review 9, finding 2, measured). This read
+        # `_effective_decl`, which is last-wins, so an earlier `!important` in
+        # the same block was invisible: `.video .frame video { object-fit:
+        # contain !important; object-fit: cover }` returned `cover` and the row
+        # guarding the owner's ruling passed, while a browser applies `contain`
+        # and letterboxes the 224px inline frame. Importance is compared before
+        # specificity and source order (CSS Cascade 5 §6.1) everywhere else in
+        # this class; these two readers were the exception.
+        ranked = _effective_decl_ranked(body, "object-fit")
+        if ranked is None:
+            continue
+        important, value = ranked
+        specificity = max(
+            (_fullscreen_specificity(member) or _MOST_SPECIFIC)
+            for member in members)
+        rank = (1 if important else 0, specificity, index)
+        if winner is None or rank > winner[0]:
+            winner = (rank, value, prelude)
+    # ⛔ `where` IS THE WINNING PRELUDE, NOT A CONSTANT (#15049 review 11,
+    # finding 6, measured). It used to be the literal string `"a style rule"`,
+    # which no production caller reads and no page mutation can change — a pin
+    # on a constant certifies nothing. The prelude VARIES, so the pin names the
+    # rule the value actually came from.
+    return None if winner is None else (winner[1], winner[2])
+
+
+def _fullscreen_object_fit_declarations(text: str) -> dict[str, tuple[str, str | None]]:
+    """Per spelling, the `object-fit` an engine knowing ONLY it will apply.
+
+    Keyed on the PSEUDO-CLASS, not on the whole selector, so the behaviourally
+    identical spellings all count: `#video:fullscreen`, `video:fullscreen`,
+    `.video .frame video:fullscreen`, two separate rules, or one forgiving
+    `:is(…)` rule. Grading the exact selector text would false-red every one of
+    those — the lesson `_beats_addressed` records for the short-viewport hatch
+    (#14683).
+
+    ⛔ ONE PLAIN PRELUDE NAMING BOTH SPELLINGS IS NOT COVERAGE (#15049 F1/F2).
+    `#video:fullscreen, #video:-webkit-full-screen { … }` is ONE selector list,
+    and a list is all-or-nothing: an engine that cannot parse one member drops
+    the WHOLE rule (Selectors 4 §3; MDN *Selector list*). Firefox parses
+    `:fullscreen` (since 64) and has never accepted `:-webkit-full-screen`, so
+    that shipped form is discarded by Firefox entirely — the largest non-Chromium
+    engine, and the only place where `cover` would otherwise have survived. A
+    reader keyed on "the pseudo-class appears somewhere in the prelude" reported
+    `contain` for BOTH spellings over exactly that rule, so the one mutation
+    that changes what a user sees could not redden anything.
+
+    So the question asked per spelling is the engine's: does EVERY top-level
+    member parse in an engine that knows only this spelling? A member naming
+    the OTHER spelling outside a forgiving function is that unparseable member.
+
+    Returns `{pseudo: (value, blocked_by)}`; a missing key is the failure the
+    caller reports. `contain` is reported only when BOTH views agree — an
+    engine that knows ONLY this spelling, and a dual-spelling engine that also
+    applies a merged prelude. They disagree exactly where the defect lives: a
+    merged comma-list prelude is dropped whole by Firefox but applied by
+    Blink/WebKit, so the single-engine view says `cover` (from the state-inert
+    inline rule) while the dual-engine view says `contain`. Reporting the
+    dual-engine answer unconditionally was a false PASS (#15049 review 7,
+    finding 1, measured); ANDing them reports the non-`contain` one, so the
+    message names the crop.
+
+    Each value is the CASCADE WINNER (`_winning_fullscreen_decl_ranked`), not the last
+    rule written: an earlier, more specific `cover` out-ranks a later `contain`
+    in a browser and used to read as green here (#15049 review cycle 2,
+    finding 2).
+    """
+    found: dict[str, tuple[str, str | None]] = {}
+    for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+        # Two questions, and they must stay apart (#15049 review cycle 6,
+        # finding 1, measured).
+        #
+        # COVERAGE — what an engine that knows ONLY this spelling applies. A
+        # prelude naming both spellings is dropped WHOLE by such an engine, so
+        # this view carries the `cover` the page falls back to when the fix is
+        # wrong; the two views are ANDed below (a previous cycle's finding).
+        coverage = _winning_fullscreen_decl_ranked(text, pseudo, "object-fit")
+        if coverage is None:
+            continue
+        # VALUE — what a real browser actually paints. A dual-spelling engine
+        # (Blink/WebKit, where `:-webkit-full-screen` is an alias) DOES apply
+        # the merged prelude, so it has to compete in the cascade; reporting
+        # `contain` off the shipped pair while Chromium paints a later merged
+        # `cover` is the false PASS this split closes.
+        resolved = _winning_fullscreen_decl_ranked(
+            text, pseudo, "object-fit", include_merged=True)
+        coverage_value, coverage_blocked = coverage[1], coverage[2]
+        if resolved is None:
+            resolved_value, resolved_blocked = coverage_value, coverage_blocked
+        else:
+            resolved_value, resolved_blocked = resolved[1], resolved[2]
+        # ⛔ THE TWO VIEWS ARE ANDed, NOT ORed (#15049 review 7, finding 1,
+        # measured). Reporting `resolved or coverage` let the dual-engine answer
+        # win unconditionally: every shipped page carries a state-inert
+        # `.video .frame video { object-fit: cover }`, so `coverage` was never
+        # `None` and a MERGED comma-list prelude reported `contain` from the
+        # dual-engine view while Firefox — which drops that prelude WHOLE —
+        # applied the `cover` beside it. All four rows GREEN over a live crop on
+        # the largest non-Chromium engine. `contain` is now reported only when
+        # BOTH engines agree (the fail-closed direction), and the non-`contain`
+        # view supplies the failure message so it names the crop.
+        if coverage_value != "contain":
+            found[pseudo] = (coverage_value, coverage_blocked)
+        elif resolved_value != "contain":
+            found[pseudo] = (resolved_value, resolved_blocked)
+        else:
+            # ⛔ THE QUESTION `blocked_by` ANSWERS IS "IS THERE A BASE-SCOPE
+            # `contain`?", NOT "IS THE WINNING DECLARATION CONDITIONAL?"
+            # (#15049 review 8, finding 1, measured). Taken off the winner, a
+            # correct page whose two base-scope rules were ALSO restated
+            # verbatim inside `@media` RED, with a message claiming the override
+            # does not hold everywhere — false for that page, whose base rules
+            # letterbox at every viewport.
+            found[pseudo] = ("contain", None if _has_base_scope_contain(
+                text, pseudo) else (resolved_blocked or coverage_blocked))
+    return found
+
+
+def _has_base_scope_contain(text: str, pseudo: str) -> bool:
+    """Does an UNCONDITIONAL `contain` WIN the base-scope cascade for `pseudo`?
+
+    The question the page rows actually need: a base-scope override letterboxes at
+    every viewport, so a redundant *conditional* restatement of the same value
+    changes nothing and must not red the page (#15049 review 8, finding 1,
+    measured).
+
+    ⛔ IT IS THE BASE-SCOPE **WINNER**, NOT "ANY BASE-SCOPE `contain`" (#15049
+    review 9, finding 1, measured). Merely finding one anywhere failed OPEN two
+    ways: a base-scope `contain` that LOSES the base cascade to a stronger
+    `cover` (`.video .frame #video:fullscreen { cover }`, specificity (1,3,0))
+    suppressed the verdict while a browser centre-cropped below the media query;
+    and a `contain` on a DIFFERENT element — `video.thumb`, credited through the
+    bare type subject — did the same. `_base_scope_winners` applies the same
+    cascade rank and subject binding as the full reader, so "the base winner is
+    `contain`" is the only thing that sets `blocked_by=None`.
+    """
+    return _base_scope_winners(text, pseudo).get("object-fit") == "contain"
+
+
+def _base_scope_winners(text: str, pseudo: str) -> dict[str, str]:
+    """Per property, the value that wins WITHOUT any conditional wrapper.
+
+    Same rank as `_winning_fullscreen_decl_ranked` (importance, specificity,
+    rule index, **declaration index** — the fourth element that helper carries
+    and this one's docstring used to omit, #15049 review 14, finding 4) but
+    restricted to `blocked_by is None` members, so it answers "what applies
+    unconditionally" rather than "what applies overall".
+    """
+    winners: dict[str, tuple[tuple[int, tuple[int, int, int], int, int], str]] = {}
+    for prop in ("object-fit",):
+        # ⛔ `include_merged=False` HERE, unlike the VALUE reader (#15049 review
+        # 10, finding 1, measured). "Is there an UNCONDITIONAL `contain`" must
+        # not be answered by a MERGED comma-list prelude: Gecko drops that rule
+        # WHOLE (Selectors 4 §3.9), so it is not unconditional coverage for
+        # either spelling. Counting it suppressed the conditional-scope verdict
+        # this function exists to emit — a merged base prelude plus a
+        # never-matching `@media` restatement read `blocked_by=None` and every
+        # row went GREEN over the F1 crop.
+        for index, specificity, body, blocked_by in _fullscreen_rule_members(
+                text, pseudo, include_merged=False):
+            if blocked_by is not None:
+                continue
+            ranked = _effective_decl_ranked(body, prop)
+            if ranked is None:
+                continue
+            important, value = ranked
+            # ⛔ THE FOURTH ELEMENT IS COMPUTED, NOT JUST DOCUMENTED (#15049
+            # review 15, finding 4, measured). The docstring promised the same
+            # rank as `_winning_fullscreen_decl_ranked` including the
+            # declaration index, while the code computed three elements — the
+            # exact defect the previous commit set out to remove, re-introduced
+            # in the opposite direction. Harmless while the loop holds one
+            # property, and a trap the moment a second one joins it.
+            rank = (1 if important else 0, specificity, index,
+                    _last_decl_index(body, prop) or 0)
+            held = winners.get(prop)
+            if held is None or rank > held[0]:
+                winners[prop] = (rank, value.strip().lower())
+    return {prop: value for prop, (_rank, value) in winners.items()}
+
+
+def _has_base_scope_black(text: str, pseudo: str) -> bool:
+    """Does an UNCONDITIONAL black WIN the base-scope bar-colour rank?
+
+    The bar-colour half of `_has_base_scope_contain` — and the same question
+    (#15049 review 11, finding 3, measured). The row asserted
+    `background_blocked_by is None` off the WINNING declaration, so a page whose
+    base rules paint `#000` at every viewport, plus a verbatim `@media`
+    restatement of the SAME black, REDdened with a message claiming the bars
+    revert to the inline `#060b14` outside the condition — false for that page,
+    and byte-for-byte the non-defect commit 2455db8 ruled on for `object-fit`.
+    A redundant conditional restatement changes nothing; what the row needs is
+    whether an unconditional black exists at all.
+
+    Ranked by `(importance, specificity, rule index)` among base-scope members,
+    with `background`/`background-color` ranked against each other as they are
+    for the value reader (the shorthand sets the longhand).
+    """
+    winner: tuple[tuple[int, tuple[int, int, int], int], str] | None = None
+    for prop in ("background", "background-color"):
+        best: tuple[tuple[int, tuple[int, int, int], int], str] | None = None
+        for index, specificity, body, blocked_by in _fullscreen_rule_members(
+                text, pseudo, include_merged=False):
+            if blocked_by is not None:
+                continue
+            ranked = _effective_decl_ranked(body, prop)
+            if ranked is None:
+                continue
+            important, value = ranked
+            rank = (1 if important else 0, specificity, index,
+                    # ⛔ THE DECLARATION INDEX IS PART OF THE RANK, here too
+                    # (#15049 review 12, finding 1, measured). Two declarations
+                    # in ONE block tie on (importance, specificity, rule index),
+                    # so without this element the iteration order decided and
+                    # `background` (listed first) was credited even when a later
+                    # `background-color` wins the block: `background: #000;
+                    # background-color: #060b14` painted the smudge at every
+                    # viewport while this helper answered `True` and the row
+                    # stayed GREEN. Same tuple `_winning_fullscreen_decl_ranked`
+                    # uses.
+                    _last_decl_index(body, prop) or 0)
+            if best is None or rank > best[0]:
+                best = (rank, value)
+        if best is None:
+            continue
+        resolved = _variables_resolved(text, best[1])
+        colour = resolved if prop == "background-color" else (
+            resolved if _COLOUR_TOKEN_RE.search(resolved)
+            or "var(" in resolved.lower() else "transparent")
+        if winner is None or best[0] > winner[0]:
+            winner = (best[0], colour)
+    return winner is not None and _is_black_colour(winner[1])
+
+
+def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
+    """`(start, end)` of every BASE-SCOPE rule naming a fullscreen spelling on
+    the hero video — the rules the merged-prelude mutation must remove.
+
+    Enumerated from the READER's own predicates (`_targets_hero_video`,
+    `_negations_blanked`, `_conditional_at_rule_spans`) rather than a regex on a
+    literal `#video:fullscreen` prelude (#15049 review 12, finding 2, measured).
+    The literal regex had two measured defects: it refused the `:is(…)` and
+    `.video .frame video:fullscreen` rewrites this class blesses elsewhere — a
+    false RED on a CORRECT page — and on the merged-prelude shape it matched
+    only the SECOND member of the list, so it deleted half a rule and folded
+    the dangling prelude onto the next one, a mutation that did not apply what
+    it claimed.
+    """
+    blanked = _css_blanked(text)
+    conditional = _conditional_at_rule_spans(text)
+    spans: list[tuple[int, int]] = []
+    for match in re.finditer(r"([^{}]+)\{", blanked):
+        prelude = match.group(1).strip()
+        if not prelude or prelude.startswith("@"):
+            continue
+        if any(start <= match.start() < end for start, end in conditional):
+            continue
+        if not any(
+            _targets_hero_video(member)
+            and any(spelling.lower() in _negations_blanked(member).lower()
+                    for spelling in FULLSCREEN_PSEUDO_CLASSES)
+            for member in _selector_list_members(prelude)
+        ):
+            continue
+        inner = _brace_block(blanked, match.end() - 1)
+        spans.append((match.start(), match.end() + len(inner) + 1))
+    return spans
+
+
+#: A `<style …>` element: group 1 is the opening tag's attributes, group 2 its
+#: contents. Used to ask the `media` question about the RIGHT stylesheet.
+_STYLE_ELEMENT_RE = re.compile(r"<style\b([^>]*)>(.*?)</style\s*>",
+                               re.IGNORECASE | re.DOTALL)
+
+
+def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
+    r"""The OPENING-TAG attributes of every `<style>` holding a hero fullscreen
+    rule, one entry per stylesheet that carries the fix.
+
+    ⛔ THE `<style media=…>` QUESTION IS ABOUT ONE STYLESHEET (#15049 review 18,
+    finding 4, measured). The row below used to ask it PAGE-GLOBALLY
+    (`re.search(r"<style\b[^>]*\bmedia\s*=", css)`), which false-blocks an
+    UNRELATED, correct edit: adding `<style media="print">.beats { display: none
+    }</style>` before `</head>` — a print sheet with nothing to do with the hero
+    video, on a page whose fullscreen fix is intact and live — RED the row with a
+    message blaming the crop. The predicate the guard needs is "the sheet
+    HOLDING the hero rules can apply", so it reads the holders and no others.
+
+    The match runs on the COMMENT-BLANKED page (`_css_blanked`, same length, so
+    indices stay valid) and the pairing is an INTERVAL OVERLAP, not a containment
+    test: a rule's span starts at its prelude, which can begin on the whitespace
+    that precedes the `<style>` element itself.
+    """
+    blanked = _css_blanked(page)
+    rules = _base_scope_hero_fullscreen_rule_spans(page)
+    holders: list[str] = []
+    for match in _STYLE_ELEMENT_RE.finditer(blanked):
+        block_start, block_end = match.start(2), match.end(2)
+        if any(start < block_end and block_start < end for start, end in rules):
+            holders.append(match.group(1))
+    return holders
+
+
+def _relative(path) -> str:
+    return str(path.relative_to(REPO_ROOT))
+
+
+class TestHeroVideoFullscreenLetterboxes:
+    """The 9/16 hero video must LETTERBOX in fullscreen, not centre-crop.
+
+    THE DEFECT (measured 1440x900, headless Chromium 148, real desktop UA, on
+    locally served copies of `website/`): fullscreen puts the element in a
+    1440x900 box while `.video .frame video` still says `object-fit: cover`,
+    which scales the 720x1280 clip x2.0 to 1440x2560 and leaves **35.2% of its
+    height** (900 of 2560) on screen — 64.8% of the frame centre-cropped away.
+    Measured signature: the footage reaches the screen edges, x 0..1439, with
+    **0px pillar bars**.
+
+    AFTER the override: `contain` scales the same clip x0.7031 to 506.2x900,
+    so the footage box is x 467..972 — **467px of black on each side**, the
+    symmetric letterbox, with 100% of both axes visible. Identical on all three
+    pages that carry the component.
+
+    ⛔ THE INLINE BOX MUST NOT MOVE. The owner ruled on 2026-11-26 that the
+    small inline appearance is correct and must not change, so the override is
+    scoped to the fullscreen pseudo-classes and `cover` stays. Measured
+    identical before and after on every page and viewport: `.frame` 224x398.22
+    at (996, 259.53) on product-teams and at (802, 109.84) on the other two at
+    1440x900, and 176x312.88 / 232x412.44 at 390x844 — with the poster still
+    filling the frame before playback (lit-pixel fraction 0.688 / 0.691).
+
+    What these rows prevent, named: the rule being deleted in a later tidy-up
+    (nothing else reads it), the rule being written WITHOUT the prefixed
+    pseudo-class (silently correct in Chromium, broken in older WebKit), and
+    `contain` being hoisted onto the inline rule, which would change the
+    appearance the owner ruled on.
+
+    ⛔ DECLARED LIMIT — a RUNTIME `video.style.objectFit = …` is NOT read
+    (#15049 review 11, finding 5, measured: `var o = 'contain';
+    video.style.objectFit = o;` in the play handler leaves every row green).
+    An inline-origin declaration from script out-ranks the whole sheet exactly
+    as a `style=` attribute does, so a runtime `contain` letterboxes the 224px
+    frame and reverses the 2026-11-26 ruling unguarded. No static sheet reader
+    can see it: a textual `objectFit = …` property-write reader was REMOVED rather
+    than extended because it caught one of four idiomatic spellings
+    (`setProperty('object-fit', …)`, `style.cssText`, and a value held in a
+    variable were all invisible), was not bound to an ELEMENT (it false-REDded
+    another element's assignment — the direction this guard must not fail in),
+    and was one-sided. So these rows hold every STYLESHEET and `style=`-attribute
+    route to the ruling; closing the script route needs the page's script
+    evaluated against the hero element, which is not a static-CSS question.
+    """
+
+    def test_a_shared_prelude_is_not_one_rule_per_spelling(self):
+        """The combined prelude must not read as coverage — it is the bug.
+
+        This is the row the review added (#15049 F2). The shipped form was
+        `#video:fullscreen, #video:-webkit-full-screen { object-fit: contain }`,
+        one selector LIST. A list is all-or-nothing: Firefox parses
+        `:fullscreen` and has never accepted the prefixed spelling, so it drops
+        the whole rule and keeps the inline `cover` — the crop, live, on the one
+        engine the Chromium measurement could not see (F1). A reader keyed on
+        "the pseudo-class occurs in the prelude" reported `contain` for both
+        spellings over exactly that rule, so merging the spellings back into one
+        prelude — the mutation that changes what a user sees — could not redden
+        anything. These three facts pin the reader itself, without needing a page
+        to be edited: a synthetic sheet in, the coverage map out.
+
+        The `:is()` row is NOT decorative: it is the documented equally-correct
+        alternative (its list IS forgiving, so an unknown member costs only its
+        own alternative), and a guard that false-REDs a correct rewrite is a
+        guard a maintainer deletes.
+        """
+        combined = (
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain; background: #000 }")
+        split = ("#video:fullscreen { object-fit: contain; background: #000 }\n"
+                 "#video:-webkit-full-screen "
+                 "{ object-fit: contain; background: #000 }")
+        forgiving = (
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain; background: #000 }")
+
+        assert _fullscreen_object_fit_declarations(combined) == {}, (
+            "a prelude naming both spellings in ONE comma list was read as "
+            "coverage for them. It is not: one unparseable member drops the "
+            "whole rule, so Firefox keeps the inline `cover` and centre-crops "
+            "the 9/16 clip. This is #15049 F1's shipped form.")
+
+        # ⛔ AND THE MERGED FORM MUST STILL RED WHEN THE PAGE'S OWN RULE
+        # COMPETES (#15049 review 7, finding 1, measured). The assertion above
+        # uses a BARE sheet, a shape no real page has: every hero page also
+        # carries the state-inert `.video .frame video { object-fit: cover }`.
+        # With the two views ORed instead of ANDed, that competitor made
+        # `coverage` non-`None` and the dual-engine `contain` was reported over
+        # the `cover` Firefox actually applies — all four rows GREEN over a
+        # live crop on the largest non-Chromium engine.
+        inert = ".video .frame video { object-fit: cover }"
+        assert _fullscreen_object_fit_declarations(inert + "\n" + combined) == {
+            ":fullscreen": ("cover", None),
+            ":-webkit-full-screen": ("cover", None),
+        }, (
+            "with the page's own `.video .frame video { cover }` present, the "
+            "MERGED prelude reported `contain` — the dual-engine view winning "
+            "over the single-engine one Firefox applies. A merged prelude is "
+            "dropped whole by Firefox, so `cover` is what a user sees and the "
+            "crop is live. The two views must be ANDed, not ORed.")
+        assert set(_fullscreen_object_fit_declarations(
+            inert + "\n" + split)) == set(FULLSCREEN_PSEUDO_CLASSES), (
+            "the correct two-rule fix must stay green WITH the page's own "
+            "`.video .frame video { cover }` present — that is the real sheet, "
+            "and reddening it would block the fix.")
+        assert set(_fullscreen_object_fit_declarations(split)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+            "two separate rules must cover both spellings — that is the fix "
+            "shape, and reddening it would make the correct page unshippable.")
+
+        # ⛔ AND THE SAME QUESTION ON REAL PAGE TEXT (#15049 review cycle 8,
+        # finding 1, measured). The synthetic sheet above has no state-inert
+        # competitor, which is exactly why it masked this: every real page
+        # carries `.video .frame video { object-fit: cover }`, and a coverage
+        # reader that accepted "any rule applying in the fullscreen state" was
+        # satisfied by that inline rule and never reported the merged prelude as
+        # absent. Measured on all three pages before the fix: replacing the
+        # shipped pair with the merged form still reported `contain` for BOTH
+        # spellings. The sheet here is the real page with its two rules swapped
+        # for the merged one.
+        _merged_only = (
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain; background: #000 }")
+        for page in HERO_VIDEO_PAGES:
+            page_text = page.read_text(encoding="utf-8")
+            # ⛔ THE STRIP COMES FROM THE READER'S OWN ENUMERATION (#15049
+            # review 12, finding 2, measured), not from a regex on the literal
+            # `#video:fullscreen` prelude. That regex had two measured defects:
+            # it refused the `:is(…)` and `.video .frame video:fullscreen`
+            # spellings this class blesses elsewhere — a false RED on a CORRECT
+            # page, message and all — and on the merged-prelude shape it matched
+            # only the second member of the list, deleting half a rule and
+            # folding the dangling prelude onto the next one, so the mutation
+            # was not the swap it claims.
+            _sites = _base_scope_hero_fullscreen_rule_spans(page_text)
+            assert _sites, (
+                f"{_relative(page)} carries NO base-scope rule naming a "
+                "fullscreen spelling for the hero video, so this pin has gone "
+                "stale.")
+            _stripped = page_text
+            for _start, _end in reversed(_sites):
+                _stripped = _stripped[:_start] + _stripped[_end:]
+            # ⛔ AND THE STRIP IS VERIFIED BY THE SAME PREDICATE (#15049 review
+            # 12, finding 3). The old `_stripped != page_text` could not fail
+            # once at least one rule was found — an assertion that reads as
+            # coverage and is not. This one can: it disagrees if a span was
+            # computed wrongly.
+            assert not _base_scope_hero_fullscreen_rule_spans(_stripped), (
+                f"{_relative(page)}: the strip left a base-scope fullscreen "
+                "rule behind, so the mutation below is not the swap it "
+                "claims.")
+            _mutated = _stripped.replace(
+                "</style>", f"  {_merged_only}\n</style>", 1)
+            # ⛔ THE CLAIM IS THE DELTA THE MERGED RULE CONTRIBUTES, NOT "NO
+            # `contain` ANYWHERE" (#15049 review 11, finding 4, measured). The
+            # old shape fired on ANY surviving `contain` reaching the video —
+            # a hoisted inline `contain`, a base `#video { contain }`, a
+            # letterboxing `style=` attribute — and blamed the merged prelude
+            # every time, naming a cause the page does not contain while the
+            # correctly-named rows passed. Grade the two readers' DIFFERENCE.
+            _before = _fullscreen_object_fit_declarations(_stripped)
+            _after = _fullscreen_object_fit_declarations(_mutated)
+            # ⛔ THE STRIP'S FIDELITY IS CHECKED BY THE SAME PREDICATE THAT
+            # BUILT IT (#15049 review 12, finding 3): the old
+            # `_stripped != page_text` could not fail once one rule was found —
+            # an assertion that reads as coverage and is not; this one can
+            # disagree if a span was computed wrongly.
+            # (A CONDITIONAL restatement is deliberately left in place: that is
+            # the non-defect row C must not red on, so the answer below is
+            # allowed to still say `contain` for a page carrying one — this row
+            # pins the READER's answer on real page text, while the PAGE-level
+            # defect is row C's claim.)
+            for _pseudo, (_value, _blocked) in _after.items():
+                _already = (_before.get(_pseudo) or ("", None))[0]
+                assert not (
+                    _value.strip().lower() == "contain"
+                    and _already.strip().lower() != "contain"), (
+                    f"{_relative(page)}: the MERGED prelude ALONE moved "
+                    f"`{_pseudo}` to `contain`. Gecko drops that prelude WHOLE "
+                    "(one unparseable member), keeps the inline `object-fit: "
+                    "cover`, and centre-crops 64.8% of the 9:16 clip's height "
+                    "in fullscreen — the defect this guard exists for, with "
+                    "every row green. The inline `cover` rule is a COMPETITOR, "
+                    "never coverage of the fullscreen state (#15049 review "
+                    "cycle 8).")
+        assert set(_fullscreen_object_fit_declarations(forgiving)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+            "`:is()`/`:where()` are FORGIVING selector lists (Selectors 4 "
+            "§16.1): each spelling still resolves through the alternatives "
+            "the engine can parse, so this form is not the defect and must "
+            "not be graded as one.")
+
+        # ⛔ THE READER MUST RANK BY THE CASCADE, NOT BY DOCUMENT ORDER
+        # (#15049 review cycle 2, findings 1 and 2, both measured). A later
+        # `contain` rule does NOT beat an earlier, more specific `cover` one in
+        # a browser — it used to beat it here, which is a false pass on exactly
+        # the mutation this row exists for.
+        stronger_cover = (
+            ".video .frame #video:fullscreen { object-fit: cover }\n"
+            "#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _fullscreen_object_fit_declarations(
+            stronger_cover)[":fullscreen"] == ("cover", None), (
+            "a more specific earlier rule that says `cover` out-ranks a later "
+            "`contain` (specificity (1,3,0) > (1,1,0), CSS Cascade 5 §6.1), "
+            "and a browser applies it — the 64.8%-height crop comes back. "
+            "Ranking by document order read this as green.")
+        hardened = (
+            "#video:fullscreen { object-fit: contain !important }\n"
+            "#video:-webkit-full-screen { object-fit: contain !important }")
+        assert _fullscreen_object_fit_declarations(hardened) == {
+            ":fullscreen": ("contain", None),
+            ":-webkit-full-screen": ("contain", None),
+        }, (
+            "`contain !important` is the same fix — importance only helps it "
+            "against the inline `cover` — and is the ordinary hardening a "
+            "maintainer reaches for. Grading the raw declaration text false-"
+            "RED it, and a gate that reds a correct page gets deleted.")
+
+        # ⛔ A FORGIVING LIST IS NOT "MAXIMALLY SPECIFIC" (#15049 review cycle 3,
+        # finding 4, measured). `:is()` is (1,1,0) — the SAME specificity as the
+        # plain rule — so a later `#video:fullscreen { object-fit: cover }` ties
+        # and wins in a browser. Ranking `:is()` maximally let the blessed form
+        # MASK that rule and stay green over the live crop.
+        forgiven_then_cover = (
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain }\n"
+            "#video:fullscreen { object-fit: cover }")
+        assert _fullscreen_object_fit_declarations(
+            forgiven_then_cover)[":fullscreen"] == ("cover", None), (
+            "`#video:is(…)` is specificity (1,1,0) (Selectors 4 §4.2), so the "
+            "later `#video:fullscreen { object-fit: cover }` ties it and wins. "
+            "Treating an unmodellable prelude as maximally specific masked "
+            "that rule — green over a live 64.8%-height crop.")
+        # ⛔ THE BAR COLOUR'S SCOPE IS READ, NOT DISCARDED (#15049 review cycle
+        # 3, finding 1): a colour set only inside a media query leaves the bars
+        # `#060b14` outside it.
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain }\n"
+            "@media (min-width: 900px) { #video:fullscreen "
+            "{ background: #000 } }", ":fullscreen") == ("#000", "@media"), (
+            "a bar colour scoped to a media query was read as coverage for "
+            "every viewport; the `blocked_by` half of the pair has to be "
+            "consumed by the caller.")
+        # ⛔ TWO DECLARATIONS IN ONE RULE ARE ORDERED BY POSITION, NOT BY RULE
+        # (#15049 review cycle 5, finding 1, both directions measured): a
+        # shorthand and a longhand tie on rule index, and CSS then takes the
+        # LAST one written.
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background: #000; "
+            "background-color: #060b14 }", ":fullscreen") == ("#060b14", None), (
+            "`background: #000` followed by `background-color: #060b14` in ONE "
+            "rule paints the smudge; a rule-indexed rank kept the shorthand and "
+            "read green over the wrong bar colour.")
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background-color: #060b14; "
+            "background: #000 }", ":fullscreen") == ("#000", None), (
+            "the same two declarations in the other order paint black — the "
+            "rank must order them by position in the block.")
+        # ⛔ AND THE COLOUR IS A COLOUR, NOT A STRING (finding 2): every one of
+        # these leaves the bars exactly as black as the shipped `#000`.
+        for spelling in ("#000", "#000000", "#000f", "#000000ff", "black",
+                         "rgb(0 0 0)", "rgb(0, 0, 0)", "rgb(0% 0% 0%)",
+                         "rgba(0 0 0 / 1)", "hsl(0 0% 0%)"):
+            assert _is_black_colour(spelling), (
+                f"`{spelling}` sets a black bar and was graded as not-black — "
+                "grading the literal `#000` false-REDs a correct page.")
+        # ⛔ A 5- OR 7-DIGIT HEX IS NOT A COLOUR (#15049 review cycle 5, finding
+        # 4, measured): a UA drops the declaration, so the inline `#060b14`
+        # smudge survives while a loose `f{0,2}` read it as black.
+        for illegal in ("#000ff", "#000000f"):
+            assert not _is_black_colour(illegal), (
+                f"`{illegal}` is not a CSS colour — the UA drops it and the "
+                "inline `#060b14` smudge is what paints.")
+        # …and the modern black functions ARE black, opaque. `hwb()` is the odd
+        # one: its components are whiteness and blackness mixed INTO the hue, so
+        # BLACK is `hwb(<any hue> 0% 100%)` and `hwb(0 0% 0%)` is pure RED
+        # (CSS Color 4 §8.1) — reading the zeros as black certified 467px of red
+        # pillar bars on each side (#15049 review cycle 6, finding 1, measured).
+        for modern in ("hwb(0 0% 100%)", "hwb(120 0% 100%)", "hwb(0 0 100)",
+                       "hwb(-30 0% 100%)", "hwb(0deg 0 100)", "lab(0 0 0)",
+                       "lab(0% 0 0)", "lch(0 0 0)", "lch(0% 0 0)",
+                       "oklab(0 0 0)", "oklch(0% 0 0)"):
+            assert _is_black_colour(modern), (
+                f"`{modern}` is opaque black and was graded as not-black.")
+        assert not _is_black_colour("hwb(0 0% 0%)"), (
+            "`hwb(0 0% 0%)` is pure RED (CSS Color 4 §8.1 hwbToRgb(0,0,0) → "
+            "rgb(255,0,0)), not black — accepting it certifies red bars.")
+
+        # ⛔ AN ASSET IS NOT A COLOUR (#15049 review cycle 6, finding 3,
+        # measured): `background: url(black.png)` must not certify the bars just
+        # because the FILENAME says "black". An image over the box is rejected
+        # outright — with `contain` the footage is inset, so the pillar bars are
+        # exactly where the image shows, and "black behind a texture" is not the
+        # flat letterbox the owner asked for.
+        assert not _is_black_colour("url(black.png)"), (
+            "`url(black.png)` is an asset reference, not a black bar.")
+        assert not _is_black_colour("#000 url(black.png)"), (
+            "an image background is a texture, not a flat black bar.")
+        assert not _is_black_colour("#000 url(v.mp4) no-repeat"), (
+            "same rule for any url() — the bars are the image, not the colour.")
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background: "
+            "url(black.png) }", ":fullscreen")[0] != "transparent", (
+            "the reader reports the image it found, and `_is_black_colour` "
+            "rejects it — the row reds with a message naming the value.")
+
+        # ⛔ AND A `var()` IS ITS VALUE, NOT 'NOT A COLOUR' (finding 4,
+        # measured): `--letterbox: #000` + `background: var(--letterbox)` paints
+        # black bars and used to read `transparent` → RED on a correct page.
+        assert _winning_fullscreen_bar_colour(
+            ":root { --letterbox: #000 }\n"
+            "#video:fullscreen { object-fit: contain; background: "
+            "var(--letterbox) }", ":fullscreen") == ("#000", None), (
+            "a `var()`-valued bar colour resolves to the declared value; "
+            "grading the literal `var(...)` false-REDs a correct page.")
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; background: "
+            "var(--letterbox, #000) }", ":fullscreen") == ("#000", None), (
+            "an unresolved `var()` falls back to its declared fallback.")
+        # ⛔ A VARIABLE DECLARED TWICE IS NOT THE FIRST ONE (#15049 review
+        # cycle 7, finding 2, measured): a browser applies the LATER
+        # equal-specificity declaration, and an ancestor's value is inherited —
+        # both painted the smudge while a first-match resolver saw `#000`.
+        for ambiguous in (
+            ":root { --lb: #000 }\n:root { --lb: #060b14 }\n"
+            "#video:fullscreen { object-fit: contain; background: var(--lb) }",
+            ":root { --lb: #000 }\n.doc { --lb: #060b14 }\n"
+            "#video:fullscreen { object-fit: contain; background: var(--lb) }",
+            "@media (min-width: 99999px) { :root { --lb: #000 } }\n"
+            ":root { --lb: #060b14 }\n"
+            "#video:fullscreen { object-fit: contain; background: var(--lb) }",
+        ):
+            assert _winning_fullscreen_bar_colour(ambiguous, ":fullscreen") == (
+                "var(--lb)", None), (
+                "a `var()` whose winning declaration cannot be decided from the "
+                "sheet must RED **naming the variable**. Reporting the literal "
+                "string `transparent` (the previous behaviour) told the "
+                "maintainer to hunt a `transparent` background that appears "
+                "nowhere in the page, while the actual defect is a variable "
+                "declared twice — an unclueable red (#15049 review cycle 7, "
+                "finding 5, measured).")
+
+        # ⛔ ...BUT A BLACK *AND AN IMAGE* IS NOT A BLACK BAR (#15049 review
+        # cycle 6, finding 5, measured). A `background` shorthand carrying a
+        # `background-image` paints that image across the element box; with
+        # `contain` the footage is inset, so the pillar bars are exactly where
+        # the image shows. This row used to bless `#000 url(…)` as black, which
+        # green-lights bar bars that are a texture rather than the letterbox.
+        for imaged in ("#000 url(v.mp4) no-repeat",
+                       "#000 linear-gradient(red, blue)",
+                       "url(v.mp4) #000"):
+            assert not _is_black_colour(imaged), (
+                f"`{imaged}` was graded a flat black bar. The shorthand paints "
+                "an IMAGE over the element box, and with `contain` the pillar "
+                "bars are exactly where that image shows — so the letterbox is "
+                "whatever the image is, not `#000` (#15049 review cycle 6, "
+                "finding 5).")
+        # Semi-transparent black is NOT an opaque bar — the page behind shows
+        # through — and a near-miss token is how the smudge slips back in.
+        for not_black in ("#00000080", "#0008", "blacklist", "#fff",
+                          "#060b14", "transparent", None):
+            assert not _is_black_colour(not_black), (
+                f"`{not_black!r}` is not an opaque black bar and was graded as "
+                "one — a semi-transparent or near-miss token is how the smudge "
+                "slips back in.")
+
+    def test_the_reader_only_credits_rules_that_apply_to_the_hero_video(self):
+        """Three ways a rule can READ as coverage while cropping in a browser.
+
+        The reader this PR first shipped keyed on the pseudo-class ALONE, so all
+        three mutants below left BOTH page rows green while 64.8% of the
+        frame's height stayed cropped — measured at #15049 review cycle 2
+        (F1a/F1b/F1c).
+        Each is pinned here on the reader's inputs, with no page edit needed.
+
+        They are three DIFFERENT questions, which is why one assertion cannot
+        cover them:
+
+        * **F1a — the wrong element.** `:fullscreen` on `.modal` is a real
+          fullscreen rule about a different box. Coverage is about the hero
+          `<video id="video">`, so the rule's SUBJECT must select it.
+        * **F1b — the negation.** `#video:not(:fullscreen)` applies when the
+          video is NOT fullscreen; it letterboxes the INLINE frame, reversing
+          the owner's 2026-11-26 ruling, and leaves fullscreen cropped. A
+          substring test reads it as `contain` for both spellings.
+        * **F1c — the dead wrapper.** `@supports (object-fit: nonsense)` and
+          `@container (min-width: 5000px)` never match, so the rule never
+          applies; `@MEDIA` is the same at-rule as `@media` (CSS keywords are
+          ASCII case-insensitive) and was read as base scope by the lowercase
+          scan the other rows use.
+
+        The GREEN rows at the end are as load-bearing as the reds: a guard that
+        rejects the documented `:is()` form, `.video .frame video:fullscreen`,
+        `contain !important` or the equivalent black spellings is a guard a
+        maintainer deletes, and each of those is correct CSS.
+
+        ⛔ `video:fullscreen` IS NOT ONE OF THEM — it is a RED CONTROL, and the
+        distinction is measured (#15049 review cycle 6, finding 4). This
+        docstring used to list the bare type selector among the correct forms
+        a guard must not reject, while the row below asserts it resolves to
+        `cover`. Both cannot be true: `video:fullscreen` is `(0,1,1)` and the
+        inline `.video .frame video { object-fit: cover }` is `(0,2,1)`, so a
+        browser keeps `cover` and the crop is live — the "fix" reads as present
+        and changes nothing. `.video .frame video:fullscreen` `(0,3,1)` is the
+        type-selector spelling that actually wins, and it stays green.
+        """
+        split = ("#video:fullscreen { object-fit: contain; background: #000 }\n"
+                 "#video:-webkit-full-screen "
+                 "{ object-fit: contain; background: #000 }")
+
+        # F1a — the rule must select the hero video, not merely say `:fullscreen`.
+        wrong_element = (
+            ".modal:fullscreen { object-fit: contain; background: #000 }\n"
+            ".modal:-webkit-full-screen { object-fit: contain; background: #000 }")
+        assert _fullscreen_object_fit_declarations(wrong_element) == {}, (
+            "a `:fullscreen` rule on `.modal` was credited as coverage for the "
+            "hero video. It styles a different element; the video keeps its "
+            "inline `cover` and centre-crops 64.8% of its height. This is "
+            "#15049 F1a.")
+
+        # F1a is not only the OBVIOUS foreign element: the page's own component
+        # carries `id="video-frame"` (a `<div>`, where `object-fit` is inert)
+        # and `id="video-play"` (a `<button>`), and a `\b` boundary treats `-`
+        # as one, so `#video\b` credited BOTH — measured with both spellings on
+        # the real page text, rows GREEN (#15049 review 3, finding 1).
+        for sibling in ("#video-frame", "#video-play"):
+            assert _fullscreen_object_fit_declarations(
+                f"{sibling}:fullscreen {{ object-fit: contain }}\n"
+                f"{sibling}:-webkit-full-screen {{ object-fit: contain }}") == {}, (
+                f"`{sibling}:fullscreen` was credited as coverage for the hero "
+                "`<video id=\"video\">`. That id belongs to the component's own "
+                "`<div>` frame / `<button>` overlay, where `object-fit` does "
+                "nothing — matched only because a `\\b` boundary treats `-` as "
+                "one. The video still centre-crops. #15049 review 3, finding 1.")
+
+        # A pseudo-ELEMENT subject styles the backdrop, not the video.
+        assert _fullscreen_object_fit_declarations(
+            "#video:fullscreen::backdrop { object-fit: contain }\n"
+            "#video:-webkit-full-screen::backdrop { object-fit: contain }") == {}, (
+            "`::backdrop` was credited as coverage for the video. The subject "
+            "of that rule is the backdrop pseudo-element, so the clip itself "
+            "still centre-crops. #15049 review 3, finding 1.")
+
+        # `:has()` names a DESCENDANT, so the state is not the video's.
+        assert _fullscreen_object_fit_declarations(
+            ".frame:has(#video:fullscreen) { object-fit: contain }\n"
+            ".frame:has(#video:-webkit-full-screen) "
+            "{ object-fit: contain }") == {}, (
+            "`.frame:has(#video:fullscreen)` was credited as coverage for the "
+            "video. `:has()` only requires a MATCHING DESCENDANT: the rule "
+            "styles `.frame` — a `<div>` — so the clip still centre-crops. "
+            "#15049 review 3, finding 1.")
+
+        # F1b — a spelling inside `:not()` is the state the rule EXCLUDES.
+        negated = (
+            "#video:not(:fullscreen) { object-fit: contain; background: #000 }\n"
+            "#video:not(:-webkit-full-screen) "
+            "{ object-fit: contain; background: #000 }")
+        assert _fullscreen_object_fit_declarations(negated) == {}, (
+            "`#video:not(:fullscreen)` was credited as a fullscreen override. "
+            "It applies when the video is NOT fullscreen, so it letterboxes "
+            "the INLINE frame — reversing the owner's 2026-11-26 ruling — "
+            "while fullscreen keeps the crop. This is #15049 F1b.")
+
+        # F1c — a conditional group rule that never holds is a dead rule.
+        for wrapper, css in (
+            ("@supports",
+             "@supports (object-fit: nonsense) {" + split + "}"),
+            ("@container",
+             "@container (min-width: 5000px) {" + split + "}"),
+            ("@media",
+             "@MEDIA (min-width: 5000px) {" + split + "}"),
+        ):
+            found = _fullscreen_object_fit_declarations(css)
+            assert all(blocked_by == wrapper for _v, blocked_by in found.values()) \
+                and len(found) == len(FULLSCREEN_PSEUDO_CLASSES), (
+                    f"a fullscreen rule wrapped in `{wrapper}` was read as "
+                    f"base scope (found {found}). The rule is conditional, "
+                    f"and `@MEDIA` is the same at-rule as `@media`. Where the "
+                    "condition never holds the rule is dead and the crop is "
+                    "live. This is #15049 F1c.")
+
+        # F1c on the INLINE row too — the same predicate decides it. The row
+        # that grades the owner's 2026-11-26 ruling read `_css_all_rules`'s
+        # lowercase `@media` scan and so credited BOTH shapes below as base
+        # scope: the inline frame lost `cover` in every browser while the row
+        # reported the ruling intact. It now reads `_hero_video_rules`'
+        # `blocked_by`, so the predicate is pinned here rather than only being
+        # exercised against the one unmutated page.
+        inline_rule = ".video .frame video { object-fit: cover }"
+        assert [b for prelude, _b, b in _hero_video_rules(inline_rule)
+                if ".video .frame video" in prelude] == [None], (
+            "the inline `cover` rule must read as BASE SCOPE on its own — "
+            "otherwise the owner's-ruling row reds a correct page.")
+        for wrapper in ("@supports (object-fit: nonsense)",
+                        "@MEDIA (min-width: 10px)"):
+            wrapped_inline = f"{wrapper} {{{inline_rule}}}"
+            blocked = [b for prelude, _b, b in _hero_video_rules(wrapped_inline)
+                       if ".video .frame video" in prelude]
+            assert blocked == [wrapper.split()[0].lower()], (
+                f"an inline `cover` rule wrapped in `{wrapper}` was read as "
+                f"base scope (got {blocked!r}). The wrapper decides whether "
+                "the owner's ruled inline appearance applies at all, so a "
+                "reader that cannot see it certifies the ruling while a false "
+                "`@supports` makes the rule inert (#15049 F1c).")
+
+        # ── RED: the spelling must be ON the subject, not on an ancestor ──
+        # `:fullscreen` matches the element DISPLAYED fullscreen, never its
+        # ancestors, and the page fullscreens the `<video>` itself. So a rule
+        # whose pseudo-class sits on an ancestor is never applied by a browser
+        # — the crop stays live. Measured GREEN for both spellings before the
+        # subject-scoping fix (#15049 review cycle 5, finding 1a).
+        ancestor_spelling = (
+            "#video-frame:fullscreen #video "
+            "{ object-fit: contain; background: #000 }\n"
+            "#video-frame:-webkit-full-screen #video "
+            "{ object-fit: contain; background: #000 }")
+        assert _fullscreen_object_fit_declarations(ancestor_spelling) == {}, (
+            "a spelling on an ANCESTOR (`#video-frame:fullscreen #video`) was "
+            "credited as coverage of the video. `:fullscreen` matches only "
+            "the element in the fullscreen state, so this rule never applies "
+            "here and `cover` survives — the 64.8%-height crop, with every "
+            "row green (#15049 review cycle 5, F1a).")
+
+        # ── RED: `:has()` is a negation for this element too ────────────
+        assert _fullscreen_object_fit_declarations(
+            "#video:has(:fullscreen) "
+            "{ object-fit: contain; background: #000 }\n"
+            "#video:has(:-webkit-full-screen) "
+            "{ object-fit: contain; background: #000 }") == {}, (
+            "`#video:has(:fullscreen)` was credited as fullscreen coverage. "
+            "It asks whether a DESCENDANT is fullscreen, and the hero "
+            "`<video>` has no element children, so it can never match. "
+            "Blanking `:not(` alone left this open (#15049 review cycle 5, "
+            "F1b).")
+
+        # ── RED: the `style=` attribute, on the REAL tag ────────────────
+        # ⛔ All three hero pages mention `<video>` in prose inside an HTML
+        # comment ABOVE the real tag, so an unblanked tag search inspects the
+        # COMMENT's tag — which carries no `style` attribute, making this
+        # helper answer `None` for every input on every page (#15049 review
+        # cycle 5, F1c, measured at offsets 15795/19023/28980 vs the real
+        # 16317/50904/29788).
+        commented = (
+            "<!-- An owned <video> shows the footage. -->\n"
+            '<video id="video" style="object-fit: contain"></video>')
+        assert _hero_video_inline_object_fit(commented) == "contain", (
+            "a `style=\"object-fit: contain\"` on the REAL hero `<video>` was "
+            "not seen. An inline declaration out-ranks every selector in the "
+            "sheet, so this letterboxes the inline frame against the owner's "
+            "2026-11-26 ruling while every CSS reader stays green — and a "
+            "`<video>` quoted in a prose comment above the tag was masking "
+            "the real element (#15049 review cycle 5, F1c).")
+        assert _hero_video_inline_object_fit(
+            '<!-- <video style="object-fit: contain"> -->\n'
+            '<video id="video" playsinline></video>') is None, (
+            "a `style=` attribute quoted in an HTML COMMENT was read as the "
+            "real tag's declaration — the same masking in the other "
+            "direction, and it would false-RED a correct page.")
+
+        # ── GREEN: the correct shapes must NOT be rejected ──────────────
+        assert set(_fullscreen_object_fit_declarations(split)) == set(
+            FULLSCREEN_PSEUDO_CLASSES), (
+            "two separate `#video` rules are the shipped fix and must be green.")
+        # ⛔ `video:fullscreen` REACHES the video but LOSES the cascade, so on
+        # these pages it is NOT a correct fix (#15049 review cycle 4, finding
+        # 1, measured). `video:fullscreen` is (0,1,1) and the inline
+        # `.video .frame video { object-fit: cover }` is (0,2,1), so `cover`
+        # wins in the fullscreen state and the 64.8%-height crop is live. This
+        # row used to bless the type-selector form as GREEN — it now REDS, and
+        # the specificity is why. `.video .frame video:fullscreen` (0,3,1) is
+        # the type-selector spelling that actually wins, and stays green.
+        # The inline rule is part of the sheet on purpose: it is the competitor
+        # a fullscreen rule has to beat, and it is what the bare type selector
+        # loses to.
+        inline_rule = ".video .frame video { object-fit: cover }\n"
+        assert _fullscreen_object_fit_declarations(
+            inline_rule
+            + "video:fullscreen { object-fit: contain }\n"
+            + "video:-webkit-full-screen { object-fit: contain }"
+        )[":fullscreen"] == ("cover", None), (
+            "a bare type selector loses to the inline `.video .frame video` "
+            "rule on specificity ((0,1,1) < (0,2,1)) — in fullscreen the "
+            "browser keeps `cover` and centre-crops 64.8% of the frame. The "
+            "rule WORKS, so reading it as coverage hides the crop; qualify it "
+            "(`.video .frame video:fullscreen`) so it out-ranks the inline rule.")
+        assert set(_fullscreen_object_fit_declarations(
+            inline_rule
+            + ".video .frame video:fullscreen { object-fit: contain }\n"
+            + ".video .frame video:-webkit-full-screen "
+            "{ object-fit: contain }")) == set(FULLSCREEN_PSEUDO_CLASSES), (
+            "a TYPE selector qualified enough to out-rank the inline rule "
+            "((0,3,1) > (0,2,1)) is the correct spelling of that fix.")
+        assert set(_fullscreen_object_fit_declarations(
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain }")) == set(FULLSCREEN_PSEUDO_CLASSES), (
+            "the documented `:is()` form is a forgiving list and a correct fix.")
+        assert set(_fullscreen_object_fit_declarations(
+            "#video:fullscreen:not(.paused) { object-fit: contain }\n"
+            "#video:-webkit-full-screen:not(.paused) "
+            "{ object-fit: contain }")) == set(FULLSCREEN_PSEUDO_CLASSES), (
+            "a negation that does NOT name the state must not hide the rule: "
+            "`:not(.paused)` is untouched by the F1b fix.")
+
+    def test_a_rule_parked_in_an_inert_container_is_not_coverage(self):
+        """A `<noscript>`/`<template>`-parked rule is DEAD, not the shipped fix.
+
+        The `inert` bucket in `_hero_video_rules` exists for exactly this (#15049
+        review 15, finding 3), and it did not work: the walk tested the rule at
+        `m.start()`, which is the whitespace right after the PREVIOUS `}` and
+        therefore ONE CHARACTER OUTSIDE the container whenever a newline
+        separates them — which is every real page. Measured (#15049 review 18,
+        finding 1): parking the shipped pair as
+        `</style>\n<noscript><style>#video:fullscreen { object-fit: contain }`
+        left `_fullscreen_object_fit_declarations` reporting `contain` and
+        `_winning_fullscreen_bar_colour` reporting `#000` for `:fullscreen`
+        over a page whose live sheet carries no fullscreen rule at all.
+
+        The anchor is now the rule's `{`, which cannot precede its container's
+        start. Both directions are pinned: a green control proves the fix does
+        not simply refuse everything, and the SAME selector un-parked proves the
+        rows above cannot pass by crediting nothing.
+        """
+        live = "#video:fullscreen { object-fit: contain; background: #000 }"
+        # The competitor carries the page's own bar colour, so "which background
+        # paints" has a real answer when the fullscreen rule is dead.
+        competitor = (".video .frame video { object-fit: cover; "
+                      "background: #060b14 }")
+        for container in ("noscript", "template"):
+            parked = (f"{competitor}\n<{container}><style>{live}"
+                      f"</style></{container}>")
+            assert _fullscreen_object_fit_declarations(parked)[":fullscreen"] == (
+                "cover", None), (
+                f"a `:fullscreen` rule parked in <{container}> was read as "
+                "coverage. No engine applies that rule — the container's "
+                "contents never render as styling (a `<noscript>` body is "
+                "inert once scripting is on, a `<template>` body is never "
+                "parsed) — so `cover` is what a visitor gets and 64.8% of the "
+                "clip's height is cropped, with the guard reporting the "
+                "letterbox as shipped. The `inert` bucket tested `m.start()`, "
+                "which lands on the newline OUTSIDE the container.")
+            assert _winning_fullscreen_bar_colour(parked, ":fullscreen") == (
+                "#060b14", None), (
+                f"the bar colour of a rule parked in <{container}> was read as "
+                "coverage; that declaration is dead, so the inline `#060b14` "
+                "is what paints.")
+        # GREEN CONTROL: the SAME rule, not parked, is coverage. Without it a
+        # fix that credited nothing at all would satisfy the assertions above.
+        assert _fullscreen_object_fit_declarations(
+            f"{competitor}\n{live}")[":fullscreen"] == ("contain", None), (
+            "the un-parked rule must still be read as coverage — the inert "
+            "fix must not refuse a live rule.")
+        # …and the PAGE-level question, on real page text: parking the shipped
+        # rules leaves no base-scope fullscreen rule, which is what lets the
+        # rows above report the crop.
+        for page in HERO_VIDEO_PAGES:
+            page_text = page.read_text(encoding="utf-8")
+            spans = _base_scope_hero_fullscreen_rule_spans(page_text)
+            assert spans, f"{_relative(page)} has no fullscreen rule to park."
+            stripped = page_text
+            for start, end in reversed(spans):
+                stripped = stripped[:start] + stripped[end:]
+            rules = "".join(page_text[s:e] for s, e in spans)
+            parked = stripped.replace(
+                "</style>", f"</style>\n<noscript><style>{rules}</style>"
+                "</noscript>", 1)
+            for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+                assert _fullscreen_object_fit_declarations(
+                    parked)[pseudo][0].strip().lower() != "contain", (
+                    f"{_relative(page)}: with its fullscreen rules parked in "
+                    f"<noscript>, `{pseudo}` still reads `contain`. The live "
+                    "sheet has no fullscreen rule, so the crop is what a "
+                    "visitor sees.")
+
+    def test_the_style_element_holding_the_fix_must_be_able_to_apply(self):
+        """`<style media=…>` is asked about the HOLDING stylesheet, not the page.
+
+        The question is "can the sheet carrying the fix apply". Asked
+        page-globally it false-blocks a correct page (#15049 review 18, finding
+        4, measured): `<style media="print">.beats { display: none }</style>`
+        is a print sheet with nothing to do with the hero video, and reding it
+        blames the crop for an unrelated edit.
+        """
+        fix = "#video:fullscreen { object-fit: contain; background: #000 }"
+        unrelated = '<style media="print">.beats { display: none }</style>'
+        page = (f"<head>{unrelated}<style>{fix}</style></head>")
+        holders = _style_elements_holding_hero_fullscreen(page)
+        assert holders == [""], (
+            "the holder of the hero rule is the PLAIN `<style>`, so an "
+            f"unrelated `media` attribute elsewhere must not be reported — got "
+            f"{holders}.")
+        # The direction that must still RED: the holder itself is conditional.
+        conditional = '<style media="print">' + fix + "</style>"
+        holders = _style_elements_holding_hero_fullscreen(conditional)
+        assert holders == [' media="print"'], (
+            "a `<style media=\"print\">` holding the hero rule must be "
+            f"reported as the holder — got {holders}.")
+        # …and a page whose rule is NOT in any `<style>` reports no holder, so
+        # the row above fails closed instead of passing on an empty list.
+        assert _style_elements_holding_hero_fullscreen(
+            "<link rel=stylesheet href=x.css>") == [], (
+            "a page with no `<style>` element holds no hero rule, so the "
+            "holder list must be empty rather than defaulting to a pass.")
+
+    def test_every_hero_video_page_letterboxes_for_both_pseudo_classes(self):
+        """Both spellings must resolve `object-fit` to `contain` at base scope.
+
+        Both, not either: dropping `:-webkit-full-screen` leaves the crop live
+        on the prefixed-only engines while every Chromium-based check stays
+        green, and that is the shape a well-meaning simplification produces.
+        And each under a rule of ITS OWN — a prelude naming both is read as
+        coverage for neither, because an engine that knows one spelling drops
+        the whole list (#15049 F1, pinned by
+        `test_a_shared_prelude_is_not_one_rule_per_spelling`).
+
+        ⛔ THE BAR COLOUR IS HALF THE FIX, so it is graded too (#15049 review
+        cycle 2, finding 3, measured): `background: #000` was deletable with
+        every row still green, and the letterbox then reverts to the inline
+        `#060b14` — a near-navy smudge rather than a bar. The fullscreen rule is
+        the only thing that draws the pillar bars, so nothing else can notice.
+        """
+        for page in HERO_VIDEO_PAGES:
+            name = _relative(page)
+            css = page.read_text(encoding="utf-8")
+            # ⛔ BIND THE SUBJECT TO THE DOM (#15049 review cycle 6, finding 2,
+            # measured). Everything above asks the STYLESHEET whether a rule
+            # reaches `#video`; none of it checked that the page still HAS
+            # `<video id="video">`. Renaming the tag left all four rows green
+            # while `#video:fullscreen` matched nothing, the inline `cover`
+            # applied, and the crop was live.
+            # ⛔ A `<style>` ELEMENT'S `media` ATTRIBUTE IS THE SAME CONDITION
+            # ONE LEVEL UP (#15049 review 14, finding 2, measured). Every
+            # reader in this class pairs a rule with `_conditional_at_rule_spans`
+            # — CSS-level conditions — and never asks whether the STYLESHEET
+            # holding it can apply at all. Measured: moving the shipped pair
+            # into `<style media="print"> … </style>` kept all six rows GREEN
+            # while the sheet has no fullscreen rule on screen, `cover` lives,
+            # and 64.8% of the height is cropped. No shipped page carries a
+            # `media` attribute on its `<style>` (measured), so this cannot
+            # false-RED them.
+            # ⛔ SCOPED TO THE STYLESHEET THAT CARRIES THE FIX (#15049 review
+            # 18, finding 4, measured). Ask this page-globally and an unrelated
+            # `<style media="print">.beats { display: none }</style>` — a print
+            # sheet with nothing to do with the hero video — REDs the row with a
+            # message blaming the crop. The holders list is what the question is
+            # actually about.
+            _holders = _style_elements_holding_hero_fullscreen(css)
+            assert _holders, (
+                f"{name}: no `<style>` element holds a base-scope fullscreen "
+                "rule for the hero video. The rule is somewhere this row "
+                "cannot see (a linked sheet, an inert container), so whether "
+                "the sheet CARRYING the fix can apply at all is unmeasured "
+                "here.")
+            for _attrs in _holders:
+                assert not re.search(r"\bmedia\s*=", _attrs, re.IGNORECASE), (
+                    f"{name}: the `<style>` element holding the hero fullscreen "
+                    f"rule carries a `media` attribute (`<style{_attrs}>`). "
+                    "Every row here reads that sheet as if it applied, so a "
+                    "non-`screen` value (`media=\"print\"`) parks the fix in a "
+                    "sheet the browser never applies while the guard reports "
+                    "the letterbox as shipped.")
+            assert _hero_video_tag(css) is not None, (
+                f"{name} has no `<video id=\"video\">` tag. Every rule this "
+                "gate reads is keyed on that id, so without the tag the "
+                "fullscreen override matches nothing and the 9/16 clip keeps "
+                "the inline `cover` — centre-cropped on a landscape screen, "
+                "with every other row still green.")
+            found = _fullscreen_object_fit_declarations(css)
+            missing = [p for p in FULLSCREEN_PSEUDO_CLASSES if p not in found]
+            assert not missing, (
+                f"{name} declares no `object-fit` rule an engine that knows "
+                f"ONLY {missing} will apply — found {sorted(found)}. Either the "
+                "rule is absent, or its prelude names BOTH spellings in one "
+                "comma list, which one unparseable member removes whole "
+                "(Firefox knows `:fullscreen`, never `:-webkit-full-screen`). "
+                "Without a rule of its own the 9/16 clip keeps the inline "
+                "`cover` while the element fills a landscape screen, which "
+                "centre-crops 64.8% of its height (measured 1440x900: footage "
+                "reached x 0..1439 with 0px bars; `contain` gives 506.2px wide "
+                "with 467px bars each side).")
+            for pseudo in FULLSCREEN_PSEUDO_CLASSES:
+                value, blocked_by = found[pseudo]
+                assert value.strip().lower() == "contain", (
+                    f"{name}: the fullscreen rule for `{pseudo}` ends its "
+                    f"`object-fit` at {value!r}, not `contain`. `cover` is the "
+                    "crop this override exists to undo; the fullscreen box is "
+                    "not 9/16, so nothing about the inline frame justifies it "
+                    "here.")
+                assert blocked_by is None, (
+                    f"{name}: the fullscreen rule for `{pseudo}` sits inside "
+                    f"`{blocked_by}`. The crop is not viewport- or support-"
+                    "dependent — a landscape screen of ANY size centre-crops "
+                    "the clip — so a conditional override leaves the defect "
+                    "live wherever the condition does not hold. `@supports "
+                    "(object-fit: nonsense)` and `@container (min-width: "
+                    "5000px)` never hold at all, so the rule is dead while "
+                    "reading as the fix.")
+                colour = _winning_fullscreen_bar_colour(css, pseudo)
+                # ⛔ AN INLINE `object-fit` ON THE TAG OUT-RANKS THE RULE
+                # (#15049 review cycle 7, finding 2, measured). A
+                # `style="object-fit: cover"` on the real `<video>` is an
+                # inline-origin declaration: it beats `#video:fullscreen {
+                # object-fit: contain }` in EVERY browser, so the crop returns
+                # with all four rows green — neither this row nor the inline row
+                # models the interaction, because each reads only the sheet. The
+                # only thing that can beat it is `!important`, so that is what
+                # is required here. ⛔ THE ASSERTION FIRES ON `cover` TOO — an
+                # earlier version of this comment claimed `cover` in the
+                # attribute stays legal, which is the opposite of what the
+                # branch below does (#15049 review 11, finding 4, measured):
+                # an inline `cover` is exactly the declaration that restores the
+                # crop, so it is the case that most needs the `!important`
+                # check. `cover` is also not `object-fit`'s initial value (`fill`
+                # is), so it is not "the inline default" either.
+                inline_fit = _hero_video_inline_object_fit(css)
+                # ⛔ AN INVALID VALUE IS DROPPED, SO IT NEVER COMPETES (#15049
+                # review 16, finding 4, measured). `style="object-fit: bogus"`
+                # is not a declaration a UA keeps, so the sheet's `contain`
+                # applies and the page is correct — yet this branch REDded it
+                # with a message asserting the crop comes back. Grade the
+                # COMPUTED EFFECT: only a legal keyword competes.
+                _inline_legal = (inline_fit or "").strip().lower() in (
+                    _OBJECT_FIT_KEYWORDS)
+                if (_inline_legal
+                        and inline_fit.strip().lower() != "contain"):
+                    # ⛔ AN ELEMENT-ATTACHED `!important` IS UNBEATABLE (#15049
+                    # review 15, finding 1, measured). The message below used to
+                    # tell the maintainer to add `contain !important` to the
+                    # sheet — but CSS Cascade 5 §6.1 puts ELEMENT-ATTACHED STYLES
+                    # above style rules "separately for normal and important
+                    # declarations", so an inline `!important` still wins: the
+                    # crop stays live and this row goes GREEN on its own
+                    # prescribed remedy. The only fix for that shape is removing
+                    # the attribute, so it is graded separately.
+                    assert not _hero_video_inline_object_fit_important(css), (
+                        f"{name}: the hero `<video>` carries "
+                        f"`style=\"object-fit: {inline_fit} !important\"`. An "
+                        "element-attached `!important` out-ranks an author "
+                        "style-rule `!important` too (CSS Cascade 5 §6.1 — the "
+                        "element-attached step is NOT reversed for important "
+                        "declarations), so no rule in the sheet can beat it and "
+                        "`contain !important` is not the fix. Remove the "
+                        "attribute: the inline 224px frame is the case `cover` "
+                        "is right for.")
+                    winner = _winning_fullscreen_decl_ranked(
+                        css, pseudo, "object-fit")
+                    assert winner is not None and winner[0][0] == 1, (
+                        f"{name}: the hero `<video>` carries "
+                        f"`style=\"object-fit: {inline_fit}\"`, an inline-origin "
+                        "declaration that out-ranks every non-`!important` "
+                        "rule in the sheet — so the fullscreen `contain` on "
+                        f"`{pseudo}` loses and the 64.8%-height crop comes "
+                        "back, with every row green. Only "
+                        "`object-fit: contain !important` can beat it.")
+                assert colour is not None, (
+                    f"{name}: no fullscreen rule declares a `background` or "
+                    f"`background-color` for `{pseudo}`. The pillar bars ARE "
+                    "the element's own background, so without this declaration "
+                    "the letterbox falls back to the inline `#060b14` near-navy "
+                    "smudge while `object-fit: contain` still crops nothing — "
+                    "the rows above stay green and the fix stops being "
+                    "visible.")
+                # ⛔ A `style=` ATTRIBUTE ON THE TAG OUT-RANKS THE SHEET
+                # (#15049 review cycle 8, finding 4, measured): adding
+                # `style="background:#060b14"` to the real `<video>` left both
+                # rows green while a browser painted the smudge — the exact
+                # regression the bar-colour assertion exists for. The class
+                # already models this mechanism for `object-fit`; this is the
+                # bar-colour half.
+                inline_background = _hero_video_inline_background(css)
+                assert inline_background is None or _is_black_colour(
+                    inline_background), (
+                    f"{name}: the hero `<video>` tag itself sets "
+                    f"{inline_background!r} in a `style=` attribute. A style "
+                    "attribute out-ranks every normal-importance rule (CSS "
+                    "Cascade 5 §6.1), so the pillar bars are that colour and the "
+                    "fullscreen rule's black never applies.")
+                background, background_blocked_by = colour
+                assert _is_black_colour(background), (
+                    f"{name}: the fullscreen rule for `{pseudo}` sets its "
+                    f"`background` to {background!r}, which is not black. That "
+                    "colour IS the letterbox — the pillar bars are the "
+                    "element's own background, and the inline `#060b14` reads "
+                    "as a smudge rather than a bar (measured 467px each side "
+                    "at 1440x900). Deleting it crops nothing, so the rows above "
+                    "stay green while the fix stops being visible.")
+                # ⛔ A REDUNDANT CONDITIONAL RESTATEMENT IS NOT A DEFECT HERE
+                # EITHER (#15049 review 11, finding 3, measured) — the ruling
+                # commit 2455db8 applied to `object-fit`, left half-applied for
+                # the bar colour. With the base rules painting `#000` at every
+                # viewport, a verbatim `@media` restatement of the SAME black
+                # REDdened this row claiming the bars revert to the inline
+                # smudge outside the condition — FALSE for that page (measured:
+                # base-scope `contain` + a verbatim `@media` restatement →
+                # `1 failed, 3 passed` over a page that paints black
+                # everywhere). The question is the `object-fit` one — is there
+                # an UNCONDITIONAL black? — not "is the winning declaration
+                # conditional".
+                if not _has_base_scope_black(css, pseudo):
+                    assert background_blocked_by is None, (
+                        f"{name}: the fullscreen rule for `{pseudo}` sets its "
+                        f"bar colour inside `{background_blocked_by}`. The crop "
+                        "is not viewport-dependent, so neither are its bars: "
+                        "outside the condition they revert to the inline "
+                        "`#060b14` smudge — measured 75px top/bottom bars at "
+                        "390x844.")
+
+    def test_the_inline_frame_still_covers(self):
+        """The owner's 2026-11-26 ruling: the inline appearance must not change.
+
+        This is the other half of the fullscreen row, and the half that makes
+        the fix safe. `cover` is CORRECT for the 224px-wide 9/16 frame, so a
+        future "why is this cover?" tidy-up must not reach for `contain`
+        globally: that would letterbox the inline frame too and change the box
+        the owner ruled on. Scoping is the invariant, so scoping is what is
+        graded — this row reds if the fullscreen value is hoisted onto the
+        inline rule.
+
+        ⛔ WHAT IT DOES NOT COVER: a runtime `video.style.objectFit = …` write
+        from the page's play handler. That is inline-origin and out-ranks this
+        sheet too, and no static reader sees it — the limit is stated in full
+        in the class docstring (#15049 review 11, finding 5, measured).
+
+        ⛔ THE ANCESTOR CHECK IS `blocked_by`, NOT A LOWERCASE `@media` SCAN
+        (#15049 F1c, same class as the fullscreen row, still open here while
+        that row was fixed). Reading `_css_all_rules`'s `inside_media` left
+        `.video .frame video { object-fit: cover }` wrapped in
+        `@supports (object-fit: nonsense)` — or in an upper-case `@MEDIA (…)` —
+        credited as BASE SCOPE, so this row stayed green while the inline frame
+        lost `cover` in every browser: the owner's ruling silently reversed by
+        a wrapper the scan could not see, with the fullscreen row green beside
+        it. `_hero_video_rules` is the helper that answers it (it pairs each
+        rule with `_conditional_at_rule_spans`, which is the ONE owner of the
+        conditional-at-rule predicate), so this row asks it instead of
+        re-deriving a second, weaker answer.
+        """
+        for page in HERO_VIDEO_PAGES:
+            name = _relative(page)
+            html = page.read_text(encoding="utf-8")
+            # ⛔ `_css_rules_with_scope(...)[-1]` would be the LAST rule whose
+            # prelude names the selector, whether or not it declares
+            # `object-fit` — the hazard `_css_last_declaring_body` documents at
+            # :5638 (#14406 round 13), which false-REDs the moment a
+            # later `.video .frame video { … }` rule is added for another
+            # property. Read the last body that DECLARES the property.
+            declaring = [
+                (body, blocked_by)
+                for prelude, body, blocked_by in _hero_video_rules(html)
+                if ".video .frame video" in {
+                    part.strip() for part in prelude.split(",")}
+                and _effective_decl(body, "object-fit") is not None
+            ]
+            assert declaring, (
+                f"{name} has no `.video .frame video` rule declaring "
+                "`object-fit` — the hero video's own declaration block moved "
+                "or was renamed, so this gate's subject is gone.")
+            # ⛔ IMPORTANCE-AWARE, and read at the BASE SCOPE (#15049 review
+            # 10, findings 2 and 3, both measured). `_effective_decl` is
+            # last-wins AND does not strip `!important`, so
+            # `object-fit: cover !important` read as the string
+            # `'cover !important'` and REDdened a correct page. And
+            # `declaring[-1]` took the LAST matching rule in source order, so a
+            # redundant `@media` restatement of the SAME `cover` REDdened — the
+            # non-defect commit 2455db8 ruled on for the fullscreen row,
+            # applied to one caller only. The BASE-SCOPE declaration is what
+            # applies unconditionally, and among several the LAST one written
+            # wins (they tie on specificity, and the last declaration wins a
+            # tie) — `max()` with a key computed from a LITERAL selector is a
+            # constant, i.e. "first", which disagreed with the companion reader
+            # on the same text (#15049 review 11, finding 1, measured).
+            base_scope = [pair for pair in declaring if pair[1] is None]
+            inline, blocked_by = base_scope[-1] if base_scope else declaring[-1]
+            ranked = _effective_decl_ranked(inline, "object-fit")
+            value = ranked[1] if ranked is not None else None
+            assert value.strip().lower() == "cover", (
+                f"{name}: `.video .frame video` ends its `object-fit` at "
+                f"{value!r}, not `cover`. The 224px-wide 9/16 inline frame is "
+                "what `cover` is right for, and the owner ruled on 2026-11-26 "
+                "that the inline appearance must not change. Letterboxing it "
+                "would add pillar bars inside a frame that has none today "
+                "(measured 224x398.22 inline at 1440x900).")
+            assert blocked_by is None, (
+                f"{name}: the `.video .frame video` rule sits inside "
+                f"`{blocked_by}`, so the inline `cover` the owner ruled on is "
+                "conditional. A group rule whose condition the reader cannot "
+                "evaluate may apply NOTHING (a false `@supports` makes its "
+                "block inert; `@MEDIA` is the same at-rule as `@media`, CSS "
+                "keywords are ASCII case-insensitive), and the inline frame "
+                "would then letterbox or lose its fit in every browser while "
+                "this row reported the ruling intact (#15049 F1c).")
+
+            # ⛔ AND THE RULING IS GRADED ON THE RESOLVED VALUE, NOT ON ONE
+            # SELECTOR (#15049 review 3, finding 2, measured). Reading only rules
+            # whose prelude is exactly `.video .frame video` left the ruling
+            # UNGUARDED against the two shapes that actually break it, both with
+            # every row green:
+            #   * a base-scope `#video { object-fit: contain }` — specificity
+            #     (1,0,0) beats `.video .frame video` (0,2,1);
+            #   * `style="object-fit: contain"` on the element, which out-ranks
+            #     the whole sheet.
+            inline_style = _hero_video_inline_object_fit(html)
+            # ⛔ CSS KEYWORDS ARE ASCII CASE-INSENSITIVE (#15049 review cycle 6,
+            # finding 3, measured): `object-fit: COVER` is the same value as
+            # `cover` to every browser, and the fullscreen half of this class
+            # already lowercases (`value.strip().lower() == "contain"`).
+            # Grading these two compares case-SENSITIVELY false-RED a page that
+            # is byte-for-byte correct — and this is the row guarding the
+            # owner's ruling, the one a false block must never touch.
+            assert (inline_style or "").strip().lower() in ("", "cover"), (
+                f"{name}: the hero `<video>` tag carries "
+                f"`style=\"object-fit: {inline_style}\"`. This row pins the "
+                "DECLARATION, not the pixels: the owner ruled on 2026-11-26 "
+                "that this inline appearance is correct, so any edit to it is "
+                "refused — `contain` would visibly change the 224px-wide 9/16 "
+                "frame, and even a value a UA would DROP (`object-fit: bogus`) "
+                "is refused, because the point of the pin is to make an "
+                "accidental edit visible rather than to model what the "
+                "engine would compute from it.")
+            # ⛔ NO `is not None` GUARD HERE (#15049 review 11, finding 6,
+            # measured). `declaring` was asserted non-empty above, and every
+            # rule in it satisfies this reader's own member filter (a bare
+            # `video` subject, no fullscreen pseudo), so that guard could only
+            # fire if the reader itself were broken — an assertion no page edit
+            # can move, which reads as coverage and is not.
+            inline_winner = _inline_object_fit_winner(html)
+            resolved, _where = inline_winner
+            assert resolved.strip().lower() == "cover", (
+                f"{name}: the hero video RESOLVES to `object-fit: {resolved}` "
+                "while not fullscreen, not `cover`. The 224px-wide 9/16 frame "
+                "is what `cover` is right for, and the owner ruled on "
+                "2026-11-26 that the inline appearance must not change. A "
+                "base-scope `#video { object-fit: contain }` is enough: "
+                "specificity (1,0,0) beats `.video .frame video` (0,2,1).")
+
+        # The two shapes, pinned on the reader with no page edit needed, so a
+        # simplification back to "read the `.video .frame video` rule" reddens.
+        shipped_inline = ".video .frame video { object-fit: cover }"
+        assert _inline_object_fit_winner(shipped_inline) == (
+            "cover", ".video .frame video"), (
+            "the shipped inline rule must resolve to `cover` — reddening it "
+            "would make the correct page unshippable. The second element is the "
+            "prelude the value came FROM, pinned so the `where` half varies "
+            "(#15049 review 11, finding 6).")
+        assert _inline_object_fit_winner(
+            "#video { object-fit: contain }\n" + shipped_inline)[0] == "contain", (
+            "a base-scope `#video { object-fit: contain }` was not seen as the "
+            "resolved inline value, though its (1,0,0) beats "
+            "`.video .frame video` (0,2,1) and it letterboxes the 224px 9/16 "
+            "frame. #15049 review 3, finding 2.")
+        assert _hero_video_inline_object_fit(
+            '<video id="video" style="object-fit: contain"></video>') == "contain", (
+            "an inline `style=\"object-fit: contain\"` on the `<video>` tag was "
+            "not seen; it out-ranks every rule in the sheet. "
+            "#15049 review 3, finding 2.")
+        assert _hero_video_inline_object_fit(
+            '<video id="video" playsinline></video>') is None, (
+            "a `<video>` tag with no `style` must read as no inline override.")
+
+    def test_the_reader_predicates_are_pinned(self):
+        """One synthetic-sheet pin per reader predicate in this class.
+
+        Eight predicates carry a docstring citing a MEASURED false PASS from a
+        named review round, and NOT ONE of them was held by an assertion:
+        reverting any of them in place left the whole class GREEN (6/6),
+        measured at #15049 review 15, finding 2. That is the mutation
+        contract's rule 3 in its inverse form — there is no assertion at all,
+        so nothing can vary. Each row below reds if its predicate is tidied
+        away, and each is a shape no shipped page carries, which is why the
+        shipped pages stay green without them.
+        """
+        # 1. A state qualifier is not fullscreen coverage (review 14, f1).
+        assert _fullscreen_object_fit_declarations(
+            "#video:fullscreen:hover { object-fit: contain }") == {}, (
+            "`:fullscreen:hover` applies only while the pointer is over the "
+            "video (never, on most touch devices), so it is not coverage.")
+        # 2. A class-qualified type is not the hero (review 9, f1).
+        assert _fullscreen_object_fit_declarations(
+            "video.thumb:fullscreen { object-fit: contain }") == {}, (
+            "`video.thumb` names SOME video, not the hero — crediting it let "
+            "an unrelated element satisfy the page's coverage.")
+        # 3. A near-miss spelling is not a spelling (review 11, f2) — graded on
+        # the HELPER, because the page-level shapes are refused one predicate
+        # earlier (`_has_only_fullscreen_state`), so a page pin would not vary
+        # with this predicate (#15049 review 16, finding 3, measured).
+        assert _names_spelling("#video:fullscreen", ":fullscreen")
+        assert not _names_spelling("#video:fullscreenx", ":fullscreen"), (
+            "`#video:fullscreenx` parses in NO engine; a substring test credits "
+            "it as the state.")
+        assert not _names_spelling(
+            "#video:-webkit-fullscreen", ":-webkit-full-screen"), (
+            "`:-webkit-fullscreen` (no second hyphen) is a plausible typo of "
+            "the spelling this PR mandates and parses nowhere.")
+        assert not _names_spelling("#video:-webkit-full-screen",
+                                   ":fullscreen"), (
+            "the prefixed spelling is not the unprefixed one.")
+        # …and the reader-level shape stays refused.
+        for near_miss in ("#video:-webkit-fullscreen",
+                          "#video:full-screen",
+                          "#video:fullscreenx"):
+            assert _fullscreen_object_fit_declarations(
+                f"{near_miss} {{ object-fit: contain }}") == {}, (
+                f"`{near_miss}` parses in NO engine, so it is coverage for "
+                "neither spelling.")
+        # 4. `:not(:fullscreen)` applies INLINE (review 13, f1).
+        assert _inline_object_fit_winner(
+            "#video:not(:fullscreen) { object-fit: contain }") == (
+            "contain", "#video:not(:fullscreen)"), (
+            "`#video:not(:fullscreen)` applies precisely INLINE, at (1,1,0) — "
+            "it letterboxes the 224px frame and the ruling row must see it.")
+        # 5. An inline `!important` background wins inside the attribute
+        #    (review 12, f6).
+        assert _hero_video_inline_background(
+            '<video id="video" style="background: #060b14 !important; '
+            'background: #000"></video>') == "#060b14", (
+            "`!important` is compared before source order, so the near-navy "
+            "smudge is what paints the pillar bars.")
+        # 6. A commented-out `<video>` is not the subject (review 5, f1c).
+        assert _hero_video_inline_object_fit(
+            '<!-- <video id="video" style="object-fit: contain"> -->\n'
+            '<video id="video" playsinline></video>') is None, (
+            "the tag quoted in prose above the real one must not be read.")
+        # 7. A MERGED colour-only prelude is not bars for a single-spelling
+        #    engine (review 6, f2): Gecko drops it whole and paints the smudge.
+        assert _winning_fullscreen_bar_colour(
+            "#video:fullscreen { object-fit: contain; "
+            "background: #060b14 }\n"
+            "#video:-webkit-full-screen { object-fit: contain; "
+            "background: #060b14 }\n"
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ background: #000 }", ":fullscreen") == ("#060b14", None), (
+            "a merged prelude is dropped WHOLE by Gecko, so the bars stay the "
+            "inline smudge; reporting black certifies a texture that is not "
+            "painted there.")
+        # 8. The strip enumerates the READER's rules, not a literal prelude
+        #    (review 12, f2) — both blessed rewrites must be found.
+        for rewrite in (
+            "#video:is(:fullscreen, :-webkit-full-screen) "
+            "{ object-fit: contain }",
+            ".video .frame video:fullscreen { object-fit: contain }",
+        ):
+            assert _base_scope_hero_fullscreen_rule_spans(rewrite), (
+                f"this row cannot find the fullscreen rule in {rewrite!r}. "
+                "A literal `#video:...` regex misses it, which is the "
+                "false RED (#15049 review 12, finding 2).")
+
+        # ⛔ THREE MORE PREDICATES THAT CITED A MEASURED FALSE PASS AND WERE
+        # STILL UNPINNED (#15049 review 16, finding 2). Each revert kept 8/8
+        # GREEN while the shape it protects went back to reading as coverage —
+        # so each is graded on the VALUE it returns, not on a page shape another
+        # predicate already refuses.
+        #   * `:not()`/`:has()` take their argument's specificity (Selectors 4
+        #     §4.3, §4.5), and ranking them unmodellable-MAXIMAL hides the case
+        #     that matters: `#video:not(.paused):fullscreen` (1,2,0) LOSES to a
+        #     later `.video .frame #video:fullscreen` (1,3,0) `cover` in a
+        #     browser. Dropping `not|has` from the forgiving set makes this
+        #     `None` (rank MAXIMAL), which read the losing `contain` as the fix.
+        assert _fullscreen_specificity("#video:not(.paused):fullscreen") == (
+            1, 2, 0), (
+            "`:not()`/`:has()` must contribute their most specific argument's "
+            "specificity — otherwise a `contain` that a stronger `cover` beats "
+            "is read as the page's answer.")
+        assert _fullscreen_specificity(
+            "#video:fullscreen:has(.played)") == (1, 2, 0), (
+            "`:has(.played)` is (1,2,0) too, and the hero has no element "
+            "children — it can never match, so it is not coverage.")
+        #   * `:is()`/`:where()` are blanked ONLY when they hold a spelling;
+        #     blanking them wholesale reads `:fullscreen:is(.paused)` — a rule
+        #     that can never match the hero (no class) — as coverage.
+        assert not _has_only_fullscreen_state("#video:fullscreen:is(.paused)"), (
+            "`:is(.paused)` is a POSITIVE condition the hero never satisfies; "
+            "only a state spelling inside `:is()`/`:where()` may be blanked.")
+        assert _has_only_fullscreen_state(
+            "#video:is(:fullscreen, :-webkit-full-screen)"), (
+            "a spelling INSIDE `:is()` is still the state — that rule matches.")
+        assert _has_only_fullscreen_state("#video:fullscreen:not(.paused)"), (
+            "`:not()` is a NEGATIVE condition, safe to blank: it stays the fix.")
+
+        # ⛔ FOUR MORE PREDICATES WERE UNPINNED WHEN THEY WERE ADDED — the same
+        # defect this row exists for, committed AGAIN by the round-16 fix
+        # (#15049 review 17, findings 1, 4 and 6: each revert kept 8/8 GREEN).
+        # Graded by VALUE, so a revert cannot hide behind a page shape another
+        # predicate already refuses.
+        #   * `_names_no_element` — the round-16 F1 fix itself. Reverting it to
+        #     `return False` restored the 64.8%-height crop on a page carrying
+        #     `#video-frame > *:fullscreen { object-fit: cover }` while every
+        #     row stayed GREEN.
+        assert _names_no_element("*"), (
+            "`*` names no element, so it can match the hero — a candidate.")
+        assert _names_no_element(":first-child"), (
+            "a bare pseudo-class names no element either.")
+        assert _names_no_element("[data-x]"), (
+            "an attribute-only subject names no element.")
+        assert not _names_no_element("video.thumb"), (
+            "a class-qualified type DOES name an element — and not this one.")
+        assert not _names_no_element(".modal"), "a class names an element."
+        assert _targets_hero_video("#video-frame > *:fullscreen"), (
+            "`#video-frame > *` selects the hero (a child of `#video-frame`), so "
+            "a `cover` there ties (1,1,0) and wins on order — it must be read.")
+        #   * The legal-keyword set F4 introduced: a value outside it is DROPPED
+        #     by the UA, so it never competes. Dropping `cover` from the tuple
+        #     left 8/8 GREEN, which is why the set is asserted, not assumed.
+        assert tuple(_OBJECT_FIT_KEYWORDS) == (
+            "fill", "contain", "cover", "none", "scale-down"), (
+            "css-images-4 §object-fit: `fill | none | [contain | cover] || "
+            "scale-down` — an edited set changes what counts as a competitor.")
+        #   * `_hero_video_inline_object_fit_important` is what makes the inline
+        #     `!important` branch unbeatable; reverting it reds the page but
+        #     swaps the message to the `contain !important` remedy that Cascade 5
+        #     §6.1 shows cannot win (round 15, F1).
+        assert _hero_video_inline_object_fit_important(
+            '<video id="video" style="object-fit: cover !important">'), (
+            "an inline `!important` must be READ as important — the whole point "
+            "of the branch is that no sheet declaration can beat it.")
+        assert not _hero_video_inline_object_fit_important(
+            '<video id="video" style="object-fit: cover">'), (
+            "a normal inline declaration IS beatable by a sheet `!important`.")
+        #   * The markup-aware qualifier test (#15049 review 17, finding 2): a
+        #     condition the hero SATISFIES is not a condition, and the two
+        #     measured fail-opens were `[playsinline]` (1,2,0) and `:is(#video)`
+        #     (1,1,0, ties and wins on order).
+        _tag = _hero_video_tag_text(
+            '<video id="video" playsinline></video>')
+        assert _has_only_fullscreen_state("#video[playsinline]:fullscreen",
+                                         hero_tag=_tag), (
+            "the hero carries `playsinline`, so this rule APPLIES — refusing it "
+            "hid a (1,2,0) `cover` over a live crop.")
+        assert _has_only_fullscreen_state(":is(#video):fullscreen",
+                                         hero_tag=_tag), (
+            "`:is(#video)` is a positive condition the hero satisfies.")
+        assert not _has_only_fullscreen_state("#video[data-x]:fullscreen",
+                                             hero_tag=_tag), (
+            "an attribute the hero does NOT carry is a real condition — that "
+            "rule cannot match, and crediting it reds a correct page.")
+        assert not _has_only_fullscreen_state("#video:fullscreen:is(.paused)",
+                                              hero_tag=_tag), (
+            "`:is(.paused)` names a class the hero does not carry.")
+        #   * The one-colon pseudo-elements have ONE owner
+        #     (`_has_only_fullscreen_state`); `_targets_hero_video` no longer
+        #     rejects them, so this asserts the OWNER, not the dead branch.
+        assert not _has_only_fullscreen_state("#video:fullscreen:before",
+                                              hero_tag=_tag), (
+            "`:before` styles a GENERATED box — `object-fit` there is inert.")
+        #   * `var()` indirection is graded by its RESOLVED value (#15049
+        #     review 17, finding 5): `object-fit: var(--fit)` with
+        #     `--fit: contain` renders correctly and used to RED.
+        _var_sheet = (
+            "<style>:root { --fit: contain; }\n"
+            "#video:fullscreen { object-fit: var(--fit); }\n"
+            "</style><video id=\"video\" playsinline></video>")
+        _var_win = _winning_fullscreen_decl_ranked(
+            _var_sheet, ":fullscreen", "object-fit")
+        assert _var_win is not None and _var_win[1].strip().lower() == "contain", (
+            "a `var()` that resolves to `contain` is `contain` — grading the "
+            "literal `var(--fit)` false-REDs a correct page, the defect the "
+            "bar-colour path fixed in cycle 7.")
+
+    def test_the_base_scope_questions_answer_the_cascade_and_not_presence(
+            self):
+        """The two `_has_base_scope_*` helpers, pinned in BOTH directions.
+
+        They exist so a page carrying an UNCONDITIONAL fix stays green even when
+        a redundant `@media` restatement sits beside it (#15049 review 11,
+        finding 3). But a helper no row can vary is a fix nothing protects:
+        reverting `_has_base_scope_black` to `return False` left 4/4 GREEN
+        (#15049 review 12, finding 4, measured), while the false RED it removes
+        returns invisibly. So both answers are pinned on synthetic sheets — the
+        shipped pages carry no such shape, and only a synthetic one can tell
+        "an unconditional value exists" from "an unconditional value WINS".
+        """
+        contain_pair = (
+            "#video:fullscreen { object-fit: contain }\n"
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _has_base_scope_contain(contain_pair, ":fullscreen")
+        # LOSING the base cascade is not coverage.
+        assert not _has_base_scope_contain(
+            contain_pair
+            + "\n#video:fullscreen { object-fit: cover }", ":fullscreen"), (
+            "a base-scope `contain` that LOSES the cascade to a later "
+            "`cover` credited as coverage — the crop is live at every "
+            "viewport while the row stays green.")
+        # …and neither is a rule that only holds inside a condition.
+        assert not _has_base_scope_contain(
+            "@media (min-width: 99999px) {\n"
+            "#video:fullscreen { object-fit: contain }\n}", ":fullscreen")
+
+        base_black = "#video:fullscreen { object-fit: contain; background: #000 }"
+        assert _has_base_scope_black(base_black, ":fullscreen")
+        assert not _has_base_scope_black(
+            "#video:fullscreen { object-fit: contain; background: #060b14 }",
+            ":fullscreen")
+        # ⛔ THE IN-BLOCK TIEBREAK (#15049 review 12, finding 1, measured). Two
+        # declarations in ONE block tie on (importance, specificity, rule
+        # index); only the declaration index separates them, and without it the
+        # iteration order credited `background` even when a later
+        # `background-color` paints the bars.
+        assert not _has_base_scope_black(
+            "#video:fullscreen { object-fit: contain; background: #000; "
+            "background-color: #060b14 }", ":fullscreen"), (
+            "`background: #000` followed by `background-color: #060b14` in the "
+            "same block paints the inline near-navy smudge; crediting the "
+            "shorthand certifies black bars with the smudge on screen.")
+        assert _has_base_scope_black(
+            "#video:fullscreen { object-fit: contain; background-color: "
+            "#060b14; background: #000 }", ":fullscreen"), (
+            "the LATER declaration wins, so `background: #000` after a smudge "
+            "is black bars — this row must not be one-directional.")
+        # A conditional restatement beside an unconditional black is the
+        # non-defect (#15049 review 11, finding 3): the answer is the BASE
+        # winner, so the row stays green.
+        assert _has_base_scope_black(
+            base_black
+            + "\n@media (min-width: 900px) {\n"
+            "#video:fullscreen { background: #000 }\n}", ":fullscreen")
+        # ⛔ THE CONDITIONAL FILTER ITSELF, PINNED (#15049 review 14, finding
+        # 1, measured). The assertion above cannot grade it — the conditional
+        # restatement carries the SAME value, so it is `True` whether or not
+        # `blocked_by` is filtered. Deleting the filter left all six rows GREEN
+        # while a bar colour that applies only inside a media query was credited
+        # as unconditional: outside it the bars revert to the inline `#060b14`
+        # smudge. A value that EXISTS only conditionally is not coverage.
+        assert not _has_base_scope_black(
+            "@media (min-width: 900px) {\n"
+            "#video:fullscreen { background: #000 }\n}", ":fullscreen"), (
+            "a bar colour that only applies inside a media query was credited "
+            "as UNCONDITIONAL coverage — outside the condition the pillar bars "
+            "revert to the inline `#060b14` smudge.")
+        # ⛔ AND A MERGED BASE PRELUDE IS NOT UNCONDITIONAL COVERAGE (#15049
+        # review 14, finding 4, measured). `_base_scope_winners` passes
+        # `include_merged=False` for that reason (review cycle 10): Gecko drops
+        # a prelude naming both spellings WHOLE, so it is coverage for NEITHER.
+        # Flipping it to `True` left all six rows GREEN while a merged base
+        # prelude plus a never-matching `@media` restatement read
+        # `blocked_by=None` — the round-10 false PASS, unpinned.
+        assert "object-fit" not in _base_scope_winners(
+            "#video:fullscreen, #video:-webkit-full-screen "
+            "{ object-fit: contain }\n"
+            "@media (min-width: 99999px) {\n"
+            "#video:fullscreen { object-fit: contain }\n}", ":fullscreen"), (
+            "a MERGED comma-list prelude was credited as unconditional "
+            "`contain` coverage. Gecko drops that rule WHOLE (Selectors 4 "
+            "\u00a73.9), so it is coverage for neither spelling — counting it "
+            "suppresses the conditional-scope verdict this helper exists to "
+            "emit.")
+
+    def test_a_state_qualifier_is_not_fullscreen_coverage(self):
+        """`_has_only_fullscreen_state`, pinned in the SILENT direction.
+
+        A helper no row can vary is a fix nothing protects: patching this one to
+        `lambda s: True` left the whole class GREEN while
+        `#video:fullscreen:hover { object-fit: contain }` went back to being read
+        as coverage (#15049 review 15, finding 1, measured) — a rule a browser
+        applies only while the pointer is over the video, so the 64.8%-height
+        crop is live and every row agrees. The assertions call the READER, not
+        the helper, so a simplification of the helper reds them.
+
+        The green rows are as load-bearing: a guard that rejected
+        `:not(.paused)` or the `:is()` form would block a correct fix.
+        """
+        inert = ".video .frame video { object-fit: cover }"
+        for qualifier in ("#video:fullscreen:hover",
+                          "#video:fullscreen:focus",
+                          "#video[data-letterbox]:fullscreen",
+                          "#video:-webkit-full-screen:hover"):
+            found = _fullscreen_object_fit_declarations(
+                inert + "\n" + qualifier
+                + " { object-fit: contain; background: #000 }")
+            assert found.get(":fullscreen", (None, None))[0] != "contain", (
+                f"`{qualifier}` was credited as fullscreen coverage. The hero "
+                "is not hovered/focused and carries no such attribute, so a "
+                "browser never applies the rule and `cover` stays. "
+                "#15049 review 14, finding 1.")
+        for accepted in ("#video:fullscreen",
+                         "#video:fullscreen:not(.paused)",
+                         "#video:is(:fullscreen, :-webkit-full-screen)"):
+            found = _fullscreen_object_fit_declarations(
+                accepted + " { object-fit: contain }")
+            assert found.get(":fullscreen", (None, None))[0] == "contain", (
+                f"`{accepted}` is a correct way to scope the override and was "
+                "rejected — a false block.")
+
+    def test_the_hero_video_population_is_pinned(self):
+        """`HERO_VIDEO_PAGES` must be every page that carries the component.
+
+        The tuple is hand-maintained, and nothing compared it to the tree: a
+        FOURTH page copying `.video .frame video` — the exact way this defect
+        reached two extra pages in the first place — would be silently
+        unguarded (#15049 review 12, finding 6, measured). This file pins other
+        populations the same way.
+        """
+        carrying = {
+            path for path in (REPO_ROOT / "website").rglob("*.html")
+            if ".video .frame video" in path.read_text(encoding="utf-8")
+        }
+        assert carrying == set(HERO_VIDEO_PAGES), (
+            "HERO_VIDEO_PAGES is out of step with the tree: carrying but not "
+            f"pinned {sorted(_relative(p) for p in carrying - set(HERO_VIDEO_PAGES))}, "
+            "pinned but not carrying "
+            f"{sorted(_relative(p) for p in set(HERO_VIDEO_PAGES) - carrying)}. "
+            "A page that copies the component inherits the fullscreen crop "
+            "and this class's rows never look at it.")
+
+
 class TestProductTeamsCopy:
     """The owner's copy, section by section — with the departures recorded as departures.
 
