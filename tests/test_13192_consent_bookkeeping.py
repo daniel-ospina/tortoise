@@ -734,8 +734,9 @@ def _flatten(text: str, env: dict[str, str] | None = None) -> str:
 
     This is the same ordering rule the fold already documents one paragraph up: bash
     concatenates the parts of ONE word, so the substitution happens on the text that still
-    has its quotes, and only then is the word flattened. A caller that passes no `env`
-    (`_collect_bindings` flattening a stored VALUE) gets exactly the old behaviour.
+    has its quotes, and only then is the word flattened. EVERY caller passes `env`;
+    `_collect_bindings` passes it when it flattens a stored VALUE, which is what makes
+    `v=reso; v="$v"lve` store `resolve` (#15023 review round 12, P1 — MEASURED).
     """
     _decoded = _DOLLAR_QUOTE_RE.sub(
         r"\1", _ANSI_C_QUOTE_RE.sub(
@@ -1489,7 +1490,8 @@ def _expand_bindings(flat: str, env: dict[str, str]) -> str:
 
     **NOT modelled — declared, not implied covered** (each MEASURED GREEN on the RED arm,
     so none of them is a guess): `read -r v <<< resolve`, `printf -v v resolve`, arrays and
-    `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, and a verb
+    `${a[0]}`, `set -- resolve` with `"$1"`, a `for v in resolve` loop variable, a helper
+    that forwards its own arguments (`"$@"`) or reads a step-level binding, and a verb
     that arrives from the workflow's ambient `env:` rather than from a binding in the step.
     ⛔ AND AN **UNBOUND** NAME GLUED TO THE LITERAL VERB (#15023 review cycle 12, P2/A —
     MEASURED, and the residual of the class the `_flatten`-ordering fix closed). bash expands
@@ -1785,6 +1787,19 @@ def _is_ledger_resolve(norm: str, env: dict[str, str] | None = None) -> bool:
 
         read -r v <<< resolve    ·  printf -v v resolve  ·  arrays (`a=(resolve)`, `${a[0]}`)
         set -- resolve; … "$1"   ·  `for v in resolve` loop variance
+        ⛔ A HELPER THAT FORWARDS ITS OWN ARGUMENTS (`f() { bash … "$@"; }` + `f resolve`),
+        and a HELPER WHOSE BODY READS A STEP-LEVEL BINDING rather than one bound inside
+        it. BOTH MEASURED GREEN with the substrate really called (#15023 review round 13,
+        P1 — ground truth: a recording stub at `.github/scripts/auto-file-issue.sh`
+        printing `"$*"` received `resolve --title …` under each shape). This is the same
+        class as `set -- resolve` + `"$1"` one line up — the verb arrives as a POSITIONAL
+        or through a SCOPE the line-local scan does not carry — and it is declared here for
+        the same reason: closing it means tracking each helper's call-site ARGUMENTS and
+        judging a body against the caller's environment, which is a scope increase above a
+        lexical scan of the step's lines. Named explicitly rather than left implied, because
+        the file's rule is that a DECLARED gap is acceptable and an implied-covered one is
+        not; the row that measures both shapes is
+        `test_a_FORWARDING_helper_is_a_DECLARED_residual_not_a_claimed_closure`.
         a verb supplied by the workflow's ambient `env:` rather than bound in the step
         a substitution needing execution (a function call this scan cannot evaluate)
 
@@ -6106,6 +6121,36 @@ class TestARedReadingStillFailsLoudly:
             assert s_safe == [], (
                 "a labelled prose mention or the dispatcher's SAFE `file` arm was counted "
                 f"as a resolve entry point — a false BLOCK: {safe_line!r}. Got: {s_safe!r}")
+
+        # ---- (t) the FORWARDING-HELPER class is DECLARED, and this row keeps it honest ----
+        # ⛔ DECLARED, NOT CLAIMED CLOSED (#15023 review round 13, P1 — MEASURED). Two
+        # ordinary helper idioms carry the verb through a POSITIONAL or through a SCOPE the
+        # line-local scan does not track, and both are GREEN here while bash really calls
+        # the substrate — ground truth both times: a recording stub at
+        # `.github/scripts/auto-file-issue.sh` printing `"$*"` received `resolve --title …`.
+        #
+        #     substrate_probe() { bash … "$@"; }; substrate_probe resolve --title …
+        #     ledger_verb=resolve; close_ledger() { bash … "$ledger_verb"; }; close_ledger …
+        #
+        # This is the same class as the `set -- resolve` + `"$1"` row one section up — the
+        # verb arrives as a POSITIONAL — and it is declared in `_expand_bindings`' residual
+        # list rather than left implied, because an implied-covered gap is what this file
+        # exists to refuse. The assertion is written so that CLOSING the class does not fail
+        # silently: it tells the next lane to delete the declaration with this row.
+        for forwarding in (
+            'substrate_probe() { bash .github/scripts/auto-file-issue.sh "$@"; }\n'
+            'substrate_probe resolve --title "$drift_title" --why "red reading" || true',
+            'ledger_verb=resolve\n'
+            'close_ledger() { bash .github/scripts/auto-file-issue.sh "$ledger_verb" '
+            '--title "$1"; }\n'
+            'close_ledger "$drift_title"',
+        ):
+            _, t_outside = _ledger_resolve_scan(script + "\n" + forwarding + "\n")
+            assert t_outside == [], (
+                "the DECLARED forwarding-helper residual is no longer a residual — the "
+                "scan now reaches one of these shapes. That is an improvement, but the "
+                "declaration in `_expand_bindings` and this row are now stale and must be "
+                f"deleted together: {forwarding!r}. Got: {t_outside!r}")
 
 
 class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
