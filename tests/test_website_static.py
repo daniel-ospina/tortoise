@@ -19563,6 +19563,142 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             "the tortoise half was enabled off a host map that was never "
             "compared (no answer from the subdomain)")
 
+    # ⛔ THE STATUS READ'S *SHAPE*, NOT ITS SPELLING. `.` never crosses a line,
+    # so the argument run is spelled `\\[\s\S]` (a `\`+newline continuation,
+    # which swallows the newline with it) or any non-backslash character — never
+    # a bare newline. See `_status_read_span` for the three CORRECT spellings the
+    # token this replaced refused.
+    _STATUS_READ = re.compile(
+        r'(?m)^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)='
+        r'(?P<quote>"?)\$\(curl'
+        r'(?P<args>(?:\\[\s\S]|[^\\\n])*?)'
+        r'\)(?P=quote)[ \t]*$')
+
+    def _status_read_span(self, body: str) -> tuple[str, str, str]:
+        """(the whole line, its indent, its variable name) for the status read.
+
+        ⛔ A PRECONDITION MAY REFUSE A BODY IT CANNOT READ; IT MAY NOT REFUSE ONE
+        THAT IS CORRECT. Measured at PR #15044's review, each of the three
+        spellings accepted here redded the previous anchor — whose message claims
+        the body "grades nothing" — while the class's other four drives graded the
+        SAME body GREEN:
+
+          - the assignment renamed consistently (`TARGET_CODE` → `PRODUCT_CODE`);
+          - the substitution QUOTED, `TARGET_CODE="$(curl …)"`, which is the shape
+            shellcheck prefers;
+          - the arguments broken over a backslash+newline CONTINUATION (this file
+            flattens those wherever else it reads a body).
+
+        None of them changes what the line IS — a `$(curl …)` capturing the
+        product page's status — so the anchor matches the SHAPE and the caller
+        re-uses the NAME and INDENT it found. What is GRADED is unchanged: the
+        drive still rewrites exactly one such line and still refuses a body whose
+        URL or whose success guard moved.
+
+        ⛔ WHICH LINE: the step carries MORE THAN ONE `$(curl …)` assignment
+        (`HOP=` reads the tortoise host, and that is a different question), so the
+        span is the one that TARGETS THE CANONICAL URL. Selecting the first
+        generic match would grade the wrong line — measured before this was
+        added: the anchor picked `HOP=$(curl … https://tortoise.premiselabs.co/ …)`
+        and rewrote the propagation read instead of the product-page read.
+        """
+        matches = list(self._STATUS_READ.finditer(body))
+        assert matches, (
+            "the `Host preflight` status read is no longer a `<NAME>=$(curl …)` "
+            "assignment (any curl-legal spelling, quoted or continued), so this "
+            "test cannot find what it must rewrite — it would otherwise patch a "
+            f"body it does not understand and grade nothing: "
+            f"{[ln for ln in body.splitlines() if 'curl' in ln]!r}")
+        # ⛔ THE REST OF THE PRECONDITION IS SEMANTIC, NOT SPELLING. The variant body
+        # below hardcodes this URL and relies on the retry loop's success guard, so
+        # both are asserted on the MATCHED line — and NOT the rest of its spelling,
+        # or a curl-legal re-spelling of the same request (`-oFILE`, `-soFILE`,
+        # `--output=FILE`, options after the URL, a deeper indent, `${VAR}`
+        # quoting) would red a drive that grades a CORRECT body: measured, all six
+        # of those spellings redded the exact-line pin this replaced while the body
+        # took the healthy path.
+        #
+        # ⛔ AND THE SAME RULE APPLIES TO THE TWO NAMES BELOW (measured, round 3):
+        # pinning the *token* refused a correct body twice more — the URL written as
+        # the identical literal it is bound to above ("would fetch a different "
+        # "URL" — untrue, it is the same URL), and an equivalent `|| :` no-op
+        # ("one failed attempt ends the step under `bash -e`" — untrue, `:` also
+        # exits 0). Grade the PROPERTY: the fetch TARGETS the canonical URL, and the
+        # substitution cannot fail under `-e`.
+        canonical = re.search(
+            r'(?m)^\s*CANONICAL_PRODUCT_URL="(https://[^"]+)"\s*$', body)
+        literal = f'"{canonical.group(1)}"' if canonical else None
+        targets = ('"$CANONICAL_PRODUCT_URL"', '"${CANONICAL_PRODUCT_URL}"')
+        match = next(
+            (candidate for candidate in matches
+             if any(form in candidate.group(0) for form in targets)
+             or (literal is not None and literal in candidate.group(0))),
+            None)
+        old = match.group(0) if match is not None else ""
+        assert match is not None, (
+            "no `$(curl …)` assignment in `Host preflight` targets the canonical "
+            "product URL — neither `$CANONICAL_PRODUCT_URL` nor the identical "
+            "literal that step binds"
+            f"{f' ({literal})' if literal else ''} — so the variant body this test "
+            "substitutes would fetch a different URL and grade nothing: "
+            f"{[m.group(0) for m in matches]!r}")
+        unquoted = old.rstrip()
+        if match.group("quote"):
+            unquoted = unquoted[:-1].rstrip()
+        unquoted = re.sub(r"[ \t]*\\\n[ \t]*", " ", unquoted)
+        assert re.search(r"\|\|\s*(?:true|:)\s*\)$", unquoted), (
+            "the `Host preflight` status read no longer ends in a no-op success "
+            "guard (`|| true` or `|| :`), which the retry loop depends on — "
+            f"without one a failed attempt ends the step under `bash -e`: {old!r}")
+        return old, match.group("indent"), match.group("name")
+
+    def test_the_status_read_anchor_accepts_every_correct_spelling(self) -> None:
+        """The anchor above pins the PROPERTY; it must not be re-narrowed to a token.
+
+        ⛔ EVERY VARIANT BELOW IS A CORRECT BODY, and every one of them redded the
+        token-pinned anchor this replaced (measured, PR #15044 review round 3) with
+        a message asserting the body "would otherwise patch a body it does not
+        understand and grade nothing" — false: the class's other four drives grade
+        each of these bodies GREEN. A false RED on a required check is not harmless
+        here; the cheapest way to clear it is to weaken the guard, which is how the
+        finding was produced in the first place.
+
+        This assertion is what keeps the anchor widened: re-pin any of the five
+        spellings and it reds.
+        """
+        body = _deploy_step("Host preflight").get("run") or ""
+        old, indent, name = self._status_read_span(body)
+        assert name == "TARGET_CODE", (
+            "the committed status read's variable name moved, so the variants below "
+            f"would exercise a line this file no longer drives: {old!r}")
+        args = old[len(indent) + len(name) + 1:]
+        quoted_line = f'{indent}{name}="{args}"'
+        continued_line = f"{indent}{name}=" + args.replace(
+            "curl", "curl \\\n" + indent + "  ", 1)
+        literal_line = f'{indent}{name}=' + args.replace(
+            '"$CANONICAL_PRODUCT_URL"', '"https://premiselabs.co/tortoise"')
+        noop_line = f"{indent}{name}=" + args.replace("|| true)", "|| :)")
+        # (body, the status-read line that body should present to the anchor)
+        cases = {
+            # a CONSISTENT rename of the whole body, not just the assignment line
+            "renamed": (body.replace(name, "PRODUCT_CODE"),
+                        f"{indent}PRODUCT_CODE={args}"),
+            "quoted": (body.replace(old, quoted_line), quoted_line),
+            "continued": (body.replace(old, continued_line), continued_line),
+            "url-as-literal": (body.replace(old, literal_line), literal_line),
+            "no-op-guard": (body.replace(old, noop_line), noop_line),
+        }
+        for label, (variant_body, expected) in cases.items():
+            assert expected != old, f"the {label} variant changed nothing — fix the test"
+            assert variant_body != body
+            got_old, got_indent, got_name = self._status_read_span(variant_body)
+            assert (got_old, got_indent) == (expected, indent), (
+                f"the {label} spelling of a CORRECT status read is refused or "
+                f"mis-span: expected {expected!r}, got {got_old!r} — the anchor has "
+                "been re-narrowed to a token, so a correct re-spelling of this "
+                "workflow would red a required check with an untrue message")
+            assert got_name == ("PRODUCT_CODE" if label == "renamed" else name)
+
     def test_the_stub_models_curls_write_out_so_a_stdout_capture_body_passes(
         self, tmp_path: Path,
     ) -> None:
@@ -19586,43 +19722,20 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         rewritten to that shape. It is CORRECT, so it must take the healthy path.
         """
         body = _deploy_step("Host preflight").get("run") or ""
-        # ⛔ ANCHORED ON WHAT THE LINE **IS**, NOT ON HOW IT IS SPELLED. Curl
-        # accepts `-oFILE`, `-soFILE`, `--output=FILE` and any argument order, and
-        # this stub models them, so an exact-line precondition reds a CORRECT
-        # re-spelling of the workflow with "this test would grade nothing" — which
-        # is false, the drive grades fine. That is the same false-RED class the
-        # stub already paid for once (measured there: `-o"$FILE"` redded three
-        # rows before the fused forms were parsed). The precondition is therefore
-        # semantic, and what gets rewritten is the span it matched.
-        match = re.search(r"(?m)^[ \t]*TARGET_CODE=\$\(curl[^\n]*\)[ \t]*$", body)
-        assert match is not None, (
-            "the `Host preflight` status read is no longer a `TARGET_CODE=$(curl "
-            "…)` assignment, so this test cannot find what it must rewrite — it "
-            "would otherwise patch a body it does not understand and grade "
-            f"nothing: {[ln for ln in body.splitlines() if 'TARGET_CODE' in ln or 'curl' in ln]!r}")
-        old = match.group(0)
-        # ⛔ THE REST OF THE PRECONDITION IS SEMANTIC, NOT SPELLING. The variant body
-        # below hardcodes this URL and relies on the retry loop's `|| true`, so both
-        # are asserted on the MATCHED line — and NOT the rest of its spelling, or a
-        # curl-legal re-spelling of the same request (`-oFILE`, `-soFILE`,
-        # `--output=FILE`, options after the URL, a deeper indent, `${VAR}`
-        # quoting) would red a drive that grades a CORRECT body: measured, all six
-        # of those spellings redded the exact-line pin this replaced while the body
-        # took the healthy path.
-        assert ('"$CANONICAL_PRODUCT_URL"' in old
-                or '"${CANONICAL_PRODUCT_URL}"' in old), (
-            "the `Host preflight` status read no longer names "
-            "`$CANONICAL_PRODUCT_URL`, so the variant body this test substitutes "
-            f"would fetch a different URL and grade nothing: {old!r}")
-        assert old.rstrip().endswith("|| true)"), (
-            "the `Host preflight` status read no longer ends in `|| true)`, which "
-            "the retry loop depends on — without it one failed attempt ends the "
-            f"step under `bash -e`: {old!r}")
+        # ⛔ ANCHORED ON WHAT THE LINE **IS**, NOT ON HOW IT IS SPELLED — see
+        # `_status_read_span`, which carries the measurements for the six curl-legal
+        # argument spellings AND the three correct-body spellings (renamed, quoted,
+        # continued) the token-pinned anchor refused. The precondition is semantic,
+        # and what gets rewritten is the span it matched — with the NAME and INDENT
+        # it found, so a consistently renamed body is still driven rather than
+        # patched into a body whose variable nothing reads.
+        old, indent, name = self._status_read_span(body)
         stdout_capture = (
-            "  _raw=$(curl -s --max-time 20 -w '\\n%{http_code}' "
-            "\"$CANONICAL_PRODUCT_URL\" || true)\n"
-            "  TARGET_CODE=\"${_raw##*$'\\n'}\"\n"
-            "  printf '%s' \"${_raw%$'\\n'*}\" > \"$ROOT_MARKER_FILE\"")
+            f"{indent}_write_out_raw=$(curl -s --max-time 20 "
+            "-w '\\n%{http_code}' \"$CANONICAL_PRODUCT_URL\" || true)\n"
+            f"{indent}{name}=\"${{_write_out_raw##*$'\\n'}}\"\n"
+            f"{indent}printf '%s' \"${{_write_out_raw%$'\\n'*}}\" "
+            "> \"$ROOT_MARKER_FILE\"")
         (tmp_path / "stdout-capture").mkdir()
         rc, out, env_text, _probes = self._run_step(
             body.replace(old, stdout_capture), self.PREFLIGHT_CONTRACT,
