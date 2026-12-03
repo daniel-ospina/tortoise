@@ -5631,10 +5631,12 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         "the adjective list is too wide" but "the left side was never bounded".
 
         ⛔ MUTANT: delete the `_CEILING_MARKER_ADJACENT.fullmatch(...)` arm of
-        `_ceiling_marker_governs` and SIX of these nine rows mint again — ⛔ not nine of nine,
-        and not "every other row in this file stays green", which an earlier cut claimed (#15045
-        review, P3, measured). The three that still refuse (`… 250 seats`, `… Ltd.`, `… Inc.`)
-        are refused by the value and predicate arms; four tests redden under the mutant, not one.
+        `_ceiling_marker_governs` and SIX rows mint again — out of the NINETEEN in
+        `NOT_GOVERNING`, not "these nine" and not "nine of nine", and not "every other row in this
+        file stays green", which earlier cuts claimed (#15045 review, P2/P3, measured). The
+        THIRTEEN that still refuse are spread across every arm: the extent bound (8-10 tokens),
+        the value arms, the closed participle list, and non-ASCII numerals. Four tests redden
+        under the mutant, not one.
         """
         demand = "Twelve people need access to the Acme licence."
         for ceiling in self.NOT_GOVERNING:
@@ -5775,11 +5777,12 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         named a DIFFERENT ceiling in the same sentence and the allocation became the ceiling.
 
         ⛔ MUTANT: remove `_CEILING_CARRIES_A_VALUE` from `_ceiling_marker_governs` and
-        SEVENTEEN of the twenty-five rows mint `12 > 8` again — ⛔ not all twenty-five, which the
-        previous cut of this paragraph claimed (#15045 review, P2, measured). The eight that
-        still refuse are all SIX TOKENS past the marker (`agreed by Acme Inc. at 20`,
-        `documented in the contract at 20`), so `_CEILING_TAIL_MAX_TOKENS` refuses them before
-        the value test is reached; three of those (`version 2.0`) are ALSO refused by
+        FIFTEEN of the twenty-five rows mint `12 > 8` again — ⛔ not twenty-five (an earlier cut),
+        and not seventeen (this paragraph's own previous cut), both measured wrong (#15045
+        review, P2). The TEN that still refuse are not one class: EIGHT are refused by
+        `_CEILING_TAIL_MAX_TOKENS` (they are 6-7 tokens past the marker) and TWO —
+        `increased to 20 later`, `purchased at 20` — by the closed PARTICIPLE list, at 4 and 3
+        tokens, so the extent bound never sees them. Three of the eight are also refused by
         `_CEILING_PREDICATE` on `is`/`was`.
 
         ⛔ AND THE MECHANISM THIS PARAGRAPH USED TO GIVE WAS FALSE: it said the `2.0` rows' tails
@@ -5904,13 +5907,29 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         earlier pins all had a lowercase or digit continuation (`Acme Inc. at`, `Ltd. does`,
         `Sched. 2`), so the uppercase continuation was the one spelling with no row.
 
-        The VALUE leg therefore reads the UNSLIT remainder (`rest`), which is what its own comment
-        already claimed; only the PREDICATE leg reads the sentence.
+        ⛔ THE SEAM NOW ASKS THE QUESTION THIS MODULE ALREADY ANSWERS (#15045 review, P1).
+        `_statement_prefix` reuses `_ABBREVIATIONS` / `_WORD_TOKEN_BEFORE` — the clause splitter's
+        own rule, with `Mr. Smith` pinned as NOT a boundary at `:4203` — instead of a second,
+        weaker one. Every abbreviation that ends in a LOWERCASE letter (`Mr.`, `Dr.`, `Ms.`,
+        `St.`, `Sched.`, `v.`) was in the hole the lookbehind left open, and four of them reached
+        this work as measured `12 > 8` fabrications that base is silent on.
 
-        ⛔ MUTANT: point the value leg back at `tail` and these three mint.
+        ⛔ MUTANT: drop the `_ABBREVIATIONS` lookup from `_statement_prefix` and the Mr./Dr./Ms./
+        St. rows below mint. ⚠️ An earlier cut of this docstring named "point the value leg at
+        `tail`" as the mutant — that was a NO-OP, because the value leg already reads `tail`; a
+        named mutant that cannot fail is the defect this file keeps recording.
+
+        ⚠️ NOT PINNED HERE: `Sched.`/`v.` are covered by the lexicon entries added for them, and
+        the extent bound refuses the longer designator spellings whatever the split does.
         """
         demand = "Twelve people need access to the Acme licence."
         for tail in (
+            "agreed by Mr. Smith, who set it at 20.",
+            "agreed by Dr. Jones at 20.",
+            "agreed by Ms. Lee at 20.",
+            "agreed with St. Albans Council at 20.",
+            "per Sched. Alpha, which sets 20 seats.",
+            "agreed in Acme v. Beta, which set it at 20.",
             "in Art. VI, which sets it at 20.",
             "per Sched. A, which states 20 seats.",
             "agreed by J. Smith, who set it at 20.",
@@ -5929,9 +5948,14 @@ class TestACeilingMarkerIsReadByAttachmentNotPunctuation:
         `held_pairs` then vetoes the extraction arm's own NAND and the conflict is recorded
         NOWHERE.
 
-        ⚠️ The rows stay within the extent bound; `as defined in the order form` is six tokens and
-        is therefore refused by `_CEILING_TAIL_MAX_TOKENS` — the documented fail-closed residual,
-        not a second defect. Seven of the eight measured spellings read; that one does not.
+        ⚠️ STATED RESIDUAL, and it is wider than an earlier cut of this paragraph admitted (#15045
+        review, P2): `_CEILING_TAIL_MAX_TOKENS` is FIVE, so every SIX-TOKEN member of this family
+        is refused — `as defined in the order form`, `as amended from time to time`, `as varied
+        from time to time`, `as amended by the order form` — and `as amended from time to time`
+        is the most boilerplate qualifier in the class. That is a real recall loss, measured
+        `base=FIRES / head=silent`, and it is the fail-closed direction this module prefers —
+        but it is a LOSS, not a non-event, and a wider grammar is the follow-up rather than
+        another word list.
 
         ⛔ MUTANT: drop `as` from `_CEILING_POSTMODIFIER` and all seven rows below go silent.
         """

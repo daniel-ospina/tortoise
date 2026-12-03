@@ -647,9 +647,13 @@ _CEILING_ADJECTIVAL = re.compile(
 #:     "The Acme licence has 8 seats reserved as the ceiling agreed by Acme Inc. at 20."
 #:     -> wrote `12 > 8`, on a sentence that states the ceiling is 20
 #:
-#: The test now reads the statement bounded by `_SENTENCE_END`, whose stop rule refuses an
-#: abbreviation period and a contract designator (`Sched. A`) structurally — so the
-#: version/abbreviation class is closed without a second abbreviation lexicon.
+#: The test now reads the statement bounded by `_statement_prefix`, which asks the SAME
+#: question the clause splitter already answers (`_is_boundary`: is this period an abbreviation,
+#: a dotted token, an initial?) plus one rule of its own — a stop ends the statement only before
+#: a CAPITALISED word or the end. ⛔ An earlier cut of this comment claimed the class was closed
+#: "without a second abbreviation lexicon"; it was not, and the lexicon it needed was already 700
+#: lines below it (`_ABBREVIATIONS`) — `Mr.`, `Dr.`, `St.` before a capitalised name all still
+#: wrote `12 > 8` until the seam was made to ask that same question.
 #:
 #: ⛔ AND A VALUE IS NOT ALWAYS DIGITS (#15045 re-review, P2): `at a hundred seats`, `agreed at a
 #: score`, `at a dozen seats`, `at XX seats`, `agreed at half the pool` all state a DIFFERENT
@@ -683,35 +687,63 @@ _CEILING_CARRIES_A_VALUE = re.compile(
     # case-insensitively, `[IVXLC]{1,6}` matches ordinary words — `civil` is `cIVIL` over
     # that set — so `as the ceiling agreed for civil works` refused a stated ceiling.
     r"|(?-i:\b[IVXLCDM]{2,}\b)"
+    # …or the LOWERCASE REDACTION of the same value (#15045 review, P3): `at xx seats` is
+    # `at XX seats` typed by someone who did not reach for the shift key, and it was the one
+    # spelling of the class that still granted (`12 > 8`, silent on base). Only a run of `x`
+    # is matched, so the case-sensitivity that `civil` forced above is untouched.
+    r"|\bxx+\b"
     # …or a NON-ASCII numeral (#15045 review, P1). `\d` matches Unicode decimal digits only, so
     # roman numerals (ⅩⅩ), superscripts (²⁰) and circled digits are number characters it does
     # not see — and each states a value exactly as `20` does. Measured: three rows granted and
     # wrote `12 > 8` where base is silent.
     r"|[\u00b2\u00b3\u00b9\u2070-\u2079\u2160-\u2188\u2460-\u24ff\u2776-\u2793]",
     re.IGNORECASE)
-#: ⛔ THE STATEMENT ABOUT THE MARKER ENDS AT A SENTENCE STOP, AND NEITHER AN ABBREVIATION
-#: NOR A CAPITALISED DESIGNATOR IS ONE (#15045 review, P1). The first cut split on the FIRST
-#: `[.!?]`, so `Acme Ltd. does not apply` / `Acme Inc., which the vendor withdrew` truncated
-#: the segment BEFORE the finite verb and `_CEILING_PREDICATE` — the guard that exists to
-#: refuse exactly that — never saw it. Narrowing the stop to "followed by an uppercase letter"
-#: fixed those two and left the rest of the class wide open: a contract DESIGNATOR is a
-#: capital letter too, so `per Sched. A, which the vendor withdrew` / `per Ex. A, which does
-#: not apply` still split and still wrote `12 > 8` (four measured rows, all silent on base).
+#: ⛔ THE ABBREVIATION RULE IS ALREADY IN THIS FILE — DO NOT WRITE A SECOND ONE (#15045
+#: review, P1). The seam that bounds the marker's statement needs "where does this sentence
+#: end", and the module has answered that for the clause splitter since #14978 round 29:
+#: `_ABBREVIATIONS` + `_ABBREV_MAX_CAPITALISED` + `_is_boundary`, `tests/…:4203` pinning
+#: `Mr. Smith` as NOT a boundary. The first cut of this seam re-implemented it with a lookbehind
+#: on a lone capital, which covered `J. Smith` and `Art. VI` and MISSED every abbreviation that
+#: ends in a lowercase letter — `Mr.`, `Dr.`, `Ms.`, `St.`, `Sched.` before a capitalised name:
 #:
-#: The stop is therefore a `.`/`!`/`?` followed by the END of the text or by a word that
-#: actually STARTS a sentence — an uppercase letter followed by a lowercase one. That is what
-#: makes `Sched. A,` and `Ltd. does` and `Inc., which` continue the statement, while
-#: `as the ceiling. The team is growing` and the OCR spelling `as the ceiling.The team is
-#: growing` both end it. No abbreviation lexicon, no designator lexicon; one rule.
-#: ⚠️ RESIDUAL, fail-closed: a sentence that begins with an ALL-CAPS acronym (`EU rules apply`)
-#: or a numeral is not detected as a stop, so the statement continues and a ceiling in it may
-#: be refused. Silence, not a wrong answer.
-#: ⛔ …AND AN INITIAL IS NOT A SENTENCE (#15045 review, P1): `J. Smith` is
-#: `[A-Z][a-z]`, so the stop fired and the value was cut away — `agreed by J. Smith, who set
-#: it at 20.` wrote `12 > 8` while its `Art. VI` sibling was already covered. The
-#: lookbehind refuses a stop whose preceding character is a lone capital, which is exactly
-#: an initial; `ceiling. The` is unaffected because the character before that stop is `g`.
-_SENTENCE_END = re.compile(r"(?<![A-Z])[.!?](?=\s*(?:$|[A-Z][a-z]))")
+#:     "…has 8 seats reserved as the ceiling agreed by Mr. Smith, who set it at 20."
+#:     "…agreed by Dr. Jones at 20."      "…with St. Albans Council at 20."
+#:     (all silent on base `de39a8bba55`, all wrote `12 > 8` at `9deab434c4`)
+#:
+#: `_statement_prefix` therefore asks the SAME question `_is_boundary` asks — is this period an
+#: abbreviation, a dotted token, an initial? — and keeps the one extra rule this seam needs: a
+#: stop ends the statement only before a capitalised word or the end of the text, so the OCR
+#: spelling `as the ceiling.The team` still ends it.
+def _statement_prefix(text: str) -> str:
+    """The statement about a marker: `text` up to its first real sentence end."""
+    for match in re.finditer(r"[.!?]", text):
+        window = text[max(0, match.start() - 48):match.start()]
+        token = _WORD_TOKEN_BEFORE.search(window)
+        if token is not None:
+            word = token.group(0)
+            # A DOTTED token (`U.S.`, `e.g.`) is never a sentence end — `_is_boundary`'s rule.
+            if "." in word:
+                continue
+            bare = word.strip(".")
+            # ⛔ THE VOCABULARY DECIDES FIRST, exactly as `_is_boundary` does: `Mr.`, `Dr.`,
+            # `Sched.`, `Inc.` are abbreviations whatever follows them.
+            if bare.lower() in _ABBREVIATIONS:
+                continue
+            # An unlisted SHORT CAPITALISED token (`Art.`, `Sched.`) needs its right-hand context,
+            # which is the test below; a single capital is an initial (`J. Smith`).
+            if bare[:1].isupper() and len(bare) == 1:
+                continue
+        following = text[match.end():].lstrip()
+        # A stop ends the statement only before a word that LOOKS like a sentence start — a
+        # capital followed by a lowercase letter (`The team`) — or at the end. ⛔ `following[:1]`
+        # .isupper() is too loose and was measured wrong: a contract DESIGNATOR (`per Sched. A,`)
+        # is a capital too, and admitting it truncated the statement at `per Sched` and
+        # fabricated `12 > 8`. The capital+lowercase test is what distinguishes a sentence start
+        # from a designator (`A`, `VI`) and it keeps the no-space OCR spelling
+        # `as the ceiling.The team` a real stop.
+        if not following or re.match(r"[A-Z][a-z]", following):
+            return text[:match.start()]
+    return text
 
 #: How many words the marker's own phrase may run to before the sentence must resolve.
 #: ⛔ A POSTMODIFIER IS A PHRASE, NOT A CLAUSE (#15045 review, P1). `_CEILING_PREDICATE` is a
@@ -825,14 +857,14 @@ def _ceiling_marker_governs(after: str) -> bool:
     # direction the bound was supposed to make impossible, and it is why the bound is the
     # sentence: it cannot cut a statement short, and a value stated late in its own sentence is
     # still its own value.
-    tail = _SENTENCE_END.split(rest, maxsplit=1)[0]
+    tail = _statement_prefix(rest)
     # ⛔ THE VALUE TEST READS THAT SAME SENTENCE-BOUNDED TAIL, NOT A CHARACTER WINDOW AND NOT AN
     # UNSLIT SLICE (#15045 review, P1 — and the earlier comment here claimed "one unsplit
     # window" while the code read the split product, which is the kind of doc/code divergence
     # that reads as coverage). An abbreviation (`Acme Inc.`, `Ltd.`, `per Sched. 2`) must not end
-    # the statement early, and it does not: `_SENTENCE_END` refuses to treat those periods — or a
-    # contract designator like `Sched. A` — as stops, so `tail` already carries the digit and the
-    # predicate past them. A value stated late in its OWN sentence is therefore visible, and a
+    # the statement early, and it does not: `_statement_prefix` refuses to treat those periods —
+    # or a contract designator like `Sched. A`, or an initial like `J. Smith` — as stops, so
+    # `tail` already carries the digit and the predicate past them. A value stated late in its OWN sentence is therefore visible, and a
     # value in a LATER sentence is not, which is the correct cut in both directions.
     # The marker is being given its OWN value here, so it is not describing the figure.
     if _CEILING_CARRIES_A_VALUE.search(tail):
@@ -1072,7 +1104,7 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *, index: int | None = 
             # and it was wrong in both directions: it admitted a foreign marker that happened to
             # land inside it and CUT OFF the value of a real one that did not. The question is
             # answered structurally instead — `_CEILING_MARKER_ADJACENT` requires the marker to
-            # be the complement of the grant, and `_SENTENCE_END` bounds the statement about it —
+            # be the complement of the grant, and `_statement_prefix` bounds the statement about it —
             # so distance no longer decides anything and the fabrications the window was tuned
             # to trade against are refused by construction.
             and not _ceiling_marker_governs(after)):
@@ -1352,6 +1384,12 @@ _ABBREVIATIONS = frozenset({
     "approx", "assn", "bros", "cf", "corp", "dept", "dr", "e.g", "esp", "est", "etc",
     "fig", "gov", "i.e", "inc", "incl", "jr", "ltd", "max", "min", "mr", "mrs", "ms",
     "no", "prof", "pty", "resp", "rev", "sen", "sr", "st", "univ", "us", "vs",
+    # ⛔ CONTRACT DESIGNATORS AND `v.` (#15045 review, P1): `per Sched. Alpha` and
+    # `Acme v. Beta` were split at the abbreviation, the value was cut away, and `12 > 8` was
+    # written on a sentence stating 20 — the same fail-open class as `Mr.`/`Dr.`, which this
+    # lexicon already carried. Adding them HERE rather than in the marker seam is the point:
+    # the clause splitter had the identical hole, so both seams are fixed by one entry.
+    "sched", "ex", "art", "para", "v",
 })
 #: A token at most this long that starts capitalised is an abbreviation (`Dept.`, `Inc.`).
 _ABBREV_MAX_CAPITALISED = 4
