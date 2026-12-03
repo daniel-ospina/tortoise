@@ -664,9 +664,12 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
             #     is the pattern's terminator;
             #   * `esac` TERMINATES the case only where a pattern LIST would START. As a LATER
             #     alternative it is a literal pattern: `bash -n -c 'case x in a|esac) echo ;;
-            #     esac'` is rc 0 and prints `E`, while `case x in esac|x) …` is rc 2 and
-            #     `case x in (esac) …` is rc 0 (#15098 review round 2, P2 — MEASURED: the
-            #     earlier "an ungrouped `esac` always closes" rule was FALSE on `a|esac)`);
+            #     esac'` is rc 0 and, EXECUTED, `bash -c 'case esac in a|esac) echo E ;; esac'`
+            #     prints `E` — while `case x in esac|x) …` is rc 2 and `case x in (esac) …` is
+            #     rc 0 (#15098 review round 2, P2 — MEASURED: the earlier "an ungrouped
+            #     `esac` always closes" rule was FALSE on `a|esac)`; #15067 review round 41,
+            #     P3 — MEASURED: an earlier version of THIS sentence attributed the `E` to a
+            #     `bash -n` run, which prints nothing, so the claim was false as written);
             #   * a `case` word in PATTERN position is a pattern too (`case x in a|case) …`,
             #     rc 0), so inside a pattern list neither `|` nor `;;` starts a COMMAND — it
             #     starts another PATTERN (#15098 review round 2, P2 — MEASURED: treating them
@@ -851,7 +854,7 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
     return None
 
 
-def _bash_code_text(line: str) -> str | None:
+def _bash_code_text(line: str, mid_word_before: bool = False) -> str | None:
     r"""`line` with `#` comments and quoted spans blanked out — the text bash TOKENIZES.
 
     ⛔ A QUOTED WORD IS NOT A RESERVED WORD, AND THIS IS WHAT THE SCAN RELIES ON
@@ -868,6 +871,17 @@ def _bash_code_text(line: str) -> str | None:
     is rc 0. The caller's message was corrected for exactly this reason; this sentence is
     the other half of the same claim.
     """
+    # ⛔ THE COMMENT CUT COMES FROM `_comment_start`, THE SAME AUTHORITY
+    # `_strip_trailing_comment` USES (#15067 review round 41, P0/A — MEASURED). Keeping a
+    # local copy of the rule here is what let the two lexers drift: this one cut at a `#`
+    # after ANY `)`, deleting an `if`/`fi` that bash tokenizes and hiding text the scan
+    # needed. An UNREADABLE line is `None` (the caller raises), which is the direction that
+    # cannot manufacture a GREEN.
+    _readable, _cut = _comment_start(line, mid_word_before)
+    if not _readable:
+        return None
+    if _cut is not None:
+        line = line[:_cut]
     out: list[str] = []
     i, n = 0, len(line)
     while i < n:
@@ -923,14 +937,6 @@ def _bash_code_text(line: str) -> str | None:
             out.append(" " * (j - i + 1))
             i = j + 1
             continue
-        # A `#` comments the rest of the line only when it BEGINS a word — otherwise it is
-        # part of a word (`${x#y}`, `$#`, `foo#bar`) and is code.
-        # ⛔ `)` TERMINATES A WORD TOO (#15067 review round 36, P1/A — MEASURED):
-        # `bash -c '(echo hi)# x; echo AFTER'` prints `hi` and NOT `AFTER`, so a `#` after
-        # `)` begins a comment. The set here drifted from bash's rule, and
-        # `_strip_trailing_comment` copies it.
-        if ch == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
-            break
         out.append(ch)
         i += 1
     return "".join(out)
@@ -1192,6 +1198,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     """
     out: list[tuple[int, str]] = []
     buf, start = "", None
+    _mid = False                     # carries bash's WORD state across a `\`+newline join
     for i, ln in enumerate(lines):
         if start is None:
             start = i
@@ -1219,7 +1226,7 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
         # RED reading (after the guard's `fi`, which the green path never reaches because it
         # `exit 0`s above) was enumerated into the arm and certified `outside == []` — GREEN —
         # while the RC=1 run's stub received `resolve --title t --why w` and the suite passed.
-        _piece, _cont2 = _continuation_piece(ln)
+        _piece, _cont2, _mid = _continuation_piece(ln, _mid)
         if _cont2:
             buf += _piece
             continue
@@ -1230,7 +1237,123 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     return out
 
 
-def _continuation_piece(ln: str) -> tuple[str, bool]:
+def _comment_start(ln: str, mid_word_before: bool = False) -> tuple[bool, int | None]:
+    r"""`(readable, index where bash's `#` COMMENT starts)` — ONE authority for both lexers.
+
+    ⛔ THE COMMENT RULE IS A WORD-START RULE, AND TWO SEPARATE MODELS OF IT DRIFTED (#15098
+    review round 4 / #15067 review round 40, P0/A — MEASURED, end-to-end). Measured with
+    `bash -c` as the oracle:
+
+        (echo hi)# x; echo AFTER          -> prints `hi` only: `#` IS a comment
+        $(true)#note ; echo AFTER         -> `#note: command not found`, then AFTER
+        echo $((1 << 2))#c ; echo AFTER   -> prints `4#c`: `#` is mid-word
+        f() { :; }#c ; echo AFTER         -> `#c` is a word, then the `;` runs AFTER
+
+    A `)` that closes `$( … )`/`$(( … ))` CONTINUES the word; a `)` that closes a BARE
+    subshell is an operator. Treating every `)` as a boundary cut the rest of the line —
+    on the enumeration path, before `_bash_code_text` — so
+    `: $(true)#note ; bash …/auto-file-issue.sh resolve --title t --why REDARM` reached
+    `_ledger_resolve_scan` with the resolve GONE (`outside == []` GREEN, the RC=1 run's stub
+    receiving it, the whole suite `171 passed`).
+
+    ⛔ AND THE WALK IS LINE-LOCAL, WHICH IS ONLY SOUND BECAUSE THE CALLER THREADS THE WORD
+    STATE ACROSS A CONTINUATION (#15098 review round 4, P0/A — MEASURED). Bash deletes
+    `\`+newline BEFORE tokenizing, so `: a\` + `#b ; echo MARK` prints `MARK` — the `#` is
+    mid-word, not a comment. Stripping each physical piece independently cut `#b …` away and
+    reported the red arm GREEN. `mid_word_before` is that carried state.
+
+    ⛔ A `case` INSIDE A SUBSTITUTION IS REFUSED, NOT GUESSED (#15098 review round 4, P0/A —
+    MEASURED). `$(case q in x) echo ;; esac)#tag ; echo MARK` prints `MARK` (the `#` is
+    mid-word), because the `)` at `x)` terminates a PATTERN and not the substitution. A
+    brace/paren counter cannot see that, and a counter's error here is a FALSE PASS in the
+    measured direction. `_parameter_expansion_end` models those phases for the EXTENT
+    question; rather than keep two phase machines that can drift, this returns
+    `(False, None)` — UNREADABLE — for a substitution containing `case`, and the callers fail
+    closed (the arm reader raises, the enumeration keeps the whole line). The checked-in step
+    has no `case` inside `$( … )` (measured), so this costs it nothing.
+    """
+    i, n = 0, len(ln)
+    mid = mid_word_before
+    stack: list[str] = []           # open `(` kinds, innermost last: "bare" | "dollar"
+    while i < n:
+        ch = ln[i]
+        if ch == "\\":                  # an escape is part of the word
+            i += 2
+            mid = True
+            continue
+        if ch == "$" and ln.startswith("${", i):
+            _end = _parameter_expansion_end(ln, i)
+            if _end is None:
+                return False, None
+            i = _end
+            mid = True
+            continue
+        if ch == "$" and ln.startswith("$((", i):
+            stack.extend(["dollar", "dollar"])
+            i += 3
+            mid = False
+            continue
+        if ch == "$" and ln.startswith("$(", i):
+            stack.append("dollar")
+            i += 2
+            mid = False
+            continue
+        if ch == "`":
+            j = i + 1
+            while j < n:
+                if ln[j] == "\\":
+                    j += 2
+                    continue
+                if ln[j] == "`":
+                    break
+                j += 1
+            if j >= n:
+                return False, None
+            i = j + 1
+            mid = True
+            continue
+        if ch in "'\"":
+            _ansi = ch == "'" and i > 0 and ln[i - 1] == "$"
+            j = i + 1
+            while j < n:
+                if ln[j] == "\\" and (_ansi or ch == '"'):
+                    j += 2
+                    continue
+                if ln[j] == ch:
+                    break
+                j += 1
+            if j >= n:
+                return False, None
+            i = j + 1
+            mid = True
+            continue
+        if ch == "#" and not mid:
+            return True, i
+        if ch == "(":
+            stack.append("bare")
+            i += 1
+            mid = False
+            continue
+        if ch == ")":
+            _kind = stack.pop() if stack else "bare"
+            i += 1
+            mid = _kind == "dollar"     # a substitution's `)` continues the word
+            continue
+        if stack and stack[-1] == "dollar" and not mid and (ch.isalpha() or ch == "_"):
+            j = i
+            while j < n and (ln[j].isalnum() or ln[j] == "_"):
+                j += 1
+            if ln[i:j] == "case":
+                return False, None      # pattern phases: refuse rather than guess
+            i = j
+            mid = True
+            continue
+        mid = ch not in " \t;&|"     # a separator ends the word, anything else starts it
+        i += 1
+    return True, None
+
+
+def _continuation_piece(ln: str, mid_word_before: bool = False) -> tuple[str, bool, bool]:
     r"""`(this line's CODE, does it continue onto the next physical line)`.
 
     ⛔ BASH'S RULE, MEASURED, AND THE THREE SHAPES THE OLD TEST GOT WRONG (#15067 review
@@ -1252,107 +1375,31 @@ def _continuation_piece(ln: str) -> tuple[str, bool]:
     BLOCK). So: cut the unquoted `#` comment first, then require an ODD run of backslashes
     as the last character of what remains.
     """
-    code = _strip_trailing_comment(ln)
+    code = _strip_trailing_comment(ln, mid_word_before)
+    _mid_after = bool(code) and code[-1] not in " \t;&|"
     run = len(code) - len(code.rstrip("\\"))
     if run and run % 2 == 1:
-        return code[:-1], True
-    return code, False
+        return code[:-1], True, _mid_after
+    return code, False, _mid_after
 
 
-def _strip_trailing_comment(ln: str) -> str:
-    r"""`ln` with an unquoted `#` comment removed (quote- and escape-aware, one line).
+def _strip_trailing_comment(ln: str, mid_word_before: bool = False) -> str:
+    r"""`ln` with an unquoted `#` comment removed — ONE lexer, via `_comment_start`.
 
-    `#` starts a comment only at the beginning of a WORD (`bash(1)`: "a word beginning with
-    `#` causes that word and all remaining characters on that line to be ignored"), so
-    `${V#x}`, `a#b` and a `#` inside quotes are not comments.
+    ⛔ THIS FUNCTION AND `_bash_code_text` MUST AGREE ABOUT WHERE A COMMENT STARTS (#15067
+    review round 39, P1/A — MEASURED, end-to-end). They model different questions — this one
+    cuts, that one blanks — but they decide "is this `#` a comment" with the SAME rule, so
+    the rule lives in `_comment_start` and neither re-spells it. When they drifted, a red-arm
+    line lost its substrate call before the scan ever saw it and the red arm read GREEN.
+
+    An UNREADABLE line is returned WHOLE rather than cut: keeping text bash may ignore can
+    only add needles (the enumeration then reds, the closed direction), while guessing a cut
+    is how the resolve disappeared.
     """
-    _q = ""
-    _i = 0
-    _mid_word = False               # is the next character INSIDE a word bash has started?
-    _stack: list[str] = []          # open `(` kinds: see the `)` branch below
-    while _i < len(ln):
-        _ch = ln[_i]
-        if _q:
-            if _ch == "\\" and _q == '"':
-                _i += 2
-                continue
-            if _ch == _q:
-                _q = ""
-            _i += 1
-            continue
-        if _ch == "\\":
-            _i += 2
-            _mid_word = True            # an escaped character is part of the word
-            continue
-        if _ch in "\"'":
-            # ⛔ `$'…'` IS ANSI-C QUOTING AND ITS BACKSLASH ESCAPES (#15067 review round 36,
-            # P2/B — MEASURED). Modelling it as a plain `'…'` span truncated
-            # `echo $'it\'s # not a comment'` at the `#`, handing the reader a line with an
-            # UNMATCHED QUOTE — a false BLOCK on an artifact `bash -n` accepts, and a
-            # regression against the physical-line reader, which blanked it correctly.
-            _ansi = _ch == "'" and _i > 0 and ln[_i - 1] == "$"
-            _j = _i + 1
-            while _j < len(ln):
-                if _ansi and ln[_j] == "\\":
-                    _j += 2
-                    continue
-                if ln[_j] == _ch:
-                    break
-                _j += 1
-            _i = _j + 1
-            _mid_word = True            # `"abc"#x` is one word: `#` is not a comment
-            continue
-        # ⛔ A `#` INSIDE `${…}` IS NOT A COMMENT, AND THE TWO LEXERS MUST AGREE (#15067
-        # review round 39, P1/A — MEASURED, end-to-end). `bash -c 'x=; echo "[${x:- # hi}]"'`
-        # prints `[ # hi]`. This function cut at that `#` anyway, and it runs BEFORE
-        # `_bash_code_text` on the enumeration path, so
-        # `: ${x:- # } ; bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM`
-        # reached `_ledger_resolve_scan` with the resolve GONE: `outside == []` GREEN while the
-        # RC=1 stub received `resolve --title t --why REDARM`.
-        if _ch == "$" and ln.startswith("${", _i):
-            _exp = _parameter_expansion_end(ln, _i)
-            if _exp is None:
-                return ln                   # cannot segment it: hand the line over whole
-            _i = _exp
-            _mid_word = True            # `${x}#y` is one word
-            continue
-        # ⛔ `)` IS A WORD BOUNDARY ONLY WHEN IT CLOSES A BARE SUBSHELL (#15098 review round
-        # 4 / #15067 review round 40, P0/A — MEASURED, end-to-end). The character-class test
-        # above treats `(`/`)` as word breaks always, but a `)` that closes `$( … )` or
-        # `$(( … ))` CONTINUES the word, so a `#` right after it is not a comment. Measured
-        # with `bash -c` as the oracle:
-        #     (echo hi)# x; echo AFTER        -> prints `hi` only: `#` IS a comment
-        #     $(true)#note ; echo AFTER       -> `#note: command not found`, then AFTER
-        #     echo $((1 << 2))#c ; echo AFTER -> prints `4#c`: `#` is mid-word
-        # Cutting at that `#` dropped everything after it — on the enumeration path, before
-        # `_bash_code_text` — so `: $(true)#note ; bash …/auto-file-issue.sh resolve --title
-        # injected --why REDARM` reached `_ledger_resolve_scan` with the resolve GONE:
-        # `outside == []` GREEN, the RC=1 stub receiving the resolve, and the whole suite
-        # `171 passed`.
-        if _ch == "#" and not _mid_word and (_i == 0 or ln[_i - 1] in " \t;&|()"):
-            return ln[:_i]
-        if _ch == "$" and ln.startswith("$((", _i):
-            _stack.extend(["dollar", "dollar"])
-            _mid_word = False
-            _i += 3                     # past `$((` — both parens are pushed
-            continue
-        if _ch == "$" and ln.startswith("$(", _i):
-            _stack.append("dollar")
-            _mid_word = False
-            _i += 2                     # past `$(`
-            continue
-        if _ch == "(":
-            _stack.append("bare")
-            _mid_word = False
-            _i += 1
-            continue
-        if _ch == ")":
-            _mid_word = bool(_stack) and _stack.pop() == "dollar"
-            _i += 1
-            continue
-        _mid_word = _ch not in " \t;&|"   # a separator ends the word, anything else starts it
-        _i += 1
-    return ln
+    _readable, _cut = _comment_start(ln, mid_word_before)
+    if not _readable or _cut is None:
+        return ln
+    return ln[:_cut]
 
 
 def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tuple[int, int, int]]]]:
@@ -1377,11 +1424,12 @@ def _step_logical_spans(lines: list[str]) -> list[tuple[int, int, str, list[tupl
     """
     out: list[tuple[int, int, str, list[tuple[int, int, int]]]] = []
     buf, segs, first, last = "", [], None, None
+    _mid = False                     # carries bash's WORD state across a `\`+newline join
     for i, ln in enumerate(lines):
         if first is None:
             first = i
         last = i
-        _code_piece, _cont = _continuation_piece(ln)
+        _code_piece, _cont, _mid = _continuation_piece(ln, _mid)
         if _cont:
             piece = _code_piece
             segs.append((len(buf), len(buf) + len(piece), i))
@@ -9808,6 +9856,81 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             assert _bash_code_text(_line) is not None, (
                 f"a `bash -n`-clean line must be READABLE, not refused: {_line!r}")
 
+    def test_a_comment_after_a_continuation_is_not_a_comment(self):
+        r"""⛔ BASH JOINS BEFORE IT TOKENIZES, SO THE WORD STATE CROSSES THE JOIN (#15098
+        review round 4, P0/A — MEASURED, end-to-end).
+
+        Measured: `printf ': a\\\n#b ; echo MARK\n' | bash` prints `MARK` — the `#` is
+        MID-WORD, because bash deleted the `\`+newline first. Stripping each physical piece
+        independently saw a line starting with `#`, cut it, and the enumeration lost
+        everything after it:
+
+            : a\
+            #b ; bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM
+
+        gave `outside == []` GREEN, the RC=1 run's stub receiving `resolve --title t --why
+        REDARM`, and the whole suite `174 passed`. `_continuation_piece` now carries the word
+        state into the next piece and both joiners thread it.
+        """
+        _code, _cont, _mid = _continuation_piece("          : a\\")
+        assert (_cont, _mid) == (True, True), (
+            "the piece continues AND ends inside a word — that state must reach the next one")
+        assert _strip_trailing_comment("#b ; echo MARK", mid_word_before=True) == (
+            "#b ; echo MARK"), "a `#` that CONTINUES a word is not a comment"
+        assert _strip_trailing_comment("#b ; echo MARK") == "", (
+            "at a real line start the same `#` IS a comment")
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant.insert(_end + 1, "  : a\\")
+        mutant.insert(
+            _end + 2,
+            "#b ; bash .github/scripts/auto-file-issue.sh resolve --title t --why REDARM "
+            "|| true")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            f"a red-arm resolve hidden behind a `#` that continues a word: {outside!r}")
+
+    def test_a_case_inside_a_substitution_is_refused_not_guessed(self):
+        r"""⛔ A `case` INSIDE `$( … )` MAKES THE `)` AMBIGUOUS — REFUSE (#15098 review round
+        4, P0/A — MEASURED, end-to-end).
+
+        Measured: `bash -c ': $(case q in x) echo ;; esac)#tag ; echo MARK'` prints `MARK` —
+        the `)` at `x)` terminates a PATTERN, so the `)` after `esac` is the substitution's
+        and the `#` after it is MID-WORD. A paren counter pops at `x)`, finds an empty stack
+        at `esac)`, calls the `#` a comment and cuts:
+
+            : $(case q in x) echo ;; esac)#tag ; bash …/auto-file-issue.sh resolve --title t --why REDARM
+
+        gave `outside == []` GREEN, the RC=1 stub receiving the resolve, and `174 passed`.
+        `_parameter_expansion_end` models those phases for the EXTENT question; rather than
+        run two phase machines that can drift, the comment scanner REFUSES the line: the arm
+        reader raises and the enumeration keeps the whole line — both fail closed. The
+        checked-in step has no `case` inside `$( … )` (measured: 0 lines).
+        """
+        _line = "  : $(case q in x) echo ;; esac)#tag ; echo MARK"
+        assert _comment_start(_line) == (False, None), (
+            "a `case` inside a substitution must be refused, not counted")
+        assert _bash_code_text(_line) is None, (
+            "the arm reader must fail closed on it, never guess a comment cut")
+        assert _strip_trailing_comment(_line) == _line, (
+            "the enumeration keeps the whole line: extra needles can only RED it")
+        assert _strip_trailing_comment("  : $(true)#note ; resolve") == (
+            "  : $(true)#note ; resolve"), (
+            "a substitution WITHOUT `case` is decided exactly, not refused")
+        script = _script()
+        lines = script.splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        mutant = list(lines)
+        mutant.insert(
+            _end + 1,
+            "  : $(case q in x) echo ;; esac)#tag ; bash .github/scripts/auto-file-issue.sh "
+            "resolve --title t --why REDARM")
+        _, outside = _ledger_resolve_scan("\n".join(mutant))
+        assert outside, (
+            f"a red-arm resolve hidden behind a `#` after a `case` substitution: {outside!r}")
+
     def test_a_hash_after_a_substitution_is_not_a_comment(self):
         r"""⛔ `)` CLOSES A WORD WHEN IT CLOSES A SUBSTITUTION (#15098 review round 4 /
         #15067 review round 40, P0/A — MEASURED, end-to-end).
@@ -9839,6 +9962,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "a `#` after a function body's `}` is mid-word")
         assert _strip_trailing_comment("  echo $((1+2)) # c") == "  echo $((1+2)) ", (
             "after a SPACE the `#` is a comment again")
+        # ⛔ AN ESCAPE IS PART OF THE WORD TOO (#15067 review round 41, P2/B — MEASURED: the
+        # assignment was graded by no row, and deleting it flips six shapes to a cut).
+        # `bash -c ': \;#tag ; echo MARK'` prints MARK.
+        assert _strip_trailing_comment("  : \\;#tag ; echo MARK") == (
+            "  : \\;#tag ; echo MARK"), "an escaped `;` does not end the word"
         script = _script()
         lines = script.splitlines()
         _start, _end = _green_arm_line_span(lines)
@@ -9923,6 +10051,11 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         of the expansion is read as code — the direction that can synthesise a closer. The
         expectation below is the whole expansion blanked.
         """
+        # ⛔ `$((` INSIDE A PATTERN OPENS TWO LEVELS (#15067 review round 41, P2/B —
+        # MEASURED: ungraded, and load-bearing).
+        _arith = "  : ${x:-$(case q in $((1+1))) echo } ;; esac)}"
+        assert _parameter_expansion_end(_arith, 4) == _arith.rindex("}") + 1, (
+            "`$((` in a pattern opens two levels; a flat count ends at its first `)`")
         _pat = "  : ${x:-$(case q in $(x)) echo } ;; esac)}"
         assert _parameter_expansion_end(_pat, 4) == _pat.rindex("}") + 1, (
             "a `$(` used AS A PATTERN is a real substitution: bash ends the expansion at "
