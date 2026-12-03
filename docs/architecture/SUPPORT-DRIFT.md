@@ -405,7 +405,7 @@ says *"nothing moved"* while the business changed.
    rather than renumber a live target into the source slot and invert the arrow (`ep.py:2348-2369`). ⛔ **All
    three qualifiers are load-bearing.** A mutual `<->` operator — `IMPL`'s absent-direction default, the shape a
    bare `sdk._create_operator("IMPL", src, targets)` writes (`create_operator` is **retired** on the SDK surface —
-   `sdk_retired.py:249` → `link_entities` — and the private writer, `sdk.py:29295-29299`, is what actually lands
+   `sdk_retired.py:249` → `link_entities` — and the private writer, `sdk.py:29329-29333`, is what actually lands
    it) — has no direction to invert and simply renumbers 2-of-3 live
    inputs: it runs, with **no record at all**. And **one** legacy `idx`-less input edge stands the guard down
    entirely, so the factor RUNS with a survivor renumbered into the source slot (`audit.py`'s measured note: 3

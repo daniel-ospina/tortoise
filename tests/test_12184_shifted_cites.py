@@ -180,7 +180,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # ⛔ Review cycle 2 (P1): these were RE-POINTED and left with no content pin, so a one-line
     # regression shipped green — MEASURED by mutating each destination by one line and watching the
     # whole suite stay at `31 passed`. A re-point nobody grades is the `#13854` class this file exists for.
-    (_INDEX, 'sdk.py:22368', _SDK, 22368, '"stats": _capture_stats_with_step_witness('),
+    (_INDEX, 'sdk.py:22402', _SDK, 22402, '"stats": _capture_stats_with_step_witness('),
     (_SUBSTRATE, 'opening `:38244`', _SDK, 38244, "def record_decision(self, approver_id: str, artifact_id: str,"),
     # ⛔ ADOPTED at the `origin/main` rebase (`#14416`'s fold): `main` added this row for the `:Source`
     # line BETWEEN the two `opening` defs, after a merge resurrected the `+21`-era siblings
@@ -231,9 +231,9 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # tokens and still hold. They are the SAME `sdk.py` pair `00_index.md` and
     # `ENTITY-VERDICT-BANDS.md` each cite, plus the merge call below it; re-resolved at this head
     # before being restored, not assumed.
-    ("docs/00_index.md", '`sdk.py:28931` at this head', _SDK, 28931, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
-    ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28931`), so any non-NULL', _SDK, 28931, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
-    ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29295`', _SDK, 29295, "result = apply_entity_merge("),
+    ("docs/00_index.md", '`sdk.py:28965` at this head', _SDK, 28965, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    ("docs/architecture/ENTITY-VERDICT-BANDS.md", '(`sdk.py:28965`), so any non-NULL', _SDK, 28965, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    ("docs/architecture/ENTITY-VERDICT-BANDS.md", 'called at `sdk.py:29329`', _SDK, 29329, "result = apply_entity_merge("),
     # --- tortoise/entity_verdict.py — the THIRD address for that same D-1 filter line, and the one
     # `docs/00_index.md:122` hands the reader ("the bullet is `entity_verdict.py:43`"). It carried
     # `sdk.py:28635`, which names the filter at NO head measured here: `28870` on the revision BEFORE
@@ -246,7 +246,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # cite's own sentence is not about.
     # Corrected in the same commit that re-points its two siblings; pinned here for the reason the rows
     # above exist — a re-pointed cite with no row reds nothing and ships green.
-    (_EV, '`sdk.py:28931`', _SDK, 28931, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
+    (_EV, '`sdk.py:28965`', _SDK, 28965, "WHERE n.dedup_candidate = true AND n.dedup_reviewed IS NULL"),
     # ⛔ AND THE SAME FILE'S SECOND `sdk.py` ADDRESS, three paragraphs down: the merge verb's own
     # survivor-rejection sentence cited `sdk.py:28759`, which at this head is a line of
     # `_dedup_content_candidates`'s docstring about `fold_allowed` (the pre-merge base's `:28759`,
@@ -254,7 +254,7 @@ _PINS: tuple[tuple[str, str, str, int, str], ...] = (
     # The statement that HONOURS a named survivor is
     # `if not rejected or str(pair["survivor_id"]) in rejected:` inside `_approve_entity_merge`, and it
     # is graded here by content so the pair of cites in this file cannot rot apart again.
-    (_EV, '`sdk.py:29290`', _SDK, 29290, 'if not rejected or str(pair["survivor_id"]) in rejected:'),
+    (_EV, '`sdk.py:29324`', _SDK, 29324, 'if not rejected or str(pair["survivor_id"]) in rejected:'),
     # --- docs/plans/2026-09-25-4997-vector-index-parity.md — the reader table cites
     # `hosted_backup.py:2732` for `_index_has_is_operator()`, and that document had NO pin at all,
     # so nothing would have reddened the next rotation of it. ⛔ RE-DERIVED BY CONTENT at the
