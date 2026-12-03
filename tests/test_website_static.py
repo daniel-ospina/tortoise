@@ -16700,6 +16700,16 @@ def _region_spans(text: str) -> list[tuple[str, int, int, int, int]]:
 #: `test_the_style_element_holding_the_fix_must_be_able_to_apply` and
 #: `test_a_tag_shaped_token_in_css_or_rcdata_text_is_not_a_tag`.
 
+#: A TAG OPENER inside a prelude — `<name` or `</name`, but NOT `<!` (#15049
+#: review 33, finding 1). A `<noscript><style>`-prefixed prelude is an invalid
+#: selector-list an engine drops WHOLE, and `_css_specificity` would count those
+#: tokens as TYPE selectors and let the phantom out-specify a live rule. `<!` is
+#: deliberately EXEMPT: the no-`<style>` fallback walks a whole page-shaped
+#: buffer, whose first characters are `<!doctype html>` before the first real
+#: selector — refusing that would RED a legitimate fixture (#15096's own
+#: `_markup_prelude` pin).
+_MARKUP_IN_PRELUDE_RE = re.compile(r"<(?:[A-Za-z]|/)")
+
 #: A character an engine will not accept UNESCAPED in a selector: any whitespace
 #: outside CSS Syntax 3 §3.3's set (U+00A0, U+000B, U+2003, U+2028, U+3000 …)
 #: plus the C0 controls. Such a selector is INVALID as a whole — Chrome's
@@ -16892,6 +16902,19 @@ def _hero_video_rules(
             # quote-aware variant because that variant would need its own
             # measurement pass against a real engine, and this direction cannot
             # ship a crop. No page carries it; the doctrine is fails-closed.
+            # ⛔ A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+            # review 33, finding 1, MEASURED). With an UNCLOSED `<style>` (a
+            # truncated deploy) the tail is that sheet's CSS, and a `<noscript>
+            # <style>` token sequence inside it is an invalid selector-list that
+            # an engine drops — but `_css_specificity` counts `noscript` and
+            # `style` as TYPE selectors, so the phantom ranked `(1, 1, 2)` and
+            # OUT-SPECIFIED the page's live `#video:fullscreen` `(1, 1, 0)`:
+            # `contain` was certified while Chrome computes `cover` (the row
+            # PASSED, measured end to end). The `;` and raw-`!` arms below are the
+            # same family; #15096's own doctrine already states the rule — "a
+            # prelude that still carries markup is not a selector".
+            if _MARKUP_IN_PRELUDE_RE.search(prelude):
+                continue
             if ";" in prelude:
                 # ⛔ AND A SKIPPED ARTEFACT IS REPORTED, NOT SWALLOWED (#15068
                 # fix lane, MEASURED — see `_unmodelled_nesting_preludes`).
@@ -18504,7 +18527,15 @@ def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
 
 
 #: A `<style …>` element: group 1 is the opening tag's attributes, group 2 its
-#: contents. Used to ask the `media` question about the RIGHT stylesheet.
+#: contents.
+#:
+#: ⛔ NOT THE HOLDER PATH ANY MORE (#15049 review 33, finding 2). The `media`
+#: question is answered from `_region_spans`' own bounds
+#: (`_style_elements_holding_hero_fullscreen`), because this regex needs a
+#: `</style>` and so silently drops an UNCLOSED sheet. Its only remaining CODE
+#: use is a test fixture (`test_the_page_row_accepts_an_unrelated_media_sheet`);
+#: do not read this comment as the mechanism that refuses a conditional holder —
+#: that is `_region_spans` plus `_media_attribute_value_if_conditional`.
 #:
 #: ⛔ THE ATTRIBUTE GROUP IS QUOTE-AWARE (#15049 review 21-22, measured).
 #: `([^>]*)` cannot hold a `>` inside a quoted value, and a real defect lies in
@@ -18867,8 +18898,14 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
         # regex it replaced captured them. The tag name is taken from the same
         # pattern that produced the region, so its end is the name's end.
         region_match = _REGION_OPEN_RE.match(opener)
-        attrs = (opener[region_match.end(1):-1] if region_match is not None
-                 else opener[1:].split(None, 1)[0].rstrip(">"))
+        # The opener WAS produced by this pattern at this offset, so the match
+        # cannot be None — and the fallback this used to carry was a silent
+        # false PASS (it sliced the tag NAME into `attrs`, which erases a
+        # `media`/`type` condition; #15049 review 33, finding 3). An assertion
+        # states the invariant instead of guessing a wrong answer.
+        assert region_match is not None, (
+            f"region opener {opener!r} did not re-match its own pattern")
+        attrs = opener[region_match.end(1):-1]
         if any(before <= start < after for before, after in inert + script):
             continue
         if any(content_start <= brace < content_end for brace in braces):
@@ -20937,6 +20974,35 @@ class TestHeroVideoFullscreenLetterboxes:
             "contain", None), (
                 "the over-block mirror: a `;` in the quoted attribute dropped "
                 "the sheet's first rule, so a correct page REDded.")
+
+    def test_a_prelude_carrying_markup_is_not_a_selector(self):
+        r"""A prelude with a `<` in it is not a selector, and must not rank.
+
+        ⛔ A MARKUP-CARRYING PRELUDE OUT-SPECIFIED THE LIVE RULE (#15049 review
+        33, finding 1, MEASURED). With an UNCLOSED `<style>` — a truncated
+        deploy — the tail is that sheet's CSS, and `<noscript><style>` inside it
+        is an invalid selector-list an engine drops WHOLE (the repo's own
+        recorded standard). `_css_specificity` nevertheless counts `noscript`
+        and `style` as TYPE selectors, so the phantom ranked `(1, 1, 2)` against
+        the page's live `#video:fullscreen` `(1, 1, 0)` and beat it: `contain`
+        was certified while Chrome computes `cover` — the row PASSED end to end
+        over the live crop. The `;` and raw-`!` arms beside it are the same
+        family; #15096's own doctrine states the rule this pins.
+        """
+        live = ("#video:fullscreen{object-fit:cover;background:#000}"
+                "#video:-webkit-full-screen{object-fit:cover;background:#000}")
+        phantom = ("#video:fullscreen{object-fit:contain;background:#000}"
+                   "#video:-webkit-full-screen{object-fit:contain;background:#000}")
+        page = ("<style>" + live + "<noscript><style>" + phantom
+                + '</video></div>\n<div class="frame">'
+                '<video id="video" playsinline></video></div>')
+        assert _fullscreen_object_fit_declarations(page)[":fullscreen"] == (
+            "cover", None), (
+                "a `<noscript><style>`-prefixed phantom rule was CREDITED as "
+                "coverage and out-specified the page's live `cover`. Every "
+                "engine drops that rule (an invalid selector-list), so the crop "
+                "ships while the guard reports the letterbox. A prelude that "
+                "still carries markup is not a selector.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
