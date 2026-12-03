@@ -3108,6 +3108,65 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheFourteenthReviewRound:
+    """#14978 round-38 review — the role test's WINDOW was unscoped.
+
+    One root, two mint faces, and two conflicts lost to the narrowing: a pool noun anywhere in
+    96 characters licensed the figure, so a subordinate clause could make a demand the ceiling."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    DEMAND = "The team needs 25 people."
+
+    def test_a_pool_noun_in_an_unrelated_clause_governs_nothing(self) -> None:
+        """P1 — `licence` in a subordinate clause skipped the passive-grant veto.
+
+        `The licence terms say the auditors are allocated 8 seats.` wrote `12 > 8` while
+        8 + 12 = 20 <= the declared 20; the same sentence without the pool noun abstained.
+        """
+        for allocation in ("The licence terms say the auditors are allocated 8 seats.",
+                           "Under the policy the auditors are allocated 8 seats."):
+            assert check_pair(allocation, "The team needs 12 people.",
+                              constraints=[self.CAP]) is None, allocation
+        # ⛔ and the pool as the pre-copula subject is still the ceiling
+        assert check_pair("The vendor licence is allocated 20 seats.", self.DEMAND,
+                          constraints=[self.CAP]) is not None
+
+    def test_a_noun_in_a_previous_clause_does_not_govern_this_number(self) -> None:
+        """P1 — `The licence review concluded, and 12 seats are required.` became a ceiling."""
+        for demand in ("The licence review concluded, and 12 seats are required.",
+                       "After the meeting, 12 seats are required."):
+            assert check_pair(demand, "Fifteen people need access.",
+                              constraints=[self.CAP]) is None, demand
+        # ⛔ the appositive and the noun-verb spellings stay inside the window
+        for capacity in ("For the vendor licence, 20 seats.",
+                         "The vendor licence caps at 20 seats.",
+                         "Vendor licence capacity: 20 seats."):
+            assert check_pair(capacity, self.DEMAND, constraints=[self.CAP]) is not None, capacity
+
+    def test_a_demand_is_summed_per_unit_so_a_real_conflict_stays_monotone(self) -> None:
+        """P2 — abstaining on a MIXED-unit side lost the conflict `25 seats` states alone."""
+        assert check_pair("The licence is 20 seats.", "The team needs 25 seats.",
+                          constraints=[self.CAP]) is not None
+        for demand in ("The team needs 25 seats and the auditors need 30 people.",
+                       "The team needs 25 seats, and one person is on leave."):
+            assert check_pair("The licence is 20 seats.", demand,
+                              constraints=[self.CAP]) is not None, demand
+        # ⛔ one fact in two spellings still counts ONCE
+        assert check_pair("The vendor licence is 20 seats.",
+                          "The team needs 18 seats for 18 people.",
+                          constraints=[self.CAP]) is None
+
+    def test_over_is_a_floor_only_when_it_governs_the_number(self) -> None:
+        """P2 — the prefix vocabulary applied postfix made a PERIOD word a floor."""
+        assert check_pair("The vendor licence is 20 seats over three years.", self.DEMAND,
+                          constraints=[self.CAP]) is not None
+        for floor in ("The vendor licence is 20 seats or more.",
+                      "The vendor licence is 20 seats and up.",
+                      "The vendor licence is at least 20 seats."):
+            assert check_pair(floor, self.DEMAND, constraints=[self.CAP]) is None, floor
+
+
 class TestTheThirteenthReviewRound:
     """#14978 round-37 review — six fixes, each one line away from a case round 36 pinned.
 

@@ -395,10 +395,22 @@ _BENEFICIARY_BEFORE = re.compile(
 #: ⛔ PREFIX *AND* POSTFIX (#14978 review round 36, P1): *"20 seats or more"*, *"or greater"*,
 #: *"and up"*, *"upwards"*, *"from 20 seats"* are the same floor as *"at least 20 seats"*, and
 #: reading only the prefix minted `25 > 20` on a capacity that is asserted to be >= 20.
-_LOWER_BOUND_MARK = re.compile(
+#: ⛔ THE TWO POSITIONS HAVE DIFFERENT VOCABULARIES (#14978 review round 38, P2): applying
+#: the PREFIX list to the postfix window made `over` — a period word — mark a real ceiling as
+#: a floor, so *"20 seats over three years"* abstained on a genuine `25 > 20`. `over`,
+#: `more than` and `from` govern the number when they PRECEDE it; after it, only the
+#: "or more"-family does.
+_LOWER_BOUND_PREFIX = re.compile(
     r"\b(?:at\s+least|minimum\s+of|minimum|more\s+than|greater\s+than|no\s+fewer\s+than"
-    r"|over|in\s+excess\s+of|starting\s+at)\b|\bfrom\s*$"
-    r"|(?:or\s+(?:more|greater|above)|and\s+up\b|upwards?\b)",
+    r"|over|in\s+excess\s+of|starting\s+at)\b|\bfrom\s*$",
+    re.IGNORECASE)
+_LOWER_BOUND_POSTFIX = re.compile(
+    r"^[\s,;:]*_?(?:or\s+(?:more|greater|above|higher)|and\s+up\b|upwards?\b|or\s+so\b)",
+    re.IGNORECASE)
+#: Kept for the callers that only ask "is this a floor somewhere" (the sumBound leg never
+#: consults it — a lower bound there is monotone, which is why this is capacity-leg only).
+_LOWER_BOUND_MARK = re.compile(
+    rf"(?:{_LOWER_BOUND_PREFIX.pattern})|(?:{_LOWER_BOUND_POSTFIX.pattern})",
     re.IGNORECASE)
 #: ⛔ A PASSIVE GRANT IS AN ALLOCATION **OF THE POOL'S SUBJECT IS A BENEFICIARY** (#14978
 #: review rounds 36 and 37). *"The auditors are allocated 8 seats."* satisfied `are` in
@@ -449,6 +461,11 @@ _CAPACITY_NOUN_AFTER = re.compile(
 _POOL_NOUN = (
     r"licen[cs]es?|contract|plan|tier|allotment|seating|agreement|pool|allowance|quota"
     r"|entitlement|subscription|membership|package|bundle|commitment|reservation")
+#: ⛔ A NOUN IN A PREVIOUS CLAUSE CANNOT GOVERN THIS NUMBER (#14978 review round 38, P1).
+_CLAUSE_CONNECTIVE = re.compile(
+    r"[,;:]\s*(?:and|but|or|so|yet|which|while|because|although|though|after|before|when"
+    r"|if|since|as|who|where|that)\b",
+    re.IGNORECASE)
 _POOL_SUBJECT = re.compile(rf"\b(?:{_POOL_NOUN})\b", re.IGNORECASE)
 _SUBJECT_BEFORE = re.compile(
     rf"(?:\b(?:{_POOL_NOUN})\b\s*[\(\-,;:]?\s*$|\b(?:{_POOL_NOUN})\s+of\s*$)",
@@ -469,8 +486,9 @@ def _capacity_is_floor_bounded(text: str, quantity: Quantity) -> bool:
     start = haystack.find(quantity.verbatim)
     if start < 0:
         return False
-    return bool(_LOWER_BOUND_MARK.search(haystack[:start][-96:])
-                or _LOWER_BOUND_MARK.search(haystack[start + len(quantity.verbatim):][:48]))
+    return bool(_LOWER_BOUND_PREFIX.search(haystack[:start][-96:])
+                or _LOWER_BOUND_POSTFIX.match(
+                    haystack[start + len(quantity.verbatim):][:48]))
 
 
 def _quantity_is_capacity(text: str, quantity: Quantity, *,
@@ -498,14 +516,22 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *,
     before = haystack[:start]
     after = haystack[start + len(quantity.verbatim):]
     # A FLOOR bounds the ceiling from BELOW, so it can never be exceeded by a demand.
-    if not ignore_floor and (_LOWER_BOUND_MARK.search(before[-96:])
-                             or _LOWER_BOUND_MARK.search(after[:48])):
+    if not ignore_floor and (_LOWER_BOUND_PREFIX.search(before[-96:])
+                             or _LOWER_BOUND_POSTFIX.match(after[:48])):
         return False
     if _DEMAND_BEFORE.search(before[-96:]):
         return False
-    if _PASSIVE_GRANT_BEFORE.search(before[-96:]) and not (
-            _CAPACITY_NOUN.search(before[-96:]) or _POOL_SUBJECT.search(before[-96:])):
-        return False
+    # ⛔ THE POOL NOUN MUST BE THE PRE-COPULA SUBJECT (#14978 review round 38, P1). A
+    # plain `search` over 96 characters found a pool noun in an UNRELATED clause —
+    # *"The licence terms say the auditors are allocated 8 seats."* — and skipped this veto,
+    # so an ALLOCATION to the auditors (8 + 12 = 20 <= bound 20) became the ceiling and
+    # wrote a NAND. The noun has to GOVERN the figure, so it is matched at the END of the
+    # head that precedes the grant.
+    grant = _PASSIVE_GRANT_BEFORE.search(before[-96:])
+    if grant:
+        head = before[-96:][:grant.start()]
+        if not re.search(rf"\b(?:{_POOL_NOUN})\b(?:\s+\w+){{0,1}}\s*$", head, re.IGNORECASE):
+            return False
     # ⛔ *"20 seats FOR THE WHOLE TEAM"* is not a per-beneficiary allocation (#14978 review
     # round 36, P2): the forward test demoted it, losing a real `25 > 20` — the mirror of
     # the rule added one round earlier. A whole-pool quantifier is capacity evidence.
@@ -513,9 +539,19 @@ def _quantity_is_capacity(text: str, quantity: Quantity, *,
         return False
     if _BENEFICIARY_AFTER.match(after[:64]) and not _WHOLE_POOL_AFTER.match(after[:64]):
         return False
-    return bool(_CAPACITY_BEFORE.search(before[-96:])
+    # ⛔ AND A NOUN IN A PREVIOUS CLAUSE CANNOT GOVERN THIS ONE (#14978 review round 38, P1):
+    # *"The licence review concluded, and 12 seats are required."* became a ceiling of 12
+    # because `licence` was somewhere in the window. The window is cut at a coordinating or
+    # subordinating boundary, which is a clause boundary — while the `For the vendor
+    # licence, 20 seats.` appositive (a comma, no connective) stays inside it.
+    governed = before[-96:]
+    cut = 0
+    for boundary in _CLAUSE_CONNECTIVE.finditer(governed):
+        cut = boundary.end()
+    governed = governed[cut:]
+    return bool(_CAPACITY_BEFORE.search(governed)
                 or _CAPACITY_AFTER.match(after[:64])
-                or _CAPACITY_NOUN.search(before[-96:])
+                or _CAPACITY_NOUN.search(governed)
                 or _CAPACITY_NOUN_AFTER.match(after[:64])
                 or _SUBJECT_BEFORE.search(before[-96:]))
 
@@ -2533,23 +2569,39 @@ def _declared_verdict(spec: Any, a: str, b: str,
                 q.unit == unit and _capacity_is_floor_bounded(b, q)
                 and _quantity_is_capacity(b, q, ignore_floor=True) for q in qb):
             return None
-        # ⛔ ONE DEMAND SPELLED IN BOTH UNITS IS ONE DEMAND (#14978 review round 37, P1):
+        # ⛔ ONE DEMAND SPELLED IN BOTH UNITS IS ONE DEMAND (#14978 review round 37, P1) —
+        # BUT A SIDE'S GROUPS ARE STILL MONOTONE (#14978 review round 38, P2).
         # `capacity_by_unit` declares the two units the SAME pool, so *"18 seats for 18
         # people"* — which `extract_quantities` reads as `[(18,'seat'), (18,'person')]` —
-        # was summed to `36 > 20` and written. A demand side spanning both units is one
-        # fact in two spellings, so the leg abstains, exactly as it does on a disjunction.
-        if (len({q.unit for q in dem_b}) > 1) or (len({q.unit for q in dem_a}) > 1):
-            return None
+        # was summed to `36 > 20` and written. Abstaining on the WHOLE side then lost real
+        # conflicts: *"25 seats and 30 people"* went silent although 25 alone exceeds 20 and
+        # an extra term can only make it worse. So each unit is totalled on its own and the
+        # LARGEST group is compared — one fact in two spellings counts once, and a
+        # dimension that exceeds the ceiling on its own still decides.
+        def _worst_group(quantities: list[Quantity]) -> Quantity | None:
+            """The largest SINGLE-UNIT total on a side.
+
+            The mapped units are 1:1 by declaration (`capacity_by_unit` carries unit names
+            and no factor), so group totals are comparable and the largest decides.
+            """
+            if not quantities:
+                return None
+            groups: dict[str, list[Quantity]] = {}
+            for quantity in quantities:
+                groups.setdefault(quantity.unit, []).append(quantity)
+            return max((_side_total(group, unit_) for unit_, group in groups.items()),
+                       key=lambda quantity: quantity.value)
+
         if cap_a and not cap_b:
             if len(dem_b) > 1 and _disjunctive(b):
                 return None
             cap_q = _side_total(cap_a, unit)
-            dem_q = _side_total(dem_b, dem_b[0].unit) if dem_b else None
+            dem_q = _worst_group(dem_b)
         elif cap_b and not cap_a:
             if len(dem_a) > 1 and _disjunctive(a):
                 return None
             cap_q = _side_total(cap_b, unit)
-            dem_q = _side_total(dem_a, dem_a[0].unit) if dem_a else None
+            dem_q = _worst_group(dem_a)
         elif not cap_a and not cap_b and (dem_a or dem_b):
             # Neither side states the capacity: the DECLARATION supplies the ceiling,
             # which is exactly why the bound belongs to the pack and not to the text.
@@ -2570,7 +2622,7 @@ def _declared_verdict(spec: Any, a: str, b: str,
             _dem_side = dem_a + dem_b
             if len(_dem_side) > 1 and _disjunctive(a, b):
                 return None
-            dem_q = _side_total(_dem_side, _dem_side[0].unit)
+            dem_q = _worst_group(_dem_side)
         else:
             return None
         if dem_q is None:
