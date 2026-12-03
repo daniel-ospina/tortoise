@@ -3108,6 +3108,44 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheSeventeenthReviewRound:
+    """#14978 round-41 review — one demand event is the unit, and a citation is not a wrapper.
+
+    Round 40 keyed the mapped-unit dedupe on five prepositions, so the SAME fact abstained as
+    `12 seats for 12 people` and wrote `24 > 20` as `Twelve people need twelve seats`; and it
+    merged two demands whenever an attribution marker fell between them, including one that
+    introduced a NEW claim."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat", capacity_by_unit={"seat": "person"})
+    CEILING = "The acme enterprise plan is 20 seats."
+
+    def test_one_demand_event_counts_once_whatever_the_join_word(self) -> None:
+        """P1 — the JOIN WORD decided a mint: `for` abstained, every other spelling wrote 24."""
+        for demand in ("The team needs 12 seats for 12 people.",
+                       "The team of 12 people needs 12 seats.",
+                       "Twelve people need twelve seats.",
+                       "The team needs 12 seats and 12 people.",
+                       "The team needs 12 seats (12 people).",
+                       "The team needs 12 seats for 12 people, and the auditors need 3 people."):
+            assert check_pair(self.CEILING, demand,
+                              constraints=[self.CAP]) is None, demand
+        # ⛔ and one event OVER the ceiling still decides
+        assert check_pair(self.CEILING,
+                          "The team needs 18 seats for 18 people, and the auditors need 3 people.",
+                          constraints=[self.CAP]) is not None
+
+    def test_a_citation_that_introduces_a_new_claim_is_not_a_restatement(self) -> None:
+        """P2 — `, and per the CFO the BERLIN office needs 12 seats` collapsed into the first."""
+        assert check_pair(self.CEILING,
+                          "The London office needs 12 seats, and per the CFO the Berlin "
+                          "office needs 12 seats.", constraints=[self.CAP]) is not None
+        # ⛔ the same subject under the same citation IS a restatement
+        assert check_pair(self.CEILING,
+                          "The London office needs 12 seats, and per the CFO the London "
+                          "office needs 12 seats.", constraints=[self.CAP]) is None
+
+
 class TestTheSixteenthReviewRound:
     """#14978 round-40 review — the two guards added one round earlier, each keyed wrongly.
 

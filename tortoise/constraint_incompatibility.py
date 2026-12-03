@@ -368,6 +368,12 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
 #: *"…and according to the CFO 12 seats are needed"*. The capacity leg's restatement guard
 #: is keyed on this rather than on token containment, because the share leg's containment
 #: test does not fire on an attribution wrapper.
+#: ⛔ ONE DEMAND EVENT IS ONE CLAIM (#14978 review round 41, P1): the predicates that make a
+#: second number a SECOND demand rather than the same fact spelled in the other unit.
+_DEMAND_PREDICATE = re.compile(
+    r"\b(?:need|needs|needed|require|requires|required|demand|demands|demanded|consume"
+    r"|consumes|used|uses|expect|expects|expected)\b",
+    re.IGNORECASE)
 _ATTRIBUTION = re.compile(
     r"\b(?:according\s+to|per\s+the|as\s+(?:the\s+)?\w+\s+(?:said|noted|reported|stated)"
     r"|reports?|states?|confirms?)\b",
@@ -2713,7 +2719,24 @@ def _declared_verdict(spec: Any, a: str, b: str,
                     # *"Management reports that the team needs 12 seats, and the auditors
                     # need 12 seats."* collapsed two DISTINCT demands and lost a real
                     # `24 > 20`. Only a marker BETWEEN the two occurrences merges them.
-                    if _ATTRIBUTION.search(haystack[low:high]):
+                    between = haystack[low:high]
+                    marker = _ATTRIBUTION.search(between)
+                    if marker:
+                        # ⛔ …AND IT MUST NOT INTRODUCE A NEW CLAIM (#14978 review round 41,
+                        # P2). *"…, and per the CFO the BERLIN office needs 12 seats"* has the
+                        # marker between the two occurrences and is still a SECOND demand, so
+                        # a marker alone collapsed a real `24 > 20`. A marker followed by its
+                        # own active demand clause is a restatement only when that clause
+                        # repeats the first one's subject.
+                        after_marker = between[marker.end():]
+                        if _DEMAND_BEFORE.search(after_marker):
+                            first_clause = haystack[max(0, low - 60):low]
+                            subjects = re.findall(
+                                r"\b(?:the|a|an|our|its|their|his|her)\s+\w+",
+                                first_clause, re.IGNORECASE)
+                            if not subjects or subjects[-1].lower() not in after_marker.lower():
+                                break
+                    if marker:
                         merged = True
                         break
                 if not merged:
@@ -2734,6 +2757,14 @@ def _declared_verdict(spec: Any, a: str, b: str,
                 return quantities
             haystack = _digitise(text or "")
             spans = _reading_spans(text, quantities)
+            # ⛔ THE DEMAND EVENT, NOT THE JOIN WORD (#14978 review round 41, P1). Round 40
+            # keyed the drop on five prepositions, so the SAME one demand abstained as
+            # *"12 seats for 12 people"* and wrote `24 > 20` as *"Twelve people need twelve
+            # seats"* / *"the team of 12 people needs 12 seats"* / *"12 seats and 12 people"*.
+            # The construction is "one demand event over one pair of numbers", so the test is
+            # whether a SECOND demand predicate governs the later twin: none in between, or a
+            # side carrying only one demand, means one event.
+            predicates = len(_DEMAND_PREDICATE.findall(haystack))
             dropped: set[int] = set()
             for i, (quantity, at) in enumerate(zip(quantities, spans, strict=True)):
                 if at < 0:
@@ -2742,9 +2773,14 @@ def _declared_verdict(spec: Any, a: str, b: str,
                     if (i == j or j in dropped or other_at < 0
                             or other.unit == quantity.unit or other.value != quantity.value):
                         continue
+                    if other_at <= at + len(quantity.verbatim):
+                        continue  # earlier -> later only; the reverse pair is the same fact
                     between = haystack[at + len(quantity.verbatim):other_at]
-                    if re.fullmatch(r"\s*(?:for|per|across|of|among)\s+(?:\w+\s+){0,2}", between):
-                        dropped.add(j)
+                    if _DEMAND_PREDICATE.search(between) and predicates > 1:
+                        # a SECOND demand event between them, on a side that states more
+                        # than one — the two numbers are two demands, not one fact
+                        continue
+                    dropped.add(j)
             return [q for k, q in enumerate(quantities) if k not in dropped]
 
         def _worst_group(quantities: list[Quantity]) -> Quantity | None:
