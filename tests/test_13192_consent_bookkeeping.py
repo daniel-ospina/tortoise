@@ -260,17 +260,23 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         stripped = lines[j].strip()
         if not stripped or stripped.startswith("#"):
             continue
-        # A ONE-LINE `if …; fi` opens and closes on the same physical line, so it is
-        # neutral; counting its `if` without its `fi` made the arm unreadable (#15022
-        # review cycle 13, P3 — MEASURED: a named assertion, never a wrong span).
-        # `fi)` is a `case` PATTERN, not the keyword (#15022 review cycle 13, P3 —
-        # MEASURED: it truncated the arm and red the pin with a diagnosis that was false
-        # about the artifact).
-        if re.match(r"if\b", stripped) and re.search(r";\s*fi\b", stripped):
+        # ⛔ THE GRAMMAR THIS SCAN READS IS THE GRAMMAR STATED HERE, AND IT IS NOT ALL OF
+        # BASH (#15022 review cycle 15, P3 — MEASURED, `bash -c` as the primary source).
+        # A one-line `if … ; fi` and `if … & fi` both open AND close on one physical line,
+        # so each is neutral; counting the `if` without the `fi` made the arm unreadable.
+        # The separator set is `;` and `&` because BOTH are legal (`bash -c 'if true;
+        # then echo y & fi'` prints `y`, rc 0): a `;`-only test raised "has no closing
+        # `fi`" on the `&` shape — a diagnosis measurably FALSE about that artifact, and
+        # a regression against the pre-cycle-14 word-level test it replaced.
+        #
+        # A `case` PATTERN is not the keyword: `fi )`, `fi|other)` and `if)` are patterns,
+        # so a `fi` line must be `fi` plus an optional `; …` or `# …`, and an OPENER must
+        # be `if` followed by whitespace or end-of-line. Anything else (`fi && true`,
+        # `fi 2>/dev/null` — both legal closers in bash) is NOT read: the scan raises the
+        # named assertion below rather than spanning wrongly. That is the fail-closed
+        # direction and it is graded by row (h1d), not asserted in this comment.
+        if re.match(r"if\b", stripped) and re.search(r"(?:;|&)\s*fi\b", stripped):
             continue
-        # `fi )` and `fi|other)` are legal `case` PATTERNS, not the keyword: a real `fi`
-        # line carries nothing but `fi`, an optional `; …` and an optional comment
-        # (#15022 review cycle 14, P3 — MEASURED: the pattern form truncated the arm).
         if re.match(r"if(?=\s|$)", stripped):
             depth += 1
         elif re.fullmatch(r"fi\s*(?:;.*|#.*)?", stripped):
@@ -3283,6 +3289,75 @@ class TestARedReadingStillFailsLoudly:
             "a live resolve in the RED arm was counted INSIDE a green arm whose guard line "
             "alone was re-indented +2 — a false PASS on the exact hazard this pin "
             f"refuses. Got: {h1b_outside!r}")
+
+        # ---- (h1c) the ARM-SPAN GRAMMAR, graded on every shape it tolerates -----------
+        # ⛔ A TOLERANCE GRADED BY NOTHING IS THE CLASS THIS FILE FORBIDS (#15022 review
+        # cycle 15, P2 — MEASURED). The scan tolerates five shapes the checked-in arm does
+        # not contain, and every one of them truncates or widens the arm when its
+        # tolerance is dropped. Reverting each tolerance left the suite at `40 passed`
+        # because no crafted arm carried the shape — so each shape below is inserted into
+        # the REAL arm and the SHIPPED span is asserted unmoved.
+        #
+        # The discrimination is by construction, not by a parallel re-derivation: the
+        # assertion calls `_green_arm_line_span` itself, so deleting the tolerance (or
+        # narrowing it, as `;`-only was) makes that call raise or return a moved span on
+        # exactly this input. Measured reversals, one at a time: `(?:;|&)` -> `;` reds the
+        # `&` row; the one-line skip deleted reds the `;` row; `fi` fullmatch -> `fi\b`
+        # reds all three `case` rows; `if(?=\s|$)` -> `if\b` reds the `if)` row.
+        for _label, _shape in (
+            ("a one-line `if …; fi`",
+             ['if [ -n "${title:-}" ]; then echo wire; fi']),
+            ("a one-line `if … & fi`",
+             ['if [ -n "${title:-}" ]; then echo wire & fi']),
+            ("a `case` pattern spelled `fi )`",
+             ['case "${VERDICT:-x}" in', '  fi ) echo wire ;;', '  * ) : ;;', 'esac']),
+            ("a `case` pattern spelled `fi|other)`",
+             ['case "${VERDICT:-x}" in', '  fi|other) echo wire ;;', '  * ) : ;;', 'esac']),
+            ("a `case` pattern spelled `if)`",
+             ['case "${VERDICT:-x}" in', '  if) echo wire ;;', '  * ) : ;;', 'esac']),
+        ):
+            _shaped = (list(lines[:guard_start + 1])
+                       + ["  " + _s for _s in _shape]
+                       + list(lines[guard_start + 1:]))
+            _expected = (guard_start, guard_end + len(_shape))
+            _got = _green_arm_line_span(_shaped)
+            assert _got == _expected, (
+                f"{_label} INSIDE the green arm moved the derived span — the tolerance "
+                f"that keeps that shape neutral is gone, so the arm now truncates (a "
+                f"false BLOCK) or widens over the red reading (a false PASS): "
+                f"{_got} != {_expected}")
+            # …and the arm it derived still TELLS the red reading apart from the green one:
+            # a live resolve after the derived end is OUTSIDE, and the arm's own entry
+            # points are INSIDE.
+            _live = "\n".join(
+                [*_shaped[:_got[1] + 1],
+                 f'resolve_ledger "crafted" "after {_label}"',
+                 *_shaped[_got[1] + 1:]]) + "\n"
+            _crafted_at = _got[1] + 1        # 0-based index of the appended line
+            _in, _out = _ledger_resolve_scan(_live)
+            assert any(_label in _t for _i, _t in _out), (
+                f"a live resolve written after an arm containing {_label} was not "
+                f"reported OUTSIDE it — the span this row grades is not the span the "
+                f"scan uses. Got outside={_out!r}")
+            assert _crafted_at not in _in, (
+                f"the crafted resolve for {_label} was also counted INSIDE the arm — "
+                f"the two readings must partition, and an entry point counted on both "
+                f"sides means the arm boundary is wrong. Got inside={_in!r}")
+
+        # ---- (h1d) a closer this scan cannot read fails LOUDLY, and says why -----------
+        # ⛔ THE FAIL-CLOSED DIRECTION, GRADED (#15022 review cycle 15, P3 — MEASURED).
+        # `if …; fi && echo done` and `if …; fi 2>/dev/null` are legal bash that DO close
+        # the block (`bash -c 'if true; then echo y; fi && echo done'` -> `y`, `done`), but
+        # this scan reads only `fi`, an optional `; …` and an optional `# …`. It therefore
+        # cannot know such a line closes the arm — and it RAISES instead of spanning
+        # wrongly. The row grades the raise, so the restricted grammar is measured rather
+        # than claimed in a comment: widening the grammar silently would red this row, and
+        # so would a change that returned a WRONG span instead of raising.
+        for _closer in ("fi && echo done", "fi 2>/dev/null"):
+            _loud = [ln if i != guard_end else " " * (len(ln) - len(ln.lstrip())) + _closer
+                     for i, ln in enumerate(lines)]
+            with pytest.raises(AssertionError, match="has no closing"):
+                _green_arm_line_span(_loud)
 
         # (h2) the WRAPPED `\`-continuation spelling outside the guard. Row (b) appends an
         # UNWRAPPED call, so it cannot see `_step_logical_lines` failing to join
