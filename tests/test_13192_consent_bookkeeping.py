@@ -116,9 +116,10 @@ def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
       ledger-resolve entry point sits inside the green arm", a diagnosis measurably FALSE
       about that artifact.
 
-    A brace walk is immune to both, and it is what this file ALREADY trusted at
-    `test_a_BROKEN_LOG_STREAM_still_leaves_a_green_reading_green`; this helper is now its
-    ONLY implementation, so the two cannot diverge (#15022 review cycle 4, P3). It is exact
+    A brace walk is immune to both, and a brace walk is what this file ALREADY trusted on
+    `origin/main` — `test_a_broken_log_stream_cannot_abort_the_green_arm`, the arm this diff
+    converted; that walk is now this helper's ONLY implementation, so the two cannot
+    diverge (#15022 review cycle 4, P3). It is exact
     on this function because EVERY brace in `resolve_ledger`'s body belongs to a balanced
     `${…}` expansion — `${line//$'\r'/}` (twice: once in code and once inside a `#`
     comment), `${line//'##['/'# #['}`, `${line#::error::}`, `${line}` and `${rc}`.
@@ -126,8 +127,8 @@ def _bash_fn_char_span(text: str, name: str) -> tuple[int, int]:
     Residual, stated rather than hidden: an UNBALANCED brace inside a quoted string or a
     `#` comment would fool the walk, and one of the pairs above does sit inside a comment
     — it is balanced, which is why the walk survives it. A future UNBALANCED one is caught
-    loudly: a mis-derived span makes the extraction arms fail `bash -n` rather than pass
-    silently.
+    loudly: a mis-derived span leaves an extraction arm running a fragment, so it fails with
+    a bash syntax error or a named assertion rather than passing silently.
     """
     # ⛔ THE DEFINITION IS NOT FOUND ON A COMMENT LINE (#15022 review cycle 8, P2 —
     # MEASURED). `text.find(f"{name}() {{")` matched a doc COMMENT naming the signature
@@ -281,10 +282,19 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
     return out
 
 
-# The two spellings of a ledger-resolve entry point. The script path may be QUOTED
-# (`"…/auto-file-issue.sh" resolve`), so the needle is a PATTERN, not a substring (#15022
-# review cycle 8, P1 — MEASURED: the substring form missed a live red-arm resolve).
-_RESOLVE_NEEDLE = re.compile(r"""auto-file-issue\.sh["']?\s+resolve|resolve_ledger""")
+# The spellings of a ledger-resolve entry point. `resolve_ledger` is the helper; the other is
+# the substrate CLI. Either the script PATH or the VERB may be quoted, split or expanded, so
+# the needle is a PATTERN with optional quote characters inside the verb, not a substring
+# (#15022 review cycle 8, P1 — MEASURED: a bare-path/bare-verb substring missed
+# `…/auto-file-issue.sh "resolve"` and `res"olve"`, so a live red-arm resolve read GREEN).
+#
+# ⛔ RESIDUAL, DECLARED RATHER THAN HIDDEN: a verb held in a VARIABLE
+# (`v=resolve; bash …/auto-file-issue.sh "$v"`) leaves no literal `resolve` on the call line,
+# so only dataflow analysis would see it; the same is true of a path held in a variable. Those
+# spellings are #15023's scope. Everything spelled with literal characters — quoted, split or
+# bare, on either side — is covered, and `test_the_red_arm_scan_is_graded_on_crafted_inputs`
+# grades that claim.
+_RESOLVE_NEEDLE = re.compile(r"""auto-file-issue\.sh.*?\bres["']?olve\b|resolve_ledger""")
 
 
 def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str]]]:
@@ -339,14 +349,17 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
         # file's own style is dense with comments naming `resolve_ledger`.
         if norm.startswith("#"):
             continue
-        # ⛔ A QUOTED SCRIPT PATH IS THE SAME INVOCATION (#15022 review cycle 8, P1 —
-        # MEASURED). `bash ".github/scripts/auto-file-issue.sh" resolve` closes the quote
-        # before the space, so a LITERAL `auto-file-issue.sh resolve` substring missed a
-        # live red-arm resolve: the artifact resolved the ledger while a MISMATCH was live
-        # and the pin reported GREEN — the exact #2140 hazard it exists to refuse.
-        # Residual, stated rather than hidden: a path held in a VARIABLE (`bash "$S"
-        # resolve`) carries no `auto-file-issue.sh` text on the call line, so only a
-        # dataflow analysis would see it. The literal and quoted forms are covered.
+        # ⛔ A QUOTED PATH OR A QUOTED VERB IS THE SAME INVOCATION (#15022 review cycle 8,
+        # P1 — MEASURED). `bash ".github/scripts/auto-file-issue.sh" resolve` closes the
+        # quote before the space, and `bash …/auto-file-issue.sh "resolve"` quotes the verb
+        # itself; the substrate dispatches on `$1`, so quoting changes nothing at runtime
+        # (`.github/scripts/auto-file-issue.sh` → `local cmd="${1:-}"` … `case "$cmd" in
+        # file|resolve)`). A needle that required the verb BARE certified GREEN on artifacts
+        # that resolved the ledger while a MISMATCH was live — the exact #2140 hazard this
+        # pin exists to refuse. The needle now tolerates a quote on either side and inside
+        # the verb.
+        # Residual, declared at `_RESOLVE_NEEDLE`: a path or verb held in a VARIABLE needs
+        # dataflow, is #15023's scope, and is not claimed here.
         if not _RESOLVE_NEEDLE.search(norm):
             continue
         if def_first <= i < def_last or (i == def_last and close_line_inert):
@@ -2706,8 +2719,8 @@ class TestARedReadingStillFailsLoudly:
         So the derivation is graded HERE, on crafted copies of the real step — the same
         remedy `test_the_normalisation_reaches_what_it_claims_to_close` applies to
         `_plain()`. Each crafted input reds the PRE-FIX derivation and greens the shipped
-        one; the legacy expression is evaluated in-row so the discrimination is
-        demonstrated rather than asserted.
+        one; the per-row notes mark where the PRE-FIX expression IS evaluated in-row, so
+        the discrimination is demonstrated rather than asserted.
         """
         script = _script()
         lines = script.splitlines()
@@ -3065,6 +3078,35 @@ class TestARedReadingStillFailsLoudly:
         assert any("auto-file-issue.sh" in t for _, t in m_outside), (
             "a LIVE resolve with a QUOTED script path was not recognised — a literal "
             f"substring needle is hidden by the closing quote. Got: {m_outside!r}")
+
+        # ---- (m2) a QUOTED or SPLIT VERB is the same invocation -------------------------
+        # The substrate dispatches on `$1` (`.github/scripts/auto-file-issue.sh`: `local
+        # cmd="${1:-}"` … `case "$cmd" in file|resolve)`), so `"resolve"` and `res"olve"`
+        # resolve the ledger exactly as `resolve` does. Fixing only the QUOTED PATH left
+        # these invisible: MEASURED before this row, all three read GREEN (#15022 review
+        # cycle 9, P2 — the direction this file calls unacceptable).
+        for spelling in (
+            'bash .github/scripts/auto-file-issue.sh "resolve" --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh res"olve" --title x --why y',
+            "bash .github/scripts/auto-file-issue.sh 'resolve' --title x --why y",
+        ):
+            _, m2_outside = _ledger_resolve_scan(script + "\n" + spelling + "\n")
+            assert any("auto-file-issue.sh" in t for _, t in m2_outside), (
+                "a LIVE red-arm resolve spelled with a quoted/split VERB was not "
+                f"recognised, so the pin reports GREEN on it: {spelling!r}. "
+                f"Got: {m2_outside!r}")
+
+        # …and each row DISCRIMINATES: the PRE-FIX needle (bare verb required) misses the
+        # spelling, so restoring it reds HERE even if the scan is otherwise untouched.
+        legacy_needle = re.compile(
+            r"""auto-file-issue\.sh["']?\s+resolve|resolve_ledger""")
+        for spelling in (
+            'bash .github/scripts/auto-file-issue.sh "resolve" --title x --why y',
+            'bash .github/scripts/auto-file-issue.sh res"olve" --title x --why y',
+            "bash .github/scripts/auto-file-issue.sh 'resolve' --title x --why y",
+        ):
+            assert not legacy_needle.search(spelling), (
+                f"the PRE-FIX needle also matches {spelling!r} — this row grades nothing")
 
         # ---- (n) a DOC COMMENT spelling the signature is not the definition ------------
         # `# resolve_ledger() { } wraps the substrate call` is the natural way to document a
