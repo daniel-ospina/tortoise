@@ -216,7 +216,7 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
     start = starts[0]
     indent = len(lines[start]) - len(lines[start].lstrip())
     end = next((j for j in range(start + 1, len(lines))
-                if lines[j].strip() == "fi"
+                if re.fullmatch(r"fi\b.*", lines[j].lstrip())
                 and len(lines[j]) - len(lines[j].lstrip()) == indent), None)
     assert end is not None, (
         f"the green arm's `{_GREEN_ARM_GUARD}` at line {start + 1} has no closing `fi` at "
@@ -285,6 +285,12 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     calls: list[tuple[int, str]] = []
     for i, text in _step_logical_lines(lines):
         norm = " ".join(text.split())
+        # ⛔ A COMMENT RESOLVES NOTHING (#15022 review cycle 6, P2 — MEASURED). Counting a
+        # `#` line as an entry point is a false BLOCK on a semantics-free edit (adding a
+        # doc comment), with a diagnosis asserting a live hazard that does not exist — this
+        # file's own style is dense with comments naming `resolve_ledger`.
+        if norm.startswith("#"):
+            continue
         if "auto-file-issue.sh resolve" not in norm and "resolve_ledger" not in norm:
             continue
         if def_first <= i < def_last or (i == def_last and close_line_inert):
@@ -2822,20 +2828,30 @@ class TestARedReadingStillFailsLoudly:
             f"#15022 closes, back in a new spelling. Got: {e_comment_outside!r}")
 
         # ---- (g) THE BRACE WALK ITSELF, which replaced an indentation rule whose failure
-        # was MEASURED in both directions (#15022 review cycle 5, P2). Without this row a
-        # revert to the indent rule leaves the suite GREEN: on the checked-in step the two
-        # rules agree EXACTLY, so nothing in this file grades the walk at all — the cardinal
-        # sin the file's own docstrings name.
-        def _indent_rule_line_span(ls: list[str]) -> tuple[int, int]:
+        # was MEASURED in both directions (#15022 review cycle 5, P2). On the checked-in
+        # step the two rules agree EXACTLY, so these rows are the only place the walk is
+        # graded on inputs where a politely-failing indent rule would PASS. (Row (d) also
+        # happens to catch the revert, but only because the naive rule raises
+        # `StopIteration` on a missing definition — an accident of that input, not a grade
+        # of either failure DIRECTION.)
+        #
+        # ⛔ RETURNS None WHEN UNREADABLE, NEVER A BARE `StopIteration` (#15022 review
+        # cycle 6, P2 — MEASURED). A whole-step `+2` re-indent puts the de-indented
+        # signature at column 0 with no `}` at column 0, so a bare `next()` escaped as
+        # `StopIteration` and reddened a semantics-free edit — the exact defect
+        # `_green_arm_line_span` was fixed for, re-created here.
+        def _indent_rule_line_span(ls: list[str]):
             """The PRE-FIX indentation rule, evaluated in-row so each input PROVES it
-            discriminates rather than asserting that it does."""
-            head = next(i for i, ln in enumerate(ls)
-                        if ln.strip().startswith("resolve_ledger() {"))
+            discriminates rather than asserting that it does. None = unreadable."""
+            head = next((i for i, ln in enumerate(ls)
+                         if ln.strip().startswith("resolve_ledger() {")), None)
+            if head is None:
+                return None
             ind = len(ls[head]) - len(ls[head].lstrip())
-            tail = next(j for j in range(head + 1, len(ls))
-                        if ls[j].lstrip().startswith("}")
-                        and len(ls[j]) - len(ls[j].lstrip()) == ind)
-            return head, tail
+            tail = next((j for j in range(head + 1, len(ls))
+                         if ls[j].lstrip().startswith("}")
+                         and len(ls[j]) - len(ls[j].lstrip()) == ind), None)
+            return None if tail is None else (head, tail)
 
         width = def_last - def_first + 1
 
@@ -2850,8 +2866,8 @@ class TestARedReadingStillFailsLoudly:
             return got
 
         # (g1) TOO SHORT — an inner `{ … } >file` group at the definition's own indent.
-        # Measured pre-fix: a 5-line span of a 107-line function, then
-        # `bash: -c: line 9: syntax error: unexpected end of file` in three arms.
+        # Measured pre-fix on THIS input: the derived span covers 4 lines of the whole
+        # definition, so the extracted text is a `bash` syntax error in the extraction arms.
         g1_lines = list(lines)
         g1_ind = len(g1_lines[def_first]) - len(g1_lines[def_first].lstrip())
         g1_lines[def_first + 1:def_first + 1] = [
@@ -2861,30 +2877,39 @@ class TestARedReadingStillFailsLoudly:
         ]
         g1_text = "\n".join(g1_lines) + "\n"
         _walk_covers(g1_text, g1_lines, width + 3)
-        assert _indent_rule_line_span(g1_lines)[1] < _bash_fn_line_span(
+        g1_legacy = _indent_rule_line_span(g1_lines)
+        assert g1_legacy is not None and g1_legacy[1] < _bash_fn_line_span(
             g1_lines, "resolve_ledger")[1], (
             "the crafted inner brace group does not fool the PRE-FIX indent rule — this "
-            "row grades nothing, so it cannot protect the walk")
+            f"row grades nothing, so it cannot protect the walk. Got: {g1_legacy!r}")
 
-        # (g2) TOO LONG — hoist the definition to the step's TOP, de-indenting ONLY the
-        # signature (what a paste-with-autoindent edit produces; the body keeps its indent).
-        # Measured pre-fix: a 207-line span ending on `} > "$body"`, after which the pin
-        # reddened with "NO ledger-resolve entry point sits inside the green arm" — FALSE
-        # about that artifact. Anchored at the TOP, not above the guard, so the input always
-        # moves (see row (a) for the false BLOCK that anchoring on the tolerated shape causes).
-        g2_body = list(lines[def_first:def_last + 1])
-        g2_body[0] = g2_body[0].lstrip()
-        g2_rest = lines[:def_first] + lines[def_last + 1:]
-        g2_text = "\n".join(g2_body + g2_rest) + "\n"
-        if g2_text == script:
-            pytest.skip("the definition already sits at the step's top with a de-indented "
-                        "signature — this row has no input to grade")
-        g2_lines = g2_text.splitlines()
-        _walk_covers(g2_text, g2_lines, width)
-        assert _indent_rule_line_span(g2_lines)[1] > _bash_fn_line_span(
-            g2_lines, "resolve_ledger")[1], (
-            "the crafted de-indented-signature hoist does not fool the PRE-FIX indent "
-            "rule — this row grades nothing")
+        # (g2) TOO LONG — hoist the definition to the step's TOP and de-indent ONLY the
+        # signature, DOWN TO THE INDENT OF THE FIRST `}` THAT FOLLOWS the definition (the
+        # block close the PRE-FIX rule would land on). Deriving that indent from the text
+        # is what keeps the leg discriminating under any uniform re-indent of the step;
+        # a literal column 0 stopped discriminating the moment the step was shifted.
+        # Measured pre-fix on the pristine step: a 207-line span ending on `} > "$body"`,
+        # after which the pin reddened with "NO ledger-resolve entry point sits inside the
+        # green arm" — FALSE about that artifact.
+        # A leg that cannot be constructed is GUARDED, not skipped: a mid-test
+        # `pytest.skip` would disable rows (h1)/(h2)/(f) and read as green.
+        sig_ind = len(lines[def_first]) - len(lines[def_first].lstrip())
+        out_ind = next((len(lines[j]) - len(lines[j].lstrip())
+                        for j in range(def_last + 1, len(lines))
+                        if lines[j].lstrip().startswith("}")), None)
+        if out_ind is not None and out_ind < sig_ind:
+            g2_body = list(lines[def_first:def_last + 1])
+            g2_body[0] = " " * out_ind + g2_body[0].lstrip()
+            g2_rest = lines[:def_first] + lines[def_last + 1:]
+            g2_text = "\n".join(g2_body + g2_rest) + "\n"
+            assert g2_text != script, "crafted (g2) produced the original step"
+            g2_lines = g2_text.splitlines()
+            _walk_covers(g2_text, g2_lines, width)
+            g2_legacy = _indent_rule_line_span(g2_lines)
+            assert g2_legacy is not None and g2_legacy[1] > _bash_fn_line_span(
+                g2_lines, "resolve_ledger")[1], (
+                "the crafted de-indented-signature hoist does not fool the PRE-FIX indent "
+                f"rule — this row grades nothing. Got: {g2_legacy!r}")
 
         # ---- (h) the two OTHER scan tolerances, graded (#15022 review cycle 5, P3) -----
         # The docstring of this test used to claim both were graded while NEITHER was
@@ -2921,6 +2946,19 @@ class TestARedReadingStillFailsLoudly:
             "ungraded — `_step_logical_lines` is not joining continuations, so a lane "
             f"can re-introduce a red-arm resolve invisibly. Got: {h2_outside!r}")
 
+        # ---- (i) a COMMENT naming the helper is not an ENTRY POINT ---------------------
+        # A `#` line resolves nothing, so counting one is a false BLOCK on a semantics-free
+        # edit (adding a doc comment) whose message asserts a live hazard that does not
+        # exist. Graded here because the skip in `_ledger_resolve_scan` is otherwise
+        # ungraded — and this file's own style is dense with comments naming the helper.
+        comment_outside = script + (
+            "\n# the green arm's three resolve_ledger calls follow\n"
+            "# never call auto-file-issue.sh resolve outside the guard\n")
+        _, i_outside = _ledger_resolve_scan(comment_outside)
+        assert not any(t.startswith("#") for _, t in i_outside), (
+            "a COMMENT naming the helper was counted as a resolve ENTRY POINT — a comment "
+            f"resolves nothing, so this is a false BLOCK. Got: {i_outside!r}")
+
         # ---- (f) the arms keep using the shared extraction ---------------------------
         # Rows (a)-(e) are BEHAVIOURAL, so they cannot see a revert that inlines the legacy
         # hard-coded span back into an arm while leaving this module's helpers defined and
@@ -2937,8 +2975,29 @@ class TestARedReadingStillFailsLoudly:
         # hard-coded newline-plus-closing-brace span, so assert it is ABSENT; the needle is
         # assembled so this assertion cannot match its own source line.
         own = Path(__file__).read_text()
-        legacy_span = 'script.index("' + chr(92) + "n"
-        assert legacy_span not in own, (
+        # ⛔ GRADE THE HAZARD IN CODE, NOT AS TEXT (#15022 review cycle 6, P2 — MEASURED).
+        # A text needle is both too wide and too narrow: it matched prose and the
+        # crafted-input test's DELIBERATE in-row evaluation of the PRE-FIX spelling, while
+        # the single-quote and `.find()` respellings of the identical revert each left
+        # `40 passed`. The hazard is a real CALL — `.index("\n  }\n")` — so AST finds it in
+        # code only, and the crafted test's own lines are excluded because it spells the
+        # legacy form ON PURPOSE to prove the input discriminates.
+        import ast as _ast
+        crafted_at = own.split(
+            "def test_the_red_arm_scan_is_graded_on_crafted_inputs")[0].count("\n") + 1
+        legacy_calls = [
+            node.lineno
+            for node in _ast.walk(_ast.parse(own))
+            if isinstance(node, _ast.Call)
+            and isinstance(node.func, _ast.Attribute)
+            and node.func.attr in {"index", "find"}
+            and node.args
+            and isinstance(node.args[0], _ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and "}" in node.args[0].value
+            and "\n" in node.args[0].value
+            and node.lineno < crafted_at]
+        assert not legacy_calls, (
             "an arm restates a hard-coded newline-plus-closing-brace span instead of using "
             "the shared extraction — that restores false BLOCK #15022 (b) with no "
-            "behavioural signal")
+            f"behavioural signal. Offending call(s) at line(s) {legacy_calls}")
