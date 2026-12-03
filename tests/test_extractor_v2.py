@@ -3756,6 +3756,8 @@ def _hand_built_master() -> dict:
             "core:plan": "A plan state (commitment-state family)",
             "core:goal": "A goal state (commitment-state family)",
             "core:target": "A target state (commitment-state family)",
+            "core:indicator": "An indicator definition — what is measured (unit, "
+                              "source, cadence, owner); carries no pass/fail",
         },
         "subjects": {
             "core:organization": "An organization — a company, agency, or "

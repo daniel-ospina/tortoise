@@ -15,7 +15,7 @@ ontology:
   - database
   - software
   - infrastructure
-  - indicator
+  - doraMetric
   - theme
   - pullRequest
   - bug
@@ -26,6 +26,13 @@ ontology:
     pullRequest: WorkItem
     bug: Problem
     incident: Problem
+    # #7860 step 1: `indicator` is a CORE Object kind now (ONTOLOGY §5), so this
+    # pack may not declare it — a manifest that DECLARES a core-owned name is
+    # refused and the whole pack is dropped (#2786). The pack keeps its DORA/DRIVE
+    # scoping the way every other pack aligns to core: as a SUBCLASS. `doraMetric`
+    # is the engineering family of indicators, not a second vocabulary for the
+    # general concept.
+    doraMetric: indicator
   equivalentTo:
     issue:
     - pm:issue
@@ -108,10 +115,10 @@ ontology:
       nearMisses:
       - bug
       - standard
-    indicator:
-      description: A measured value of system behavior — DORA/DRIVE metrics (deploy
-        frequency, change lead time, change fail rate, MTTR, SLO coverage, error budget
-        burn, flaky build rate)
+    doraMetric:
+      description: A DORA/DRIVE engineering metric — a measured value of system
+        behavior (deploy frequency, change lead time, change fail rate, MTTR, SLO
+        coverage, error budget burn, flaky build rate)
       synonyms:
       - metric
       - sli
@@ -192,8 +199,10 @@ ontology:
   # ── the commitment spine (KIN-2, approved 2026-11-05) ────────────────────
   # `06-pack-logic-decisions.md` §KIN-2 declared three connections that no
   # child owned, using ONLY words the canonical document already rules — no
-  # new kinds, no new vocabulary. They are declared here because `dev` is the
-  # pack that owns the delivery vocabulary (`epic`, `indicator`, `theme`) and
+  # new kinds, no new vocabulary. They are declared here because `dev` owns the
+  # delivery vocabulary (`epic`, `theme` — and `indicator` until #7860 promoted
+  # it to a CORE Object kind, at which point the pack's own scoped kind became
+  # the subclass `doraMetric`) and
   # already points relations at core kinds (`deploysTo` → `core:deployment`).
   #
   # Measured before they existed (`docs/evidence/11083/pack-relation-census.json`,
@@ -233,9 +242,59 @@ ontology:
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
-    fromKind: dev:indicator
+    fromKind: dev:doraMetric
     toKind: core:goal
     cardinality: many_to_one
+  # ── the goal-measurement spine (#7860 step 1, epic #11934) ───────────────
+  # `measuredBy` and `hasTarget` are DECLARED here so that a goal's measurement
+  # surface is a declaration rather than a free-text label a lane invented — the
+  # failure §3.9 records for `measures`. Two of the three rows hang off the CORE
+  # `goal`, which is why they live beside the commitment spine above: there is no
+  # `packs/core/manifest.yaml`, and `product-strategy` (the pack a non-engineering
+  # goal would use) already declares `depends_on: [dev]`, so every deployment that
+  # can hold a product goal reaches these predicates.
+  #
+  # ⛔ `mechanism: IMPL` is the declaration's CARRIAGE, not a claim that a reading
+  # moves a goal's belief. A `fromKind`/`toKind` relation must name IMPL or NAND
+  # (`pack_registry._validate`) — the same reason the `ownedBy` row above carries
+  # one — so this names the `op_type` a caller would pass, and `addresses` is §8's
+  # WEAKEST IMPL meaning ("aimed at / applies to — scope"): an indicator or target
+  # EXISTING is weak evidence the goal is a real commitment. A READING (a separate
+  # `:Event`, D3) reaches a goal only through the derived judgement (#11822), which
+  # is what keeps D7's neutrality requirement true.
+  #
+  # ⛔ Never `measures` (§3.9: a name a lane invented) and never `targets`
+  # (`product-strategy` already declares product → customerSegment).
+  - predicate: measuredBy
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: core:goal
+    toKind: core:indicator
+    cardinality: many_to_many
+    nearMisses:
+    - related
+    - targets
+  - predicate: hasTarget
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: core:goal
+    toKind: core:target
+    cardinality: one_to_many
+    nearMisses:
+    - related
+    - targets
+  # A target is linked to BOTH its goal and its indicator (D4), which is why this
+  # predicate carries two rows: only a reified target allows one indicator to feed
+  # several targets, and some indicators to have none.
+  - predicate: hasTarget
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: core:indicator
+    toKind: core:target
+    cardinality: one_to_many
+    nearMisses:
+    - related
+    - targets
   hierarchies:
   - path: Theme → Epic
     type: hasPart

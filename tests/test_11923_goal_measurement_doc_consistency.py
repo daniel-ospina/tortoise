@@ -11,10 +11,11 @@ MACHINE-CHECKABLE against the document itself, and all three were drifting:
   * **An exhaustive quantifier the table contradicts.** *"Rows 10 and 11 have no step of their own"*
     read as the complete set of unstepped 🟡 rows; row 1 is also 🟡 with no §7 step. That is the class
     the doc's own §9 VGATE note names as its worst recurring defect.
-  * **One datum cited for two criteria.** ``grep -c -i '\\bindicator\\b' docs/ONTOLOGY.md == 0`` proves
+  * **One datum cited for two criteria.** ``grep -c -i '\\bindicator\\b' docs/ONTOLOGY.md`` proves
     #7860's **criterion 1** (the vocabulary is documented). It cannot prove **criterion 3**
     (reachable from where the goal kind lives), whose datum is core ``CANONICAL_OBJECT_KINDS`` omitting
-    ``indicator`` (§6).
+    ``indicator`` (§6). *Retargeted on the promotion:* the grep now has to be non-zero, because the
+    vocabulary landed.
 
 Why a guard rather than careful prose: this artifact is CITED as evidence by the epic and by the build
 lanes, so a false statement in it is a false pass one level downstream — the ``test_csp_plan_doc_
@@ -192,16 +193,23 @@ def test_every_criterion_three_mention_carries_its_own_datum() -> None:
 
 
 def test_the_grep_datum_the_doc_states_still_holds() -> None:
-    """The doc's criterion-1 datum is ``grep -c -i '\\bindicator\\b' docs/ONTOLOGY.md == 0``.
+    """The doc's criterion-1 datum is ``grep -c -i '\\bindicator\\b' docs/ONTOLOGY.md``.
 
-    A tripwire, not an endorsement: when the vocabulary lands, this reds so §9 O1 and the header scope
-    block are updated with it — the design of record must not keep claiming a state the repo left.
+    A tripwire in BOTH directions, and it has now fired once in each. When the vocabulary was missing it
+    asserted **0** so the doc could not claim a state the repo had left; the #7860 promotion landed the
+    kind, so it was retargeted to assert **non-zero** — a future edit that drops `indicator` from the
+    ontology reds here instead of silently restoring the exact defect this doc was written about.
+
+    ⛔ Retargeted, never deleted: this doc is what the epic cites, so the datum that makes it falsifiable
+    has to stay readable in both the doc and the guard.
     """
     text = doc_text()
     assert GREP_DATUM in flat(text), f"the doc no longer states the criterion-1 datum verbatim: {GREP_DATUM!r}"
     hits = len(re.findall(r"\bindicator\b", ONTOLOGY.read_text(encoding="utf-8"), re.IGNORECASE))
-    assert hits == 0, (
-        f"docs/ONTOLOGY.md now mentions `indicator` {hits}x, so #7860 criterion 1 is MET — update §9 O1 "
-        "and the header scope block in docs/plans/2026-11-11-goal-measurement-and-reasoning.md "
-        "(do not delete this tripwire: the doc is what the epic cites)."
+    assert hits > 0, (
+        "docs/ONTOLOGY.md no longer mentions `indicator` at all, so #7860 criterion 1 is UNMET again — "
+        "the kind was dropped from the ontology (§5/§6) and/or `CANONICAL_OBJECT_KINDS`. Restore it, or "
+        "re-open #7860 and update §9 O1 and the header scope block in "
+        "docs/plans/2026-11-11-goal-measurement-and-reasoning.md. Do NOT delete this tripwire: the doc is "
+        "what the epic cites."
     )

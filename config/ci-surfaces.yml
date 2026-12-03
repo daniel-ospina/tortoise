@@ -116,10 +116,10 @@ version: 1
 # the second no row at all, so each takes the header default) — ⛔ EVERY ONE OF THOSE IS `main`'s,
 # measured by the set difference below, not this PR's — beside
 # `tests/test_record_verb.py`'s registration (dual `core`+`api`, from `#14938`) — the verb
-# packs ten shards at 792.1 s (b, c, d, e, f, g, h, j, k, l) and two at 792.0 s (a, i), so
-# `ceil(792.1/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
-# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.05`
-# (1620 / 792.1 = 2.0452) on every one of the twelve shards, so the two agree by construction
+# packs six shards at 792.2 s (a, d, i, j, k, l) and six at 792.3 s (b, c, e, f, g, h), so
+# `ceil(792.3/60 x 2)` = 27 m governs (a shard's job-level wall clock is the SLOWEST shard's) —
+# and the same emission prints `watchdog_minutes: 27` with `watchdog_headroom: 2.04`
+# (1620 / 792.3 = 2.0447) on every one of the twelve shards, so the two agree by construction
 # rather than by a hand re-read. ⛔ THESE BINS ARE THIS PR'S OWN: registering
 # `tests/test_15097_one_walk.py` (`core`, with its own flat `durations` row) puts one more row in
 # the pool, and the greedy packer redistributes around it — the retirements described below are
@@ -9535,6 +9535,15 @@ surfaces:
   # `test_status_projection.py` above is the sibling that pins the pre-#2729
   # fold behaviour this mechanism must preserve.
   - test_status_folds_2729.py
+  # #15119 (`main`, not this PR): the core-kind change→state declaration reader and the
+  # fold rule that must never write a lifecycle ending. Its sibling #2729 suite above is
+  # `core`, and `tortoise/status_folds.py` / `tortoise/lifecycle_vocabulary.py` match no
+  # `SOURCE_PATTERNS` row, so a diff to either resolves through the `tortoise/` fallback
+  # to `core`. ⛔ REGISTERED HERE BECAUSE #15119 DID NOT: it added the 428-line file and
+  # left it unclassified, which `tools/ci_selection.py --integrity` reports as
+  # `manifest drift: ['test_core_state_decls_11927.py']` on `origin/main` itself — a
+  # PRE-EXISTING red this PR carries the one-row repair for.
+  - test_core_state_decls_11927.py
   - test_read_status.py  # #3892 (B6): the read-path status contract — the recorded four terms on search/recall (tortoise/read_status.py + tortoise/sdk.py; dual-registered with `api` for the hosted /v1/search field)
   # #7952 (§17.2 / §17.3): the completeness marker (`not-hot`, never an empty
   # result) and the second divergence surface (Postgres truth ↔ FalkorDB cache,
@@ -14874,6 +14883,7 @@ durations:
   # `durations` coverage below the 90% floor (#3400). Do NOT substitute a
   # measured-on-this-box timing; the weight is a shard-layout input that must
   # model CI, not this box.
+  test_core_state_decls_11927.py: 2.0  # new in #15119 on `main` — the #3400/#4348 trap: a file a PR ADDS can never carry a CI junit reading yet, so it takes the header's flat `DEFAULT_FAST_WEIGHT`. ⛔ #15119 left it unclassified (`--integrity` reds on `origin/main`), so this row lands with its `core` registration rather than later; `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file.
   test_status_folds_2729.py: 3.3  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 2.9
   test_pack_state.py: 7.9  # ci-timing junit-census+top-15 2026-11-30 (run 46297096840); was 7.6
   # #9068: this row is REQUIRED, not cosmetic — the file is new to the fast pool

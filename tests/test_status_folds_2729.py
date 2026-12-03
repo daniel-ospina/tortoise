@@ -112,9 +112,19 @@ class TestStatusDeclValidation:
         # only status vocabulary the write door accepts. A list of pack words
         # here is still well-formed, and it now WARNS — pinned separately in
         # `test_an_unmigrated_statuses_list_warns_about_the_migration`.
+        #
+        # ⛔ #11927: this fixture used to fold onto `deprecated`, and that was
+        # the defect rather than the control. `deprecated` is FINAL — no verb
+        # clears it — while a fold writes raw Cypher and never asks the write
+        # door, so the old "well-formed" example would have retired every
+        # Object of the kind on the first such event, permanently. A fold may
+        # PROMOTE (`draft` -> `live`); an ending is a terminal STAGE, which
+        # `advance_stage(..., reopen=True)` clears. The ending target is refused
+        # with its own message and pinned in
+        # `tests/test_core_state_decls_11927.py::TestFoldCannotWriteAnEnding`.
         errors, warnings = self._validate(
-            {"statuses": ["draft", "deprecated"],
-             "folds": [_decl("trancheReleased", "deprecated")]})
+            {"statuses": ["draft", "live"],
+             "folds": [_decl("trancheReleased", "live")]})
         assert errors == []
         assert warnings == []
 
