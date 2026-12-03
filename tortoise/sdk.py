@@ -50059,8 +50059,9 @@ class TortoiseSDK:
             out = _with_claim_class(out, claim_classes)
         # #14853 (the #14721 remainder): the same pairwise constraint as the
         # `order_by == "graph"` branch above, on the SERVED page of every
-        # non-degraded arm that reaches this tail (``relevance``, ``confidence``
-        # and — for a caller that passes its own ranker — ``graph``). This is the
+        # non-degraded arm that reaches this tail (``relevance`` and
+        # ``confidence`` — the ``graph`` arm RETURNED at its own branch above,
+        # so it is covered there and never arrives here). This is the
         # door the #14721 defect was reported on. MEASURED before this line
         # (docs/evidence/14721-search-door `out/before.json`): complete view,
         # "Who is our delivery partner and why?" — the superseded doc-01 decision

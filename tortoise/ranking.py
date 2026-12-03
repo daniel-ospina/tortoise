@@ -860,6 +860,19 @@ def _superseded_below_successor(ann: list[dict], *,
         live needs a name→row resolution, not a call site.
       * ``search_knowledge(mode="full_text")`` and ``mode="tag"`` — raw
         ``properties(p)`` rows, no carrier dict at all.
+      * the ``ended_scope`` and ``_commitment_scope`` served pages INSIDE
+        ``_tortoise_fts_query`` (``sdk.py:47618`` and ``sdk.py:47677``, the
+        ``#13557`` routing arms) — not reached by any call site, and inert on
+        today's data for the ``kind=`` reason, but they are the two pages of the
+        SAME function this inventory would otherwise read as complete. The ended
+        page's carrier is ``ended.py:267-269``'s ``successorId`` /
+        ``allSuccessorIds`` / ``successorName`` (not a ``superseded_by`` dict),
+        and the commitments page carries none (``commitments.py``). It is not
+        only vocabulary that keeps them inert: the ended page sorts
+        ``ended_at DESC`` (``ended.py:200``), so a chain an importer wrote out of
+        order — a record that ENDED before its successor ended — would serve the
+        replaced row above the successor, and nothing here declares that. Live
+        only for an out-of-order chain, and it needs the carrier, not a call.
     The above stay tracked on ``#14853``. Stated here rather than left to be
     re-derived: the failure this list prevents is a lane reading "the search
     door is covered" and not checking which ARM of it.
