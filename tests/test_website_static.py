@@ -20934,7 +20934,14 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         empty_declared_guard = old.replace(
             "|| true)", '|| : "${TARGET_CODE:?curl produced no status}")')
         assert empty_declared_guard != old
-        assert 'TARGET_CODE=""' in body, (
+        # ⛔ THE WITNESS MAY NOT PIN THE SPELLING OF EMPTINESS (measured, review round
+        # 18). `TARGET_CODE=""`, `TARGET_CODE=''` and the bare `TARGET_CODE=` all bind
+        # the SAME empty string, so a workflow edited from the quoted form to the bare
+        # one is IDENTICAL in meaning — and the substring pin below redded it with
+        # "the witness is void", i.e. a correct workflow edit false-redded the required
+        # check. What this witness needs is the DECLARATION and its (empty) value, not
+        # how the value is quoted.
+        assert re.search(r'''(?mx)^\s*TARGET_CODE=(?:''|"")?\s*$''', body), (
             "the witness is void: the step no longer declares TARGET_CODE EMPTY, which "
             "is the prior value this guard is evaluated against")
         assert not self._cannot_fail_under_e(empty_declared_guard, body), (
