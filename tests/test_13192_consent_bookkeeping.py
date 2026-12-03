@@ -2641,21 +2641,40 @@ class TestARedReadingStillFailsLoudly:
         script = _script()
         lines = script.splitlines()
         def_first, def_last = _bash_fn_line_span(lines, "resolve_ledger")
+        guard_start, guard_end = _green_arm_line_span(lines)
 
         # ---- (a) HOIST the inert definition above the guard ---------------------------
         # Idiomatic bash, and what happens the moment a second green reading is added.
         # The function resolves nothing until it is CALLED, so this must stay GREEN.
-        hoisted_lines = lines[:def_first] + lines[def_last + 1:]
-        guard_at = [i for i, ln in enumerate(hoisted_lines)
-                    if ln.strip() == _GREEN_ARM_GUARD]
-        assert len(guard_at) == 1, (
-            "the crafted hoist could not locate the green arm's guard — the input this "
-            "row grades is not the shape it claims, so a pass here would be vacuous")
-        hoisted = "\n".join(
-            hoisted_lines[:guard_at[0]]
-            + lines[def_first:def_last + 1]
-            + hoisted_lines[guard_at[0]:]) + "\n"
-        assert hoisted != script, "the hoist produced the original step — vacuous input"
+        #
+        # ⛔ THE INPUT MUST NOT ASSUME WHERE THE CHECKED-IN STEP HAS THE DEFINITION
+        # (#15022 review cycle 5, P1 — MEASURED). An earlier cut asserted the crafted text
+        # DIFFERED from the checked-in step, so a workflow that ALREADY carries the hoisted
+        # shape made that assertion fire (`1 failed`, "the hoist produced the original
+        # step") — the false BLOCK this row exists to TOLERATE, re-introduced one level up,
+        # on the exact edit the PR body names as imminent. The row grades the PROPERTY, so
+        # it moves the definition only when there is something to move and grades the
+        # checked-in step when there is not.
+        if guard_start < def_first < guard_end:
+            hoisted_lines = lines[:def_first] + lines[def_last + 1:]
+            guard_at = [i for i, ln in enumerate(hoisted_lines)
+                        if ln.strip() == _GREEN_ARM_GUARD]
+            assert len(guard_at) == 1, (
+                "the crafted hoist could not locate the green arm's guard — the input "
+                "this row grades is not the shape it claims, so a pass would be vacuous")
+            hoisted = "\n".join(
+                hoisted_lines[:guard_at[0]]
+                + lines[def_first:def_last + 1]
+                + hoisted_lines[guard_at[0]:]) + "\n"
+        else:
+            # already outside the green arm — grade the checked-in step as it stands
+            hoisted = script
+        h_guard_start, h_guard_end = _green_arm_line_span(hoisted.splitlines())
+        h_def_first, _h_def_last = _bash_fn_line_span(
+            hoisted.splitlines(), "resolve_ledger")
+        assert not h_guard_start < h_def_first < h_guard_end, (
+            "the crafted hoist left the definition INSIDE the green arm — the input does "
+            "not reproduce the shape this row grades")
 
         inside, outside = _ledger_resolve_scan(hoisted)
         assert inside, (
@@ -2667,7 +2686,6 @@ class TestARedReadingStillFailsLoudly:
             f"counting it is the false BLOCK #15022 closes. Got: {outside!r}")
 
         # …and this input genuinely DISCRIMINATES: the pre-fix signature-only filter reds it.
-        h_guard_start, h_guard_end = _green_arm_line_span(hoisted.splitlines())
         legacy_outside = [
             (i, norm)
             for i, norm in (
@@ -2690,30 +2708,43 @@ class TestARedReadingStillFailsLoudly:
             "a resolve appended outside the green arm went ungraded — the scan is no "
             "longer the hazard detector this test relies on")
 
-        # ---- (c) the whole green arm re-indented +2 ----------------------------------
+        # ---- (c) the definition re-indented -------------------------------------------
         # Semantics-free; the false BLOCK #15022 (b) closes. The span must still be the
-        # definition's OWN lines, derived from their indentation.
-        guard_start, guard_end = _green_arm_line_span(lines)
+        # definition's OWN lines.
+        #
+        # ⛔ RE-INDENT THE DEFINITION ITSELF, NOT "THE ARM" (#15022 review cycle 5, P1 —
+        # MEASURED). An earlier cut re-indented the guard…fi range and asserted the closing
+        # brace landed at exactly 4 spaces — true only while the definition sits INSIDE the
+        # arm at parsed indent 2. A hoisted definition is not re-indented by that edit
+        # (`2 != 4`) and an arm re-indented in the WORKFLOW produced `6 != 4`: two false
+        # BLOCKs, on semantics-free edits, from hard-coding the checked-in step's shape.
+        # Moving the definition's own lines grades the property wherever it sits.
+        orig_close_indent = len(lines[def_last]) - len(lines[def_last].lstrip())
+        # +2 is the shape the PR names; if the checked-in brace itself sits at indent 0 a
+        # +2 shift would land it exactly on the pre-fix spelling's two spaces, so shift +4
+        # there and keep the row discriminating instead of vacuous.
+        delta = 2 if orig_close_indent != 0 else 4
         reindented_lines = list(lines)
-        for i in range(guard_start, guard_end + 1):
+        for i in range(def_first, def_last + 1):
             if reindented_lines[i].strip():
-                reindented_lines[i] = "  " + reindented_lines[i]
+                reindented_lines[i] = " " * delta + reindented_lines[i]
         reindented = "\n".join(reindented_lines) + "\n"
-        assert reindented != script, "the re-indent produced the original step"
 
         fn = _resolve_ledger_fn_text(reindented)
-        span_start = reindented.index(fn)
-        span_end = span_start + len(fn)
+        span_end = reindented.index(fn) + len(fn)
         assert fn.lstrip().startswith("resolve_ledger() {"), (
             f"the re-indent moved the derived span off the definition: {fn[:60]!r}")
         closing = fn.rstrip("\n").splitlines()[-1]
         assert closing.strip().startswith("}"), (
             f"the re-indented span does not end on the closing brace: {closing!r}")
         closing_indent = len(closing) - len(closing.lstrip())
-        assert closing_indent == 4, (
-            "the crafted re-indent did not move the definition's own closing brace "
-            f"({closing_indent} != 4) — this input does not reproduce the shape #15022 (b) "
-            "closes, so it grades nothing")
+        assert closing_indent == orig_close_indent + delta, (
+            "the crafted re-indent did not reach the definition's own closing brace "
+            f"({closing_indent} != {orig_close_indent + delta}) — this input does not "
+            "reproduce the shape #15022 (b) closes, so it grades nothing")
+        assert closing_indent != 2, (
+            "the crafted re-indent left the closing brace at the two spaces the pre-fix "
+            "spelling hard-codes, so this row grades nothing")
 
         # …and the PRE-FIX spelling cannot land on that span: the hard-coded two-space
         # closing brace needs a `}` at TWO spaces, which the re-indented arm no longer has.
@@ -2789,8 +2820,17 @@ class TestARedReadingStillFailsLoudly:
         # structural row, and it names the reason rather than the count: every arm extracts
         # the definition through `_resolve_ledger_fn_text`, so the re-indent tolerance is
         # graded once instead of restated three times.
+        # ⛔ GRADE THE HAZARD, NOT A SPELLING (#15022 review cycle 5, P2 — MEASURED). An
+        # earlier cut asserted `own.count(...) >= 3` on `_resolve_ledger_fn_text(script)`,
+        # whose needle occurs in its OWN literal: the baseline count was 4, so reverting
+        # ONE arm left 3 and the suite stayed `40 passed` — a one-arm-at-a-time version of
+        # the revert this row exists to catch. It also false-blocked a semantics-preserving
+        # refactor (`script.rstrip()` dropped the count to 1). The hazard itself is a
+        # hard-coded newline-plus-closing-brace span, so assert it is ABSENT; the needle is
+        # assembled so this assertion cannot match its own source line.
         own = Path(__file__).read_text()
-        assert own.count("_resolve_ledger_fn_text(script)") >= 3, (
-            "an arm no longer extracts the definition through `_resolve_ledger_fn_text` — "
-            "a revert that restates the hard-coded two-space closing-brace span there "
-            "restores false BLOCK #15022 (b) with no behavioural signal")
+        legacy_span = 'script.index("' + chr(92) + "n"
+        assert legacy_span not in own, (
+            "an arm restates a hard-coded newline-plus-closing-brace span instead of using "
+            "the shared extraction — that restores false BLOCK #15022 (b) with no "
+            "behavioural signal")
