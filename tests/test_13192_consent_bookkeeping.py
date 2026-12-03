@@ -680,6 +680,18 @@ def _parameter_expansion_end(line: str, i: int) -> int | None:
             #: `$( … )` regions open INSIDE a case PATTERN LIST. Their `)` closes the
             #: substitution, not the pattern list — a flat count read `$(case q in $(x)) …`
             #: as ending at `x)` (#15098 review round 4 / #15067 review round 40, P1/B).
+            #: ⛔ THE OPENER IS GRADED BY
+            #: `test_an_arithmetic_pattern_inside_a_case_keeps_the_extent`; the CLOSER is
+            #: DECLARED UNOBSERVABLE ON PURPOSE (measured). Deleting
+            #: the whole `)` branch below leaves every row green, and the ONE shape found that
+            #: distinguishes it — `$(case q in $(x);; y) …` — is REJECTED by bash (`bash -n`
+            #: rc 2, `syntax error near unexpected token ';;'`), so a row for it would grade a
+            #: spelling the pin is allowed to refuse. It is kept because it is the statement of
+            #: the rule the opener relies on (a pattern substitution takes back exactly one
+            #: level), and the alternative — a counter that only ever increments — is the shape
+            #: that made `_pat_sub` unreachable. Revisit if a `bash -n`-clean discriminator is
+            #: ever found; this file forbids keeping a mechanism no assertion can falsify, so
+            #: the exception is stated here rather than left silent.
             _pat_sub = 0
             while k < n and _depth:
                 c = line[k]
@@ -9924,6 +9936,42 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "blanking preserves length so a message can name the physical line")
         assert _out.startswith("  :") and _out.endswith(" ; :") and not _out[3:-4].strip(), (
             f"the whole expansion must be blanked, including a brace in the case body: {_out!r}")
+
+    def test_an_arithmetic_pattern_inside_a_case_keeps_the_extent(self):
+        r"""⛔ `$(( … ))` AS A `case` PATTERN IS A REAL SUBSTITUTION, AND ITS ROW WAS MISSING
+        (#15098 review round 4, the `$((` half of P1/B — MEASURED, and it SHIPPED UNGRADED).
+
+        `$((1+2))` in pattern position is an ARITHMETIC EXPANSION, not a literal group — bash
+        matches it as `3`. A bare `(` opens nothing there (the pattern-group rule) and a `$(`
+        opens one level, so a `$((` must open TWO and take both back on `))`. Without that
+        branch the extent of
+
+            : ${x:-$(case q in $((1+2))) echo } ;; esac)}
+
+        comes back **37 against bash's 47**: the arithmetic's `)` and the substitution's own
+        `)` are both read as the pattern list's terminator, and `;; esac)}` is left readable
+        as CODE — the under-blank direction, which can synthesise a closer the guard does not
+        have.
+
+        ⛔ THE BRANCH SHIPPED WITH NO ROW: deleting it left the whole suite green
+        (`174 passed`). This is that missing assertion. Each line's premise is anchored to
+        `bash -n` rather than to this file, so the row is graded against the vendor.
+        """
+        for _line in ("  : ${x:-$(case q in $((1+2))) echo } ;; esac)}",
+                      "  : ${x:-$(case q in $((1+2))|y) echo } ;; esac)}",
+                      "  : ${x:-$(case q in $(x)$(y)) echo } ;; esac)}",
+                      "  : ${x:-$(case q in (a|$(x)) echo } ;; esac)}"):
+            _parse = subprocess.run(["bash", "-n", "-c", _line],
+                                    capture_output=True, text=True)
+            assert _parse.returncode == 0, (
+                "this row's premise is that bash ACCEPTS the line — a shape bash rejects "
+                f"demonstrates no hazard: {_line!r} {_parse.stderr.strip()}")
+            assert _parameter_expansion_end(_line, 4) == len(_line), (
+                "a `$((…))`/`$(…)` used as a `case` PATTERN was read as a literal group, so "
+                "its `)` terminated the pattern list and the extent was cut short, leaving "
+                f"the expansion's tail readable as code: {_line!r}")
+            assert _bash_code_text(_line) is not None, (
+                f"a `bash -n`-clean line must be READABLE, not refused: {_line!r}")
 
     def test_a_parameter_expansion_pattern_is_not_a_keyword(self):
         r"""⛔ `${…}` IS A NAME AND A PATTERN, NOT CODE, AND BASH TOKENIZES NEITHER `if` NOR
