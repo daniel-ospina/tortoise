@@ -3368,8 +3368,11 @@ def _poll_echo_lines(body: str) -> list[str]:
     WHAT THIS STILL CANNOT SEE, stated precisely, because the size of the residual is
     the whole question. The set is bounded by a VOCABULARY *and* by TEXT: any print
     not spelled `echo`/`printf` escapes it — `cat <<< 'a novel sentence'`,
-    `logger 'a novel sentence'`, `tee <<< '…'`, and a print reached through a
-    variable (`M=echo; $M '…'`) were each MEASURED green on this pin. So the set
+    `logger 'a novel sentence'` and `tee <<< '…'` were each MEASURED green on this
+    pin. A print reached through a variable (`M=echo; $M '…'`) is deliberately NOT
+    in that list: the assignment's own `echo` matches the word key, so that line IS
+    enumerated — conservatively, and for the wrong reason, which is why the residual
+    is "the print is never the token", not "any indirection". So the set
     equality is a DECLARATION DISCIPLINE for the two verbs this step uses; it is not
     a proof that every printing line is enumerated, and a new line printed by
     anything else is invisible to it. Two properties do NOT rest on the enumeration
@@ -19809,12 +19812,6 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
       # arm stayed green. Same bytes, minus the attribute.
       document='<html><body>stub</body></html>'
     fi
-    # #14965: a header-only response delivers NOTHING — the document is emptied so
-    # the `-o` write below is skipped by the `no-body` arm, and the format still
-    # renders `%{http_code}` (200), which is exactly what real curl reports.
-    if [ "$body" = "no-body" ]; then
-      document=""
-    fi
     # #14965: the commit-scoped body kinds. The deploy step writes
     # `<!-- deploy-sha: $GITHUB_SHA -->` into the staged product document, so a
     # poll that WAITS on it can only be driven against a document that carries
@@ -19834,7 +19831,6 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
     # the previous attempt's file is caught.
     if [ "$body" = "no-body" ]; then
       document=""
-      body="no-body"
     fi
     # ⛔ WHAT THIS STUB ACTUALLY DELIVERED, in a record an arm can read. $PROBE_LOG
     # is one URL per probe because arms assert its EXACT list; the ANSWER a body
