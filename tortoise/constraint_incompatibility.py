@@ -2564,11 +2564,9 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # ⛔ AN EMPTY `subjects` IS NO EVIDENCE, NOT A NO: the direct/eval path
         # (`check_pair(..., subjects=set())`) supplies no identity and keeps its
         # existing contract, including `test_a_capacity_reads_the_stating_sides_kind`.
-        demanded = b if a_states_cap and not b_states_cap else a
-        if subjects is not None and tuple(subjects):
-            shared = tuple(subjects) + tuple(set(kinds_a or ()) & set(kinds_b or ()))
-            if not _on_matches(on, shared) and not _on_matches(on, (demanded,)):
-                return None
+        # (The gate itself is applied BELOW, once `dem_a`/`dem_b` say WHICH side carries
+        # the demand — the first cut of this fix guessed from `a_states_cap` alone and
+        # was order-dependent; see the note there.)
     else:
         # `sumBound`: the terms of `on`, so BOTH sides must be instances of it.
         # ⛔ COMPARED THROUGH `_on_matches`, NEVER a raw set intersection (#14978 review
@@ -2684,6 +2682,55 @@ def _declared_verdict(spec: Any, a: str, b: str,
         cap_ids = {id(q) for q in cap_a} | {id(q) for q in cap_b}
         dem_a = [q for q in qa if id(q) not in cap_ids and q.unit in demand_units]
         dem_b = [q for q in qb if id(q) not in cap_ids and q.unit in demand_units]
+        # ⛔ THE PAIR'S OWN IDENTITY MUST PLACE BOTH STATEMENTS IN THE CONSTRAINED POOL
+        # (#14978 review, P1 — then re-review, P1 and P2; MEASURED). `nand_candidates`'
+        # generator 3 pairs any two rows sharing ONE entity, and in a real capture that
+        # entity is the COMPANY, on nearly every row. Measured through the shipped path
+        # (`nand_candidates` -> `triage_pairs` -> `writes_nand`) with the template's rule
+        # (`capacity` on `dev:licence`, bound 20 `seat`, `capacityByUnit {seat: person}`):
+        # *"The Acme Licence permits 20 seats."* beside *"Acme hired 25 people in 2025."*
+        # — sharing `Acme` and nothing else — minted `incompatible_under_constraint`
+        # (`25 person of demand against a capacity of 20 seat — 25 > 20`,
+        # `writes_nand: True`) while the `constraints=[]` counterfactual wrote none.
+        # That is audit class (a).
+        #
+        # ⛔ THE DEMAND SIDE IS STILL NOT KIND-GATED. Its kinds are evidence about
+        # nothing here (`capacityByUnit` exists precisely because a demand is stated in
+        # another unit), so this gate reads the thing the pairing already claims to
+        # answer — "two statements about one thing": the constrained kind must show up in
+        # what the pair SHARES (an entity NAME via `subjects`, or a kind BOTH sides
+        # carry), and only when the shared evidence is silent must the DEMAND-SIDE
+        # SENTENCE say the pool.
+        #
+        # ⛔ WHICH SIDE IS "THE DEMAND" COMES FROM THE QUANTITIES, NOT FROM THE ORDER
+        # (re-review, P1 — MEASURED). The first cut of this gate read
+        # `b if a_states_cap and not b_states_cap else a`, which collapses to row `a` in
+        # the branch below that the module itself documents — "neither side states the
+        # capacity, the DECLARATION supplies the ceiling" — so with the licence row first
+        # the sentence term matched the LICENCE'S OWN sentence and the gate was vacuous:
+        # *"The Acme licence covers our staff."* then *"Acme hired 25 people in 2025."*
+        # still wrote a NAND, while the two rows REVERSED wrote none. A verdict that
+        # depends on document order is worse than either answer, because the abstention
+        # is not inert: it feeds `held_pairs` and the cross-arm veto.
+        #
+        # ⛔ AND THE KINDS ARE MATCHED THROUGH `_on_matches`, NEVER A RAW SET
+        # INTERSECTION (re-review, P2 — the identical defect the `sumBound` branch below
+        # records). `{dev:licence} & {licence}` is EMPTY, so a namespace or case
+        # difference silently dropped the kind evidence: measured, a genuine 20-seat vs
+        # 25-person conflict decided at `dev:licence` abstained at `licence`, `Licence`
+        # and `DEV:LICENCE` — the silent recall-loss class.
+        if subjects is not None:
+            shared_subjects = tuple(subjects)
+            if shared_subjects:
+                kind_shared = (bool(kinds_a) and bool(kinds_b)
+                               and _on_matches(on, kinds_a)
+                               and _on_matches(on, kinds_b))
+                if not (_on_matches(on, shared_subjects) or kind_shared):
+                    demand_sides = tuple(text for text, dem in ((a, dem_a), (b, dem_b))
+                                         if dem)
+                    if not demand_sides or not all(
+                            _on_matches(on, (text,)) for text in demand_sides):
+                        return None
         # One side states the capacity, the other the demand. A pair where BOTH state
         # a capacity is not a capacity question — that is an ordinary value conflict.
         # ⛔ CAPACITIES AND DEMANDS ADD; THEY ARE NOT ALTERNATIVES (#14978 review round

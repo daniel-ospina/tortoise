@@ -886,17 +886,67 @@ class TestCandidatesAreAnchoredOnIdentity:
     def test_the_demand_is_still_found_when_the_sentence_names_the_licence(self) -> None:
         """The last-resort term: shared evidence silent, the demand SENTENCE says it.
 
-        This is the round-21 shape — the demand side names the licence while the shared
-        entity is the company — and the sentence term is what keeps it firing rather
-        than being swept up with the unrelated headcount above.
+        ⛔ THIS ARM HAD TO BE REBUILT: its first cut gave BOTH entities the
+        `dev:licence` kind, so it passed through the SHARED-KIND term and never reached
+        the sentence term at all — a false rationale with a green light (re-review,
+        non-finding, fixed here). The demand row below names the licence ONLY in its
+        sentence: its entity is the company, so the shared names are `{acme}` and the
+        only shared kind is the company kind. Without the sentence term this pair is
+        refused with the unrelated headcount, which is why the term exists.
         """
         written = self._capacity_writes(
-            "The auditorium at Acme has 200 seats.", ("Acme Auditorium", "Acme"),
-            "The Acme Licence permits 250 people on site.", ("Acme Licence", "Acme"),
-            ("venue", "dev:licence"))
+            "The Acme Licence permits 20 seats.", ("Acme Licence", "Acme"),
+            "Twenty-five people need access to the Acme Licence.", ("Acme",),
+            ("dev:licence", "organization"))
         assert len(written) == 1, (
-            "a demand row that names the licence must still be decided against a "
-            f"ceiling stated beside it; got {[v.get('verdict') for v in written]}")
+            "a demand row whose SENTENCE names the licence must still be decided "
+            f"against the ceiling; got {[v.get('verdict') for v in written]}")
+
+    def test_a_declaration_supplied_bound_refuses_in_BOTH_document_orders(self) -> None:
+        """⛔ THE FIRST CUT OF THE FIX WAS ORDER-DEPENDENT (re-review, P1 — MEASURED).
+
+        When NEITHER side states a seat quantity, the module's own branch takes the
+        ceiling from the DECLARATION (`spec.bound`). The first cut picked "the demand"
+        with `b if a_states_cap and not b_states_cap else a`, which collapses to row `a`
+        in exactly that branch — so with the licence row FIRST the sentence term matched
+        the licence's OWN sentence and the gate was vacuous. Measured at that cut:
+        *"The Acme licence covers our staff."* then *"Acme hired 25 people in 2025."*
+        wrote a NAND; the same two rows REVERSED wrote none.
+
+        A verdict that flips on document order is worse than either answer: the
+        abstention is not inert (`held_pairs` feeds the cross-arm veto). Both orders must
+        refuse the unrelated headcount, and the counterfactual must stay empty.
+        """
+        cap_row = ("The Acme licence covers our staff.", ("Acme Licence", "Acme"))
+        other = ("Acme hired 25 people in 2025.", ("Acme",))
+        for label, first, second in (("cap row first", cap_row, other),
+                                    ("cap row last", other, cap_row)):
+            written = self._capacity_writes(first[0], first[1], second[0], second[1],
+                                            ("dev:licence", "organization"))
+            assert written == [], (
+                f"({label}) an unrelated headcount sharing only the company must not be "
+                "read as demand against a declaration-supplied ceiling — the verdict "
+                f"must not depend on document order; got {[v.get('verdict') for v in written]}")
+
+    def test_the_shared_kind_is_matched_through_the_spelling_tolerant_matcher(self) -> None:
+        """⛔ A RAW SET INTERSECTION DROPS THE KIND EVIDENCE (re-review, P2 — MEASURED).
+
+        `_on_matches` strips the namespace from `on` and compares `_kind_tokens`, so
+        `dev:licence`, `licence`, `Licence` and `DEV:LICENCE` are one kind everywhere in
+        this module — but `set(kinds_a) & set(kinds_b)` requires exact equality first.
+        Measured at the cut that shipped it: a genuine 20-seat vs 25-person conflict
+        decided at `dev:licence` abstained at `licence`, `Licence` and `DEV:LICENCE` —
+        the silent recall-loss class this file records 5 lines below, in the `sumBound`
+        branch, as a P2 it had already fixed once.
+        """
+        for spelling in ("dev:licence", "licence", "Licence", "DEV:LICENCE"):
+            verdict = check_pair(
+                "The Acme Licence permits 20 seats.", "Twenty-five people need access.",
+                constraints=[CAPACITY], subjects=["acme"],
+                kinds_a={"dev:licence"}, kinds_b={spelling})
+            assert verdict is not None and verdict.kind == "capacity", (
+                f"a genuine capacity conflict must not depend on how the kind is spelled: "
+                f"kinds_b={{{spelling!r}}} gave {verdict.kind if verdict else None}")
 
     def test_a_capacity_rows_unit_anchors_a_scope(self) -> None:
         """`capacity` is one of the two kinds this engine COMPUTES, so its unit must
