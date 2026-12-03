@@ -16554,6 +16554,15 @@ def _targets_hero_video(selector: str) -> bool:
 
 #: Markup containers whose contents NEVER apply in a JS-enabled browser.
 #: A rule parked in one is inert, not coverage (#15049 review 15, finding 3).
+#: A `<script>` BODY — text, not markup (#15049 review 21 finding 5, review 23
+#: finding 2). One constant for every reader that must not read a `<style>` tag
+#: or a style RULE out of JavaScript source: `_css_blanked` strips HTML/CSS
+#: comments only, so a JS string holding `<style media="print">…` looked like a
+#: real sheet, and one holding `#video:fullscreen{object-fit:contain}` looked
+#: like real coverage while the only live sheet said `cover`.
+_SCRIPT_CONTENT_SPAN_RE = re.compile(
+    r"<script\b[^>]*>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
+
 _INERT_CONTENT_SPAN_RE = re.compile(
     r"<(noscript|template)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
 
@@ -16585,6 +16594,18 @@ def _hero_video_rules(text: str) -> list[tuple[str, str, str | None]]:
     inert = [
         _match.span() for _match in
         _INERT_CONTENT_SPAN_RE.finditer(blanked)]
+    # ⛔ AND THE SAME INERTNESS ONE LAYER DOWN: A RULE SPELLED INSIDE A `<script>`
+    # BODY IS NOT COVERAGE (#15049 review 23, finding 2, MEASURED). The holder
+    # reader already skipped script bodies, but the DECLARATIONS reader did not,
+    # so a page whose only sheet said `cover` (the crop, live) and whose JS held
+    # `'#video:fullscreen{object-fit: contain}'` reported `contain` and the row
+    # went GREEN — a false PASS one layer below the defect review 21 fixed.
+    # Measured over the real page with the live sheet regressed to `cover` and
+    # the declarations left in the JS string: the row GREEN, and Chrome's only
+    # sheet `cover`.
+    inert = inert + [
+        _match.span() for _match in
+        _SCRIPT_CONTENT_SPAN_RE.finditer(blanked)]
     out: list[tuple[str, str, str | None]] = []
     for m in re.finditer(r"([^{}]+)\{", blanked):
         prelude = m.group(1).strip()
@@ -17940,7 +17961,19 @@ def _media_query_list_members(spelling: str) -> list[str] | None:
             members.append(spelling[start:index])
             start = index + 1
     if depth or quote is not None:
-        return None                      # unclosed block or quote → `not all`
+        # ⛔ AN UNCLOSED BLOCK AFTER A COMPLETE MEMBER DOES NOT KILL THE LIST
+        # (#15049 review 23, finding 3, MEASURED). Returning `None` outright
+        # discarded the members already parsed, so `media="screen, (x"` — which
+        # CHROME APPLIES (`applied=True`, `mediaText='screen, (x'`) — was
+        # refused as conditional: a false BLOCK. Only the member holding the
+        # unclosed block is `not all`; a TRUE member before it still makes the
+        # list true. So keep the complete members and let the caller evaluate
+        # them in order. `media="(x,all"` still yields NO members (the comma is
+        # inside the block) and stays fail-closed.
+        if not members:
+            return None                  # unclosed block or quote → `not all`
+        members.append(spelling[start:])
+        return members
     members.append(spelling[start:])
     return members
 
@@ -18037,9 +18070,27 @@ def _media_attribute_value_if_conditional(attrs: str) -> str | None:
 
 
 def _conditional_hero_style_holder(page: str) -> tuple[str, str] | None:
-    """`(opening-tag attributes, media value)` of a hero-fullscreen `<style>`
-    holder that is conditional or cannot apply, or `None` when every holder is
-    unconditional.
+    """`(opening-tag attributes, the reason)` of a hero-fullscreen `<style>`
+    holder that cannot apply unconditionally, or `None` when every holder can.
+
+    The second element is the CONDITION (`print`, `(max-width: 900px)`) for a
+    `media` attribute, and the literal `type=<value>` for a `type` attribute
+    that makes the element carry no stylesheet at all — two different reasons, so
+    the row's message can name the one that is true rather than blaming `media`
+    for both.
+
+    ⛔ A `type` THAT IS NOT `text/css` MAKES THE ELEMENT INERT (#15049 review
+    23, finding 1, MEASURED). HTML's `<style type>` must be an ASCII
+    case-insensitive match for `text/css` (parameters included: the attribute is
+    compared whole, so `text/css; charset=utf-8` does NOT match), and Chrome 155
+    creates NO SHEET AT ALL for either spelling — measured with
+    `document.styleSheets`: an unmutated page reports
+    `{"sheets":1,...}`, and the same page with `type="text/plain"` or
+    `type="text/css; charset=utf-8"` reports `{"sheets":0,"out":[]}`. The row
+    was GREEN on both, i.e. a guard certifying a sheet the browser never loads
+    while the inline `cover` crop stayed live. `type` is the one element-level
+    inertness the doctrine list omitted, and `text/css; charset=utf-8` is the
+    realistic trigger: it LOOKS like a correct spelling.
 
     The row DELEGATES to this rather than inlining the predicate, so the pin in
     `test_the_page_row_accepts_an_unrelated_media_sheet` can drive the row
@@ -18051,6 +18102,11 @@ def _conditional_hero_style_holder(page: str) -> tuple[str, str] | None:
         value = _media_attribute_value_if_conditional(attrs)
         if value is not None:
             return (attrs, value)
+        declared_type = _attribute_value(attrs, "type")
+        if declared_type is not None:
+            kind = declared_type.strip(" \t\n\r\f").lower()
+            if kind != "text/css":
+                return (attrs, f"type={declared_type}")
     return None
 
 
@@ -18098,9 +18154,7 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     # reader in this module, and a semantic change there is its own measurement
     # pass; this is the one caller that matches MARKUP tags, which is what makes
     # a string inside a script look like markup.
-    script = [_m.span() for _m in
-              re.finditer(r"<script\b[^>]*>.*?</script\s*>", blanked,
-                          re.IGNORECASE | re.DOTALL)]
+    script = [_m.span() for _m in _SCRIPT_CONTENT_SPAN_RE.finditer(blanked)]
     braces = [end - 1 for _start, end in
               _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
@@ -18739,6 +18793,9 @@ class TestHeroVideoFullscreenLetterboxes:
         `_winning_fullscreen_bar_colour` reporting `#000` for `:fullscreen`
         over a page whose live sheet carries no fullscreen rule at all.
 
+        The same bucket now also carries `<script>` SPANS (#15049 review 23,
+        finding 2), because a rule spelled inside a JS string is equally dead.
+
         The anchor is now the rule's `{`, which cannot precede its container's
         start. Both directions are pinned: a green control proves the fix does
         not simply refuse everything, and the SAME selector un-parked proves the
@@ -18773,6 +18830,26 @@ class TestHeroVideoFullscreenLetterboxes:
             f"{competitor}\n{live}")[":fullscreen"] == ("contain", None), (
             "the un-parked rule must still be read as coverage — the inert "
             "fix must not refuse a live rule.")
+        # ⛔ AND A RULE SPELLED INSIDE A `<script>` BODY IS THE SAME INERTNESS
+        # ONE LAYER DOWN (#15049 review 23, finding 2, MEASURED). Skipping script
+        # bodies in the HOLDER reader was not enough: a page whose only live
+        # sheet says `cover` — the crop, shipping — and whose JavaScript happens
+        # to contain the string `'#video:fullscreen{object-fit: contain}'`
+        # reported `contain`, so the row went green over a browser that cropped.
+        # Measured in Chrome 155 over the real page: the only sheet resolves
+        # `cover:true, contain:false` while the guard read `contain`.
+        in_script = (f"{competitor}\n"
+                     "<script>var s=\"" + live + "\";</script>")
+        assert _fullscreen_object_fit_declarations(in_script)[
+            ":fullscreen"] == ("cover", None), (
+            "a `:fullscreen` rule spelled inside a JS string was read as "
+            "coverage, but no engine compiles a script body as CSS — the live "
+            "sheet is the inline `cover` and the crop ships. `_hero_video_rules` "
+            "must skip `<script>` spans as well as inert containers.")
+        assert _winning_fullscreen_bar_colour(in_script, ":fullscreen") == (
+            "#060b14", None), (
+            "the bar colour was read out of a JS string; that declaration is "
+            "dead, so the inline `#060b14` paints.")
         # …and the PAGE-level question, on real page text: parking the shipped
         # rules leaves no base-scope fullscreen rule, which is what lets the
         # rows above report the crop.
@@ -18861,7 +18938,14 @@ class TestHeroVideoFullscreenLetterboxes:
         # media query"), so a list of nothing but empty members is DEAD.
         for list_true in (' media="all, print"', ' media="print, all"',
                           ' media="screen,,"', ' media="all,"',
-                          ' media="only screen, print"'):
+                          ' media="only screen, print"',
+                          # ⛔ An unclosed block does NOT kill a list whose earlier
+                          # member is already true: Chrome applies this sheet
+                          # (measured, `applied=True`), so refusing it would be a
+                          # false BLOCK. Only the member holding the block is
+                          # `not all` (#15049 review 23, finding 3).
+                          ' media="screen, (x"',
+                          ' media="screen, (min-width:900px"'):
             assert _media_attribute_value_if_conditional(list_true) is None, (
                 f"`{list_true.strip()}` contains an unconditional member, so "
                 "the LIST is always true (MQ4 §2.1) and the sheet applies — "
@@ -18871,8 +18955,7 @@ class TestHeroVideoFullscreenLetterboxes:
                           # has ONE member and the whole query is `not all`
                           # (#15049 review 22, finding 2, measured).
                           ' media="(x,all"',
-                          ' media="(max-width:100px,all"',
-                          ' media="screen, (x"'):
+                          ' media="(max-width:100px,all"'):
             assert _media_attribute_value_if_conditional(dead_list) is not None, (
                 f"`{dead_list.strip()}` is a list of EMPTY members. Each is a "
                 "grammar mismatch, replaced by `not all` (MQ4 §3.2), and the "
@@ -18995,6 +19078,33 @@ class TestHeroVideoFullscreenLetterboxes:
             ' data-note="a > b" media="print"', 'print'), (
             "a `media` attribute hidden behind a `>` in another attribute's "
             "value must still be read as the condition it is.")
+        # ⛔ A `type` THAT IS NOT `text/css` KILLS THE SHEET ENTIRELY (#15049
+        # review 23, finding 1, measured in Chrome 155): the element gets NO
+        # stylesheet, so `contain` cannot apply and the row must not be green.
+        # `text/css; charset=utf-8` is the realistic shape — it looks correct.
+        for dead_type in ("text/plain", "text/css; charset=utf-8", "TEXT/CSS;",
+                          "text/css;charset=utf-8", " text/css "):
+            holder = (f'<head><style type="{dead_type}">{fix}</style></head>')
+            _named = _conditional_hero_style_holder(holder)
+            if dead_type.strip().lower() == "text/css":
+                assert _named is None, (
+                    f"`type={dead_type!r}` IS a CSS stylesheet type, so "
+                    f"refusing it would false-block a correct page — got "
+                    f"{_named!r}.")
+                continue
+            assert _named is not None, (
+                f"a holder with `type={dead_type!r}` carries NO stylesheet in "
+                "any browser (measured: `document.styleSheets.length == 0`), "
+                "so the inline `cover` crop is live while the guard is green.")
+            assert _named[1].startswith("type="), (
+                "the refusal must name the `type` attribute as the reason — a "
+                f"message blaming `media` sends the author to the wrong tag: "
+                f"{_named!r}.")
+        for live_type in ("text/css", "TEXT/CSS", " text/css "):
+            assert _conditional_hero_style_holder(
+                f'<head><style type="{live_type}">{fix}</style></head>') is None, (
+                f"`type={live_type!r}` is an applicable CSS sheet — refusing "
+                "it is the false BLOCK this row exists to prevent.")
 
     def test_the_page_row_accepts_an_unrelated_media_sheet(self, tmp_path,
                                                          monkeypatch):
@@ -19179,19 +19289,26 @@ class TestHeroVideoFullscreenLetterboxes:
                 _holder = _conditional_hero_style_holder(css)
                 assert _holder is None, (
                     f"{name}: the `<style>` element holding the hero fullscreen "
-                    f"rule is REFUSED — `<style{_holder[0]}>`, media "
-                    f"{_holder[1]!r}. The crop is not viewport-, pointer- or "
+                    f"rule is REFUSED — `<style{_holder[0]}>`, reason "
+                    f"{_holder[1]!r}. Two different reasons land here. A "
+                    "`media` condition: the crop is not viewport-, pointer- or "
                     "capability-dependent, so `contain` only while a condition "
                     "holds leaves the crop live everywhere else — and a "
                     "condition this reader cannot evaluate (an unknown media "
                     "feature is `not all`, Media Queries 4 §3.2) is dead "
-                    "everywhere. ⛔ A NEGATION (`not print`) IS ALSO REFUSED, "
-                    "BY DESIGN and not because the sheet is conditional — it "
-                    "is in fact live on every screen; this guard declines to "
-                    "reason about negations at all rather than grow back into "
-                    "the media-query evaluator three cycles deleted. Leave the "
-                    "sheet unconditional (`media` absent, \"\", `all` or "
-                    "`screen`).")
+                    "everywhere. Or a `type` that is not `text/css`: the "
+                    "browser then creates NO stylesheet for the element at "
+                    "all (measured, Chrome 155: `type=\"text/plain\"` and "
+                    "`type=\"text/css; charset=utf-8\"` both give "
+                    "`document.styleSheets.length == 0`) and the inline "
+                    "`cover` crop stays live. ⛔ A NEGATION (`not print`) IS "
+                    "ALSO REFUSED, BY DESIGN and not because the sheet is "
+                    "conditional — it is in fact live on every screen; this "
+                    "guard declines to reason about negations at all rather "
+                    "than grow back into the media-query evaluator three "
+                    "cycles deleted. Leave the sheet unconditional (`media` "
+                    "absent, \"\", `all` or `screen`; `type` absent or "
+                    "exactly `text/css`).")
                 assert _style_elements_holding_hero_fullscreen(css), (
                     f"{name}: a base-scope fullscreen rule for the hero video "
                     "was read from this page, but no `<style>` element holds "
