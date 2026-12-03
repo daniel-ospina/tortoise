@@ -361,6 +361,29 @@ _IF_OPENER_RE = re.compile(r"\bif(?=\s|$)")
 #: are `case` PATTERNS, and `fi && …` / `fi 2>/dev/null` are closers whose tail this scan
 #: cannot attribute: none of them match here.
 _FI_CLOSER_TAIL_RE = re.compile(r"\s*(?:;.*)?$")
+#: ⛔ AND `fi` MUST BE IN **COMMAND POSITION** — AN ARGUMENT `fi` CLOSES NOTHING (#15023
+#: review round 24, P1/A and P3/B — MEASURED, and round 23 fixed one of the THREE places this
+#: matters and left the other two). `: fi; else`, `echo fi`, `x=fi`, `printf '%s\n' fi`,
+#: `if true; then echo fi; fi` — in every one of these the first `fi` is an ARGUMENT to a
+#: command that runs and returns, and the arm does not close there. Reading it as a closer
+#: made the else-branch walk compute `_d_pre == 2` on a line whose guard `else` really sits at
+#: depth 1, so the guard's NEGATIVE branch was classified INSIDE and the pin certified GREEN
+#: while the recording stub received `resolve --title t` (rc=0) — the #2140 hazard, reopened
+#: by a line that changes no argv.
+#:
+#: A `fi` is in command position when it starts the line or follows a command SEPARATOR
+#: (`;` `&` `|` `(` `{`) or a compound-keyword tail (`then` `do` `else`). ONE predicate, used
+#: by the span reader AND the else-branch walk — that is the whole point: round 23 aligned
+#: their END-OF-LINE accounting and both still counted ARGUMENT `fi`s, which is what round 24
+#: measured.
+_CMD_POSITION_RE = re.compile(r"(?:^|[;|&({]|\bthen\b|\bdo\b|\belse\b)\s*$")
+
+
+def _fi_closes(code: str, m: re.Match[str]) -> bool:
+    """Is this `fi` token a CLOSER, i.e. in command position with an attributably empty tail?"""
+    return (_FI_CLOSER_TAIL_RE.match(code, m.end()) is not None
+            and _CMD_POSITION_RE.search(code[: m.start()]) is not None)
+
 
 
 def _bash_code_text(line: str) -> str | None:
@@ -502,7 +525,7 @@ def _green_arm_line_span(lines: list[str]) -> tuple[int, int]:
         # fail-closed direction and it is graded by row (h1d), not asserted in this comment.
         _opens = len(_IF_OPENER_RE.findall(code))
         _closers = sum(1 for m in re.finditer(r"\bfi\b", code)
-                       if _FI_CLOSER_TAIL_RE.match(code, m.end()))
+                       if _fi_closes(code, m))
         _opens_line = re.match(r"if(?=\s|$)", stripped) is not None
         # ⛔ A MID-LINE OPENER IS REFUSED, NOT COUNTED (#15022 review cycle 17, P2 —
         # MEASURED). `x=1 && if …; then …` opens a REAL block and bash runs it — but
@@ -998,10 +1021,19 @@ _ASSIGNMENT_RE = re.compile(
     #     book() { local -n r=v; bash … "$r" --title t; }; v=resolve; book
     #                                                   ->  GREEN, bash ARG1=[resolve]
     #
-    # The alternative below must stay FIRST so it wins over the plain-assignment arm, and it
-    # binds the name to the TARGET's value as it stands when the declaration runs — which is
-    # what bash does for a scalar at the call. An unbound target keeps a `$target` token that
-    # matches nothing (still GREEN, still the declared unresolved-reference class).
+    # ⛔ THE ARM'S POSITION HAS NO EFFECT, AND ROUND 23 CLAIMED IT DID (#15023 review round 24,
+    # P3/B — MEASURED: BOTH orderings of `nref`/`name2` capture `{'nref': 'ref_p',
+    # 'nref_target': 'v'}` on `declare -n ref_p=v`, and the `local|export|declare|readonly`
+    # alternative on its own cannot match that string at all, because it needs a NAME directly
+    # after the keyword and `-n` is not one). The only alternative this arm shadows is
+    # `name2`, the PLAIN assignment. The arm is first for readability, not for correctness —
+    # stated here because "must stay FIRST" is a claim with nothing behind it, the class this
+    # file deletes elsewhere.
+    #
+    # It binds the name to the UNRESOLVED reference `${target}`, so the fold dereferences it
+    # at EXPANSION time — bash's rule — rather than freezing the value the target held when
+    # the declaration ran. An unbound target keeps a `${target}` token that matches nothing
+    # (still GREEN, still the declared unresolved-reference class).
     r"(?:^|(?<=[;|&(\s]))(?:local|declare|typeset)\s+-n\s+"
     r"(?P<nref>[A-Za-z_][A-Za-z0-9_]*)="
     r"(?P<nref_target>[A-Za-z_][A-Za-z0-9_]*)"
@@ -2106,8 +2138,23 @@ def _collect_bindings(norm: str, env: dict[str, str]) -> None:
         # alternative (leaving `$v` as literal text) is exactly the wrong value that shipped
         # a false PASS. An unbound target stays a `$target` token, which matches nothing.
         if m.group("nref"):
+            # ⛔ A NAMEREF DEREFERENCES AT **EXPANSION**, NOT AT DECLARATION (#15023 review
+            # round 24, P2/A — MEASURED). Round 23 bound the target's value AS IT STOOD when
+            # the declaration ran, which is wrong for the rebind-after-declaration shape and
+            # reopened it in DECIDED form — the exact defect that round was fixing:
+            #
+            #     v=file; declare -n ref=v; v=resolve
+            #     bash …/auto-file-issue.sh "$ref" --title t
+            #         -> scan GREEN (ref pinned to `file`), bash ARG1=[resolve], rc=0
+            #
+            # Storing the UNRESOLVED reference `${target}` instead makes the fold dereference
+            # it against the bindings that hold WHEN THE LINE RUNS — `_expand_bindings` is a
+            # fixpoint that re-runs `_VAR_REF_RE` after each substitution, so `${v}` picked up
+            # here is replaced by whatever `v` is at the call. That is bash's own rule, and an
+            # unbound target keeps the literal `${target}` token, which matches nothing (the
+            # declared unresolved-reference class — bash never reaches the call under `set -u`).
             _target = m.group("nref_target")
-            env[m.group("nref")] = env.get(_target, f"${{{_target}}}")
+            env[m.group("nref")] = "${" + _target + "}"
             continue
         name = m.group("name") or m.group("name2")
         value = m.group("value") if m.group("name") else m.group("value2")
@@ -2980,14 +3027,21 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
             # certified GREEN while bash ran it on a RED reading (parent refused it).
             for _else_m in re.finditer(r"(?<![\w.])e(?:lse|lif)(?=[\s;]|$)", _code):
                 _pre = _code[:_else_m.start()]
+                # ⛔ THE PREFIX COUNT USES THE SAME CLOSER PREDICATE (#15023 review round 24,
+                # P1/A — MEASURED). It still counted an ARGUMENT `fi` as a closer, so on
+                # `: fi; else` the prefix before `else` held one bogus closer, `_d_pre` came
+                # back 2 instead of 1, the guard's branch was never found, and the pin
+                # certified GREEN while bash ran the resolve on the RED reading. Round 23
+                # fixed the END-OF-LINE accounting and left this one — the same root, three
+                # lines apart, which is why there is now ONE predicate.
                 _d_pre = _depth + len(_IF_OPENER_RE.findall(_pre)) - sum(
                     1 for _mm in re.finditer(r"\bfi\b", _pre)
-                    if _FI_CLOSER_TAIL_RE.match(_pre, _mm.end()))
+                    if _fi_closes(_pre, _mm))
                 if _d_pre == 1:
                     return _i
             _opens = len(_IF_OPENER_RE.findall(_code))
             _closers = sum(1 for _m in re.finditer(r"\bfi\b", _code)
-                           if _FI_CLOSER_TAIL_RE.match(_code, _m.end()))
+                           if _fi_closes(_code, _m))
             # ⛔ THE END-OF-LINE ACCOUNTING IS THE SPAN READER'S GRAMMAR VERBATIM (#15023
             # review round 23, P1/A — MEASURED, and this comment's own predecessor claimed
             # exactly this while the code did something else). Applying `_opens -
@@ -8058,6 +8112,16 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
         # branch, the guard's later `else` on the SAME line was never looked at.
         ["  : ; if true; then :; else :; fi; else"],
         ["  fi; elif :; then"],
+        # ⛔ AN ARGUMENT `fi` IS NOT A CLOSER — AND AN `else` SHARING ITS LINE WITH ONE WAS
+        # MISSED (#15023 review round 24, P1/A — MEASURED). `: fi;` passes the word `fi` to
+        # the `:` builtin, which runs and returns; the `else` after it belongs to the GUARD.
+        # Counting that `fi` as a closer made `_d_pre` 2 instead of 1, the branch was never
+        # located, and the pin certified GREEN while the recording stub received
+        # `resolve --title t` (rc=0). Round 23 fixed the END-OF-LINE accounting and left the
+        # PREFIX count; this row grades the shared predicate that now covers both, and it
+        # reds if either site regresses.
+        ["  : fi; else"],
+        ["  : fx; else"],
     ])
     def test_every_spelling_of_the_guards_OWN_branch_is_refused(
             self, branch, tmp_path, monkeypatch):
@@ -8095,6 +8159,36 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
             "a NESTED one-line `if …; else resolve_ledger …; fi` inside the green arm was "
             "reported as reachable from a RED reading, but that branch runs only when "
             f"`RC == 0` — a false BLOCK: {outside!r}")
+
+    def test_a_legal_arm_line_whose_argument_is_the_word_fi_still_spans(self):
+        r"""⛔ AN ARGUMENT `fi` IS NOT A CLOSER IN THE SPAN READER EITHER (#15023 review round
+        24, P3/B — MEASURED).
+
+        The span reader counts `\bfi\b` + `_FI_CLOSER_TAIL_RE` anywhere on a line that STARTS
+        with `if`, so an ARGUMENT `fi` on such a line was read as a closer and the depth went
+        negative: `if true; then echo fi; fi` inside the arm raised "the green arm's … has no
+        closing `fi` THIS SCAN CAN READ (depth was -2 …)" while the arm does close and the
+        red-arm resolve is reachable. Bash runs that line as a no-op: `echo` receives the
+        word `fi`, and the real closer is the second `fi`. Fail-closed, so category B — but
+        the diagnosis is measurably FALSE about the artifact, and it is the same root as the
+        P1 this round closed in the else-branch walk.
+
+        MEASURED both directions: with `_fi_closes` the span is read; with the tail-only test
+        restored this raises.
+        """
+        lines = _script().splitlines()
+        _start, _end = _green_arm_line_span(lines)
+        for harmless in ("if true; then echo fi; fi", "if true; then x=fi; fi",
+                         "if true; then printf '%s' fi; fi"):
+            mutant = [*lines[:_end], "  " + harmless, *lines[_end:]]
+            _s, _e = _green_arm_line_span(mutant)
+            assert _s < _e, (
+                "the arm's span collapsed on a legal line whose ARGUMENT is the word `fi` "
+                f"— an argument is not a closer: {harmless!r} -> ({_s}, {_e})")
+            _, outside = _ledger_resolve_scan("\n".join(mutant))
+            assert outside == [], (
+                "a legal `if …; then <cmd> fi; fi` arm line made the scan red a correct "
+                f"artifact — a false BLOCK with a false diagnosis: {harmless!r} -> {outside!r}")
 
     def test_the_bare_word_eli_is_not_a_branch(self):
         """⛔ `e(?:lse|li(?:f)?)` SPELLED `elif` AS `e`+`lif`, SO `li` ALONE MATCHED (#15023
@@ -8318,6 +8412,27 @@ class TestEveryRedArmSpellingTheReviewMeasuredIsRefused:
                 "a NAMEREF to a `resolve` value was read as the literal target NAME, so "
                 "the scan produced a decided WRONG value and certified GREEN while bash "
                 f"dereferenced it: {decl!r}. Got: {outside!r}")
+        # ⛔ A NAMEREF DEREFERENCES AT **EXPANSION**, NOT AT DECLARATION (#15023 review round
+        # 24, P2/A — MEASURED). Binding the target's value as it stood when the declaration
+        # ran is the SAME decided-wrong-value class, moved one line down: a rebind after the
+        # declaration is invisible to it and the pin certifies GREEN while bash hands the
+        # substrate `resolve`:
+        #
+        #     v=file; declare -n ref_p=v; v=resolve
+        #     bash …/auto-file-issue.sh "$ref_p" --title t   -> scan GREEN, bash ARG1=[resolve]
+        #
+        # Storing the UNRESOLVED reference `${target}` makes the fold dereference it against
+        # the bindings that hold WHEN THE LINE RUNS. Both spellings are graded so a re-freeze
+        # of the declaration-time value reds HERE.
+        for decl in ("declare -n ref_p=v", "local -n ref_p=v"):
+            mutant = (script + "\n" + "v=file; " + decl + "; v=resolve\n"
+                      + 'bash .github/scripts/auto-file-issue.sh "$ref_p" --title t\n')
+            _, outside = _ledger_resolve_scan(mutant)
+            assert outside, (
+                "a NAMEREF was dereferenced at DECLARATION instead of at EXPANSION, so a "
+                "rebind of the target after the declaration was invisible and the scan "
+                "certified GREEN while bash passed `resolve` — the same decided-wrong-value "
+                f"class, one line down: {decl!r}. Got: {outside!r}")
         # …and the fix does not over-block: a nameref to a value that is NOT `resolve` is
         # still an ordinary `file` call, which is not a ledger resolve.
         for safe in ("file", "fileresolve"):
