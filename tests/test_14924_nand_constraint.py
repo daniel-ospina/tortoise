@@ -3105,6 +3105,55 @@ class TestADisjunctionWithANonShareBranchIsAStatedLimit:
                           "instead.", "Sales takes 70% of the budget.") is None
 
 
+class TestTheTenthReviewRound:
+    """#14978 round-34 review — the capacity ROLE needs evidence, not unit membership.
+
+    P1: a DEMAND spelled in the capacity's own unit was promoted to the ceiling, which both
+    compared the wrong number and silently discarded the pack's declared `bound`. The
+    detection was `q.unit == spec.unit`, and `capacity_by_unit` exists precisely so a demand
+    may be stated in that unit — so the test the mapping makes ambiguous decided the role."""
+
+    CAP = ConstraintSpec(id="licence-seats", kind="capacity", on="dev:licence",
+                         bound=20, unit="seat",
+                         capacity_by_unit={"seat": "person"})
+
+    def test_a_demand_in_the_capacitys_own_unit_is_not_the_ceiling(self) -> None:
+        for demand, people in (
+            ("The auditors need 2 seats.", "The team needs 5 people."),
+            ("The auditors need 2 people.", "The team needs 5 people."),
+            # the beneficiary spelling: an ALLOCATION of the pool, not its ceiling
+            ("The vendor licence allows 2 seats for auditors.",
+             "The vendor licence must support 5 people."),
+            # the mirror direction — the capacity spelled in the demand unit
+            ("The vendor licence is 20 people.", "The team needs 10 seats."),
+        ):
+            assert check_pair(demand, people, constraints=[self.CAP]) is None, demand
+
+    def test_the_declared_bound_is_never_discarded(self) -> None:
+        """The expression must name the DECLARATION's ceiling, never a demand."""
+        verdict = check_pair("We hold 20 seats.", "The team needs 25 people.",
+                            constraints=[self.CAP])
+        assert verdict is not None
+        assert "capacity of 20 seat" in verdict.expression, verdict.expression
+        assert "demand" in verdict.expression
+
+    def test_a_ceiling_with_evidence_still_fires_in_every_spelling(self) -> None:
+        for capacity in ("The vendor licence is 20 seats.", "We hold 20 seats.",
+                         "20 seats are available.", "The licence allows 20 seats.",
+                         "The licence has a capacity of 20 seats.",
+                         "The base licence is 20 seats, and the contractor licence adds 5 seats."):
+            demand = ("We need 30 people." if "adds" in capacity
+                      else "The team needs 25 people.")
+            assert check_pair(capacity, demand, constraints=[self.CAP]) is not None, capacity
+
+    def test_a_capacity_sum_of_two_grants_is_still_one_pool(self) -> None:
+        """20 + 5 seats against 25 people is compatible — both halves must stay in the sum."""
+        assert check_pair("The base licence is 20 seats, and the contractor licence adds 5 seats.",
+                          "We need 25 people.", constraints=[self.CAP]) is None
+        assert check_pair("The base licence is 20 seats, and the contractor licence adds 5 seats.",
+                          "We need 26 people.", constraints=[self.CAP]) is not None
+
+
 class TestTheNinthReviewRound:
     """#14978 round-33 review — the bound table's OWN members, in both positions.
 

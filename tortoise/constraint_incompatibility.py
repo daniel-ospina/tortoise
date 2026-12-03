@@ -334,6 +334,57 @@ def _quantity_is_asserted(text: str, quantity: Quantity, *, index: int | None = 
     return not _NEGATION_WORD.search(last_clause)
 
 
+#: The words a business capture uses when a number is the CEILING of a pool, and the
+#: words it uses when the number is a DEMAND on one. ⛔ THE ROLE NEEDS POSITIVE EVIDENCE
+#: (#14978 review round 34, P1): unit membership alone is not evidence, because
+#: `capacity_by_unit` exists so that a DEMAND may be stated in the capacity's own unit —
+#: so *"The vendor licence allows 2 seats for auditors."* beside *"The vendor licence must
+#: support 5 people."* promoted the DEMAND `2` to the ceiling, discarded the declared
+#: `bound` of 20 entirely, and wrote a NAND on `5 > 2` for a state that is really `7 ≤ 20`.
+#: The bound is what the pack declares; a text number can only displace it with evidence.
+_CAPACITY_BEFORE = re.compile(
+    r"\b(?:is|are|was|were|has|have|holds?|carries|capacity\s+(?:of|is)|allows?|permits?|provides?"
+    r"|covers?|includes?|entitles?|supports?|offers?|grants?|adds?|increases?|extends?"
+    r"|upgrades?|additional|extra|more)\s+(?:\w+\s+){0,3}$",
+    re.IGNORECASE)
+_CAPACITY_AFTER = re.compile(
+    r"^\s*(?:\w+\s+){0,2}(?:are|is|was|were)?\s*(?:available|capacity|in\s+total|total)\b",
+    re.IGNORECASE)
+_DEMAND_BEFORE = re.compile(
+    r"\b(?:need|needs|needed|require|requires|required|demand|demands|demanded|consume"
+    r"|consumes|uses?|must\s+(?:support|accommodate|seat|fit)|expects?)\s+(?:\w+\s+){0,3}$",
+    re.IGNORECASE)
+#: ⛔ *"2 seats FOR AUDITORS"* is an ALLOCATION of the pool, not its ceiling — the same
+#: one-fact-two-spellings trap `_quantity_is_allocation` exists for, one role over.
+_BENEFICIARY_AFTER = re.compile(
+    r"^\s*(?:\w+\s+){0,2}(?:for|to|per|between|across|among)\s+\w+", re.IGNORECASE)
+
+
+def _quantity_is_capacity(text: str, quantity: Quantity) -> bool:
+    """Whether THIS quantity is the CEILING of a pool rather than a demand on one.
+
+    ⛔ POSITIVE EVIDENCE, NOT UNIT MEMBERSHIP (#14978 review round 34, P1). The capacity
+    leg used to split the roles by UNIT alone (`q.unit == spec.unit`), which is exactly the
+    test `capacity_by_unit` makes ambiguous: the mapping exists so a demand may be spelled
+    in the capacity's unit, and the split then classed that demand as the ceiling.
+
+    Precedence, because the fillers overlap: a DEMAND verb reaches back from the number
+    (*"the team needs 20 seats"*), and a BENEFICIARY ahead of it (*"2 seats for auditors"*)
+    makes it an allocation of the pool. Only then does capacity evidence decide, so a
+    sentence cannot be read as a ceiling just because a permission verb is somewhere in it.
+    """
+    start = text.find(quantity.verbatim)
+    if start < 0:
+        return False
+    before = text[:start]
+    after = text[start + len(quantity.verbatim):]
+    if _DEMAND_BEFORE.search(before[-96:]):
+        return False
+    if _BENEFICIARY_AFTER.match(after[:64]):
+        return False
+    return bool(_CAPACITY_BEFORE.search(before[-96:]) or _CAPACITY_AFTER.match(after[:64]))
+
+
 def _quantity_is_allocation(text: str, quantity: Quantity) -> bool:
     """Whether THIS quantity is GOVERNED by an allocation verb.
 
@@ -2284,10 +2335,16 @@ def _declared_verdict(spec: Any, a: str, b: str,
         # failure `declared_constraints`'s docstring forbids. Pinned by
         # tests/test_14924_nand_constraint.py::test_the_documented_capacity_direction_fires.
         demand_units = {unit} | {str(v) for k, v in mapped.items() if str(k) == unit}
-        cap_a = [q for q in qa if q.unit == unit]
-        cap_b = [q for q in qb if q.unit == unit]
-        dem_a = [q for q in qa if q.unit in demand_units]
-        dem_b = [q for q in qb if q.unit in demand_units]
+        # ⛔ THE ROLE IS EVIDENCED, NOT INFERRED FROM THE UNIT (#14978 review round 34,
+        # P1 — see `_quantity_is_capacity`). A unit-matching quantity with no capacity
+        # evidence is a DEMAND spelled in the capacity's unit, which is the shape
+        # `capacity_by_unit` documents; promoting it to the ceiling both compared the
+        # WRONG number and silently discarded the pack's own `bound`.
+        cap_a = [q for q in qa if q.unit == unit and _quantity_is_capacity(a, q)]
+        cap_b = [q for q in qb if q.unit == unit and _quantity_is_capacity(b, q)]
+        cap_ids = {id(q) for q in cap_a} | {id(q) for q in cap_b}
+        dem_a = [q for q in qa if id(q) not in cap_ids and q.unit in demand_units]
+        dem_b = [q for q in qb if id(q) not in cap_ids and q.unit in demand_units]
         # One side states the capacity, the other the demand. A pair where BOTH state
         # a capacity is not a capacity question — that is an ordinary value conflict.
         # ⛔ CAPACITIES AND DEMANDS ADD; THEY ARE NOT ALTERNATIVES (#14978 review round
