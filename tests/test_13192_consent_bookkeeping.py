@@ -628,7 +628,38 @@ _BACKTICK_SUBST_RE = re.compile(r"`([^`]*)`")
 #: argument, and a format with no directive IS the output (`printf 'resolve'` prints
 #: `resolve` — MEASURED with `od -c`).
 _EMITTER_RE = re.compile(
-    r"^\s*(?P<cmd>echo|printf)\s+(?P<args>.*)$", re.S)
+    r"^\s*(?P<cmd>(?:[^\s/]*/)*(?:echo|printf))\s+(?P<args>.*)$", re.S)
+#: Words that may sit BEFORE the emitter without changing which command runs, so they are
+#: stripped before the emitter is looked for. `{`, `(`, `then`, `do` and `else` are grammar;
+#: `command`/`builtin`/`exec`/`eval`/`!` are prefix builtins.
+#:
+#: ⛔ REQUIRING THE EMITTER AT WORD 0 HID THE VERB BEHIND `$(` (#15023 review, P2 —
+#: MEASURED). `$(command echo resolve)`, `$( { echo resolve; } )`, `$(x=1 echo resolve)`,
+#: `$(if true; then echo resolve; fi)`, `$(/bin/echo resolve)` and `$(eval echo resolve)` all
+#: hand the substrate `resolve` while the scan left the span unfolded — the same false-PASS
+#: shape the multi-command work closed, one member over. The decision is lexical: none of
+#: these prefixes changes what the emitter prints.
+_PREFIX_WORDS = {"command", "builtin", "exec", "eval", "!", "then", "do", "else"}
+_PREFIX_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=(?!=)\S*")
+
+
+def _strip_prefix_words(body: str) -> str:
+    """Drop leading words/groups that do not change which command runs."""
+    body = body.strip()
+    while True:
+        m = _PREFIX_ASSIGN_RE.match(body)
+        if m is not None:
+            body = body[m.end():].lstrip()
+            continue
+        m = re.match(r"^[{}()!]\s*", body)
+        if m is not None:
+            body = body[m.end():]
+            continue
+        m = re.match(r"^([^\s;|&]+)\s+", body)
+        if m is not None and _unquoted(m.group(1)) in _PREFIX_WORDS:
+            body = body[m.end():]
+            continue
+        return body
 #: Leading options `echo` CONSUMES, so they are not the emitted word. `--` is deliberately
 #: NOT stripped: `echo -- resolve` prints `-- resolve` (MEASURED with `od -c`), so treating
 #: it as an option would create a new false BLOCK.
@@ -766,6 +797,7 @@ def _emitted_word(body: str) -> str | None:
         if folded == body:
             break
         body = folded
+    body = _strip_prefix_words(body)
     m = _EMITTER_RE.match(body)
     if m is None:
         return None
@@ -794,7 +826,10 @@ def _emitted_word(body: str) -> str | None:
     # inside the `echo` arm only, so `printf %s $(…)` stayed GREEN (MEASURED).
     if "$(" in m.group("args"):
         return None
-    if m.group("cmd") == "echo":
+    # ⛔ THE EMITTER MAY BE PATH-QUALIFIED (#15023 review, P2 — MEASURED):
+    # `/bin/echo` and `/usr/bin/printf` are the same commands, so the BASE NAME
+    # decides which branch runs.
+    if m.group("cmd").rsplit("/", 1)[-1] == "echo":
         # ⛔ `echo` CONSUMES ITS LEADING OPTIONS (#15023 review cycle 2, P3 — MEASURED):
         # `$(echo -n resolve)` emits `resolve`, but taking the first word folded `-n` and
         # read GREEN on a live red-arm resolve. Classification uses the UNQUOTED view so
@@ -924,9 +959,18 @@ def _fold_substitutions(text: str) -> str:
     directions are now covered: the first usable emitted word is PREPENDED and the original
     span is kept, so nothing is deleted and the verb position sees what bash will dispatch.
 
-    Declared residual: a multi-command body in which NO command emits a decidable word
-    (`$(cd /tmp; cat file)`) is left unfolded, so its verb is not visible. That needs the
-    body's output, which is the same limit as `$(cat …)` — declared, not claimed closed.
+    Declared residual — TWO members, because they are NOT the same kind of limit
+    (#15023 review, P3 — the earlier sentence presented an avoidable lexical gap as an
+    unavoidable decidability one):
+
+    (i) genuinely undecidable without executing the body — `$(cd /tmp; cat file)`,
+        `$(cat …)`, `$(myfn)`: the verb is the body's OUTPUT, which this lexical reader
+        does not have. Declared, not claimed closed.
+
+    A body whose emitter sits behind a PREFIX WORD or GROUP OPENER is NOT in this list any
+    more — `$(command echo resolve)`, `$( { echo resolve; } )`, `$(x=1 echo resolve)`,
+    `$(if true; then echo resolve; fi)`, `$(/bin/echo resolve)` are all decidable from the
+    text, so `_strip_prefix_words` reads them and they are graded.
     """
     # ⛔ `` `cmd` `` IS `$(cmd)` TO BASH — normalise the SPELLING so ONE decider serves
     # both (#15023 review — MEASURED: folding only the modern spelling left a backtick close
@@ -4836,6 +4880,18 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(true; echo resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(: ; echo resolve) --title x',
             'bash .github/scripts/auto-file-issue.sh $(echo >/dev/null; echo resolve) --title x',
+            # ⛔ AN EMITTER BEHIND A PREFIX WORD OR GROUP OPENER (#15023 review, P2 —
+            # MEASURED). Requiring the emitter at word 0 left all of these GREEN while bash
+            # handed the substrate `resolve`. None of the prefixes changes what is printed.
+            'bash .github/scripts/auto-file-issue.sh $(command echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(builtin echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $( { echo resolve; } ) --title x',
+            'bash .github/scripts/auto-file-issue.sh $( (echo resolve) ) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(x=1 echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(if true; then echo resolve; fi) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(for i in 1; do echo resolve; done) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(eval echo resolve) --title x',
+            'bash .github/scripts/auto-file-issue.sh $(/bin/echo resolve) --title x',
             # ⛔ AN EMPTY printf OPERAND IS DROPPED BY BASH (#15023 review, P2 — MEASURED):
             # the echo branch had the skip, the printf branch did not.
             'bash .github/scripts/auto-file-issue.sh $(printf \'%s\\n\' \'\' resolve) --title x',
@@ -4920,6 +4976,10 @@ class TestARedReadingStillFailsLoudly:
             'bash .github/scripts/auto-file-issue.sh $(printf -v v %s resolve) --title x',
             # a printf format with an EMPTY operand and nothing after it emits nothing
             'bash .github/scripts/auto-file-issue.sh $(printf \'%s\' \'\') --title x',
+            # ⛔ THE DECIDABILITY BOUNDARY, as a NEGATIVE: this body's verb is its OUTPUT,
+            # which a lexical reader does not have — declared in `_fold_substitutions`, not
+            # claimed closed, and the row exists so the boundary is measured.
+            'bash .github/scripts/auto-file-issue.sh $(cd /tmp; cat file) --title x',
         ):
             _, benign_outside = _ledger_resolve_scan(script + "\n" + benign + "\n")
             assert benign_outside == [], (
