@@ -16592,32 +16592,115 @@ def _targets_hero_video(selector: str) -> bool:
     return "." not in subject
 
 
-#: A raw-text element whose CONTENT is not markup: `<style>` holds CSS,
-#: `<title>`/`<textarea>` hold RCDATA. A `<script>` or `<template>` TOKEN
-#: spelled inside one is text — it opens no element (#15049 review 28, finding 1,
-#: MEASURED): a CSS rule `.demo::before { content: "<script>" }` opened a
-#: `<script>` span that ran to EOF (the `\Z` arm), so every LATER real rule was
-#: inert and a later winning `cover` was skipped — `contain` certified over a
-#: cropping page; and the same string placed BEFORE the only sheet swallowed the
-#: real sheet instead, REDding a correct page. `<title>use <template></title>`
-#: did the same to the inert scan.
-_RAWTEXT_ELEMENT_RE = re.compile(
-    r"<(style|title|textarea)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+#: The tags whose CONTENT is text, not markup: `<script>` (script data),
+#: `<style>` (CSS), `<title>`/`<textarea>` (RCDATA). Plus the two containers whose
+#: content DOES apply as markup but which never render in a JS-enabled browser
+#: (`<noscript>`, `<template>`) — reported so the inert bucket can be built from
+#: the same pass.
+#: ⛔ ONE LEFT-TO-RIGHT PASS, NOT TWO INDEPENDENT REGEXES (#15049 review 29,
+#: finding 1, MEASURED). A `<script>`-shaped token inside CSS text is not a tag;
+#: a `<style>`-shaped token inside a `<script>` body is not a tag either — and the
+#: two DISAGREE when blanked separately: `var s = "<style>";` inside a script
+#: opened a raw-text region that ran over the REAL `</script>` and every live tag
+#: after it, so the script span it produced swallowed the tail and later sheets
+#: saying `cover` were never read (`contain` certified over a cropping page). A
+#: region already established wins, and any opener found INSIDE it is skipped —
+#: which is HTML's own rule.
+#: ⛔ THE OPENER'S END IS QUOTE-AWARE (#15049 review 30, finding 1, MEASURED).
+#: `[^>]*>` stops at a `>` inside a QUOTED ATTRIBUTE (`<style data-note="a >
+#: b">`), so the sheet's content started INSIDE the tag and the attribute tail
+#: was glued onto the first prelude — `b">` scores as a TYPE selector, which
+#: out-specified the page's later real `#video:fullscreen` and credited the
+#: EARLIER `contain` while the browser applies the later `cover`. A `;` in that
+#: tail dropped the first rule instead (the over-block mirror).
+_REGION_OPEN_RE = re.compile(
+    r"""<(script|style|title|textarea|noscript|template)\b
+         (?:[^>"']|"[^"]*"|'[^']*')* >""",
+    re.IGNORECASE | re.VERBOSE)
+
+#: Tags whose region swallows everything after the opener until its closer — so
+#: no opener found inside it is a tag.
+_TEXT_REGION_TAGS = frozenset({"script", "style", "title", "textarea"})
+
+#: The closer for each region tag. `<noscript>`/`<template>` are ordinary
+#: containers (their content is markup); the rest are text to the closer or EOF.
+#: ⛔ THE SHAPE IS THE TOKENIZER'S END TAG, NOT `<name` + `\s*` + `>` (#15049
+#: review 36, finding 3, MEASURED). Two divergences, in OPPOSITE directions:
+#:   * `</style/>` and `</style x>` did not close AT ALL. WHATWG HTML §13.2.5:
+#:     `end-tag-with-trailing-solidus` is *"treated as a regular end tag"*, and
+#:     `end-tag-with-attributes` is an end tag whose attributes *"are ignored"*.
+#:     A browser closes the element; the old predicate ran the region on to the
+#:     NEXT `</style>` (or to EOF), so the markup between them was read as the
+#:     sheet's CSS — the over-block direction (a real later sheet is lost).
+#:   * `</style\u00a0>` DID close, which is the FAIL-OPEN direction. `\s` is
+#:     PYTHON's whitespace set and includes U+00A0/U+2003/U+3000/U+000B; HTML's
+#:     is TAB/LF/FF/CR/SPACE only, so `</style\u00a0>` is not an end tag at all
+#:     (the tag NAME becomes `style\u00a0`, which is not `style`) and RAWTEXT
+#:     continues. Ending the region early turns the tail into MARKUP, where a
+#:     `<style>` token becomes a sheet the browser never applies. The module
+#:     states this rule three times elsewhere (`_NON_CSS_SPACE_RE`,
+#:     `_CSS_WS_RE`, "`\s` IS PYTHON'S, AND IT IS NOT CSS'S"), so the closer
+#:     must obey it too. Measured against 15 shapes; the tag-name terminator is
+#:     whitespace, `/` or `>` and nothing else (`</stylex>` / `</style!x>` are
+#:     NOT end tags).
+_REGION_CLOSER_RE = {
+    name: re.compile(
+        rf"""</{name}
+             (?:[ \t\n\r\f]+ (?:[^>"']|"[^"]*"|'[^']*')*)?
+             [ \t\n\r\f]* /? >""",
+        re.IGNORECASE | re.VERBOSE)
+    for name in ("script", "style", "title", "textarea", "noscript", "template")
+}
 
 
-def _tag_scannable(text: str) -> str:
-    r"""`text` with raw-text element CONTENTS blanked, SAME length.
+def _region_spans(text: str) -> list[tuple[str, int, int, int, int]]:
+    r"""`(tag, start, end, content_start, content_end)`, in ONE left-to-right pass.
 
-    The tag scans (`<script>`, `<noscript>`/`<template>`) run over this, never
-    over the raw page: a tag-shaped TOKEN inside a stylesheet string or in
-    `<title>` is text to the browser and an element to a regex.
+    `start`/`end` bracket the whole region including its tags; `content_*` the
+    text between them. `end`/`content_end` run to `len(text)` when the region is
+    never closed — HTML's script-data and RCDATA states close at EOF, and an
+    unclosed `<noscript>`/`<template>` runs to EOF too, so a rule inside any of
+    them is never applied.
 
-    Declared residual: an UNCLOSED `<style>` matches nothing here, so a
-    tag-shaped token inside one stays visible. That shape means everything to
-    EOF is CSS anyway, so the page has no live markup left to mis-read — the
-    residual is the same end-of-document condition the `\Z` arms exist for.
+    An opener whose start falls INSIDE an established TEXT region is not a tag:
+    that is what keeps a `<script>`-shaped CSS string and a `<style>`-shaped JS
+    string from impersonating markup, in both directions at once (#15049 review
+    28 finding 1, review 29 finding 1). `_css_blanked` has already removed
+    comments, so a commented-out tag never reaches this pass.
+
+    ⛔ THE `content_*` BOUNDS ARE THE POINT FOR `<style>` (#15049 review 29,
+    finding 1, MEASURED). The rule walk used to find its `<style>` elements with
+    a text regex over the whole page: `var s = "<style>";` inside a script
+    matched as a sheet whose content ran to the NEXT real `</style>`, so the real
+    sheet after it was consumed and never enumerated — a later `cover` was
+    invisible and `contain` certified over a cropping page. Reading the style
+    windows off this pass means a `<style>` TOKEN inside a script body is never a
+    sheet.
+
+    Declared residuals, in both directions:
+
+    * an UNCLOSED `<style>` is a text region to EOF, so nothing after it can be
+      read as markup — that is the same end-of-document condition the `\Z` arms
+      exist for, and a page in that state has no markup left;
+    * the closer is the END-TAG shape the tokenizer defines (`</style>`, `</style
+      >`, `</style/>`, `</style x>`), so an END-TAG-shaped token whose name is
+      NOT exactly this tag (`</style\u00a0>`, `</stylex>`) does not close it —
+      the region continues, which is the fail-closed direction for a reader that
+      would otherwise end a sheet early and read its tail as markup.
     """
-    return _RAWTEXT_ELEMENT_RE.sub(lambda m: " " * len(m.group(0)), text)
+    regions: list[tuple[str, int, int, int, int]] = []
+    for match in _REGION_OPEN_RE.finditer(text):
+        start = match.start()
+        if any(before <= start < after
+               for tag, before, after, _cs, _ce in regions
+               if tag in _TEXT_REGION_TAGS):
+            continue
+        tag = match.group(1).lower()
+        closer = _REGION_CLOSER_RE[tag].search(text, match.end())
+        end = closer.end() if closer else len(text)
+        content_end = closer.start() if closer else len(text)
+        regions.append((tag, start, end, match.end(), content_end))
+    return regions
 
 
 #: Conditional group rules that can switch a nested style rule OFF are already
@@ -16627,34 +16710,35 @@ def _tag_scannable(text: str) -> str:
 #: set: the first draft of THIS fix grew its own copy, shadowed the module-level
 #: name, and broke the #14683 margin reader that unpacks the original's
 #: 2-tuples — measured, 37 rows red. One owner per predicate.
+#:
+#: ⛔ THE BUCKETS COME FROM `_region_spans` — ONE PREDICATE, NOT TWO REGEXES
+#: (#15049 review 30, finding 2; review 31, finding 1: this block used to point at
+#: `_SCRIPT_CONTENT_SPAN_RE` / `_INERT_CONTENT_SPAN_RE`, which the region pass
+#: REPLACED. They were deleted rather than left standing, because a comment that
+#: names a constant nothing consults teaches a maintainer to edit a regex that
+#: cannot move a single assertion). What those constants enforced is still
+#: enforced, by the single pass:
+#:   * an inert container's contents never apply (#15049 review 15);
+#:   * a `<script>` body is text, in both readers (#15049 review 21 / 23);
+#:   * an UNTERMINATED region runs to EOF — HTML's script-data and RCDATA states
+#:     close at end-of-input, so everything after the opener is text no browser
+#:     parses as markup (`_served` took the same lesson in #13696 round 10);
+#:   * and a tag-shaped TOKEN inside a text region is not a tag, so neither a
+#:     `<script>`-shaped CSS string nor a `<style>`-shaped JS string can
+#:     impersonate markup (#15049 review 28 / 29).
+#: Pinned by `test_a_rule_parked_in_an_inert_container_is_not_coverage`,
+#: `test_the_style_element_holding_the_fix_must_be_able_to_apply` and
+#: `test_a_tag_shaped_token_in_css_or_rcdata_text_is_not_a_tag`.
 
-
-#: Markup containers whose contents NEVER apply in a JS-enabled browser.
-#: A rule parked in one is inert, not coverage (#15049 review 15, finding 3).
-#: A `<script>` BODY — text, not markup (#15049 review 21 finding 5, review 23
-#: finding 2). One constant for every reader that must not read a `<style>` tag
-#: or a style RULE out of JavaScript source: `_css_blanked` strips HTML/CSS
-#: comments only, so a JS string holding `<style media="print">…` looked like a
-#: real sheet, and one holding `#video:fullscreen{object-fit:contain}` looked
-#: like real coverage while the only live sheet said `cover`.
-#: ⛔ AN UNTERMINATED `<script>` IS STILL A SCRIPT BODY (measured in this lane;
-#: the same lesson `_served` took in #13696 round 10). The first version
-#: required `</script>` to close the span, so a page whose script tag is never
-#: closed — a truncated deploy, a templating error — had its TAIL read as
-#: MARKUP. HTML's script data state closes at EOF, so everything after the
-#: opener is text a browser never parses as markup. Measured: the live sheet
-#: saying `cover` plus the string
-#: `<script>var s="<style>#video:fullscreen{object-fit: contain}</style>"` (no
-#: closing tag) read `contain` — the crop certified as the letterbox — and a
-#: `media="print"` inside that string was reported as a HOLDER, a false BLOCK
-#: on a page whose real sheet is plain. Both are pinned in
-#: `test_a_rule_parked_in_an_inert_container_is_not_coverage` and
-#: `test_the_style_element_holding_the_fix_must_be_able_to_apply`.
-_SCRIPT_CONTENT_SPAN_RE = re.compile(
-    r"<script\b[^>]*>.*?(?:</script\s*>|\Z)", re.IGNORECASE | re.DOTALL)
-
-_INERT_CONTENT_SPAN_RE = re.compile(
-    r"<(noscript|template)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.IGNORECASE | re.DOTALL)
+#: A TAG OPENER inside a prelude — `<name` or `</name`, but NOT `<!` (#15049
+#: review 33, finding 1). A `<noscript><style>`-prefixed prelude is an invalid
+#: selector-list an engine drops WHOLE, and `_css_specificity` would count those
+#: tokens as TYPE selectors and let the phantom out-specify a live rule. `<!` is
+#: deliberately EXEMPT: the no-`<style>` fallback walks a whole page-shaped
+#: buffer, whose first characters are `<!doctype html>` before the first real
+#: selector — refusing that would RED a legitimate fixture (#15096's own
+#: `_markup_prelude` pin).
+_MARKUP_IN_PRELUDE_RE = re.compile(r"<(?:[A-Za-z]|/)")
 
 #: A character an engine will not accept UNESCAPED in a selector: any whitespace
 #: outside CSS Syntax 3 §3.3's set (U+00A0, U+000B, U+2003, U+2028, U+3000 …)
@@ -16772,20 +16856,10 @@ def _hero_video_rules(
     # since these pages' play handler is JS — while every reader here reported it
     # as the shipped fix. Measured: the pair moved into `<noscript>` left all six
     # rows GREEN with the live sheet carrying no fullscreen rule.
-    inert = [
-        _match.span() for _match in
-        _INERT_CONTENT_SPAN_RE.finditer(
-            _SCRIPT_CONTENT_SPAN_RE.sub(
-                lambda m: " " * len(m.group(0)),
-                _tag_scannable(blanked)))]
-    # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY (#15049 review 27,
-    # finding 3, MEASURED). With the `|\Z` EOF arm above, a bare `<template>` /
-    # `<noscript>` MENTION inside JavaScript (`document.createElement("<template>")`)
-    # opened an inert span that ran to end-of-document and swallowed the real
-    # sheet — the page is correct (HTML's script-data state makes the mention
-    # text) and the row REDded. The script spans are masked out before the inert
-    # scan, so the two masks cannot disagree about the same text; the inert spans
-    # are then unioned with the script spans as before.
+    #
+    # ⛔ ONE PASS BUILDS BOTH BUCKETS (#15049 review 30, finding 2: the first
+    # version called `_region_spans` twice and discarded the first result).
+    regions = _region_spans(blanked)
     # ⛔ AND THE SAME INERTNESS ONE LAYER DOWN: A RULE SPELLED INSIDE A `<script>`
     # BODY IS NOT COVERAGE (#15049 review 23, finding 2, MEASURED). The holder
     # reader already skipped script bodies, but the DECLARATIONS reader did not,
@@ -16795,9 +16869,12 @@ def _hero_video_rules(
     # Measured over the real page with the live sheet regressed to `cover` and
     # the declarations left in the JS string: the row GREEN, and Chrome's only
     # sheet `cover`.
+    inert = [(before, after)
+             for tag, before, after, _cs, _ce in regions
+             if tag in ("noscript", "template")]
     inert = inert + [
-        _match.span() for _match in
-        _SCRIPT_CONTENT_SPAN_RE.finditer(_tag_scannable(blanked))]
+        (before, after) for tag, before, after, _cs, _ce in regions
+        if tag == "script"]
     # ⛔ RULES ARE ENUMERATED INSIDE THE `<style>` ELEMENTS, NOT THE WHOLE
     # DOCUMENT (#15049 review 25, finding 2, MEASURED). `[^{}]+{` starts after
     # the previous `}` ANYWHERE in the text, so a prelude could span markup and
@@ -16811,8 +16888,9 @@ def _hero_video_rules(
     # content is the root fix: a prelude can no longer begin in markup or JS, so
     # those rejections only ever speak about a SELECTOR. Text with no `<style>`
     # at all is walked whole, which is what the class-level fixtures pass.
-    windows = [(match.start(2), match.end(2))
-               for match in _STYLE_ELEMENT_RE.finditer(blanked)]
+    windows = [(content_start, content_end)
+               for tag, _start, _end, content_start, content_end in regions
+               if tag == "style"]
     windows = [(lo, hi) for lo, hi in windows
                if not any(start <= lo < end for start, end in inert)]
     if not windows:
@@ -16854,6 +16932,32 @@ def _hero_video_rules(
             # quote-aware variant because that variant would need its own
             # measurement pass against a real engine, and this direction cannot
             # ship a crop. No page carries it; the doctrine is fails-closed.
+            # ⛔ A PRELUDE THAT STILL CARRIES MARKUP IS NOT A SELECTOR (#15049
+            # review 33, finding 1, MEASURED). With an UNCLOSED `<style>` (a
+            # truncated deploy) the tail is that sheet's CSS, and a `<noscript>
+            # <style>` token sequence inside it is an invalid selector-list that
+            # an engine drops — but `_css_specificity` counts `noscript` and
+            # `style` as TYPE selectors, so the phantom ranked `(1, 1, 2)` and
+            # OUT-SPECIFIED the page's live `#video:fullscreen` `(1, 1, 0)`:
+            # `contain` was certified while Chrome computes `cover` (the row
+            # PASSED, measured end to end). The `;` and raw-`!` arms below are the
+            # same family; #15096's own doctrine already states the rule — "a
+            # prelude that still carries markup is not a selector".
+            # ⛔ THE SEARCH IS ON THE RAW PRELUDE, AND BLANKING IT FIRST IS
+            # MEASURED TO CHANGE NOTHING (#15049 review 36, finding 2 — filed as
+            # an owned follow-up on #15105, deliberately NOT fixed here). A `<`
+            # inside a quoted attribute value (`a[href*="<"]:fullscreen`) is a
+            # `<string-token>`, so an engine keeps the rule this arm refuses. But
+            # such a prelude is ATTRIBUTE-qualified, and this reader never credits
+            # one at all — a separate, PRE-EXISTING limit: measured, the same
+            # selector spelled `[href="x"]` with no `<` anywhere also answers
+            # `('contain', None)`, and disabling this arm entirely on the `<`
+            # fixture leaves that answer identical. A blanked-string search would
+            # therefore buy an assertion no page behaviour can move — the
+            # dead-coverage defect this same review flags one row above — so the
+            # fix belongs with the attribute recogniser on #15105, not here.
+            if _MARKUP_IN_PRELUDE_RE.search(prelude):
+                continue
             if ";" in prelude:
                 # ⛔ AND A SKIPPED ARTEFACT IS REPORTED, NOT SWALLOWED (#15068
                 # fix lane, MEASURED — see `_unmodelled_nesting_preludes`).
@@ -17750,7 +17854,7 @@ def _variables_resolved(text: str, value: str, depth: int = 2) -> str:
                 rf"{re.escape(name)}[ \t\n\r\f]*:[ \t\n\r\f]*([^;}}]+)",
                 blanked)
         ]
-        conditionally_declared = any(
+        conditionally_declared = declarations and any(
             start <= declarations[0][0] < end for start, end in conditional)
         # ⛔ A DECLARED PROPERTY NEVER FALLS BACK (#15049 review 28, finding 2,
         # MEASURED). `var(--fit, contain)` with `--fit: contain\u00a0` was
@@ -18466,7 +18570,15 @@ def _base_scope_hero_fullscreen_rule_spans(text: str) -> list[tuple[int, int]]:
 
 
 #: A `<style …>` element: group 1 is the opening tag's attributes, group 2 its
-#: contents. Used to ask the `media` question about the RIGHT stylesheet.
+#: contents.
+#:
+#: ⛔ NOT THE HOLDER PATH ANY MORE (#15049 review 33, finding 2). The `media`
+#: question is answered from `_region_spans`' own bounds
+#: (`_style_elements_holding_hero_fullscreen`), because this regex needs a
+#: `</style>` and so silently drops an UNCLOSED sheet. Its only remaining CODE
+#: use is a test fixture (`test_the_page_row_accepts_an_unrelated_media_sheet`);
+#: do not read this comment as the mechanism that refuses a conditional holder —
+#: that is `_region_spans` plus `_media_attribute_value_if_conditional`.
 #:
 #: ⛔ THE ATTRIBUTE GROUP IS QUOTE-AWARE (#15049 review 21-22, measured).
 #: `([^>]*)` cannot hold a `>` inside a quoted value, and a real defect lies in
@@ -18787,26 +18899,60 @@ def _style_elements_holding_hero_fullscreen(page: str) -> list[str]:
     # reader in this module, and a semantic change there is its own measurement
     # pass; this is the one caller that matches MARKUP tags, which is what makes
     # a string inside a script look like markup.
-    script = [_m.span() for _m in
-              _SCRIPT_CONTENT_SPAN_RE.finditer(_tag_scannable(blanked))]
+    regions = _region_spans(blanked)
+    script = [(before, after) for tag, before, after, _cs, _ce in regions
+              if tag == "script"]
     # ⛔ THE INERT SCAN MUST NOT READ A `<script>` BODY HERE EITHER (#15049
     # review 27, finding 3 — the reviewer's non-blocking note on the sibling
     # reader, closed for symmetry). With the `|\Z` EOF arm, a `<template>` /
     # `<noscript>` MENTION in JavaScript opens an inert span to end-of-document;
     # in THIS reader that would hide a real holder and RED a correct page — the
     # over-block direction, never a false credit, but the same defect either way.
-    inert = [_m.span() for _m in _INERT_CONTENT_SPAN_RE.finditer(
-        _SCRIPT_CONTENT_SPAN_RE.sub(
-            lambda m: " " * len(m.group(0)), _tag_scannable(blanked)))]
+    inert = [(before, after)
+             for tag, before, after, _cs, _ce in regions
+             if tag in ("noscript", "template")]
     braces = [end - 1 for _start, end in
               _base_scope_hero_fullscreen_rule_spans(page)]
     holders: list[str] = []
-    for match in _STYLE_ELEMENT_RE.finditer(blanked):
-        if any(start <= match.start() < end for start, end in inert + script):
+    for tag, start, _end, content_start, content_end in regions:
+        if tag != "style":
             continue
-        block_start, block_end = match.start(2), match.end(2)
-        if any(block_start <= brace < block_end for brace in braces):
-            holders.append(match.group(1))
+        # ⛔ FROM THE REGION PASS, NOT FROM A PAGE-WIDE SCAN (#15049 review 29,
+        # finding 1): a `<style>` spelled inside a `<script>` body is text, and a
+        # page-wide scan let it consume the NEXT real `</style>` and hide the
+        # sheet after it.
+        #
+        # ⛔ AND THE ATTRIBUTES COME FROM THE SAME BOUNDS, NOT FROM
+        # `_STYLE_ELEMENT_RE.match` (#15049 review 31, finding 2, MEASURED).
+        # That regex needs a `</style>`, so an UNCLOSED sheet — which the region
+        # pass correctly runs to EOF — matched `None`, the holder was silently
+        # dropped, and the `# pragma: no cover - the opener is known to be here`
+        # claim on the skip was false. The real attributes of the opener are the
+        # text between the tag name and its `>`; slicing them cannot be None.
+        opener = blanked[start:content_start]
+        # ⛔ THE TAG NAME ENDS AT `/` AND `>` TOO, NOT ONLY AT WHITESPACE
+        # (#15049 review 32, finding 1, MEASURED). `str.split(None)` breaks on
+        # PYTHON whitespace only, so `<style/media="print">` — a solidus glued to
+        # the name, which HTML re-consumes as before-attribute-name — made the
+        # name the whole `style/media="print"` and the attribute list EMPTY. The
+        # `media` condition then vanished and the row certified a sheet Chrome
+        # applies print-only (and `<style=media="print">` is an UNKNOWN element
+        # with no sheet at all). Both were RED before this reader existed: the
+        # regex it replaced captured them. The tag name is taken from the same
+        # pattern that produced the region, so its end is the name's end.
+        region_match = _REGION_OPEN_RE.match(opener)
+        # The opener WAS produced by this pattern at this offset, so the match
+        # cannot be None — and the fallback this used to carry was a silent
+        # false PASS (it sliced the tag NAME into `attrs`, which erases a
+        # `media`/`type` condition; #15049 review 33, finding 3). An assertion
+        # states the invariant instead of guessing a wrong answer.
+        assert region_match is not None, (
+            f"region opener {opener!r} did not re-match its own pattern")
+        attrs = opener[region_match.end(1):-1]
+        if any(before <= start < after for before, after in inert + script):
+            continue
+        if any(content_start <= brace < content_end for brace in braces):
+            holders.append(attrs)
     return holders
 
 
@@ -19798,14 +19944,14 @@ class TestHeroVideoFullscreenLetterboxes:
             "a `:fullscreen` rule spelled inside an UNTERMINATED `<script>` "
             "body was read as coverage. Script data runs to EOF, so no browser "
             "parses that text as markup — the live sheet is the inline `cover` "
-            "and the crop ships. `_SCRIPT_CONTENT_SPAN_RE` must span to the end "
-            "of the document when the tag is never closed.")
+            "and the crop ships. A `<script>` region must run to the end "
+            "of the document when the tag is never closed (`_region_spans`).")
         assert _winning_fullscreen_bar_colour(unterminated, ":fullscreen") == (
             "#060b14", None), (
             "the bar colour was read out of an unterminated `<script>` body; "
             "that declaration is dead, so the inline `#060b14` paints.")
         # ⛔ AND THE SAME EOF LESSON FOR THE INERT CONTAINERS (#15049 review 26,
-        # finding 2, MEASURED). `_INERT_CONTENT_SPAN_RE` required the closing
+        # finding 2, MEASURED). The inert bucket required the closing
         # tag, so an UNCLOSED `<noscript>`/`<template>` left its tail to be read
         # as markup — while both are raw containers whose content runs to EOF
         # when never closed, so a browser never applies that rule. Measured:
@@ -19822,9 +19968,9 @@ class TestHeroVideoFullscreenLetterboxes:
                     f"<{container}> was read as coverage. Its content runs to "
                     "EOF, so no browser applies that rule — the live sheet is "
                     "the inline `cover` and the crop ships. "
-                    "`_INERT_CONTENT_SPAN_RE` must span to the end of the "
-                    "document when the tag is never closed, exactly as "
-                    "`_SCRIPT_CONTENT_SPAN_RE` does.")
+                    "An inert region must run to the end of the document when its tag "
+                    "is never closed, exactly as a `<script>` region does "
+                    "(`_region_spans`, one pass).")
             assert _winning_fullscreen_bar_colour(
                 unclosed_container, ":fullscreen") == ("#060b14", None), (
                     f"the bar colour was read out of an unterminated "
@@ -20447,6 +20593,22 @@ class TestHeroVideoFullscreenLetterboxes:
                 "an UNDECLARED variable's fallback must resolve — refusing it "
                 "would be a false BLOCK on the ordinary `var(--x, <default>)` "
                 "spelling.")
+        # ⛔ AND THAT ACCEPT ARM MUST HOLD ON A PAGE WITH A CONDITIONAL AT-RULE
+        # (#15049 review 29, finding 2, MEASURED). The conditional-scope test ran
+        # `declarations[0]` before the emptiness check, so an EMPTY declaration
+        # list plus any `@media` on the page raised `IndexError` inside the
+        # reader — a test ERROR on the ordinary fallback spelling, which every
+        # shipped page can reach (they all carry `@media`).
+        with_media = ("@media (max-width: 700px) { .x { color: red } }\n"
+                      "#video:fullscreen { object-fit: var(--fit, contain) }\n"
+                      "#video:-webkit-full-screen { "
+                      "object-fit: var(--fit, contain) }")
+        assert _fullscreen_object_fit_declarations(with_media)[":fullscreen"] == (
+            "contain", None), (
+                "a page carrying an `@media` at-rule and an UNDECLARED `var()` "
+                "crashed or lost the fallback: the conditional-scope test must "
+                "short-circuit on an EMPTY declaration list rather than "
+                "index it.")
 
         # …and END TO END, on a real page: the same defect with the page's own
         # rules rewritten to `var()` and the custom property carrying U+00A0.
@@ -20702,7 +20864,7 @@ class TestHeroVideoFullscreenLetterboxes:
         r"""A `<script>`-shaped TOKEN in CSS text is not an element.
 
         ⛔ THE TAG SCANS ARE TOKEN-BLIND (#15049 review 28, finding 1,
-        MEASURED). `_SCRIPT_CONTENT_SPAN_RE` runs over the raw page, so a
+        MEASURED). The tag scan read the raw page, so a
         `<script>` spelled inside a CSS STRING — text to the browser, an element
         to a regex — opened a script span that, with the `\Z` arm, ran to
         end-of-document:
@@ -20753,6 +20915,199 @@ class TestHeroVideoFullscreenLetterboxes:
                 "a `<template>`-shaped token inside `<title>` is RCDATA, not an "
                 "element, but it opened an inert span and hid the real sheet — "
                 "a correct page REDded.")
+
+        # …and the OTHER direction of the same root: a `<style>`-shaped token inside a
+        # `<script>` body is text too (#15049 review 29, finding 1, MEASURED).
+        # Blanking the two shapes independently let the fake raw-text region run
+        # over the REAL `</script>` and every live tag after it, so the script
+        # span swallowed the tail and the LATER sheet saying `cover` was never
+        # enumerated — `contain` certified over a cropping page.
+        style_in_js = (
+            "<style>#video:fullscreen { object-fit: contain } "
+            "#video:-webkit-full-screen { object-fit: contain }</style>\n"
+            '<script>var s = "<style>";</script>\n'
+            "<style>#video:fullscreen { object-fit: cover } "
+            "#video:-webkit-full-screen { object-fit: cover }</style>")
+        assert _fullscreen_object_fit_declarations(style_in_js)[":fullscreen"] == (
+            "cover", None), (
+                "a `<style>`-shaped string inside a `<script>` body was read as a "
+                "SHEET whose content ran to the next real `</style>`, so the real "
+                "sheet after it was never enumerated and its winning `cover` was "
+                "invisible. Both tag shapes must be resolved in ONE pass: an "
+                "opener inside an established text region is not a tag.")
+        assert len(_style_elements_holding_hero_fullscreen(style_in_js)) == 2, (
+            "the HOLDER reader enumerated "
+            f"{_style_elements_holding_hero_fullscreen(style_in_js)!r} — a real "
+            "sheet was lost (or a JS string was counted as one) when a "
+            "`<style>` token sits inside a script body.")
+        # ⛔ AN UNCLOSED `<style>` STILL HAS A HOLDER (#15049 review 31, finding 2,
+        # MEASURED). The holder reader re-read each opener with
+        # `_STYLE_ELEMENT_RE.match`, which needs a `</style>` — so an unclosed
+        # sheet, which the region pass correctly runs to EOF, matched `None` and
+        # the holder was DROPPED silently behind a false
+        # "the opener is known to be here" comment. The attributes now come from
+        # the region's own bounds, which cannot be None.
+        unclosed_sheet = (
+            "<style>#video:fullscreen { object-fit: contain } "
+            "#video:-webkit-full-screen { object-fit: contain }")
+        assert _style_elements_holding_hero_fullscreen(unclosed_sheet) == [""], (
+            "an UNCLOSED `<style>` produced "
+            f"{_style_elements_holding_hero_fullscreen(unclosed_sheet)!r} — the "
+            "holder was silently dropped, so the row would report coverage it "
+            "could not confirm a live sheet for.")
+        # ⛔ AND A SOLIDUS OR `=` GLUED TO THE TAG NAME STILL CARRIES ITS
+        # ATTRIBUTES (#15049 review 32, finding 1, MEASURED). HTML ends the tag
+        # name at `/` and `>` as well as at whitespace, so `<style/media="print">`
+        # is a real style element with `media="print"` and `<style=media="print">`
+        # is an UNKNOWN element with no sheet at all — both are DEAD for a screen
+        # visitor, and both were certified GREEN when the attribute list was
+        # sliced on Python whitespace: the whole `style/media="print"` became the
+        # "name" and the attributes came back EMPTY.
+        live_rule = "#video:fullscreen { object-fit: contain }"
+        for opener, expected in (
+                ('<style/media="print">', "print"),
+                ('<style=media="print">', "print"),
+                ('<style/type="text/plain">', "type=text/plain")):
+            page_text = opener + live_rule + "</style>"
+            conditional = _conditional_hero_style_holder(page_text)
+            assert conditional is not None and expected in conditional[1], (
+                f"`{opener}` holding the fix was read as an UNCONDITIONAL sheet "
+                f"({conditional!r}): the tag name must end at `/` and `=`, not "
+                "only at whitespace, or the `media`/`type` condition disappears "
+                "and a dead sheet is certified as coverage.")
+        # ⛔ AND THE BOUNDS THEMSELVES ARE PINNED (#15049 review 36, finding
+        # 1). TWO of the three cases above cannot be reddened by reverting the
+        # fix that guards them: `_ATTR_TOKEN_RE`'s name class excludes `/`, so
+        # the MUTANT's `style/media="print"` still tokenises as
+        # `[('style', None), ('media', '"print"')]` and the row stays GREEN —
+        # only the `=` case is live. The `attrs` slice is the mechanism, so
+        # assert the slice rather than two downstream-tolerant end results.
+        assert _style_elements_holding_hero_fullscreen(
+            '<style/media="print">' + live_rule + "</style>") == [
+                '/media="print"'], (
+            "the attributes must be the opener's text BETWEEN the tag name and "
+            "its `>` — `/media=\"print\"` for this opener. A revert to "
+            "`opener[1:].split(None, 1)[0]` yields `style/media=\"print\"`, "
+            "which the tag tokenizer still happens to recover, so the "
+            "behavioural rows above cannot see that revert.")
+
+    def test_a_text_region_closes_only_where_the_tokenizer_closes_it(self):
+        r"""The closer is HTML's end-tag shape, not `<name` + `\s*` + `>`.
+
+        ⛔ TWO DIVERGENCES FROM THE TOKENIZER, IN OPPOSITE DIRECTIONS (#15049
+        review 36, finding 3, MEASURED). The closer used to be
+        `rf"</{name}\s*>"`, so:
+
+        * **`</style/>` and `</style x>` did not close at all.** WHATWG HTML
+          §13.2.5: `end-tag-with-trailing-solidus` — a `/` right before `>` —
+          is *"treated as a regular end tag"*, and `end-tag-with-attributes`
+          is an end tag whose attributes *"are ignored"*. A browser closes the
+          element there; this reader ran the region on to the NEXT `</style>`
+          (or to EOF), reading the markup between them as the sheet's CSS.
+        * **`</style\u00a0>` DID close, and that is the fail-open direction.**
+          `\s` is PYTHON's whitespace set, which includes U+00A0; HTML's is
+          TAB/LF/FF/CR/SPACE only, so `</style\u00a0>` is not an end tag at all
+          (the tag NAME becomes `style\u00a0`, which is not `style`) and the
+          region continues. Ending it early turns the tail into markup, where a
+          `<style>` token becomes a sheet the browser never applies. The module
+          states this rule three times elsewhere (`_NON_CSS_SPACE_RE`,
+          `_CSS_WS_RE`, "`\s` IS PYTHON'S, AND IT IS NOT CSS'S"), so a reader
+          is entitled to expect it from the closer too.
+
+        Asserted on the SPANS, because the spans are where both divergences
+        live — the downstream arms (the markup-prelude refusal, the inert
+        bucket) can mask the difference in a full-page answer.
+        """
+        assert [tag for tag, *_ in
+                _region_spans("<style>a{}</style/><style>b{}</style>")] == [
+                    "style", "style"], (
+            "`</style/>` — an end tag carrying a trailing solidus, which HTML "
+            "treats as a REGULAR end tag — did not close the region, so the "
+            "sheet after it was read as CSS text and never enumerated.")
+        assert [tag for tag, *_ in
+                _region_spans("<style>a{}</style x><style>b{}</style>")] == [
+                    "style", "style"], (
+            "`</style x>` — an end tag carrying attributes, which HTML parses "
+            "as an end tag with the attributes ignored — did not close the "
+            "region.")
+        assert [tag for tag, *_ in _region_spans(
+            "<style>a{}</style\u00a0><style>b{}</style>")] == ["style"], (
+                "`</style\\u00a0>` closed the region because the predicate used "
+                "Python's `\\s`; HTML whitespace is TAB/LF/FF/CR/SPACE, so that "
+                "is not an end tag and everything after it is still CSS text. "
+                "Ending the region early reads the tail as MARKUP, where a "
+                "`<style>` token becomes a sheet the browser never applies.")
+
+    def test_a_quoted_attribute_does_not_move_the_sheet_window(self):
+        r"""A `>` inside a quoted attribute must not start the sheet's content.
+
+        ⛔ THE OPENER'S END IS QUOTE-AWARE (#15049 review 30, finding 1,
+        MEASURED — a regression of the region pass itself). `[^>]*>` stops at a
+        `>` inside a quoted attribute, so `<style data-note="a > b">` put the
+        sheet's content start INSIDE the tag and glued the tail `b">` onto the
+        first prelude. `b` then scores as a TYPE selector `(1, 1, 1)`, which
+        OUT-SPECIFIES the page's later real `#video:fullscreen` — `(1, 1, 0)` —
+        so the reader credited the EARLIER `contain` while the browser applies
+        the later `cover`: the crop ships with the row GREEN. A `;` in that
+        tail dropped the first rule instead (the over-block mirror).
+        """
+        page = (
+            '<!doctype html><html><head><title>t</title>\n'
+            '<style data-note="a > b">\n'
+            '#video:fullscreen { object-fit: contain; background: #000 }\n'
+            '#video:-webkit-full-screen { object-fit: contain; '
+            'background: #000 }\n'
+            '.beats { color: red }\n'
+            '#video:fullscreen { object-fit: cover }\n'
+            '</style>\n'
+            '</head><body><div class="frame">'
+            '<video id="video" playsinline></video></div></body></html>')
+        assert _fullscreen_object_fit_declarations(page)[":fullscreen"] == (
+            "cover", None), (
+                "a `>` inside a quoted `<style>` attribute moved the sheet's "
+                "content window into the tag, so the attribute tail was read as "
+                "part of the first prelude and out-specified the page's later "
+                "real `cover` — the EARLIER `contain` was certified over the "
+                "crop. The opener's end must be quote-aware.")
+        mirror = (
+            '<!doctype html><html><head><style data-note="a > b;c">\n'
+            '#video:fullscreen { object-fit: contain; background: #000 }\n'
+            '#video:-webkit-full-screen { object-fit: contain; '
+            'background: #000 }\n'
+            '</style></head><body><video id="video"></video></body></html>')
+        assert _fullscreen_object_fit_declarations(mirror)[":fullscreen"] == (
+            "contain", None), (
+                "the over-block mirror: a `;` in the quoted attribute dropped "
+                "the sheet's first rule, so a correct page REDded.")
+
+    def test_a_prelude_carrying_markup_is_not_a_selector(self):
+        r"""A prelude with a `<` in it is not a selector, and must not rank.
+
+        ⛔ A MARKUP-CARRYING PRELUDE OUT-SPECIFIED THE LIVE RULE (#15049 review
+        33, finding 1, MEASURED). With an UNCLOSED `<style>` — a truncated
+        deploy — the tail is that sheet's CSS, and `<noscript><style>` inside it
+        is an invalid selector-list an engine drops WHOLE (the repo's own
+        recorded standard). `_css_specificity` nevertheless counts `noscript`
+        and `style` as TYPE selectors, so the phantom ranked `(1, 1, 2)` against
+        the page's live `#video:fullscreen` `(1, 1, 0)` and beat it: `contain`
+        was certified while Chrome computes `cover` — the row PASSED end to end
+        over the live crop. The `;` and raw-`!` arms beside it are the same
+        family; #15096's own doctrine states the rule this pins.
+        """
+        live = ("#video:fullscreen{object-fit:cover;background:#000}"
+                "#video:-webkit-full-screen{object-fit:cover;background:#000}")
+        phantom = ("#video:fullscreen{object-fit:contain;background:#000}"
+                   "#video:-webkit-full-screen{object-fit:contain;background:#000}")
+        page = ("<style>" + live + "<noscript><style>" + phantom
+                + '</video></div>\n<div class="frame">'
+                '<video id="video" playsinline></video></div>')
+        assert _fullscreen_object_fit_declarations(page)[":fullscreen"] == (
+            "cover", None), (
+                "a `<noscript><style>`-prefixed phantom rule was CREDITED as "
+                "coverage and out-specified the page's live `cover`. Every "
+                "engine drops that rule (an invalid selector-list), so the crop "
+                "ships while the guard reports the letterbox. A prelude that "
+                "still carries markup is not a selector.")
 
     def test_the_row_names_the_condition_not_the_missing_holder(
             self, tmp_path, monkeypatch):
@@ -26912,8 +27267,9 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         # LITERAL HERE — a loop over `_VALUE_LONG` ITSELF cannot detect a deletion,
         # because deleting an entry removes it from the loop the witness iterates:
         # the witness shrinks with the thing it watches. Measured, review round
-        # 23: the first cut of this witness iterated the set and stayed `12
-        # passed` with `--data` deleted. That matters because the direction of the
+        # 23: the first cut of this witness iterated the set and stayed GREEN with
+        # `--data` deleted. Deliberately no count — one written here had already
+        # drifted. That matters because the direction of the
         # loss is the UNSAFE one: an unlisted option is walked as a BOOLEAN, its
         # value becomes a URL position, and `"$PRODUCT_PAGE_URL" --data
         # "$CANONICAL_PRODUCT_URL"` is then SELECTED as the product-page read — a
@@ -26962,6 +27318,54 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
             assert "NAMES the canonical URL" in refused, (
                 f"`{flag}` is listed in `_VALUE_LONG` as VALUE-TAKING, but its "
                 "value was not walked past: the canonical URL was taken as a "
+                "positional URL argument and the line was SELECTED over a body "
+                "that fetches a different page — the UNSAFE direction this "
+                f"lexicon exists to prevent: {refused!r}")
+
+        # ⛔ AND THE SHORT LEXICON GETS THE SAME LITERAL INVENTORY, ONE LETTER AT A
+        # TIME. The comment above `_VALUE_SHORT` says a missing entry is the UNSAFE
+        # direction, but a letter with no case of its own was invisible to the
+        # class (`E` is listed twice in the string; an earlier round pinned `D`
+        # alone). No count here either — one written in this spot had already
+        # drifted. Measured, review round 24: deleting `H`, `E`, `d`,
+        # `X`, `m`, `F`, `A`, `b`, `c`, `u`, `x`, `T`, `K`, `U`, `r`, `z`, `Y`,
+        # `y`, `o` or `w` EACH left the class GREEN, and the loss is not
+        # arithmetic — with `H` gone, `_curl_url_words('curl -s -H
+        # "$CANONICAL_PRODUCT_URL" "$PRODUCT_PAGE_URL"')` returns BOTH words, so
+        # a line that sends the reference as a header and fetches a DIFFERENT page
+        # is SELECTED as the product-page read and every drive grades the wrong
+        # line green. The neighbouring `-H` case does not cover it: its value is
+        # `Referer: $CANONICAL_PRODUCT_URL`, which is refused with or without `H`.
+        # The literal string is written out here for the same reason the long
+        # inventory is: a loop over `_VALUE_SHORT` shrinks with the set it watches.
+        value_short_inventory = "oweEHdXmAbcuxTFEKUrzYytDCQP"
+        short_missing = sorted(set(value_short_inventory) - set(self._VALUE_SHORT))
+        assert not short_missing, (
+            f"`_VALUE_SHORT` no longer lists {short_missing} as VALUE-TAKING. The "
+            "walk then treats the letter as a BOOLEAN, its value becomes a "
+            "positional URL, and a body fetching a DIFFERENT page can be "
+            "SELECTED as the product-page read — the UNSAFE direction this "
+            "lexicon exists to prevent. The inventory is literal above because a "
+            "loop over the set cannot detect a deletion from the set")
+        # No local void-witness assert here on purpose: the variant loop above
+        # already refuses a body whose status read has stopped carrying
+        # `"$CANONICAL_PRODUCT_URL"` (`the {label} variant changed nothing`), so a
+        # second copy in this loop could never be the row that reds — dead weight
+        # that reads as coverage. Measured, review cycle 4: rewriting the
+        # workflow's status read to `"${CANONICAL_PRODUCT_URL}"` reds the variant
+        # loop, long before this loop is reached.
+        for letter in sorted(set(value_short_inventory)):
+            body_letter = body.replace(old, old.replace(
+                '"$CANONICAL_PRODUCT_URL"',
+                f'"$PRODUCT_PAGE_URL" -{letter} "$CANONICAL_PRODUCT_URL"'))
+            refused = ""
+            try:
+                self._status_read_span(body_letter)
+            except AssertionError as error:
+                refused = str(error)
+            assert "NAMES the canonical URL" in refused, (
+                f"`-{letter}` is listed in `_VALUE_SHORT` as VALUE-TAKING, but "
+                "its value was not walked past: the canonical URL was taken as a "
                 "positional URL argument and the line was SELECTED over a body "
                 "that fetches a different page — the UNSAFE direction this "
                 f"lexicon exists to prevent: {refused!r}")
@@ -29639,8 +30043,9 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         `deploy`'s 1500s cap and on the measured 714s-offset park would fire AFTER it; and its
         polarity is RED where the job cap's is non-red `cancelled`. So a step bound buys minutes, not
         a different outcome. An earlier draft of THIS change did set it at 15 — 1.17x a healthy save
-        — and it was withdrawn. `test_any_step_level_bound_clears_the_house_margin` pins that: a
-        value below the margin reds, and the arithmetic has to be redone rather than rediscovered.
+        — and it was withdrawn. `test_every_step_level_bound_is_graded_and_a_cache_save_clears_the_margin`
+        pins that: a value below the margin reds, and the arithmetic has to be redone rather than
+        rediscovered.
         (An earlier revision of this class ALSO claimed the bound "cannot end a park earlier" — false
         for the median shape; deleted, #15069 review round 6, second reviewer.)
         This repo's own measurement (`python-ci.yml:1151`) — "`actions/cache` saves in a POST step
@@ -29658,10 +30063,16 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         is still INCOMPLETE — measured on that run, while the deploy job was parked `jobs` came back
         as `deploy, deploy-dashboard` and neither verify job existed; the moment it concluded, both
         were created 2 seconds later and both passed. So an unbounded park withholds BOTH
-        production-verification gates, silently, until GitHub's 360-minute default kills the job.
+        production-verification JOBS, silently, until GitHub's 360-minute default kills the job —
+        one of which is a gate (`verify-legal`) and one a warn-only signal (`verify-blog`,
+        `continue-on-error: true`). "Both gates" is the overstatement this line carried until the
+        post-merge review checked it against the same file; the bound still restores both JOBS.
 
-    With the bound the job concludes at a known deadline and `always()` runs the two gates against
-    live production — a verdict instead of silence. That is the whole claim this class grades; it is
+    With the bound the job concludes at a known deadline and `always()` runs the two jobs that
+    `always()` releases — one GATE (`verify-legal`) and one warn-only SIGNAL (`verify-blog`) — against
+    live production. "A verdict instead of silence" is true of the gate only: a `continue-on-error:
+    true` job produces a red job, not a verdict, which is the distinction the paragraph above draws
+    and this sentence used to blur (#15106 review, P3). That is the whole claim this class grades; it is
     a bound on SILENCE, not a claim that the stall itself is fixed (it is GitHub-side, root #11063),
     and it does not make the park visible as a FAILURE: a job killed at its cap concludes
     `cancelled`, which this repo's polarity rules treat as non-red.*
@@ -29710,8 +30121,16 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: at it, which is why it needs its own bound rather than inheriting `deploy`'s.
     TIMED_JOBS = ("deploy", "deploy-dashboard")
 
+    #: The jobs whose cap must also cover the POST-STEP term — see the composition assertion in
+    #: `test_the_bound_covers_the_measured_work_on_top_of_the_waiting`. A tuple rather than an inline
+    #: comparison, so a third bounded job is a deliberate omission from a NAMED place instead of an
+    #: inheritance by default (#15106 review).
+    POST_STEP_TERM_JOBS = ("deploy",)
+
     #: The only jobs in this workflow allowed to stay unbounded, and the reason is a decision rather
-    #: than an oversight: `verify-legal`/`verify-blog` are the gates themselves, they are the LAST
+    #: than an oversight: `verify-legal` (a GATE) and `verify-blog` (`continue-on-error: true` — "a
+    #: signal, not a gate", the phrase recorded in the `deploy` job's IndexNow comment, NOT in
+    #: `verify-blog`'s own comment, which says "warn-only — the deploy is already live") are the LAST
     #: thing a run does, and nothing `needs:` them — so a park there withholds no gate OF ITS OWN RUN,
     #: which is residual 5 on #15069. It does NOT mean the park is free: `deploy-pages.yml`'s
     #: workflow-scoped `concurrency:` block puts every job of the run in `deploy-pages`, so a park
@@ -29858,12 +30277,155 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
     #: the same treatment, and an assertion is how a dict gets it in one place.
     MEASURED_REAL_WORK_PINNED: ClassVar[dict[str, int]] = {"deploy": 695, "deploy-dashboard": 92}
 
-    def test_any_step_level_bound_clears_the_house_margin(self) -> None:
-        """No step bound is shipped, and any that is added later must clear the house margin.
+    #: The longest measured HEALTHY cache save, in seconds: 12m48s / 768s on run 37348573400 (run and
+    #: job both `success`). It is the POST-phase term the joint constraint above cannot see, because
+    #: `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window (it ends where the post steps begin).
+    #: The joint pin composes it explicitly rather than leaving it to prose — see
+    #: `test_the_bound_covers_the_measured_work_on_top_of_the_waiting` (#15069 post-merge review).
+    MEASURED_MAX_POST_SAVE_SECONDS: ClassVar[int] = 768
+
+    #: Actions whose POST phase is a CACHE SAVE — the tail this class exists to bound — so a
+    #: `timeout-minutes` on that step covers a measured 768s and must clear the house margin. Only a
+    #: `with: cache:` turns one on: without it the post phase saves nothing, so a small bound there
+    #: races nothing (measured on BOTH jobs' `actions/setup-python`, which declare no cache).
+    CACHE_SAVING_ACTIONS = ("actions/setup-node", "actions/setup-python")
+
+    #: Actions whose POST phase is trivial (credential cleanup): a bound on the step is graded for
+    #: SHAPE only. ⛔ CLOSED ON PURPOSE, because the set it replaces was not: the previous revision
+    #: filtered on `actions/setup-node` alone, so a bound on any OTHER step was INVISIBLE — measured
+    #: (#15069 post-merge review) `actions/checkout@v4` with `timeout-minutes: 5` and
+    #: `actions/setup-python@v5` with `5` both passed all 8 pins, although this pin's own name
+    #: promised "ANY step level bound". A bounded step on an action in NEITHER tuple FAILS, so a new
+    #: step has to be decided about instead of silently inheriting the blind spot.
+    TRIVIAL_POST_ACTIONS = ("actions/checkout",)
+
+    #: The repo's 1.5x house margin over the longest measured healthy cache save, in minutes:
+    #: 768s x 1.5 = 1152s -> 20. Stated as a LITERAL inside the assertion rather than as a class
+    #: constant: the class docstring records that a constant here is a one-line revert for whoever
+    #: wants to tighten the bound (measured in review: `FLOOR_MINUTES = 5` alongside
+    #: `timeout-minutes: 5` left both tests green), and a later revision of THIS pin reintroduced the
+    #: constant form (#15069 review round 2, measured: `CACHE_SAVE_MARGIN_MINUTES = 16` was GREEN).
+
+    #: The same value as `MEASURED_MAX_POST_SAVE_SECONDS`, pinned so lowering the constant that the
+    #: composition assertion SUBTRACTS cannot silently disable it (#15069 review round 2, measured:
+    #: setting it to 0 left all 10 pins GREEN). The class already records this vector for
+    #: `MEASURED_REAL_WORK_SECONDS`; a second subtracted figure needed its own.
+    MEASURED_MAX_POST_SAVE_PINNED: ClassVar[int] = 768
+
+    @staticmethod
+    def _step_saves_a_cache(step: dict) -> bool:
+        """True when this step's action really saves a cache (`with: cache: …`)."""
+        with_block = step.get("with")
+        if not isinstance(with_block, dict):
+            return False
+        return bool(with_block.get("cache"))
+
+    @classmethod
+    def _grade_step_bounds(cls, jobs: dict) -> None:
+        """Grade EVERY step-level bound in EVERY job; no step is invisible.
+
+        ⛔ EVERY JOB, not just `TIMED_JOBS` (#15106 review, P2): the first revision looped the two
+        bounded jobs, so a `timeout-minutes` on a step of `verify-legal`/`verify-blog` was INVISIBLE —
+        and an ungraded bound is not a safe one: `timeout-minutes: 1` on `verify-legal`'s checkout
+        step left all pins GREEN, while in the workflow that same value kills a healthy CHECKOUT on
+        a GATE job. That is this PR's defect 1 one scope out — a false PASS in the pin, whose
+        runtime consequence is a false RED. ⛔ A killed STEP fails its job (RED); the non-red
+        `cancelled` belongs to a capped JOB and not to a step, which is this class's own polarity at
+        `:29640` and the workflow's at `deploy-pages.yml:77` — an earlier revision of this paragraph
+        said the opposite, and that inversion is corrected here (#15106 review round 4). This
+        class's job-level sibling (`test_the_jobs_declared_unbounded…`) already closes the same hole
+        for the JOB.
+
+        Split out of the test so the closure and both directions can be exercised with synthetic
+        workflows (`test_the_step_bound_grades_are_closed…`): a structural pin that can only read the
+        real file cannot prove it would catch an edit the real file does not contain yet.
+        """
+        for job_name, job in jobs.items():
+            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
+            steps = job.get("steps")
+            # ⛔ A `jobs.<id>.uses:` REUSABLE-WORKFLOW JOB HAS NO STEPS (#15106 review
+            # round 9, P2). It is valid YAML and it is what the sibling classification pin
+            # tells an author to do with a new job ("decide about it") — so without this
+            # the demanded remedy led straight into "steps is not a list" with no way to
+            # satisfy it. Its bound lives at the JOB level, which this function does not
+            # grade; there is nothing here to bound.
+            if steps is None and job.get("uses"):
+                continue
+            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
+            for index, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    continue
+                bound = step.get("timeout-minutes")
+                if bound is None:
+                    continue
+                uses = str(step.get("uses", ""))
+                label = f"`jobs.{job_name}.steps[{index}]`" + (f" (`{uses}`)" if uses else "")
+                assert isinstance(bound, int) and not isinstance(bound, bool), (
+                    f"{label} carries a non-int `timeout-minutes` ({bound!r}) — YAML yields the "
+                    "STRING `\"20\"`, the float `20.0` and `20s` from plausible typos, and a step "
+                    "bound covers the action's main AND post phase")
+                # ⛔ EVERY bounded step has a FLOOR, including one whose post phase is trivial: a
+                # bound below the work it wraps deletes the job's remaining steps and concludes
+                # `cancelled` (non-red) — the failure this whole class exists to prevent, reached one
+                # level down. The floor is 5, derived from the MEASURED 3m12s / 192s checkout
+                # (192s x the 1.5x house margin = 288s -> 5). It is a floor for the CLASS, not a
+                # measurement of the particular step, and the message says exactly that: an earlier
+                # wording claimed "the measured work it wraps" for every step, including `echo hi`
+                # (#15106 review). Measured before it existed: `timeout-minutes: 1` on
+                # `actions/checkout` passed all 10 pins while killing every healthy deploy.
+                assert bound >= 5, (
+                    f"{label} is bounded at {bound} minutes, below this class's FLOOR of 5 minutes — "
+                    "derived from the measured 3m12s / 192s checkout on the stalled run this class is "
+                    "built on (192s x the 1.5x house margin = 288s -> 5). A bound tighter than the "
+                    "work it wraps kills that step on a healthy run, and a killed STEP fails its job "
+                    "(RED — the non-red `cancelled` is the JOB cap's polarity, not a step's: `:29640`, "
+                    "`deploy-pages.yml:77`), so the cost is a false RED on a healthy deploy. The steps "
+                    "after it are NOT lost either: THREE of the four `Post-deploy` gates carry "
+                    "`if: always()` (`deploy-pages.yml:636`, `:759`, `:893`) and still run. The "
+                    "fourth, the sign-in probe at `:468`, carries NO `if:` and IS skipped once the "
+                    "job has failed — so the sentence above it would have overstated by exactly that "
+                    "gate (#15106 review round 8, P2). (#15106 review round 4: "
+                    "an earlier revision said this step concluded `cancelled` and silenced every step "
+                    "after it — both halves were the inverse of what the workflow records)")
+                if not uses:
+                    # A `run:` step has NO post phase, so a bound on it is a tightening and there is
+                    # no action to classify. Graded for shape above; nothing further to say. (Before
+                    # this branch, `uses == ""` matched no tuple, so every `run:` bound reded with a
+                    # remedy — "add it to `CACHE_SAVING_ACTIONS`" — that cannot be followed.)
+                    continue
+                caches = next((a for a in cls.CACHE_SAVING_ACTIONS if uses.startswith(a)), None)
+                if caches is not None and cls._step_saves_a_cache(step):
+                    assert bound >= 20, (
+                        f"{label} is bounded at {bound} minutes over a CACHE SAVE. A post step "
+                        "DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
+                        "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way "
+                        "is legitimate — but the value must clear this step's recorded HEALTHY "
+                        "saves, which reach 12m48s / 768s (run 37348573400, run and job both "
+                        "`success`), by this repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 "
+                        "min. The 15 withdrawn on #15069 left only 132s of headroom on that run, "
+                        "not a kill — the margin, not the kill, is the objection. Also redo the "
+                        "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the "
+                        "job (measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
+                    continue
+                known = cls.CACHE_SAVING_ACTIONS + cls.TRIVIAL_POST_ACTIONS
+                assert any(uses.startswith(a) for a in known), (
+                    f"{label} carries `timeout-minutes: {bound}` and this pin does not know "
+                    "whether that action's POST phase has a slow tail. Classify it: add it to "
+                    "`CACHE_SAVING_ACTIONS` if its post phase saves a cache (then the house-margin "
+                    "floor applies), or to `TRIVIAL_POST_ACTIONS` if the post phase is credential "
+                    "cleanup only. Do not widen the skip — an unclassified action is exactly the "
+                    "blind spot this pin had before #15069's post-merge review")
+
+    def test_every_step_level_bound_is_graded_and_a_cache_save_clears_the_margin(self) -> None:
+        """EVERY step bound is graded, and one over a cache save must clear the house margin.
 
         ⛔ The NAME says what this asserts (#15069 review round 6, second reviewer): an earlier
         version forbade every value, and a later one was renamed to admit `>= 20` while still being
-        called "no bound is set" — which would have misstated its own guarantee.
+        called "no bound is set" — which would have misstated its own guarantee. The name then
+        OVERSTATED a third time, in the other direction (#15069 POST-MERGE review, measured): it
+        said "any step level bound" while the body filtered on `actions/setup-node`, so a bound on
+        `actions/checkout` or `actions/setup-python` was invisible. The fix is in the shape, not the
+        wording — every bound is now graded — and the name was corrected to match the code.
 
         A `timeout-minutes` on the `uses: actions/setup-node@v4` step does bound that action's POST
         phase (the npm-cache save), so the obvious move is to bound the step instead of the job.
@@ -29886,48 +30448,219 @@ class TestTheDeployJobsAreBoundedAgainstAHungPostStep:
         the cap — against healthy saves of 574s and 499s. So the assertion below is a FLOOR: it
         admits a measured house-margin value on the dashboard and reds only a value below the margin,
         such as the 15 withdrawn here.
+
+        ⛔ THE FLOOR IS NOT APPLIED TO A STEP THAT SAVES NO CACHE. `actions/setup-python@v5` on
+        both jobs declares `python-version` and no `cache:`, so its post phase saves nothing and a
+        small bound there races no 768s tail — a blanket floor would be a false RED of its own. What
+        is graded universally is that the bound EXISTS AND IS VISIBLE, which is the half the previous
+        revision got wrong in the silent direction.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
         assert isinstance(jobs, dict), (
             ".github/workflows/deploy-pages.yml has no `jobs:` mapping")
-        for job_name in self.TIMED_JOBS:
-            job = jobs[job_name]
-            assert isinstance(job, dict), f"`jobs.{job_name}` is not a mapping"
-            steps = job.get("steps")
-            assert isinstance(steps, list), f"`jobs.{job_name}.steps` is not a list"
-            for step in steps:
-                if not isinstance(step, dict):
-                    continue
-                if not str(step.get("uses", "")).startswith("actions/setup-node"):
-                    continue
-                bound = step.get("timeout-minutes")
-                if bound is None:
-                    continue
-                assert isinstance(bound, int) and not isinstance(bound, bool), (
-                    f"`jobs.{job_name}`'s `actions/setup-node` step carries a non-int "
-                    f"`timeout-minutes` ({bound!r})")
-                assert bound >= 20, (
-                    f"`jobs.{job_name}`'s `actions/setup-node` step is bounded at {bound} minutes. A "
-                    "post step DOES inherit its `uses:` step's bound (ActionRunner.Timeout / "
-                    "StepsRunner.EvaluateStepTimeout), so bounding the npm-cache save this way is "
-                    "legitimate — but the value must clear this step's recorded HEALTHY saves, which "
-                    "reach 12m48s / 768s (run 37348573400, run and job both `success`), by this "
-                    "repo's 1.5x house margin: 768s x 1.5 = 1152s -> 20 min. The 15 this PR withdrew "
-                    "left only 132s of headroom on that run, not a kill. Also redo the "
-                    "BEFORE-THE-CAP check for `deploy` in the workflow comment: 714s into the job "
-                    "(measured park), a 20m bound fires at 1914s, i.e. AFTER its 1500s cap")
+        self._grade_step_bounds(jobs)
+
+    def test_the_step_bound_grades_are_closed_and_not_keyed_on_one_action(self) -> None:
+        """Synthetic workflows for the classes the post-merge review measured as a false PASS.
+
+        The structural pin above can only read the REAL workflow, so it cannot prove it would catch
+        an edit that file does not contain yet. These rows are that proof, one per class:
+
+          * a bound on `actions/checkout@v4` is GRADED (it was invisible: `8 passed` at every value);
+          * a bound on a cache-saving `actions/setup-node` below the margin REDS (the 15 withdrawn);
+          * the margin does NOT apply to a setup action that saves no cache (false RED guard);
+          * a non-int and an UNCLASSIFIED action each RED (closure), and so does a value below the
+            class FLOOR — `0` and `1` both, with a `0` row so the claim rests on an artifact and not
+            only on the branch (#15106 review, P3);
+          * a bound on a job OUTSIDE `TIMED_JOBS` is GRADED, and a third job with no bound is GREEN
+            — the two rows that keep `_grade_step_bounds` walking `jobs.items()` (#15106 review).
+        """
+
+        def jobs_with(*steps: dict) -> dict:
+            return {
+                "deploy": {"steps": list(steps)},
+                "deploy-dashboard": {"steps": []},
+            }
+
+        checkout = {"uses": "actions/checkout@v4"}
+        node_cached = {"uses": "actions/setup-node@v4", "with": {"cache": "npm"}}
+        node_uncached = {"uses": "actions/setup-node@v4", "with": {"node-version": "22"}}
+        python_uncached = {"uses": "actions/setup-python@v5", "with": {"python-version": "3.12"}}
+        run_step = {"name": "a shell step", "run": "echo hi"}
+
+        # BOUNDS THAT MUST PASS — graded, and inside the floor/margin where those apply.
+        self._grade_step_bounds(jobs_with(checkout, node_cached, python_uncached))
+        self._grade_step_bounds(jobs_with({**checkout, "timeout-minutes": 5}))
+        self._grade_step_bounds(jobs_with({**node_cached, "timeout-minutes": 20}))
+        self._grade_step_bounds(jobs_with({**node_uncached, "timeout-minutes": 5}))
+        self._grade_step_bounds(jobs_with({**python_uncached, "timeout-minutes": 5}))
+        # A `run:` step has NO post phase: bounding one is a tightening, and the remedy must not be a
+        # classification the step has no action to satisfy (#15069 review round 2).
+        self._grade_step_bounds(jobs_with({**run_step, "timeout-minutes": 20}))
+        # ⛔ AND THE SCOPE IS EVERY JOB, not just the two timed ones (#15106 review, P2). A third job
+        # carrying no bound is GREEN, which is the direction that must not over-block. Without the
+        # row below, the mutant "restore `if job_name not in cls.TIMED_JOBS: continue`" — the very
+        # code the PREVIOUS round's P2 asked to remove — left every pin GREEN: the real workflow
+        # declares no step-level bound at all, and every fixture here was `TIMED_JOBS`-only.
+        self._grade_step_bounds(
+            {**jobs_with(checkout), "verify-legal": {"steps": [python_uncached]}})
+
+        # ⛔ AND A `jobs.<id>.uses:` REUSABLE-WORKFLOW JOB IS GREEN, not refused (#15106
+        # review round 10, P2). It is valid YAML with NO `steps`, and the sibling
+        # classification pin tells an author to "decide about" any new job — so before the
+        # skip existed, the demanded remedy led into "`steps` is not a list" with no way to
+        # satisfy it. Measured to be REACHABLE only from here: every job in the real
+        # `deploy-pages.yml` has `steps`, so without this row deleting the skip left both
+        # pins GREEN.
+        self._grade_step_bounds(
+            {**jobs_with(checkout),
+             "reuse": {"uses": "o/r/.github/workflows/w.yml@v1", "with": {"x": 1}}})
+        # …while a genuinely malformed `steps` is still graded, so the skip is narrow.
+        try:
+            self._grade_step_bounds({**jobs_with(checkout), "broken": {"steps": "nope"}})
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError("a non-list `steps` must still be refused")
+
+        # AND the REAL workflow passes the same closure. Deliberately duplicated in this test: the
+        # structural test above is one line of delegation, so its body alone cannot prove the real
+        # file is still being graded (measured: emptying it left BOTH tests GREEN, #15069 review
+        # round 2). No assertion can survive its own DELETION — what the mutation table proves is that
+        # these pins fail on a real DEFECT, which the rows below do.
+        self._grade_step_bounds(_deploy_workflow().get("jobs"))
+
+        # BOUNDS THAT MUST RED — one class each.
+        def reds(jobs: dict, needle: str) -> None:
+            try:
+                self._grade_step_bounds(jobs)
+            except AssertionError as exc:
+                assert needle in str(exc), f"red for the WRONG reason: {exc}"
+                return
+            raise AssertionError(f"expected a RED carrying {needle!r}, got GREEN — a pin that "
+                                 "cannot fail for this shape")
+
+        reds(jobs_with({**node_cached, "timeout-minutes": 15}), "house margin")
+        reds(jobs_with({**node_cached, "timeout-minutes": "20"}), "non-int")
+        # ⛔ THE FLOOR, on a step whose post phase is trivial: `1` on `actions/checkout` passed all 10
+        # pins before it existed, while the checkout takes 3m12s on a healthy run.
+        reds(jobs_with({**checkout, "timeout-minutes": 1}), "3m12s")
+        reds(jobs_with({**checkout, "timeout-minutes": 0}), "3m12s")
+        reds(jobs_with({**run_step, "timeout-minutes": 1}), "3m12s")
+        reds(jobs_with({"uses": "actions/cache@v4", "timeout-minutes": 5}), "does not know")
+        # ⛔ THE SCOPE MUTANT (#15106 review, P2): these two jobs are NOT in `TIMED_JOBS`, and a bound
+        # on their steps must still be graded. Re-adding `if job_name not in cls.TIMED_JOBS: continue`
+        # reds the first row ("expected a RED carrying '3m12s', got GREEN") and re-opens the hole this
+        # helper's docstring says was measured and closed.
+        reds({"verify-legal": {"steps": [{**checkout, "timeout-minutes": 1}]}}, "3m12s")
+        reds({"verify-blog": {"steps": [{**node_cached, "timeout-minutes": 15}]}}, "house margin")
 
     #: A `sleep` on a line carrying this is skipped on its loop's FINAL attempt ("No sleep after the
     #: FINAL attempt" — the convention this workflow states at its retry tails). Deliberately narrow:
     #: a guard spelling it does not recognise falls to the BARE branch below, which charges every
     #: attempt and so OVER-reports waiting — the safe direction for a number that is subtracted from
     #: a bound.
-    _LOOP_GUARD = re.compile(r"-(?:lt|le|ne)\b")
+    #:
+    #: ⛔ `le` IS DELIBERATELY ABSENT, and it was there before (#15069 post-merge review, measured).
+    #: `[ "$i" -le N ]` holds on the FINAL attempt too, so the sleep DOES run there and the loop costs
+    #: `attempts * sleep`, not `(attempts - 1) * sleep` — measured: the same 20 x 30s loop returns
+    #: 570s under `-lt` and 600s under `-le`. Classifying `-le` as guarded under-reported 30s of real
+    #: waiting, the one direction this number must not err in (it is subtracted from a cap).
+    _LOOP_GUARD = re.compile(r"-(?:lt|ne)\b")
+
+    @staticmethod
+    def _strip_trailing_comments(text: str) -> str:
+        """Drop shell COMMENTS from a `run:` body, honouring quotes.
+
+        ⛔ WORD-START, LIKE BASH: a `#` that begins a word — preceded by the start of the line, by
+        whitespace, or by a word-DELIMITING metacharacter — opens a comment whatever FOLLOWS it, so
+        `#was sleep 45` is a comment, not a word. Requiring a space after the `#` (the first
+        revision of this normalisation) missed that spelling and counted 45s of a comment as real
+        waiting: measured 570s reported as 855s (#15069 review round 2).
+
+        The metacharacters are the ones bash itself delimits a word on, MEASURED with `bash -c`
+        rather than assumed (#15106 review round 5, P3 — the set was `" \\t"` while this docstring
+        claimed bash's rule). `;`, `&`, `|`, `(`, `<` and `>` are comment openers: `echo hi;#x`,
+        `echo hi&#x` print `hi` and exit 0; `echo hi|#x`, `echo hi<#x`, `echo hi>#x` fail with
+        "unexpected end of file"/"unexpected token newline" because the `#` consumed the rest of the
+        line and left the operator dangling; and `echo hi; (#x` (single line) fails "unexpected end
+        of file" while the SAME construct with a closing line runs — `bash -c $'echo hi; (#x\necho
+        there)'` prints `hi` and `there` — because the `#` ate `x`, not the subshell.
+
+        ⛔ TWO DELIMITERS ARE DELIBERATELY **ABSENT**, because widening this set past bash's rule
+        is the UNDER-report direction (it deletes a real `sleep` and makes a cap look safer than it
+        is):
+          * `)` — INSIDE a word it does not delimit: `bash -c 'echo $(echo a)#x'` prints `a#x`, so
+            a `)` closing a command substitution keeps the `#` in the same word (the common case
+            here). It DOES open a comment when it closes a subshell — `bash -c '( echo a )#x'`
+            prints `a` — so excluding it OVER-reports for that shape. Over-reporting is the
+            direction this census may err in (it is subtracted from a cap, never added to one);
+            including `)` would err the other way on every `$(…)` line.
+          * `=` — `a=#b` assigns the word `#b` (`bash -c 'a=#b; echo $a'` prints `#b`).
+
+        Omitting a real opener charged `sleep 30;# was sleep 45` as 45s — a false RED, measured
+        570s reported as 855s.
+
+        ⛔ AND QUOTE-AWARE, because a `#` inside `'…'`/`"…"` is TEXT: deleting it deletes the rest of
+        the line, including a `sleep` and its guard, and UNDER-reports — the one direction this
+        number must not err in. Measured with the quote-blind revision: `echo "poll  # 2 of 20" &&
+        sleep 30` returned **0s** instead of 600s, and the same shape on the real workflow moved
+        `deploy`'s census 555 -> 535 (#15069 review round 2). Inside double quotes a backslash
+        escapes the next character, so `"\"#\" "` is not a comment opener either.
+        """
+        out: list[str] = []
+        for line in text.splitlines():
+            quote = ""
+            ansi = False
+            cut = len(line)
+            index = 0
+            while index < len(line):
+                char = line[index]
+                if quote:
+                    # ⛔ `'…'` has NO escapes in POSIX sh, but bash's ANSI-C `$'…'` DOES — and this
+                    # repo's workflows use that form (`supabase-deploy.yml`, `consent-key-drift.yml`,
+                    # `ai-review-gate.yml`). Treating `'` as escape-free inside `$'…'` closed the
+                    # string at `\'`, made the following ` # ` look like a comment, and deleted the
+                    # rest of the line INCLUDING its `sleep`: measured 600s -> 0s on
+                    # `printf $'it\'s # x'; sleep 30` (#15106 review, P3). Under-reporting is the one
+                    # direction this must not err in.
+                    if char == "\\" and (quote == '"' or ansi):
+                        index += 2
+                        continue
+                    if char == quote:
+                        quote = ""
+                        ansi = False
+                elif char in ("'", '"'):
+                    quote = char
+                    ansi = char == "'" and index > 0 and line[index - 1] == "$"
+                elif char == "#" and (index == 0 or line[index - 1] in " \t;&|(<>"):
+                    cut = index
+                    break
+                index += 1
+            out.append(line[:cut])
+        return "\n".join(out)
 
     @classmethod
     def _step_wait_seconds(cls, code: str) -> int:
-        """One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+        r"""One step's documented worst-case waiting, in seconds, summed over its retry LOOPS.
+
+        ⛔ IT NORMALISES THE CODE FIRST, and it belongs HERE rather than in the caller, because this
+        is the function that scans per LINE (#15069 POST-MERGE review, measured false REDs):
+          * a trailing-BACKSLASH CONTINUATION is shell-identical, and this workflow wraps long
+            commands with one (`deploy-pages.yml:519-521` — a `curl` whose `-w` and whose
+            `|| curl_rc=$?` both sit on continuation lines — and `:984-985`), so wrapping a guard
+            onto its own line moved that `sleep` from the GUARDED bucket to BARE and reported
+            `deploy`'s 555s as 565s;
+          * an UNQUOTED TRAILING `#` comment — `sleep 30  # was sleep 45` charged 45 and reported
+            `deploy-dashboard`'s 1370s as 1655s. Recording a retracted figure in a trailing comment
+            is this repo's normal style (the round-6b disposition table on #15069 is exactly that),
+            so it must not move a number.
+
+        COMMENTS ARE STRIPPED BY `_strip_trailing_comments`, which is word-start AND quote-aware
+        (see its docstring): a `#` inside `'…'`/`"…"` is text, and `#was` opens a comment just as
+        `# was` does. Both directions were measured as defects of the first, regex-based revision
+        (#15069 review round 2) — one under-reported to 0s, the other charged a comment as waiting.
 
         Per loop, split by whether the sleep carries its own guard: a GUARDED sleep
         (`[ "$i" -lt "$MAX_ATTEMPTS" ] && sleep 30`) is skipped on the final attempt, so it costs
@@ -29969,10 +30702,58 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
           residual note, `deploy-pages.yml` bundle-poll comment: the 20 × `-m 20` term is ≈400s on
           the two `sleep 30` polls and 1000s on the asset-routing gate, which is why "the cap sits
           outside their combined budget" is scoped to SLEEP there and recorded as a residual on
-          #15069).
+          #15069);
+        * a NON-NUMERIC, QUOTED-LITERAL or FRACTIONAL duration is charged **0s** — `sleep "$DELAY"`,
+          `sleep "15"` (measured: a quote-style rewrite of a real `sleep 15` moved `deploy`'s census
+          555 -> 420, a false RED in the over-strict direction and an UNDER-charge once relaxed) and
+          `sleep 0.5`
+          both return 0 (measured), because the pattern is `\bsleep\s+(\d+)\b`. LATENT, not live:
+          every `sleep` site in `deploy-pages.yml` is an integer literal (measured). Stated here
+          because the guarantee below is scoped to the SHAPE this repo writes, not to a variable or
+          fractional one (#15106 review).
 
         So the guarantee is "a new `sleep`-shaped waiting step reds", not "any new waiting step".
+
+        ⛔ ONE MORE DECLARED LIMIT, measured (#15069 review round 2): the guard is matched against
+        the JOINED line, so a sleep whose GUARD follows it across a continuation is charged as
+        guarded although the sleep itself is unconditional — `sleep 30 \` ⏎ `&& [ "$i" -lt 20 ]`
+        returns 570s where the shell runs all 20 sleeps (600s). A 30s under-report on a contrived
+        shape; closing it needs the sleep and its guard to be matched as STATMENTS rather than per
+        line, which is the same rewrite the `&&`-guarded step bodies were rejected for at this
+        class's scale. Declared, not chased.
+
+        ⛔⛔ AND A SECOND-SLEEPS-IN-ONE-LOOP LIMIT, which is LATENT rather than live, and which this
+        docstring states instead of fixing (#15106 review). Each bucket takes `max`, so two sleeps on
+        the SAME execution path in one iteration are charged ONCE. ⚠️ It is NOT reachable in this
+        workflow today, and an earlier revision of this paragraph claimed it was: the only loop with
+        two `sleep` sites is `deploy-dashboard`'s served-onboarding poll, and those two sites are on
+        MUTUALLY EXCLUSIVE paths — the failure arm ends in `continue`, so the loop-tail sleep is
+        unreachable in that iteration and at most ONE 30s sleep runs per attempt. The shell's real
+        worst case there is 19 x 30 = 570s, which is exactly what this scan charges. (That revision
+        went on to claim 1940s against the job's 1800s cap and to route a gate-deleting defect to the
+        owner; both followed from the false premise and are DELETED rather than softened — the same
+        "a claim a reader can check against the same file" class this PR exists to fix.) Closing the
+        limit, if a same-path pair is ever added, needs STATEMENT-level matching rather than
+        line-level.
+
+        ⛔⛔ AND A THIRD DECLARED LIMIT, measured (#15106 review round 8, P2): a GUARD whose bound
+        is not `attempts - 1` is still charged `attempts - 1`. The scan treats any `-lt`/`-ne` guard
+        as "skipped on the final attempt", which is only true when the bound EQUALS the loop count.
+        Measured: `[ "$i" -lt 21 ]` inside `seq 1 20` returns **570s** while the shell runs all 20
+        sleeps (600s — `bash -c 'n=0; for i in $(seq 1 20); do [ "$i" -lt 21 ] && sleep 0.01; done'`
+        takes every iteration) — a 30s UNDER-report, the direction this number must not err in. It
+        is LATENT, not live: `deploy-pages.yml` guards with `-lt` only against its own loop bound
+        (measured). It cannot be closed from the guard alone — the line does not say how many
+        iterations run — so it is stated rather than chased, like the two above.
         """
+        code = cls._strip_trailing_comments(code)
+        # A continuation is a trailing backslash + newline. The `\r?` is BELT-AND-BRACES, and the
+        # comment says so because the measurement refutes the more flattering version: a CRLF
+        # checkout is already normalised by `_strip_trailing_comments` (it splits on `splitlines()`,
+        # which drops the `\r`, and rejoins with `\n`), so narrowing THIS regex back to LF-only
+        # leaves the CRLF row GREEN (measured, #15069 review round 2). Kept so the join still works
+        # if the strip is ever removed or bypassed.
+        code = re.sub(r"[ \t]*\\\r?\n[ \t]*", " ", code)
         headers = list(re.finditer(
             r"(?m)^[ \t]*for\s+\w+\s+in\s+\$\(seq\s+1\s+(?:\$MAX_ATTEMPTS|(\d+))\s*\)", code))
         total = 0
@@ -30031,6 +30812,72 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
                 continue
             budgets[str(step.get("name") or f"steps[{index}]")] = cls._step_wait_seconds(code)
         return budgets
+
+    def test_the_wait_scan_treats_formatting_as_formatting_and_grades_le(self) -> None:
+        """The scan's two measured false REDs and the `-le` direction, as unit rows.
+
+        ⛔ NOT named "never under-reports" (#15106 review): the helper's docstring enumerates the
+        shapes where it still does — a guard after a joined continuation, and two sleeps in one loop
+        iteration. A test name claiming an absolute the function does not deliver is the same defect
+        class this PR fixes, one level up.
+
+        Reduced to a loop small enough to check by hand: 20 x `sleep 30` GUARDED costs 19 x 30 =
+        570s, BARE 20 x 30 = 600s. Shell-identical and comment-only edits must not move the figure,
+        and `-le` must not be charged as guarded (#15069 post-merge review).
+        """
+
+        def loop(line: str) -> str:
+            return f"for i in $(seq 1 20); do\n  {line}\ndone\n"
+
+        assert self._step_wait_seconds(loop('[ "$i" -lt 20 ] && sleep 30')) == 570
+
+        # A `\`-continuation rewrap is formatting (measured: `deploy` 555s reported as 565s).
+        assert self._step_wait_seconds(
+            'for i in $(seq 1 20); do\n  [ "$i" -lt 20 ] \\\n    && sleep 30\ndone\n') == 570
+
+        # A trailing comment quoting a retracted figure is prose (measured: 1370s reported as 1655s).
+        assert self._step_wait_seconds(
+            loop('[ "$i" -lt 20 ] && sleep 30  # was sleep 45')) == 570
+
+        # `#was` opens a comment too — bash needs word-start, not a space after the `#`. The
+        # first revision required one and charged 45s of comment as waiting (measured: 855s).
+        assert self._step_wait_seconds(
+            loop('[ "$i" -lt 20 ] && sleep 30  #was sleep 45')) == 570
+
+        # …and word-start includes bash's word-DELIMITING metacharacters, measured with `bash -c`:
+        # `echo hi;#x` prints `hi` and exits 0, so `;#` opens a comment (the predecessor set was
+        # `" \t"` and charged the comment's 45s: measured 855s where the shell runs 570s). One row
+        # per delimiter, because a set is only as wide as its narrowest member.
+        for delim in (";", "&", "|", "(", "<", ">"):
+            assert self._step_wait_seconds(
+                loop(f'[ "$i" -lt 20 ] && sleep 30{delim}# was sleep 45')) == 570, delim
+
+        # ⛔ AND `)` / `=` are NOT openers — widening past bash's rule is the UNDER-report
+        # direction. `bash -c 'echo $(echo a)#x'` prints `a#x`, so a `)` closing a command
+        # substitution does not start a comment; if `)` were in the set this line's 45s would
+        # vanish from the census instead of being charged.
+        assert self._step_wait_seconds(loop('echo $(echo a)# sleep 45')) == 900
+        # `a=#b` assigns the word `#b` (`bash -c 'a=#b; echo $a'` prints `#b`).
+        assert self._step_wait_seconds("a=#b sleep 45") == 45
+
+        # `-le` holds on the FINAL attempt, so that sleep runs there too: BARE, 20 x 30.
+        assert self._step_wait_seconds(loop('[ "$i" -le 20 ] && sleep 30')) == 600
+
+        # `#` after a space INSIDE quotes is TEXT, not a comment. The quote-blind revision deleted
+        # the rest of these lines, `sleep` included, and returned 0s (measured).
+        assert self._step_wait_seconds(loop('echo " #x" && sleep 30')) == 600
+        assert self._step_wait_seconds(loop('echo "poll  # 2 of 20" && sleep 30')) == 600
+        assert self._step_wait_seconds(loop("printf 'poll  # %s\\n' 1; sleep 30")) == 600
+        # …and an escaped quote inside double quotes does not end the string.
+        assert self._step_wait_seconds(loop('echo "a \\" # b" && sleep 30')) == 600
+        # …and bash's ANSI-C `$'…'` form DOES honour `\'`, so the quote does not close there. Without
+        # this row the `ansi` branch could be deleted with the whole file still green (#15106
+        # review round 2, measured: 600s -> 0s, which is how the defect arrived in the first place).
+        assert self._step_wait_seconds(loop("printf $'it\\'s # x'; sleep 30")) == 600
+
+        # A CRLF checkout's continuation is still a continuation (#15069 review round 2).
+        assert self._step_wait_seconds(
+            'for i in $(seq 1 20); do\r\n  [ "$i" -lt 20 ] \\\r\n    && sleep 30\r\ndone\r\n') == 570
 
     def test_the_bound_still_covers_the_waits_the_steps_declare(self) -> None:
         """The amplitude half the band cannot see: a legal bound can still be a gate-deleter.
@@ -30094,6 +30941,13 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
         headroom: `345 >= 300` passes). It also caps how far the retry budgets may be trimmed: any
         growth of the declared waiting that pushes `waiting + real work` past the cap reds here even
         while the headroom pin's flat 300s still clears.
+
+        ⛔ AND IT NOW COMPOSES THE POST STEP, which is the one term the constraint above cannot see
+        (#15069 post-merge review). `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window, so
+        `waiting + real_work` is a bound on everything EXCEPT the tail the cap exists to bound. The
+        measured worst case is real work + the longest HEALTHY save: `deploy` 695 + 768 = 1463s of
+        1500 (37s of margin), `deploy-dashboard` 92 + 768 = 860s of 1800. Both hold today; the
+        assertion is what keeps a later trim from eating the margin silently.
         """
         workflow = _deploy_workflow()
         jobs = workflow.get("jobs")
@@ -30106,6 +30960,28 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
             "from each cap, so lowering one silently re-admits a cap this class rejects (measured "
             "in review: `deploy: 15` with `deploy` lowered to 340 left all 8 tests green). Change "
             "BOTH sites together, with a measurement, or not at all")
+        assert self.MEASURED_MAX_POST_SAVE_SECONDS == self.MEASURED_MAX_POST_SAVE_PINNED, (
+            f"MEASURED_MAX_POST_SAVE_SECONDS is {self.MEASURED_MAX_POST_SAVE_SECONDS} but this pin "
+            f"grades {self.MEASURED_MAX_POST_SAVE_PINNED}. It is the POST-STEP term the composition "
+            "assertion ADDS to the real work, so lowering it is how that assertion stops being able "
+            "to fail at all — measured: 0 left all 10 pins GREEN (#15069 review round 2). Change "
+            "both sites together, with a measurement, or not at all")
+        # ⛔ THE GATE ITSELF IS GRADED, not only the numbers it compares: this assertion is what makes
+        # `POST_STEP_TERM_JOBS` a decision instead of a one-line revert (#15106 review, P2 — measured
+        # twice, in two lanes: setting it to `()` left all 10 pins GREEN and turned the `deploy: 24`
+        # mutant back to GREEN). EQUALITY covers all three edits at once, which is why it is one
+        # assertion and not a subset-plus-membership pair: emptying the tuple (the composition block
+        # below becomes inert), dropping `deploy` (the only job the 1463s measurement was derived
+        # from), and ADDING a job (which must be stated here with its reason).
+        assert set(self.POST_STEP_TERM_JOBS) == {"deploy"}, (
+            f"POST_STEP_TERM_JOBS is {self.POST_STEP_TERM_JOBS!r}, but this pin grades "
+            f"{{'deploy'}}. The tuple is the NAMED place that decides which timed job's cap must "
+            "cover the longest healthy cache save, and the composition assertion below runs ONLY "
+            "for a job it names — so emptying it, or dropping `deploy` from it, silently removes "
+            "the one constraint that reds `deploy: 24` and leaves all 10 pins GREEN (measured, "
+            "#15106 review). Adding a job is a decision to state here WITH its reason: on "
+            "`deploy-dashboard` the waiting term dominates (1370s against 92s of real work), so "
+            "its post term can never be the binding one")
         assert set(self.MEASURED_REAL_WORK_SECONDS) == set(timed), (
             f"MEASURED_REAL_WORK_SECONDS covers {sorted(self.MEASURED_REAL_WORK_SECONDS)} but the "
             f"timed jobs are {sorted(timed)} — a job with no measured real-work figure would skip "
@@ -30123,6 +30999,61 @@ already said "~10 min". `test_the_declared_wait_census_matches_the_workflow` pin
                 "job-level cancel runs no further step: the post-deploy gates are deleted and the "
                 "job concludes `cancelled`, which reads non-red here (#11063). Raise the bound, or "
                 "trim the retry budgets (#15069 review)")
+            # ⛔ THE POST STEP IS A TERM IN THE BUDGET, and it was prose until the post-merge review
+            # composed it (#15069). `MEASURED_REAL_WORK_SECONDS` is a PRE-post-step window — it ends
+            # where the post steps begin — so neither assertion above includes the one tail this cap
+            # exists to bound.
+            #
+            # ⛔ READ THE CONVENTION, because the honest figure depends on it: `real_work` (695s) is
+            # ELAPSED job clock, so it already contains whatever waiting actually happened; the
+            # constraint above nonetheless adds the DECLARED waiting on top of it, i.e. it is a
+            # deliberately conservative double count. This assertion stays in the elapsed-clock
+            # convention (`real_work + post`) because that is the composition the merged 25 was
+            # chosen against, and it is the only one the measured run supports.
+            #
+            # ⚠️ DECLARED RESIDUAL, not silently reconciled: under the CONSERVATIVE (additive)
+            # convention of the assertion above, the worst case would be waiting + real_work + post =
+            # 555 + 695 + 768 = 2018s, i.e. 34 minutes — OUTSIDE this class's own 30-minute ceiling.
+            # So the shipped cap does not cover the fully-additive worst case, and no value inside the
+            # ceiling would; changing the ceiling or the cap is a DECISION (residual 2 on #15069), not
+            # a pin's business. What is graded here is the measured elapsed-clock composition:
+            # `deploy` 695 + 768 = 1463s of 1500 (37s of margin) — which reds `deploy: 24` (measured)
+            # and nothing weaker.
+            #
+            # `deploy` ONLY — stated as a TUPLE with a reason rather than as an inline
+            # `if job_name == "deploy"`: on `deploy-dashboard` the waiting term dominates (1370s
+            # against 92s of real work), so 92 + 768 = 860s against 1800s is strictly weaker than the
+            # constraint above and this term can never be the binding one there. ⚠️ A third job added
+            # to `TIMED_JOBS` would inherit no post-step term (#15106 review) — so the guard is the
+            # named tuple below, one place to edit, instead of a literal a reader could miss. AND THE
+            # TUPLE IS ITSELF GRADED, at the top of this test: `set(POST_STEP_TERM_JOBS) ==
+            # {"deploy"}` is what makes emptying it a RED instead of a silent one-line disable of
+            # this whole block (#15106 review, P2 — measured: `POST_STEP_TERM_JOBS = ()` left all 10
+            # pins GREEN and turned the `deploy: 24` mutant back to GREEN).
+            if job_name in self.POST_STEP_TERM_JOBS:
+                worst_case = real_work + self.MEASURED_MAX_POST_SAVE_SECONDS
+                # ⛔ THE COMPOSITION ITSELF IS GRADED, not only its inputs (#15106 review round 3,
+                # measured). `MEASURED_MAX_POST_SAVE_PINNED` catches a changed CONSTANT and
+                # `POST_STEP_TERM_JOBS` catches a removed JOB, but the SUM was unguarded: dropping
+                # `+ self.MEASURED_MAX_POST_SAVE_SECONDS` here left all 10 pins GREEN — and turned
+                # the `deploy: 24` mutant GREEN too, i.e. it silently re-admitted the cap this class
+                # exists to reject. The literal is restated in the assertion on purpose, the same
+                # treatment the floor and the margin got: 695 + 768 = 1463.
+                assert worst_case == 1463, (
+                    f"the composed worst case is {worst_case}s, but this pin grades 1463s "
+                    "(695s of measured real work + 768s of the longest healthy cache save). "
+                    "Either term was edited, or the sum was dropped from this expression: removing "
+                    "`+ self.MEASURED_MAX_POST_SAVE_SECONDS` leaves `real_work` alone, and that "
+                    "makes the assertion below re-admit a cap it rejects (measured: `deploy: 24` "
+                    "went GREEN). Change BOTH the expression and this literal, with a "
+                    "measurement, or not at all")
+                assert timeout * 60 >= worst_case, (
+                    f"`jobs.{job_name}.timeout-minutes` is {timeout} ({timeout * 60}s), and the "
+                    f"worst measured composition is {real_work}s of real work PLUS the longest "
+                    f"healthy cache save ({self.MEASURED_MAX_POST_SAVE_SECONDS}s, run 37348573400) "
+                    f"= {worst_case}s. The post step is the object of this bound, so it is a term in "
+                    "the budget, not a footnote: this cap would cut a HEALTHY run's tail "
+                    "(#15069 post-merge review)")
 
     def test_the_declared_wait_census_matches_the_workflow(self) -> None:
         """The exact per-job figure, so a parser regression or a new poll is a DECISION, not drift.
