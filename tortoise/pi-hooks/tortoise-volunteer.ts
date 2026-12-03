@@ -11,7 +11,7 @@
 // answer when they disagree, so a half-upgraded pair is a repo defect the
 // tests catch rather than an install that silently half-works.
 //
-// Generation 35 (#15002): the capture half's bytes move ONLY so the pair can
+// Generation 35 (#15002): the READ half's bytes move ONLY so the pair can
 // share one contract number — the behaviour change is entirely in
 // `tortoise-capture.ts` (its own status lines no longer reach the console, and
 // the store-sync sweep resolves a CLI instead of a bare PATH lookup). A

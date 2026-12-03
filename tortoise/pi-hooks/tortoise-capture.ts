@@ -58,13 +58,15 @@
 // interactive UI is bound — every `log()`/`warn()` now routes to
 // `ctx.ui.setStatus` (the footer) plus `<spool-parent>/capture-status.log`, on a
 // CHANGE only and rate-limited. `console.log` was never an inert log channel
-// here: Pi takes stdout over in every NON-interactive mode
-// (`dist/main.js::shouldTakeOverStdout`) and `dist/core/output-guard.js::
-// takeOverStdout()` rewrites `process.stdout.write` onto **stderr** — which is
-// why an extension's console lines interleaved with the editor in an interactive
-// session, and why a headless run's log channel is stderr, not stdout. No
-// message is deleted — failures are shown in the footer and recorded on disk;
-// headless runs (`pi -p`) bind no UI, so they get their normal (stderr) channel.
+// here: in an INTERACTIVE session nothing redirects it — `dist/main.js` calls
+// `takeOverStdout()` only when `appMode !== "interactive"` — so the write lands
+// on the same terminal Pi's TUI is drawing on, which is why an extension's
+// console lines interleaved with the editor. The output guard behind the
+// redirect (`dist/core/output-guard.js::takeOverStdout()`, which rewrites
+// `process.stdout.write` onto **stderr**) governs the OTHER mode: a headless run
+// (`pi -p`) binds no UI, so its console channel is stderr — the log stream a lane
+// captures. No message is deleted — failures are shown in the footer and
+// recorded on disk.
 // (2) THE RECOVERY SWEEP RESOLVES THE CLI — `spawn("tortoise")` was a bare PATH
 // lookup, so on a box whose CLI is only `python -m tortoise` (no console script)
 // it raised ENOENT and recorded `cli_missing` forever, leaving the crash/kill
@@ -650,8 +652,11 @@ export const TORTOISE_SRC_DIR_ENV = "TORTOISE_SRC_DIR";
 /** The interpreter override the shell hooks honour as `PYTHON_BIN`; supported
  *  here too, so one escape hatch works for both seams. */
 export const PYTHON_BIN_ENV = "PYTHON_BIN";
-/** The installer's record of the checkout this hook came from
- *  (`hook_install.record_hook_src_dir_for_install`). */
+/** The record a SHELL-hook install writes
+ *  (`hook_install.record_hook_src_dir_for_install`) — Claude/Cursor/Codex only.
+ *  A `pi` install has no shell-hook layout, so it writes NOTHING here
+ *  (`get_layout_optional("pi") is None`, the #4680 ruling); on a Pi-only box the
+ *  record is absent and `$TORTOISE_SRC_DIR` is the way in. */
 export const HOOK_SRC_DIR_RELPATH = join(".tortoise", "hook-src-dir");
 
 /** A CLI invocation the sweep can spawn: `argv[0]` plus any prefix args. */

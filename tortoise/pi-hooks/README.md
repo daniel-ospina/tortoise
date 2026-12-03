@@ -800,14 +800,17 @@ Every `session_start` reports exactly one health line, which is the per-box
 surface an operator (or a lane log that produced 259 B) reads. Where it is
 reported depends on the session (#15002): with an interactive UI it goes to the
 terminal's **status bar** (`ctx.ui.setStatus`) and to
-`<spool-parent>/capture-status.log` — never to the console. Pi takes stdout over
-in every **non-interactive** mode (`dist/main.js::shouldTakeOverStdout`) and
-`dist/core/output-guard.js::takeOverStdout()` rewrites `process.stdout.write`
-onto **stderr**, which is why an extension's `console.log` landed in the middle
-of what the user was typing. A headless run (`pi -p`) has no UI to bind, so it
-keeps its normal console channel — which in that mode is **stderr**, the log
-stream a lane captures — and there, as everywhere, no line is rate-limited (the
-rate limit exists to keep a FOOTER from strobing).
+`<spool-parent>/capture-status.log` — never to the console. `console.log` was
+never an inert log channel here: in an **interactive** session nothing redirects
+it — `dist/main.js` calls `takeOverStdout()` only when
+`appMode !== "interactive"` — so the write goes straight to the terminal Pi's TUI
+is drawing on, which is how an extension's line landed in the middle of what the
+user was typing. The core API behind the redirect
+(`dist/core/output-guard.js::takeOverStdout()`, which rewrites
+`process.stdout.write` onto **stderr**) is what governs the OTHER mode: a
+headless run (`pi -p`) has no UI to bind, so its console output is **stderr**, the
+log stream a lane captures — and there, as everywhere, no line is rate-limited
+(the rate limit exists to keep a FOOTER from strobing).
 With a UI bound, the line is reported on a CHANGE only, and a plain update held
 back by `STATUS_MIN_INTERVAL_MS` is **shown** when the interval elapses, not
 dropped; a failure is never held back.

@@ -7415,7 +7415,7 @@ def test_pi_seam_carries_exactly_one_canonical_marker():
 #: local edit after this merged. A byte change at a shipped generation therefore moves
 #: the generation, which is what this file's own doctrine says one line below.
 _PINNED_PI_SEAM_INSTALL_CONTRACT = (
-    35, "b4854c9f37be25d14d1f101e59817ef2f4f1fda16ecc7ff058a6e4390d7d7e74")
+    35, "adc2391875265510f5c8c738af24bf794a2787e99c8d99821e7f78979c20ca24")
 
 #: One digest per generation from generation 3 forward, so "bytes changed,
 #: generation left alone" cannot be certified by editing the pair above by itself:
@@ -7640,7 +7640,17 @@ _GENERATION_DIGESTS = {
     # recording `cli_missing` forever. Behaviour moved on shipped bytes and 34 has
     # SHIPPED, so a generation-34 copy must read STALE ("reinstall"), never
     # `modified-artifact` ("local edit").
-    35: "b4854c9f37be25d14d1f101e59817ef2f4f1fda16ecc7ff058a6e4390d7d7e74",
+    # Re-cut IN PLACE, and the reason is measured rather than assumed: generation 35
+    # has never shipped (`origin/main` carries marker 34 and digest 90af077e…), so no
+    # installed copy can be carrying "marker 35, different bytes" and no
+    # `modified-artifact` grading can be tripped by re-cutting it. The byte change is
+    # three comment corrections from the #15026 review — the inverted
+    # `takeOverStdout` causal claim (it runs only when `appMode !== "interactive"`,
+    # so an interactive session is polluted because NOTHING redirects `console.log`),
+    # the `hook-src-dir` record's real owner (a shell-hook install; a Pi install
+    # writes none, #4680). Behaviour untouched. If generation 35 ever ships, this
+    # entry is frozen and a further comment edit must move the generation.
+    35: "adc2391875265510f5c8c738af24bf794a2787e99c8d99821e7f78979c20ca24",
     3: "1f653d9b93775149c93838e6c9fbf70b44702341ac94e12f67ddb6480a8f0580",
     4: "cc8e496c03449d28f229cb1474e68c789f81d4d473c3f3a25156e1981ddaf498",
     5: "5b8e434f69f03127ff49787a5584e0c595343dad4a75533ebd3b845d4149aa8e",
@@ -7883,14 +7893,14 @@ _READ_SEAM_GENERATION_DIGESTS = {
     # Generation 35 (#15002): MARKER-ONLY on the read half — the behaviour lives in
     # the capture half — but `contract_version_for("pi")` grades the PAIR as one
     # contract and answers None when the markers disagree.
-    35: "576ffd22b0e0e465fb89471254865cbe0a4db74fad133ed17212843324685695",
+    35: "4a811c82b92d9391a8619783eb1f9a5cef61856b0bdb65bd544f3de39e7070c9",
 }
 
 #: The paired pin for the read half, mirroring
 #: ``_PINNED_PI_SEAM_INSTALL_CONTRACT`` above (and pinned to the SAME number,
 #: asserted by the test below: one seam, one contract).
 _PINNED_PI_READ_SEAM_INSTALL_CONTRACT = (
-    35, "576ffd22b0e0e465fb89471254865cbe0a4db74fad133ed17212843324685695")
+    35, "4a811c82b92d9391a8619783eb1f9a5cef61856b0bdb65bd544f3de39e7070c9")
 
 
 def test_a_shipped_pi_seam_byte_change_moves_the_generation():
