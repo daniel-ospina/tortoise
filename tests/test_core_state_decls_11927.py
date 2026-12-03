@@ -220,9 +220,13 @@ class TestCoreDeclarationValidation:
     def test_the_shipped_table_validates_clean(self):
         """The gate. The table is changed only by a code edit in
         ``status_folds``, so this assertion IS the load-time gate a manifest
-        gets — ``build_status_fold_index`` compiles the table without
-        re-validating (it cannot: the vocabularies live in ``pack_registry``,
-        which imports it)."""
+        gets. ⛔ It is not the ONLY gate on the hot path: ``status_folds``
+        imports ``pipeline.validate_pipeline_decl`` (``pipeline`` is not
+        ``pack_registry``), so ``build_status_fold_index`` re-checks the
+        ``pipeline`` leg itself and skips an entry whose pipeline is malformed.
+        What it CANNOT re-check is every axis that needs the vocabularies here
+        (kind ownership, fold events, fold statuses) — those live only in this
+        assertion."""
         assert validate_core_kind_state_decls() == ([], [])
 
     def test_every_shipped_entry_is_a_core_object_kind(self):
@@ -300,12 +304,35 @@ class TestCoreDeclarationValidation:
                 {"id": "a", "label": "A", "order": 0, "slot": "active"}]},
             {"stages": [{"id": "a", "label": "A", "order": 0,
                           "slot": "not-a-slot"}]},
+            # ⛔ NON-MAP values, and they must be here: the leg used to be
+            # guarded on ``isinstance(spec.get("pipeline"), dict)``, so every
+            # one of these answered ``([], [])`` — the SAME false PASS the leg
+            # exists to close, one shape over, while the pack route
+            # (``if "pipeline" in spec``) refused all three.
+            "nope",
+            [],
+            None,
         ):
             errors, _ = validate_core_state_decls(
                 {"goal": {"pipeline": bad}},
                 declared_object_kinds=CANONICAL_OBJECT_KINDS,
                 declared_event_kinds={"review"})
             assert errors, f"a malformed pipeline validated clean: {bad}"
+
+    @pytest.mark.parametrize("also_a_status_axis", [True, False])
+    def test_a_non_map_pipeline_is_refused_even_beside_a_valid_lifecycle(
+            self, also_a_status_axis):
+        """A valid ``statuses`` axis must not buy silence for a broken
+        ``pipeline``: the two axes are validated independently, so the
+        declaration still names the mistake."""
+        spec = {"pipeline": "nope"}
+        if also_a_status_axis:
+            spec["statuses"] = ["draft", "live"]
+        errors, _ = validate_core_state_decls(
+            {"goal": spec},
+            declared_object_kinds=CANONICAL_OBJECT_KINDS,
+            declared_event_kinds={"review"})
+        assert any("'pipeline' must be a map" in e for e in errors), errors
 
 
 class TestCoreDeclarationCompiles:
@@ -356,6 +383,17 @@ class TestCoreDeclarationCompiles:
         idx = build_status_fold_index({}, core_decls={"goal": bad})
         assert not idx.owns_state("goal")
         assert idx.folds_for_event("review") == []
+        assert idx.pipeline_for("core:goal") is None
+
+    @pytest.mark.parametrize("non_map", ["nope", [], None, 7])
+    def test_a_non_map_pipeline_degrades_instead_of_raising(self, non_map):
+        """The other half of the same contract, and it must not be a crash
+        either: ``_spec_pipeline`` degrades a non-map ``pipeline`` to ``None``,
+        so the kind declares no state and is skipped — the gate above is what
+        NAMES the mistake (``validate_core_state_decls``), this is the hot-path
+        totality that keeps a half-loaded table from raising on a write."""
+        idx = build_status_fold_index({}, core_decls={"goal": {"pipeline": non_map}})
+        assert not idx.owns_state("goal")
         assert idx.pipeline_for("core:goal") is None
 
     def test_an_empty_table_changes_nothing(self):

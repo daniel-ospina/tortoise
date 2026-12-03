@@ -783,11 +783,17 @@ def validate_core_state_decls(
         # customer write, on the projection hot path, instead of on the
         # declaration (measured: ``TORTOISE_TEST_CARVE_OUT=1`` repro of
         # ``{"stages": [{"id": "achieved"}]}``).
-        pipeline_decl = spec.get("pipeline")
-        if isinstance(pipeline_decl, dict):
+        # ⛔ PRESENCE, NOT TYPE — the pack route's own rule
+        # (``pack_registry._validate``: ``if "pipeline" in spec``). Guarding this
+        # on ``isinstance(spec.get("pipeline"), dict)`` left a NON-MAP pipeline
+        # (``"nope"``, ``[]``, ``None``) answering ``([], [])``: the same false
+        # PASS one shape over, because ``_spec_pipeline`` then degrades it to
+        # "no pipeline declared", so the kind silently re-inherits the built-in
+        # connector fold and nothing anywhere names the mistake.
+        if "pipeline" in spec:
             errors.extend(
                 f"core: kindDefs '{kind}': {m}"
-                for m in _validate_pipeline_decl(pipeline_decl))
+                for m in _validate_pipeline_decl(spec["pipeline"]))
     return errors, warnings
 
 
@@ -1026,6 +1032,12 @@ def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
         # the built-in connector fold); the validator that would have refused the
         # declaration is ``validate_core_state_decls``, and this is the
         # hot-path half that must not depend on it having been run.
+        # ⛔ THIS RE-CHECKS THE PIPELINE LEG ONLY — not ``statuses`` and not the
+        # fold/ownership axes, which need ``pack_registry`` and cannot be
+        # imported here. ``_spec_pipeline`` has already degraded a NON-MAP
+        # ``pipeline`` to ``None`` (so the kind declares no state and is skipped
+        # by ``_spec_declares_state`` a few lines above); what reaches this leg
+        # is a pipeline that IS a map and is malformed.
         pipeline_decl = _spec_pipeline(spec)
         if pipeline_decl is not None \
                 and _validate_pipeline_decl(pipeline_decl):
