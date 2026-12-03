@@ -2184,8 +2184,16 @@ def test_the_retry_budget_fits_inside_the_job_cap() -> None:
         "(`pip install --help`), so a slow-but-never-silent transfer bounds nothing and the "
         "job cap can fire before `cat \"$log\"` — the fail-closed path becomes unreachable"
     )
-    assert re.search(r'timeout\s+--signal=\S+\s+"\$attempt_budget"\s+pip\s+install', run), (
-        f"the install is not wrapped in coreutils `timeout`, so the budget is not applied: {run[:400]}"
+    deadline = re.search(
+        r'timeout\s+--signal=(\S+)\s+--kill-after=(\d+)\s+"\$attempt_budget"\s+pip\s+install', run
+    )
+    assert deadline, (
+        "the install is not wrapped in a bounded `timeout --signal=… --kill-after=N` around `$attempt_budget`: "
+        "Without `--kill-after` the deadline only SENDS the signal and then WAITS, so a child that "
+        "ignores TERM outlives its budget indefinitely (measured, coreutils 9.4: a `trap '' TERM` "
+        "child ran 30 s on a 2 s budget and returned 124 only when it chose to). Without the wrapper "
+        "at all, pip's flags bound READS, not the attempt, and a slow-but-never-silent transfer is "
+        f"bounded by nothing: {run[:400]}"
     )
     assert len(timeouts) == 1, (
         f"exactly one `--timeout` may appear on the install — a second can shadow it: {timeouts}"
@@ -2282,16 +2290,44 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
     offenders = []
     seen = 0
     examined = 0
+
+    def _logical_lines(body: str) -> list:
+        """`body` split into LOGICAL lines, with `\\`+newline continuations joined.
+
+        ⛔ A backslash-newline continuation is REMOVED by bash and the message simply
+        continues on the next physical line (#15106 review round 7, P2) — so a per-line
+        scan puts the token on line 1 and its executed backtick on line 2, sees neither
+        fence, and reports GREEN. Measured: `echo "::warning::hint is \\\n`--ignore-installed`"`
+        prints `::warning::hint is` and then runs `--ignore-installed`, while a per-line
+        scan scores `seen=1 examined=1 offenders=[]`.
+        """
+        out: list = []
+        buffer = ""
+        start = 1
+        for number, text in enumerate(body.splitlines(), start=1):
+            if not buffer:
+                start = number
+            stripped = text.rstrip()
+            if stripped.endswith("\\"):
+                buffer += stripped[:-1]
+                continue
+            buffer += text
+            out.append((start, buffer))
+            buffer = ""
+        if buffer:
+            out.append((start, buffer))
+        return out
+
     for path in _workflow_paths():
         doc = _load(path)
         for job_name, step in _document_steps(doc):
-            for number, line in enumerate(_run(step).splitlines(), start=1):
+            for number, physical in _logical_lines(_run(step)):
                 # ⛔ COMMENT TAIL CUT FIRST (#15106 review round 6, P2): widening the key
                 # to the token reached trailing comments, so a reader documenting the
                 # literal form (`printf "::warning::…"  # the asserted form is `--retries 1``)
                 # redded although bash never executes a backtick after `#`. `_cut_comment`
                 # honours quoting, so a `#` inside a double-quoted message stays data.
-                code = _cut_comment(line)
+                code = _cut_comment(physical)
                 # ⛔ KEYED ON THE WORKFLOW-COMMAND TOKEN, NOT ON `echo "` (#15106 review
                 # round 5, P2): keying the scan on the literal `echo "::` meant
                 # `echo -e "::warning::…` and `printf "::warning::…` were in NO
@@ -2312,7 +2348,7 @@ def test_no_workflow_echo_executes_its_own_annotation_text() -> None:
                     if re.search(r"(?<!\\)`", code[match.end() :]):
                         offenders.append(
                             f"{path.name}:{job_name}:{number}: unescaped backtick at "
-                            f"`{line.strip()[:160]}`"
+                            f"`{physical.strip()[:160]}`"
                         )
     # ⛔ NON-VACUITY (#15106 review round 5, P2): without this floor the arm passes
     # GREEN when it examines NOTHING — measured, a matcher narrowed to match no token
