@@ -19188,18 +19188,10 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
 # `_split_punctuation` splits shlex's punctuation RUNS so the `;` in `));` is a
 # statement separator again. Both were measured GREEN before they were fixed.
 _REACH_SEGMENT_SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&"}
-# A TRAILING `&&`/`||`/`|`/`|&` in the RAW code line: a legal bash continuation
-# across the newline, so the next line belongs to the SAME logical statement.
-# ⛔ Matched on the raw TEXT, not on the last TOKEN: shlex strips quotes, so the
-# ARGUMENT word in `printf '%s\n' "||"` arrives as the token `||` while bash
-# ends the statement at the newline. Keying this on tokens left the next line's
-# `exit 0` ungraded over a dead step — measured, found by review (#15024).
-# ⛔ And raw TEXT is not enough either: `grep x /dev/null \|` is an ARGUMENT
-# (bash runs what follows — measured), so the match only counts when the
-# operator is not backslash-ESCAPED. `_reach_trailing_continuation` does that
-# parity count; a bare `search` here read an escaped `\|` as a pipe and left the
-# next line ungraded (review round 2, #15024).
-_REACH_TRAILING_CONTINUATION = re.compile(r"(?:\|&|&&|\|\||\|)\s*$")
+# Operators whose TAIL continues the statement onto the next line. Decided on the
+# raw text (see `_reach_trailing_continuation`), never on the last TOKEN: shlex
+# strips quotes, so the ARGUMENT word in `printf '%s\n' "||"` arrives as the
+# token `||` while bash ends the statement at the newline.
 _REACH_HEADER_KEYWORDS = {"if", "elif", "while", "until", "for", "select"}
 _REACH_BLOCK_CLOSERS = {"fi", "done", "}", "esac"}
 # Command-prefix words that run the exit they prefix (`time exit 0` exits).
@@ -19417,50 +19409,124 @@ def _reach_next_statement_unconditional(
     0`, `true && exit 0`) while un-grading the fail-closed guards
     (`[ -z "$X" ] || exit 1`).
 
-    A PIPE never runs its right-hand side in THIS shell: every stage of a
-    pipeline runs in a SUBSHELL (bash(1) Pipelines), so `cat f | exit 0` exits
-    only the subshell and the step continues — measured, `bash -c 'echo hi |
-    exit 0; echo AFTER'` prints `AFTER`. Grading it would be a false RED and
-    reading it as unconditional would be a false PASS, so it is named here.
-    `|&` (`2>&1 |`, bash(1) Pipelines) is the SAME operator with a stderr dup,
-    so it is one token here and treated identically; splitting it into `|` then
-    `&` re-graded the right-hand side and prescribed editing correct shell
-    (`cmd |& tee log`) — measured by review (#15024).
+    A PIPE is not conditional in this sense: its right-hand side ALWAYS runs, in
+    a subshell (bash(1) Pipelines). What decides whether it can end the step is
+    the STATUS it leaves behind, which is `_reach_pipe_rhs_ends_step`'s question,
+    not this one — so `|`/`|&` return True here and the fatality test happens in
+    `finish()`. Treating the right-hand side as "never graded" was a measured
+    false PASS (`cat f | exit 1` ends the step under `bash -e`, measured) and
+    treating it as unconditional without the status test was a measured false RED
+    (`| exit 0` cannot). `|&` (`2>&1 |`) is the SAME operator with a stderr dup,
+    so it is one token here; splitting it into `|` then `&` re-graded the
+    right-hand side and prescribed editing correct shell (`cmd |& tee log`).
     """
     if separator == "&&":
         return _reach_constant_true(previous)
     if separator == "||":
         return _reach_constant_false(previous)
-    # `|`/`|&` run their right-hand side in a SUBSHELL (bash(1) Pipelines), so it
-    # can never end the step: never graded, in either direction.
-    return separator not in ("|", "|&")
+    return True
+
+
+def _reach_escaped(code: str, index: int) -> bool:
+    """Whether the character at `index` is backslash-ESCAPED (odd run of `\\`)."""
+    count, index = 0, index - 1
+    while index >= 0 and code[index] == "\\":
+        count += 1
+        index -= 1
+    return count % 2 == 1
 
 
 def _reach_trailing_continuation(code: str) -> bool:
     r"""Whether this RAW code line ends in an operator that continues the statement.
 
-    A trailing `&&`, `||`, `|` or `|&` makes the next line part of the SAME
-    logical statement, so the walk must NOT restore "runs unconditionally" there.
+    `&&`, `||`, `|` and `|&` make the next line part of the SAME logical
+    statement, so the walk must NOT restore "runs unconditionally" there.
 
-    ⛔ The match alone is not the answer: bash ESCAPES an operator character with
-    a backslash, and an escaped one is an ARGUMENT word — `grep x /dev/null \|`
-    runs `grep` and then the next line (measured: a script whose first line is
-    that command and whose second is `exit 0` never reaches its third; the `\|`
-    is passed as grep's PATH argument). Counting the backslashes before the
-    match settles it the way bash does: an ODD count escapes the character, an
-    EVEN count is a literal backslash followed by a real operator (`a \\| b` is
-    a pipeline). Reading the match alone exempted `\|` and `\|\|` and left the
-    next line's `exit 0` ungraded — the fail-OPEN direction, measured by review
-    (#15024).
+    ⛔ Decided on the raw TEXT, and with bash's ESCAPE rule, because neither the
+    token stream nor a bare regex is the shell:
+
+    - shlex strips quotes, so the ARGUMENT word in `printf '%s\n' "||"` arrives
+      as the token `||` — keying on tokens left the next line's `exit 0`
+      ungraded over a dead step (measured, review #15024).
+    - a backslash escapes the operator character: `grep x /dev/null \|` is an
+      ARGUMENT (bash runs the next line — measured), so a bare `search` exempted
+      it and read a dead step as reachable (measured, review #15024).
+    - an escape applies to ONE character, so in `\||` the FIRST `|` is a literal
+      and the SECOND is a real pipe (`echo a \||` prints `a |` and continues the
+      line, measured). Asking only about the match start got that backwards.
+    - a lone `&` backgrounds the command rather than continuing it, so the next
+      line runs unconditionally (`cmd &` ⏎ `exit 0` both run).
     """
-    match = _REACH_TRAILING_CONTINUATION.search(code)
-    if match is None:
+    tail = code.rstrip()
+    if not tail or tail[-1] not in "|&":
         return False
-    index, escapes = match.start() - 1, 0
-    while index >= 0 and code[index] == "\\":
-        escapes += 1
-        index -= 1
-    return escapes % 2 == 0
+    last = len(tail) - 1
+    if _reach_escaped(tail, last):
+        return False          # the operator character itself is a literal argument
+    if tail[last] == "&":
+        # A LONE `&` backgrounds the command instead of continuing it.
+        return last != 0 and tail[last - 1] in "|&"
+    return True
+
+
+def _reach_pipe_rhs_ends_step(tokens: list[str]) -> bool:
+    r"""Does a pipeline's right-hand side END the step?
+
+    The step runs under `bash -e` WITHOUT `pipefail` (the workflow declares no
+    `shell:`, so GitHub's default applies — `.github/workflows/deploy-pages.yml`
+    records the measured shell line `bash -e {0}`), and a pipeline's status is
+    its LAST command's. So the right-hand side decides, and only a NON-ZERO exit
+    kills the step — measured: `cat /dev/null | exit 0` continues (rc 0), while
+    `cat /dev/null | exit 1` ends it (rc 1, the next line never runs).
+
+    A BARE `exit` is graded, not waved through: it returns the subshell's last
+    status, which is inherited and unknown to this walk — measured `false; echo
+    hi | exit` ends the step (rc 1). `break` in a pipeline is a no-op warning
+    with status 0 (measured `cat /dev/null | break` continues), so it never
+    counts. Grading everything on a pipe's right-hand side instead was a
+    measured false RED (`| exit 0` cannot kill the step), and grading NOTHING
+    was a measured false PASS (`| exit 1` can) — both were live in review.
+    """
+    index = _reach_disarm_index(tokens)
+    if index is None:
+        return False                      # not a disarm at all
+    if tokens[index] == "break":
+        return False
+    argument = tokens[index + 1] if index + 1 < len(tokens) else None
+    return argument != "0"
+
+
+def _reach_disarm_index(tokens: list[str]) -> int | None:
+    """Index of the `exit`/`break` this statement runs, or `None`.
+
+    Split out of `_reach_statement_disarms` so a caller can ask the FOLLOW-UP
+    question a pipeline's right-hand side needs — WHICH exit, and with what
+    argument (`_reach_pipe_rhs_ends_step`). Sharing one scan keeps the two
+    answers from drifting apart.
+    """
+    if tokens and tokens[0] == "(":
+        return 0 if False else None
+    i = 0
+    saw_prefix = False
+    while i < len(tokens):
+        token = tokens[i]
+        if token in {"{", "}", "!", "$"}:
+            i += 1
+            continue
+        if _REACH_ASSIGNMENT.fullmatch(token):
+            i += 1
+            continue
+        if token in _REACH_PREFIX_WORDS:
+            saw_prefix = True
+            i += 1
+            continue
+        if saw_prefix and token.startswith("-"):
+            i += 1
+            continue
+        break
+    if i < len(tokens) and tokens[i] in ("exit", "break"):
+        return i
+    return None
 
 
 def _reach_statement_disarms(tokens: list[str]) -> bool:
@@ -19486,27 +19552,7 @@ def _reach_statement_disarms(tokens: list[str]) -> bool:
     substitution (`x=$(exit 0)`, whose first token is the assignment), both of
     which only set a variable or a child's status.
     """
-    if tokens and tokens[0] == "(":
-        return False
-    i = 0
-    saw_prefix = False
-    while i < len(tokens):
-        token = tokens[i]
-        if token in {"{", "}", "!", "$"}:
-            i += 1
-            continue
-        if _REACH_ASSIGNMENT.fullmatch(token):
-            i += 1
-            continue
-        if token in _REACH_PREFIX_WORDS:
-            saw_prefix = True
-            i += 1
-            continue
-        if saw_prefix and token.startswith("-"):
-            i += 1
-            continue
-        break
-    return i < len(tokens) and tokens[i] in ("exit", "break")
+    return _reach_disarm_index(tokens) is not None
 
 
 def _run_code_lines(body: str) -> list[tuple[int, str]]:
@@ -19539,7 +19585,13 @@ def _run_code_lines(body: str) -> list[tuple[int, str]]:
         else:
             start, joined = i, stripped
         pending = None
-        if joined.endswith("\\"):
+        # A line continues only on an ODD trailing backslash run: in `echo a \\\\`
+        # the second backslash escapes the first, so bash ENDS the line there and
+        # the next line runs as its own command. Joining on any trailing `\\`
+        # merged `echo a \\\\` with the `exit 0` below it into one statement that no
+        # longer STARTS at `exit`, so the disarm disappeared (measured: helper
+        # `[]`, step dead). Same parity rule as `_reach_trailing_continuation`.
+        if (len(joined) - len(joined.rstrip("\\"))) % 2 == 1:
             pending = (start, joined)
             continue
         if joined.strip():
@@ -19601,26 +19653,37 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
        file's own steps write, and prescribed deleting it. This is the same rule
        already applied to a `then` arm (item 2), extended to the short-circuit
        operators; `;`, `;;` and `&` keep grading the next statement
-       unconditionally, which is what bash does. A `|`/`|&` never runs its
-       right-hand side in THIS shell at all (every pipeline stage is a subshell),
-       so that side is never graded either — and the operator continues across a
-       newline, so it is named in `_REACH_TRAILING_CONTINUATION` too. ⛔ The
-       subshell premise has TWO halves and the walk implements one: the RIGHT
-       side is ungraded, the LEFT side is not. `{ exit 0; } | cat` cannot end
-       the step any more than `cat f | exit 0` can (bash(1) Pipelines: "Each
-       command in a multi-command pipeline … is executed in its own subshell";
-       measured, `bash -c '{ exit 0; } | cat; echo AFTER'` prints `AFTER`), yet
-       the group spelling is still reported, because the group is opened with
-       `stmt_unconditional=True` and its statements are finished BEFORE the `|`
-       is read. That is the false-RED direction and it is DECLARED below, not
-       claimed as covered (review round 3, #15024 finding 1).
+       unconditionally, which is what bash does. A `|`/`|&` runs its right-hand
+       side in a subshell, and the step runs under `bash -e` WITHOUT `pipefail`,
+       so that side is graded by the STATUS it leaves
+       (`_reach_pipe_rhs_ends_step`: `| exit 1` ends the step, `| exit 0` and
+       `| break` do not) — grading it unconditionally was a measured false RED and
+       waving it through was a measured false PASS; the operator continues across
+       a newline too, so it is named in `_reach_trailing_continuation`. ⛔ The
+       subshell premise has TWO halves and the walk implements ONE: the right side
+       gets a status test, the LEFT side gets none. `{ exit 0; } | cat` cannot end
+       the step (bash(1) Pipelines: "Each command in a multi-command pipeline …
+       is executed in its own subshell"; measured, `bash -c '{ exit 0; } | cat;
+       echo AFTER'` prints `AFTER`), yet the group spelling is still reported,
+       because the group is opened with `stmt_unconditional=True` and its
+       statements are finished BEFORE the `|` is read. That is the false-RED
+       direction and it is DECLARED below, not claimed as covered (review round
+       3, #15024 finding 1).
 
     Out of scope, stated plainly — a static token walk is not a shell:
 
     - `return`, a `set -e` abort, and an `if false; then … fi` wrapper around a
       preserved region;
     - `x=$(exit 0)` and `( exit 0 )`, which cannot end the step (both measured
-      green, deliberately);
+      green, deliberately) — in their ONE-LINE spellings only. ⛔ DECLARED FALSE
+      RED, pre-existing and latent (no such line exists in either pinned step):
+      the MULTI-LINE spellings `(` ⏎ `exit 0` ⏎ `)` and `X=$(` ⏎ `exit 0` ⏎ `)` ARE
+      graded, because `(` only opens an ungraded block when it LEADS a statement.
+      A heredoc body (`cat <<EOF` ⏎ `exit 1` ⏎ `EOF`) is graded too, although bash
+      never executes those lines. Both are named rather than silently crossed off:
+      a maintainer who adds a multi-line subshell gets a red that prescribes
+      deleting correct shell, and the honest remedy is to teach the walk those
+      blocks, not to widen a skip;
     - the LEFT side of a pipeline when it is a `{ … }` group: `{ exit 0; } |
       cat` cannot end the step (bash(1) Pipelines — EVERY command in a
       pipeline runs in its own subshell; measured: `bash -c '{ exit 0; } |
@@ -19629,10 +19692,11 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
       before the `|` is read, so nothing inside `finish()` can know yet.
       Declared, NOT claimed as coverage: this is the false-RED direction (the
       message prescribes deleting correct shell), it is PRE-EXISTING rather than
-      introduced by the newline reset, and it is the GROUP spelling only — the
-      `$( … )` and `( … )` spellings above are already ungraded. Pinned by
-      `test_a_pipeline_left_side_is_a_declared_false_red`, so a narrowing is a
-      deliberate change that updates this control and this docstring;
+      introduced by the newline reset or by the pipe-status test, and it is the
+      GROUP spelling only — the `$( … )` and `( … )` spellings above are already
+      ungraded. Pinned by `test_a_pipeline_left_side_is_a_declared_false_red`, so
+      a narrowing is a deliberate change that updates this control and this
+      docstring;
     - a `do` body's SECOND-or-later statement (`for …; do` / `:` / `exit 0` /
       `done` is measured green) — only a `do` body's first statement is graded
       (a `{` group's and a constant-`true` `then`'s statements are ALL graded,
@@ -19712,7 +19776,8 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
     def finish() -> None:
         nonlocal stmt, last_head
         if (stmt and stmt_graded and stmt_unconditional
-                and _reach_statement_disarms(stmt)):
+                and _reach_statement_disarms(stmt)
+                and not (stmt_pipe_rhs and not _reach_pipe_rhs_ends_step(stmt))):
             disarms[(lines[stmt_line][0], lines[stmt_line][1])] = None
         if stmt:
             # Kept so `die()` written on its own line, with its `{ … }` starting
@@ -19725,8 +19790,12 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
             return stack.pop()
         return None
 
+    # Whether the current statement is a PIPELINE's right-hand side, i.e. runs in
+    # a subshell: it does not end the step with `exit 0`/`break`, but `exit 1`
+    # does under the step's `bash -e` (`_reach_pipe_rhs_ends_step`).
+    stmt_pipe_rhs = False
     # Last CODE line walked, for the line-boundary reset below. The RAW text is
-    # what the reset keys on: see `_REACH_TRAILING_CONTINUATION`.
+    # what the reset keys on: see `_reach_trailing_continuation`.
     prev_code = ""
     for line_idx in range(k):
         # ⛔ bash's NEWLINE IS A COMMAND SEPARATOR (bash(1) DEFINITIONS: a blank
@@ -19746,6 +19815,7 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
         # regression the flag introduced, not a shape it forgot.
         if not _reach_trailing_continuation(prev_code):
             stmt_unconditional = True
+            stmt_pipe_rhs = False
         tokens_here = _reach_tokens(lines[line_idx][1])
         for token in tokens_here:
             if token in _REACH_SEGMENT_SEPARATORS:
@@ -19753,6 +19823,7 @@ def _unconditional_disarms_before(body: str, anchor: str) -> list[tuple[int, str
                 finish()
                 stmt_unconditional = _reach_next_statement_unconditional(
                     previous, token)
+                stmt_pipe_rhs = token in ("|", "|&")
                 continue
             if token == "elif" or token == "else":
                 # Same depth as the `if` it belongs to, so replace its arm
@@ -20200,15 +20271,37 @@ class TestGatedStepsAreReachable:
                 'echo "a &&"\nexit 0',
                 'grep x /dev/null \\|\nexit 0',
                 'printf \'%s\\n\' \\|\\|\nexit 0',
+                # A pipeline's status is its LAST command's, and the step runs
+                # under `bash -e` WITHOUT `pipefail`, so a NON-ZERO exit on the
+                # right-hand side ends the step while `exit 0` does not (both
+                # measured). This is the status test `_reach_pipe_rhs_ends_step`
+                # does; grading the whole side was a false RED, grading none of
+                # it a false PASS (review #15024).
+                'cat /dev/null | exit 1',
+                'cat /dev/null |\nexit 1',
+                'cat /dev/null | exit',
+                'cat /dev/null |& exit 1',
+                'cat /dev/null |&\nexit 1',
+                # `\\||`: the escape covers ONE character, so the second `|` is a
+                # real pipe and this is a pipeline's right-hand side like any
+                # other (`echo a \\||` prints `a |` and continues, measured).
+                'echo a \\||\nexit 1',
+                # An EVEN trailing backslash run does not continue the line: bash
+                # ends it, so the next line is its own statement.
+                'echo a \\\\\nexit 0',
         ):
             disarms = self._reach_disarms(before)
-            assert disarms and disarms[-1][1] == "exit 0", (
-                f"{before!r} runs `exit 0` on its OWN line, after a completed "
-                "`||` guard — bash ends the guard's statement at the newline, so "
-                "the exit runs on every path and kills the step — but the helper "
-                "reported it as conditional: "
-                f"{disarms!r}. That is the fail-OPEN direction: the step is dead "
-                "and the pin says it is reachable.")
+            # The disarm must be the LAST line of the body: on a new line of its
+            # own after a completed guard (`exit 0`), or on the same line as the
+            # pipeline whose status it sets (`| exit 1`). Asserting the word
+            # `exit 0` would miss the pipe rows, whose fatality is the CODE.
+            assert disarms and disarms[-1][0] == before.count("\n") \
+                and "exit" in disarms[-1][1], (
+                f"{before!r} ends the step on its LAST statement — bash ends a "
+                "statement at the newline unless an operator continues it, and a "
+                "pipeline reports its last command's status — but the helper "
+                f"reported no disarm there: {disarms!r}. That is the fail-OPEN "
+                "direction: the step is dead and the pin says it is reachable.")
         # Controls: the RESET must not be blanket. A trailing short-circuit makes
         # the next line part of the SAME logical statement, so its right-hand side
         # is conditional and grading it would be a false RED on correct bash.
@@ -20223,6 +20316,11 @@ class TestGatedStepsAreReachable:
                 'cat /dev/null |\nexit 0',
                 'cat /dev/null |&\nexit 0',
                 'cat /dev/null |& exit 0',
+                # `break` on a pipeline's right-hand side is a warning with
+                # status 0, and `exit 0` reports 0 as the pipeline's status —
+                # neither can end the step (both measured).
+                'cat /dev/null | break',
+                'cat /dev/null |& break',
                 '[ -n "$X" ] &&\ncat /dev/null |\nexit 0',
                 # The continuation exemption survives a BLANK line between the
                 # operator and the statement: bash still reads one statement.
