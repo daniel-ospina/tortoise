@@ -1798,7 +1798,7 @@ def _make_room(*, dim: AllowanceDimension, org_id: str, allowance: float,
     """
     try:
         moved = make_room(dim, org_id, allowance, refuse_at)
-    except Exception:  # noqa: BLE001 — a fault here may not decide the write
+    except Exception:
         _logger.warning(
             "make-room hook failed (dimension=%s team=%s used=%s stop=%s) — "
             "enforcing on the un-refreshed reading",
@@ -2309,7 +2309,7 @@ def _enforce_each_dimension(
                         new_stop = _hard_stop(dim, allowance, refreshed)
                     else:
                         new_used = new_stop = None
-                except Exception:  # noqa: BLE001 — a re-read fault may not decide
+                except Exception:
                     _logger.warning(
                         "%s; the post-make-room RE-READ failed — keeping the "
                         "original reading (used=%s stop=%s) so the decision is "
