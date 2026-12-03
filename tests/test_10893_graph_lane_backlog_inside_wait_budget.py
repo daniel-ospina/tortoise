@@ -33,6 +33,7 @@ different failure modes (over-blocking, wiring, fail-fast behaviour) and take th
 constant as their own input, so they stay green on a plain revert. Do not read
 five green tests as five independent proofs.
 """
+import math
 import threading
 import time
 import uuid
@@ -53,36 +54,39 @@ from tortoise import mcp_auth, monitoring
 #: re-measurement of the bursts, not with a fresh guess.
 _GRAPH_DRAIN_FLOOR_PER_S = 3.0
 
-#: At the 3/s floor the lane is the bottleneck, so an admitted submission's own
-#: SERVICE time is the saturation service time — ``workers / drain`` — and NOT
-#: the 0.8 s a hot read costs at rest. Charging the rest figure here understates
-#: every wait by 1.8 s, which is enough to certify a depth (24) that in fact
-#: lands at 10.67 s. Two regimes, two numbers; this one is the saturated one.
-#: ⛔ Computed per call, not frozen at import: ``CONTROL_PLANE_GRAPH_WORKERS`` is a
-#: literal today, but the day it becomes env-driven (as ``probe_setup_timeout()``
-#: already is in this lane) an import-time copy would certify against a stale
-#: width and turn this pin into a false PASS.
-
-#: How far inside the caller's budget the worst admitted submission must land.
-#: ⛔ A STATED CONVENTION, not a measurement, and labelled as one because its
-#: sibling above is a derating and must not be confused with it. 1.0 s is chosen
-#: to absorb the cross-window drift the drain floor already derates for (~0.7 s
-#: measured on an at-rest ``limit=3`` read between two windows) plus the fact that
-#: a depth is a point estimate, not a distribution. It is what makes ~19 the
-#: largest admissible depth instead of the arithmetic ceiling 22.
+#: How far inside the caller's 10 s budget the worst admitted submission must
+#: land, at the LANE level (the derivation charges ``pre_handler`` and the
+#: retrieval separately, so this is the queue's own allowance).
+#: ⛔ A STATED CONVENTION, not a measurement, and labelled as one because the
+#: drain floor is a derating and must not be confused with it: cross-window drift
+#: on an at-rest ``limit=3`` read measured ~0.7 s between two windows, and a depth
+#: is a point estimate rather than a distribution.
+#: ⛔ With the wave model below, NO depth above 16 fits at all, so this is a VETO
+#: on the whole question rather than a tiebreak among admissible values — if it
+#: ever becomes the deciding factor, the drain floor moved and the depth must be
+#: re-derived.
 _MIN_HEADROOM_S = 1.0
 
 
 def _worst_caller_wait_s(backlog: int) -> float:
     """Worst-case caller wait a backlog of ``backlog`` admits, in seconds.
 
-    The last admitted submission waits ``backlog / drain`` for its queue turn,
-    then is SERVED for ``workers / drain``. Deliberately arithmetic over measured
-    constants rather than a second production number: there is no runtime knob
-    for a drain rate, and inventing one would be a bound nobody measures.
+    ⛔ WAVE arithmetic, not a linear rate. The queue drains in waves of
+    ``workers``: the last admitted submission starts after
+    ``ceil(backlog / workers)`` waves and is then served for one more, each wave
+    costing ``workers / drain``. A linear ``backlog / drain + service`` is only
+    exact when ``backlog`` is a multiple of ``workers`` and UNDERSTATES every
+    other depth — measured against the real pool class: ``workers=8``, 0.2 s
+    service, ``backlog=17`` finished in 0.801 s (4 waves) where the linear form
+    predicts 0.625 s. Getting this wrong certifies depths that breach the budget,
+    which is the one thing this file exists to prevent.
+
+    This is the LANE's share of the caller's wait only — ``pre_handler`` and the
+    post-submission retrieval are charged separately (see
+    ``CONTROL_PLANE_GRAPH_BACKLOG``).
     """
-    return (backlog / _GRAPH_DRAIN_FLOOR_PER_S
-            + monitoring.CONTROL_PLANE_GRAPH_WORKERS / _GRAPH_DRAIN_FLOOR_PER_S)
+    wave_s = monitoring.CONTROL_PLANE_GRAPH_WORKERS / _GRAPH_DRAIN_FLOOR_PER_S
+    return (math.ceil(backlog / monitoring.CONTROL_PLANE_GRAPH_WORKERS) + 1) * wave_s
 
 
 def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
@@ -113,10 +117,10 @@ def test_graph_backlog_keeps_a_queued_submission_inside_the_callers_budget():
         f"submission deeper than that can only be delivered as a transport 504 "
         f"that mis-describes its own work (#10893)")
 
-    # Two-sided on purpose. The first assertion is the ceiling; this one is the
-    # reason the value is NOT the arithmetic maximum (22): a bound spent to the
-    # last millisecond breaches on the first variance, which is what #10893
-    # measured. Without it, "raise it to the max" reads as free.
+    # Two-sided on purpose. The first assertion is the ceiling; this one demands
+    # that a budget is not spent to its last millisecond — the #10893 failure mode
+    # (p95 10.18 s against a 10.0 s budget). Without it, "raise it to the max"
+    # reads as free.
     assert budget - worst >= _MIN_HEADROOM_S, (
         f"the graph lane's backlog leaves only {budget - worst:.2f}s of headroom "
         f"inside the caller's {budget:.1f}s budget; a depth is admissible only "
