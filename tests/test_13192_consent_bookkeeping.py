@@ -182,7 +182,8 @@ def _bash_fn_close_tail(lines: list[str], name: str) -> str:
 
     * drop the WHOLE line -> `} ; resolve_ledger "$drift_title" "RED-ARM"` is swallowed.
       This pin reported GREEN where origin/main reported RED — a strict loss of
-      discriminating power in the very check whose docstring claims "in ANY spelling".
+      discriminating power in the very check whose docstring promises it catches a resolve
+      outside the arm whatever its spelling.
     * drop NOTHING -> the false BLOCK returns on a trailing comment
       (`} # end resolve_ledger`), which is the shape this helper was added to accept.
 
@@ -302,7 +303,17 @@ def _step_logical_lines(lines: list[str]) -> list[tuple[int, str]]:
 # spellings are #15023's scope. Everything spelled with literal characters — quoted, split or
 # bare, on either side — is covered, and `test_the_red_arm_scan_is_graded_on_crafted_inputs`
 # grades that claim.
-_RESOLVE_NEEDLE = re.compile(r"""auto-file-issue\.sh.*?\bres["']?olve\b|resolve_ledger""")
+#
+# ⛔ THE VERB MUST BE THE NEXT WORD AFTER THE PATH — not "anywhere later on the line"
+# (#15022 review cycle 10, P3 — MEASURED). A `.*?resolve` shape over-matches the RED arm's
+# own `file` invocation: `bash …/auto-file-issue.sh file --title "resolve the drift" …`
+# matched it, so a legitimate title word would have reddened the pin — a NEW false BLOCK of
+# exactly the class the comment-skip above closes. Requiring the verb to be the FIRST
+# argument keeps every literal spelling and drops the prose match.
+_RESOLVE_NEEDLE = re.compile(
+    r"""auto-file-issue\.sh["']?\s+["']?r["']?e["']?s["']?o["']?l["']?v["']?e["']?\b"""
+    r"""|resolve_ledger"""
+)
 
 
 def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str]]]:
@@ -328,7 +339,8 @@ def _ledger_resolve_scan(step_text: str) -> tuple[list[int], list[tuple[int, str
     the whole line also excluded a LIVE resolve written after the brace:
     `} ; resolve_ledger "$drift_title" "RED-ARM"` was invisible and this pin reported
     GREEN on an artifact origin/main reported RED — a strict loss of discriminating power,
-    in the pin whose docstring claims "in ANY spelling". Excluding NOTHING instead brings
+    in the pin whose docstring promises it catches a resolve outside the arm whatever its
+    spelling. Excluding NOTHING instead brings
     back the false BLOCK on a trailing comment (`} # end resolve_ledger`), so the close
     line is excluded only when its tail is blank or opens a comment.
     """
@@ -3130,6 +3142,27 @@ class TestARedReadingStillFailsLoudly:
         ):
             assert not legacy_needle.search(spelling), (
                 f"the PRE-FIX needle also matches {spelling!r} — this row grades nothing")
+
+        # ---- (m3) the RED arm's own `file` call is NOT an entry point ----------------
+        # The needle's verb must be the FIRST argument. A `.*?resolve` shape matched
+        # `bash …/auto-file-issue.sh file --title "resolve the drift" …`, so a legitimate
+        # title word reddened the pin — a NEW false BLOCK (#15022 review cycle 10, P3).
+        # Both spellings are graded so the loose shape cannot come back.
+        for file_call in (
+            'bash .github/scripts/auto-file-issue.sh file --title "$title" --body-file "$body"',
+            'bash .github/scripts/auto-file-issue.sh file --title "resolve the drift" '
+            '--body-file "$body"',
+        ):
+            _, m3_outside = _ledger_resolve_scan(script + "\n" + file_call + "\n")
+            assert m3_outside == [], (
+                "a `file` invocation was counted as a ledger-RESOLVE entry point — the "
+                "needle is over-matching prose instead of requiring the verb to be the "
+                f"FIRST argument, which is a false BLOCK: {file_call!r}. "
+                f"Got: {m3_outside!r}")
+        # …and the real step's own `file` call is not counted either.
+        assert all(" file " not in t for _, t in outside), (
+            "the checked-in step's `file` call is being read as a resolve entry point: "
+            f"{outside!r}")
 
         # ---- (n) a DOC COMMENT spelling the signature is not the definition ------------
         # `# resolve_ledger() { } wraps the substrate call` is the natural way to document a
