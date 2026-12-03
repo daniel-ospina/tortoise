@@ -9427,7 +9427,7 @@ test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line 
   // A spool under a space-containing home — the ordinary `C:\Users\John Smith` box.
   const spacedStore = join(dir, "John Smith", ".tortoise", "store-sync");
   const tail = ["store-sync", "--no-spool", "--cursor-dir", spacedStore];
-  const argv = sweepSpawnArgs(cli!, tail);
+  const argv = sweepSpawnArgs(cli!, tail)!;
 
   assert.deepEqual(argv.slice(0, 3), ["/d", "/s", "/c"],
     "the ComSpec flags stay argv elements — only the command line is pre-quoted");
@@ -9476,14 +9476,14 @@ test("#15026 (review finding 1): a batch shim is spawned as ONE pre-quoted line 
   // owner's process, not an argument. The seam REFUSES (empty argv ⇒ no spawn)
   // instead of building a line whose parse differs from its intent.
   // MUTATION THAT REDS THIS: re-add `.replace(/"/g, '\\"')` and drop the refusal.
-  assert.deepEqual(
+  assert.equal(
     sweepSpawnArgs(cli!, ["store-sync", "--exclude-session-id", 'x" & calc.exe & "y']),
-    [],
+    null,
     "an unrepresentable token fails CLOSED — no command line is built at all",
   );
-  assert.deepEqual(
+  assert.equal(
     sweepSpawnArgs(cli!, ["store-sync", "--exclude-session-id", "line\nbreak"]),
-    [],
+    null,
     "and neither does one carrying a newline",
   );
 });
@@ -9522,6 +9522,57 @@ test("#15026: PATH resolves DIRECTORY-major, like cmd.exe and libuv", () => {
     `PATH:${join(both, "tortoise.exe")}`,
     "extension order only breaks a tie INSIDE a directory",
   );
+});
+
+test("#15026: the UNREPRESENTABLE-token refusal actually stops the spawn", async () => {
+  // The half that DECIDES is the production branch, and it is the half that matters:
+  // with it deleted, the seam spawns a BARE `cmd.exe` (empty argv), records no
+  // reason, and the health line keeps the PREVIOUS verdict over a backstop that
+  // never ran — the silent-inert-backstop class #15002 exists to end.
+  // MUTATION THAT REDS THIS: delete the `spawnArgs === null` arm (the
+  // `noteFailure("unsafe_batch_arg")`, the warn, the `return`).
+  _resetStatusRouting();
+  const { dir } = cliFixture();
+  const bin = join(dir, "win-npm");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "tortoise.cmd"), "@echo off\r\n", { mode: 0o644 });
+  // A ComSpec that LEAVES PROOF if anything spawns it — on POSIX it is a shell
+  // shim, which is enough: the assertion is "nothing ran", not "cmd parsed it".
+  const proof = join(dir, "comspec-ran.txt");
+  const comspec = join(dir, "fake-cmd");
+  writeFileSync(comspec, `#!/bin/sh\nprintf 'ran\\n' > ${JSON.stringify(proof)}\n`, { mode: 0o755 });
+  const spool = tmpSpool();
+  const storeDir = join(dirname(spool), "store-sync");
+  const pi = mockPi();
+  const { fetchImpl } = mockFetch([]);
+  tortoiseCapture(pi as never, {
+    ...hermeticDeps(fetchImpl, spool),
+    sweepImpl: undefined,
+    home: join(dir, "home"),
+    platform: "win32",
+    env: { ...TEST_ENV, PATH: bin, ComSpec: comspec },
+  });
+  const hostileId = 'sid" & calc.exe & "x';
+  await consoleLines(async () => {
+    await pi.handlers.session_start(undefined, {
+      ...mockCtx({ entries: [], sessionId: "sid-live" }) as object,
+      sessionManager: { getSessionId: () => hostileId },
+    } as never);
+    await settle();
+  });
+  let status: { ok?: boolean; reason?: string } | undefined;
+  for (let i = 0; i < 30; i += 1) {
+    status = readSweepStatus(storeDir) as { ok?: boolean; reason?: string } | undefined;
+    if (status) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(status?.reason, "unsafe_batch_arg",
+    "the refusal is RECORDED, so the health line cannot keep a stale OK");
+  assert.equal(existsSync(proof), false,
+    "and NOTHING was spawned — no bare cmd.exe, no command line");
+  // The spool is untouched: the refusal is about the sweep's argv, never the queue.
+  const entries = existsSync(join(spool, "entries")) ? readdirSync(join(spool, "entries")) : [];
+  assert.equal(entries.length, 0, "no entry was marked, moved or dropped by the refusal");
 });
 
 test("#15002 (defect 2): the console script on PATH is found (pre-existing behaviour kept)", () => {

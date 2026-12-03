@@ -833,7 +833,7 @@ function _verbatimCmdLine(tokens: string[]): string {
  *  Pure and exported so the quoting is verifiable on a POSIX host: the whole
  *  point of the fix is the STRING `cmd.exe` will parse, which no `argv`-shape
  *  assertion can see. */
-export function sweepSpawnArgs(cli: TortoiseCli, tail: string[]): string[] {
+export function sweepSpawnArgs(cli: TortoiseCli, tail: string[]): string[] | null {
   // ⛔ `argv.slice(1)` IS the module rung's `-m tortoise` prefix. Dropping it
   // spawns `python store-sync --no-spool …`, which cannot start on exactly the box
   // #15002 was filed about (a checkout with no console script): the sweep records
@@ -846,8 +846,10 @@ export function sweepSpawnArgs(cli: TortoiseCli, tail: string[]): string[] {
   if (!_batchTokensRepresentable(tokens)) {
     // Fail CLOSED and say so: a token we cannot represent would produce a command
     // line whose parse differs from our intent (a quote ends the quoted run and the
-    // next `&` becomes a separator). Callers treat a `null` as "do not spawn".
-    return [];
+    // next `&` becomes a separator). `null` — not an empty array — because the
+    // caller must be able to tell REFUSED from "nothing to run", and a caller that
+    // spawned an empty argv would start a bare `cmd.exe`.
+    return null;
   }
   return [...cli.argv.slice(1, -1), _verbatimCmdLine(tokens)];
 }
@@ -7237,6 +7239,10 @@ export interface CaptureDeps {
    *  Omitted in production (`homedir()`); injected by the behavioral suite so a
    *  resolver test never reads the developer machine's install record. */
   home?: string;
+  /** `process.platform` for the CLI resolver, so the Windows shape of the seam is
+   *  exercisable end-to-end on a POSIX box (the resolver decision AND the spawn
+   *  branch it drives). Omitted in production. */
+  platform?: NodeJS.Platform;
 }
 
 // ── Where this extension's own words go (#15002) ──────────────────────────
@@ -7914,6 +7920,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // crash/kill recovery backstop inert (see `resolveTortoiseCli`).
       const cli = resolveTortoiseCli({ ...process.env, ...(deps.env ?? {}) }, {
         home: deps.home,
+        ...(deps.platform ? { platform: deps.platform } : {}),
         onReject: (key, value) => noteDiagnostic(
           `${key}=${value} is not executable — IGNORED; resolving the CLI without it`),
       });
@@ -7945,7 +7952,7 @@ export default function tortoiseCapture(pi: ExtensionAPI, deps: CaptureDeps = {}
       // `_verbatimCmdLine`). `sweepSpawnArgs` is the ONE place that decides, so
       // the string asserted by the suite is the string spawned here.
       const spawnArgs = sweepSpawnArgs(cli, tail);
-      if (spawnArgs.length === 0) {
+      if (spawnArgs === null) {
         // A batch token we cannot represent (a `"` or a newline). Fail CLOSED with a
         // reason the operator can act on, instead of spawning a line `cmd` would
         // parse differently — the injection shape this seam refuses everywhere else.
