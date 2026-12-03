@@ -19579,12 +19579,23 @@ class TestTheDeployGateStepsAreDrivenNotJustRead:
         rewritten to that shape. It is CORRECT, so it must take the healthy path.
         """
         body = _deploy_step("Host preflight").get("run") or ""
-        old = ("  TARGET_CODE=$(curl -s --max-time 20 -o \"$ROOT_MARKER_FILE\" "
-               "-w '%{http_code}' \"$CANONICAL_PRODUCT_URL\" || true)")
-        assert old in body, (
-            "the `Host preflight` status read is no longer the shape this test "
-            "rewrites, so it would grade nothing: "
+        # ⛔ ANCHORED ON WHAT THE LINE **IS**, NOT ON HOW IT IS SPELLED. Curl
+        # accepts `-oFILE`, `-soFILE`, `--output=FILE` and any argument order, and
+        # this stub models them, so an exact-line precondition reds a CORRECT
+        # re-spelling of the workflow with "this test would grade nothing" — which
+        # is false, the drive grades fine. That is the same false-RED class the
+        # stub already paid for once (measured there: `-o"$FILE"` redded three
+        # rows before the fused forms were parsed). The precondition is therefore
+        # semantic, and what gets rewritten is the span it matched.
+        match = re.search(
+            r"(?m)^  TARGET_CODE=\$\(curl[^\n]*\"\$CANONICAL_PRODUCT_URL\" \|\| true\)$",
+            body)
+        assert match is not None, (
+            "the `Host preflight` status read is no longer a `TARGET_CODE=$(curl "
+            "… \"$CANONICAL_PRODUCT_URL\" || true)` assignment, so this test "
+            "would grade nothing: "
             f"{[ln for ln in body.splitlines() if 'TARGET_CODE=$(curl' in ln]!r}")
+        old = match.group(0)
         stdout_capture = (
             "  _raw=$(curl -s --max-time 20 -w '\\n%{http_code}' "
             "\"$CANONICAL_PRODUCT_URL\" || true)\n"
