@@ -9623,9 +9623,15 @@ surfaces:
   # core gate now runs); neither matches a SOURCE_PATTERN, so a change to either
   # alone falls through to `core` — and unregistered, the manifest-integrity job
   # reds the REQUIRED `python-ci-gate` while NO leg runs the file at all
-  # (#9190/#2938, the silent-drop class). Hermetic — pure dict/string validation on
-  # tempfile-built declarations, no graph, no DB, so it is deliberately NOT in
-  # `carve_out`, and `test_status_folds_2729.py` above is the pack-side sibling.
+  # (#9190/#2938, the silent-drop class). ⛔ NOT hermetic, and an earlier cut of
+  # this comment said it was: the file builds its own `TortoiseSDK` at a
+  # tempfile `db_path` (`tests/test_core_state_decls_11927.py:80`) and its
+  # fold/binding tests drive real writes and Cypher through it, and #139 makes
+  # that explicit path win over the env — so it runs EMBEDDED inside the `core`
+  # shard, exactly as `test_status_folds_2729.py` above (its pack-side sibling,
+  # registered the same way) already does. That sibling precedent is why this is
+  # not a new `carve_out` member, and the file's own module docstring names the
+  # embedded lane it is meant to run in.
   - test_core_state_decls_11927.py
   - test_read_status.py  # #3892 (B6): the read-path status contract — the recorded four terms on search/recall (tortoise/read_status.py + tortoise/sdk.py; dual-registered with `api` for the hosted /v1/search field)
   # #7952 (§17.2 / §17.3): the completeness marker (`not-hot`, never an empty

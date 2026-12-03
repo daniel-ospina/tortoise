@@ -1035,9 +1035,13 @@ def build_status_fold_index(packs, core_decls=None) -> StatusFoldIndex:
         # ⛔ THIS RE-CHECKS THE PIPELINE LEG ONLY — not ``statuses`` and not the
         # fold/ownership axes, which need ``pack_registry`` and cannot be
         # imported here. ``_spec_pipeline`` has already degraded a NON-MAP
-        # ``pipeline`` to ``None`` (so the kind declares no state and is skipped
-        # by ``_spec_declares_state`` a few lines above); what reaches this leg
-        # is a pipeline that IS a map and is malformed.
+        # ``pipeline`` to ``None``, and TWO shapes reach here: a spec with NO
+        # ``statuses``, which ``_spec_declares_state`` skips a few lines above;
+        # and a spec that DOES declare ``statuses``, which is compiled for that
+        # STATUS axis alone (``owns_state`` true, no pipeline — the same
+        # degradation a spec with no ``pipeline`` key gets; the fold refuses
+        # later, via ``apply_stage_fold``'s ``no-pipeline``). What this leg itself
+        # refuses is a pipeline that IS a map and is malformed.
         pipeline_decl = _spec_pipeline(spec)
         if pipeline_decl is not None \
                 and _validate_pipeline_decl(pipeline_decl):
