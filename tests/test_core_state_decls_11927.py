@@ -280,6 +280,33 @@ class TestCoreDeclarationValidation:
             declared_event_kinds={"review"})
         assert errors and "must be a map" in errors[0]
 
+    def test_a_malformed_pipeline_is_refused_by_the_core_gate(self):
+        """⛔ The gate's SECOND leg, and it is not optional.
+
+        ``validate_status_decl`` only harvests stage ids, so it cannot see a
+        stage that is missing ``label``/``order``/``slot``. The pack route
+        validates the shape separately (``pack_registry._validate`` calls
+        ``pipeline.validate_pipeline_decl``); the core route must too, or a bad
+        declaration passes the gate and then raises ``KeyError: 'label'`` out of
+        ``_pipeline_from_decl`` on the FIRST event write of that kind — a false
+        PASS whose failure lands on a customer write instead of on the
+        declaration. Measured before this leg existed: the gate answered
+        ``([], [])`` and the event write raised.
+        """
+        for bad in (
+            {"stages": [{"id": "achieved"}]},          # no label/order/slot
+            {"stages": []},                            # no stages
+            {"defaultStage": "nope", "stages": [
+                {"id": "a", "label": "A", "order": 0, "slot": "active"}]},
+            {"stages": [{"id": "a", "label": "A", "order": 0,
+                          "slot": "not-a-slot"}]},
+        ):
+            errors, _ = validate_core_state_decls(
+                {"goal": {"pipeline": bad}},
+                declared_object_kinds=CANONICAL_OBJECT_KINDS,
+                declared_event_kinds={"review"})
+            assert errors, f"a malformed pipeline validated clean: {bad}"
+
 
 class TestCoreDeclarationCompiles:
     def test_a_core_declaration_owns_its_state_under_the_bare_spelling(self):
@@ -305,6 +332,31 @@ class TestCoreDeclarationCompiles:
     def test_the_pipeline_is_carried_on_the_index(self):
         idx = build_status_fold_index({}, core_decls={"goal": GOAL_DECL})
         assert idx.pipeline_for("core:goal") == GOAL_PIPELINE
+
+    def test_the_build_never_raises_on_a_non_map_table(self):
+        """Total on a half-loaded graph: the index builder degrades to "no core
+        declarations" exactly as the pack readers degrade to "no lifecycle"."""
+        for bad in ([], ("a",), "nope", 7):
+            idx = build_status_fold_index({}, core_decls=bad)
+            assert not idx.owns_state("goal")
+            assert idx.by_event == {}
+
+    def test_a_malformed_pipeline_is_SKIPPED_not_compiled(self):
+        """⛔ FAIL-OPEN ON THE HOT PATH IS A CRASH, so this degrades instead.
+
+        A stage missing ``label`` makes ``_pipeline_from_decl`` raise
+        ``KeyError`` inside the projection's fold — on a CUSTOMER'S event write.
+        The pack route never reaches that state because a pack with a manifest
+        error is dropped at load; a core declaration has no load step, so the
+        compile is where the refusal has to happen: declaring nothing is the
+        safe degradation (the kind keeps the built-in connector fold).
+        """
+        bad = {"pipeline": {"stages": [{"id": "achieved"}]},
+               "folds": [{"event": "review", "stage": "achieved"}]}
+        idx = build_status_fold_index({}, core_decls={"goal": bad})
+        assert not idx.owns_state("goal")
+        assert idx.folds_for_event("review") == []
+        assert idx.pipeline_for("core:goal") is None
 
     def test_an_empty_table_changes_nothing(self):
         """Parity control for the shipped state: with no core declaration the
@@ -409,16 +461,37 @@ class TestCoreKindBinding:
         ("core:goal", "goal", True),
         ("goal", "goal", True),
         ("venture:tranche", "venture:tranche", True),
-        # A pack kind keeps its namespace: one pack's pipeline can never bind
-        # another kind through the alias.
+        # A pack kind keeps its namespace, at BOTH spellings: one pack's
+        # pipeline can never bind another kind through the alias.
         ("venture:tranche", "core:tranche", False),
         ("core:tranche", "venture:tranche", False),
         ("goal", "target", False),
     ])
-    def test_same_kind(self, a, b, expected):
+    def test_same_kind(self, a, b, expected, declared_goal):
         from tortoise.pipeline import _same_kind
 
+        # `declared_goal` is load-bearing for the two `goal` rows: the alias is
+        # bounded by a CORE DECLARATION (see the test below), so without one
+        # `goal`/`core:goal` would correctly be two different pipelines.
         assert _same_kind(a, b) is expected
+
+    def test_the_alias_is_bounded_by_a_core_declaration(self, declared_goal):
+        """⛔ Without the bound, ``tranche`` == ``core:tranche`` — and a bare
+        spelling is a FIRST-CLASS stored form of a pack kind (the fold index is
+        form-widened), so the key ``core:tranche`` would bind a venture Object,
+        stamp ``pipelineStageKey='core:tranche'``, and permanently inert that
+        kind's own folds (they resolve as ``cross-pipeline`` afterwards).
+
+        The bounded rule: a bare/``core:`` pair is ONE pipeline only when CORE
+        declared a pipeline for that kind.
+        """
+        from tortoise.pipeline import _same_kind
+
+        # `goal` HAS a core declaration now -> the alias holds.
+        assert _same_kind("goal", "core:goal") is True
+        # `tranche` has NONE (it is a pack kind) -> the alias must not.
+        assert _same_kind("tranche", "core:tranche") is False
+        assert _same_kind("core:tranche", "tranche") is False
 
     def test_core_pipeline_lookup_resolves_both_spellings(self, declared_goal):
         from tortoise.pipeline import _core_declared_pipeline
