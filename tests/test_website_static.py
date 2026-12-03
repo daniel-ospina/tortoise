@@ -17521,26 +17521,41 @@ def _is_unescaped_at(text: str, index: int) -> bool:
     return backslashes % 2 == 0
 
 
-def _matching_parens(blanked: str) -> dict[int, int]:
-    r"""`open_index -> close_index`, or `-1` when the `(` never closes.
+#: The CDO/CDC tokens (`<!--`, `-->`). Both are LEGAL at the top level of a
+#: stylesheet and are consumed and ignored (css-syntax-3 §5.5.1), so the `!`
+#: inside a CDO is not a stray delim and must not be judged as one. ⛔ MEASURED
+#: (#15049 review 33, P3): `<style><!--\n#video:fullscreen { object-fit: contain }`
+#: is a rule Chrome BUILDS (`cssRules` n=1) — the unclosed `<!--` is why
+#: `_css_blanked` leaves it in the text — and scoping the markup exemption to the
+#: fallback path alone turned that correct credit into a RED.
+_CDO_CDC_RE = re.compile(r"<!--|-->")
 
-    ESCAPED parens are not parens (css-syntax-3 §4.3.9: an escape is a valid
+
+def _parens_balanced(blanked: str) -> bool:
+    r"""Do the UNESCAPED parens of `blanked` balance, with no stray close?
+
+    ⛔ ESCAPED PARENS ARE NOT PARENS (css-syntax-3 §4.3.9: an escape is a valid
     ident start), so `[data-x=\(]` — a VALID attribute selector whose value is
-    the ident `(` — must not count as an unbalanced scope (#15049 review 31, P3,
-    MEASURED: counting it over-blocked a correct page).
+    the ident `(` — is BALANCED, not a stray scope. Counting it was the defect
+    that over-blocked a correct page (#15049 reviews 31/33, P3, MEASURED).
+
+    ⛔ AND A PRELUDE WHOSE PARENS DO NOT BALANCE IS NOT A SELECTOR AT ALL, so a
+    raw `!` in it is fatal rather than forgiven (#15049 review 33, P2, MEASURED):
+    `#video:is(:fullscreen!important, :fullscreen), foo(` and
+    `… , [data-x=(]` both make Chrome build NO rule (`cssRules` n=0), because the
+    `{` is consumed inside an unclosed simple block — while this reader credited
+    `contain` over both. The balance question is therefore asked of the WHOLE
+    prelude, once; asking it per scope was the mistake that let an unclosed paren
+    in ONE member be forgiven because the `!` sat in another.
     """
-    match: dict[int, int] = {}
-    stack: list[int] = []
+    depth = 0
     for index, char in enumerate(blanked):
         if char not in "()" or not _is_unescaped_at(blanked, index):
             continue
-        if char == "(":
-            stack.append(index)
-        elif stack:
-            match[stack.pop()] = index
-    for open_index in stack:
-        match[open_index] = -1
-    return match
+        depth += 1 if char == "(" else -1
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def _function_name_before(blanked: str, open_index: int) -> str:
@@ -17576,11 +17591,11 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
       inside a real `<style>` element is a selector, so a STRAY `<` in it is
       broken CSS and buying the exemption there only bought a false PASS (#15049
       review 32, P3, MEASURED: `#video:fullscreen<!important` was credited inside
-      a sheet, where Chrome drops the rule). A leading `<!--` is NOT that case —
-      a CDO token is legal at the top level of a sheet and is consumed and
-      ignored — but such text is stripped before this arm by `_css_blanked`
-      whenever the comment CLOSES, and an UNCLOSED one makes the rest of the
-      sheet vary only in which arm refuses it (measured: same verdict). The fallback walks the whole document, so a
+      a sheet, where Chrome drops the rule). A leading `<!--` is NOT that case,
+      and it is no longer treated as one: a CDO token is legal at the top level
+      of a sheet and is consumed and ignored, so `_CDO_CDC_RE` blanks it before
+      this arm judges anything — without that, scoping the exemption to the
+      fallback turned a rule Chrome BUILDS into a RED (measured, n=1). The fallback walks the whole document, so a
       page-shaped buffer arrives with markup in its first prelude and that text
       is not a selector (#15049 review 29, P3). ⛔ THE EXEMPTION IS PER-`!`, NOT
       PER-PRELUDE (#15049 review 30, P1, MEASURED): refusing the whole test
@@ -17588,40 +17603,38 @@ def _bang_is_fatal(blanked: str, *, markup_exempt: bool = False) -> bool:
       the markup, so `<!doctype html>#video:fullscreen!important { … }` and
       `<!-- #video:fullscreen!important { … }` — both DROPPED by Chrome,
       `cssRules` empty — were credited;
-    * a raw `!` whose OWN enclosing scope never closes is fatal, not forgiven
-      (#15049 review 30, P3, MEASURED): `#video:is(:fullscreen!important { … }`
+    * a raw `!` in a prelude whose parens do not BALANCE is fatal, not forgiven
+      (#15049 reviews 30/31/33, MEASURED): `#video:is(:fullscreen!important { … }`
       has no closing `)`, so the `{` is consumed inside an unclosed simple block
-      and Chrome builds NO rule at all. ⛔ AND THAT TEST IS PER SCOPE, NOT PER
-      PRELUDE (#15049 review 31, P3, MEASURED): a whole-prelude balance check
-      made a `!` fatal merely because ANOTHER member carried an unmatched
-      paren — and `[data-x=\(]` is a VALID selector, so it over-blocked a
-      correct page. ⛔ THE SPECIFIC DEFECT WAS COUNTING THE ESCAPED PAREN:
-      a whole-prelude check that (correctly) ignores escapes leaves that row
-      green, measured, so this bullet is about the COUNTING, not the width.
-      Escaped parens are not scopes at all.
+      and Chrome builds NO rule at all; the same holds for an unclosed paren in
+      ANOTHER member (`… , foo(`, `… , [data-x=(]`), measured n=0 in Chrome while
+      this reader credited `contain`. ⛔ THE TEST IS ON THE WHOLE PRELUDE, ONCE,
+      AND IT IGNORES ESCAPED PARENS — see `_parens_balanced`: asking it per
+      scope let an unclosed paren elsewhere be forgiven, and counting an ESCAPED
+      `\(` (a valid ident start, not a paren) over-blocked a correct page.
 
     What counts as RAW is `_has_raw_bang`'s question, not this one: an ESCAPED
     `\!` is a valid ident code point (§4.3.7), the rule is KEPT, and skipping it
     would swallow a later competitor (#15049 review 28, finding 1).
     """
-    if not _has_raw_bang(blanked):
+    structural = _CDO_CDC_RE.sub(lambda match: " " * len(match.group(0)), blanked)
+    if not _has_raw_bang(structural):
         return False
-    matches = _matching_parens(blanked)
+    if not _parens_balanced(structural):
+        return True
     enclosing: list[int] = []
-    for index, char in enumerate(blanked):
-        if char == "(" and _is_unescaped_at(blanked, index):
+    for index, char in enumerate(structural):
+        if char == "(" and _is_unescaped_at(structural, index):
             enclosing.append(index)
-        elif char == ")" and _is_unescaped_at(blanked, index):
+        elif char == ")" and _is_unescaped_at(structural, index):
             if enclosing:
                 enclosing.pop()
         elif char == "!":
-            if markup_exempt and blanked[index - 1:index] == "<":
+            if markup_exempt and structural[index - 1:index] == "<":
                 continue
-            if not _is_raw_bang_at(blanked, index):
+            if not _is_raw_bang_at(structural, index):
                 continue
-            if any(matches.get(open_index, -1) == -1 for open_index in enclosing):
-                return True
-            names = {_function_name_before(blanked, open_index)
+            names = {_function_name_before(structural, open_index)
                      for open_index in enclosing}
             if _FORGIVING_ARGUMENT_FNS.intersection(names):
                 continue
@@ -17633,8 +17646,8 @@ def _is_raw_bang_at(blanked: str, index: int) -> bool:
     """Is the `!` at `index` UNESCAPED (odd backslash run = escaped)?
 
     Delegates to `_is_unescaped_at`: escape PARITY has ONE owner (#15049 review
-    32, P3 — this was a byte-identical second copy, added by the very commit that
-    removed a two-owner drift from the forgiving predicate).
+    32, P3 — this was a byte-identical second copy, introduced when the balance
+    check started asking about parens as well as bangs).
     """
     return _is_unescaped_at(blanked, index)
 
@@ -19361,6 +19374,18 @@ class TestHeroVideoFullscreenLetterboxes:
             "the only raw `!` here is the markup `<!doctype` one, so the `!` "
             "arm must not drop the rule — got "
             f"{_fullscreen_object_fit_declarations(_markup_prelude)}.")
+        # ⛔ AND A CDO IS NOT A STRAY `<` (#15049 review 33, P3, MEASURED). `<!--`
+        # is legal at the top level of a stylesheet and is consumed and ignored
+        # (§5.5.1), so a sheet opening with one BUILDS its rule (Chrome: n=1) —
+        # and `_css_blanked` leaves it in the text when it never closes. Without
+        # `_CDO_CDC_RE` the markup scoping turned this correct credit into a RED.
+        _unclosed_cdo = ("<style><!--\n#video:fullscreen "
+                         "{ object-fit: contain }\n</style>")
+        assert _fullscreen_object_fit_declarations(_unclosed_cdo) == {
+            ":fullscreen": ("contain", None)}, (
+            "a leading CDO is legal and ignored, so the rule is live and must be "
+            "credited — got "
+            f"{_fullscreen_object_fit_declarations(_unclosed_cdo)}.")
         # ⛔ AND THE MARKUP EXEMPTION IS SCOPED TO THE FALLBACK (#15049 review 32,
         # P3, MEASURED). Inside a `<style>` element the prelude IS a selector, so
         # a `<` in it is broken CSS: `#video:fullscreen<!important` was CREDITED
@@ -19374,39 +19399,42 @@ class TestHeroVideoFullscreenLetterboxes:
             "a `!` after a stray `<` INSIDE a `<style>` is broken CSS and "
             "Chrome drops the rule — got "
             f"{_fullscreen_object_fit_declarations(_bang_after_markup_in_sheet)}.")
-        # ⛔ AND PAREN-BALANCE IS JUDGED PER SCOPE, NOT PER PRELUDE (#15049 review
-        # 31, P3, MEASURED). A whole-prelude balance check made a raw `!` fatal
-        # merely because ANOTHER member carried an unmatched paren — and
-        # `[data-x=\(]` is a VALID selector (an escape is a valid ident start,
-        # css-syntax-3 §4.3.9), so that over-blocked a correct page. Escaped
-        # parens are not scopes at all, and the `:is()` member here still closes,
-        # so the rule builds and must stay credited.
+        # ⛔ AND PAREN-BALANCE IS ASKED OF THE WHOLE PRELUDE, ONCE, IGNORING
+        # ESCAPES (#15049 review 33, P2/P3, MEASURED BOTH WAYS). An unclosed
+        # paren ANYWHERE makes Chrome build no rule (`cssRules` n=0) — including
+        # when it sits in ANOTHER member — while an ESCAPED paren is not a paren
+        # at all (`[data-x=\(]` is a VALID attribute selector; an escape is a
+        # valid ident start, css-syntax-3 §4.3.9). ⛔ THE MUTANT IS ONE SITE NOW:
+        # `_parens_balanced` counting the escaped `\(` reds this row on its own.
+        # (Under the older PER-SCOPE check it took a two-site pair, because the
+        # escaped paren sat in a sibling member — that test no longer exists.)
+        # The whole DICT is asserted: the subscript this replaces raised a bare
+        # `KeyError` on the mutant it exists to report, so the diagnostic never
+        # printed.
         _escaped_paren = (
             "<style>.video .frame video { object-fit: cover }\n"
             "#video:is(:fullscreen!important, :fullscreen), "
             "[data-x=\\(] { object-fit: contain }</style>"
             "<video id=\"video\"></video>")
-        # ⛔ AND ASSERT THE WHOLE DICT (#15049 review 33, F2). The subscript this
-        # replaces raised a bare `KeyError` on the mutant it exists to report, so
-        # the diagnostic never printed. ⛔ AND NAME THE MUTANT HONESTLY: it is a
-        # TWO-SITE pair, not the single edit the old message implied ("a
-        # whole-prelude balance check REDs it" — no such check exists in this
-        # diff). Dropping the escape guard from `_matching_parens` alone leaves
-        # this green: the escaped `\(` sits in a SIBLING member, so the `:is(`
-        # scope enclosing the `!` still closes and the `-1` test never fires.
-        # Only escape-blind AND prelude-wide together move it. What the row
-        # records is the property that pair violates: a valid `[data-x=\\(]`
-        # member is not an unclosed scope, so it must not make the `!` fatal —
-        # and each spelling then answers as its own engine would.
         assert _fullscreen_object_fit_declarations(_escaped_paren) == {
             ":fullscreen": ("contain", None),
             ":-webkit-full-screen": ("cover", None)}, (
-            "an ESCAPED paren is not a scope, and this `:is()` member closes, so "
-            "the rule builds and letterboxes `:fullscreen` (while an engine "
-            "knowing only `:-webkit-full-screen` falls back to the inline "
-            "`cover`) — a whole-prelude check that COUNTS the escaped `\\(` "
-            "REDs it, but dropping the escape guard ALONE does not — got "
+            "an ESCAPED paren is not a scope, so the rule builds and letterboxes "
+            "`:fullscreen` (while an engine knowing only "
+            "`:-webkit-full-screen` falls back to the inline `cover`) — counting "
+            "the escape in `_parens_balanced` REDs it — got "
             f"{_fullscreen_object_fit_declarations(_escaped_paren)}.")
+        for _unclosed_elsewhere in (
+                "#video:is(:fullscreen!important, :fullscreen), foo( "
+                "{ object-fit: contain }",
+                "#video:is(:fullscreen!important, :fullscreen), [data-x=(] "
+                "{ object-fit: contain }"):
+            assert _fullscreen_object_fit_declarations(
+                _unclosed_elsewhere) == {}, (
+                "an unescaped `(` that never closes makes the WHOLE prelude "
+                "unbuildable (Chrome: `cssRules` n=0), even when the `!` sits in "
+                "another member — got "
+                f"{_fullscreen_object_fit_declarations(_unclosed_elsewhere)}.")
         # ⛔ AND THE FORGIVING SET HAS ONE OWNER (#15049 review 31, P3): the
         # frozenset and the regex the crediting arms use are derived from each
         # other, so they cannot drift. ⛔ THIS ASSERT — not the row below — is what
