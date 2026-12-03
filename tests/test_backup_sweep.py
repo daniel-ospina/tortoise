@@ -163,6 +163,17 @@ def _config(**over) -> BackupConfig:
     return BackupConfig(**base)
 
 
+def _stamp(reg, *, eligible: bool = False) -> str:
+    """The `census_peak_source` a run against THIS registry/config stamps.
+
+    #8040: the stamp is `dialect:predicate` (see `_census_source`), so a seed
+    that hard-codes the predicate alone would look like a DEFINITION CHANGE to
+    every run and silently exercise the re-seed branch instead of the guard.
+    """
+    return backup_sweep._census_source(
+        _config(org_sweep_enabled=eligible), source_dialect(reg))
+
+
 def _seed_flat_for_sweep(storage, team: str, graph_name: str,
                           hours_ago: float) -> str:
     """Seed a pre-#2313 legacy FLAT dump (backups/{org_id}/{key}/…) — the flat
@@ -573,7 +584,7 @@ def test_sweep_zero_org_acceptance_rebaselines_the_watermark(monkeypatch, shared
     store = MemoryStorage()
     store.upload(OPS_STATE_KEY, json.dumps({
         "last_team_count": 112, "census_peak": 112,
-        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["all"],
+        "census_peak_source": _stamp(reg),
     }).encode())
     monkeypatch.setenv("TORTOISE_SUPPRESS_ENUM_DELTA", "1")
     res = run_backup_sweep(
@@ -611,7 +622,7 @@ def test_sweep_census_peak_is_reseeded_on_a_population_definition_change(shared_
     store = MemoryStorage()
     store.upload(OPS_STATE_KEY, json.dumps({
         "last_team_count": 112, "census_peak": 112,
-        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["all"],
+        "census_peak_source": _stamp(reg),
     }).encode())
     # Same numbers, DIFFERENT population definition: must not fire, and must re-seed.
     res = run_backup_sweep(
@@ -622,7 +633,7 @@ def test_sweep_census_peak_is_reseeded_on_a_population_definition_change(shared_
     assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"]), res["incidents"]
     state = read_ops_state(store)
     assert state["census_peak"] == 1, state
-    assert state["census_peak_source"] == backup_sweep._CENSUS_POPULATIONS["eligible"], state
+    assert state["census_peak_source"] == _stamp(reg, eligible=True), state
 
 
 def test_sweep_suppression_above_half_does_not_rebaseline(monkeypatch, shared_proj):
@@ -642,7 +653,7 @@ def test_sweep_suppression_above_half_does_not_rebaseline(monkeypatch, shared_pr
     store = MemoryStorage()
     store.upload(OPS_STATE_KEY, json.dumps({
         "last_team_count": 112, "census_peak": 112,
-        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["all"],
+        "census_peak_source": _stamp(reg),
     }).encode())
     monkeypatch.setenv("TORTOISE_SUPPRESS_ENUM_DELTA", "1")
     res = run_backup_sweep(
@@ -651,6 +662,28 @@ def test_sweep_suppression_above_half_does_not_rebaseline(monkeypatch, shared_pr
     )
     assert not any(i["kind"] == "ENUM_DELTA" for i in res["incidents"])
     assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
+
+
+def test_census_source_stamp_carries_the_dialect_and_the_predicate():
+    """#8040: a population definition is `dialect + predicate`, not the predicate alone.
+
+    Both enumerators are dialect-branched (`enumerate_orgs` reads the Supabase
+    `organizations` table or the graph's `Team` nodes), and a wrong-dialect read
+    is already a first-class hazard here (`_refuse_wrong_dialect`, the #2823
+    class). A stamp that omitted the dialect would let a dialect flip that
+    enumerates a subset read as a COLLAPSE — and an operator ACCEPT would then
+    permanently lower the watermark, which is the failure the stamp exists to
+    prevent.
+    """
+    all_pred = backup_sweep._CENSUS_POPULATIONS["all"]
+    eligible_pred = backup_sweep._CENSUS_POPULATIONS["eligible"]
+    assert backup_sweep._census_source(_config(), "falkordb") == f"falkordb:{all_pred}"
+    assert backup_sweep._census_source(
+        _config(org_sweep_enabled=True), "falkordb") == f"falkordb:{eligible_pred}"
+    # Same predicate, different dialect -> a DIFFERENT definition (re-seed, not a
+    # collapse), which is the whole point of composing the two.
+    assert backup_sweep._census_source(
+        _config(), "falkordb") != backup_sweep._census_source(_config(), "supabase")
 
 
 def test_sweep_unparsable_ops_state_is_loud_not_silent(shared_proj, caplog):
@@ -749,7 +782,7 @@ def test_sweep_non_numeric_last_team_count_does_not_raise(shared_proj):
     store = MemoryStorage()
     store.upload(OPS_STATE_KEY, json.dumps({
         "last_team_count": "112abc", "census_peak": 112,
-        "census_peak_source": backup_sweep._CENSUS_POPULATIONS["eligible"],
+        "census_peak_source": _stamp(reg, eligible=True),
     }).encode())
     res = run_backup_sweep(  # must not raise — that is the whole test
         db=proj.db, registry=reg, storage=store,
@@ -5388,6 +5421,128 @@ def test_list_drill_candidates_max_candidates_and_empty():
 
 
 # ── #3030: the sweep's guard kinds must be able to CLOSE ─────────────────────
+
+
+def test_sweep_resolutions_blind_census_run_is_not_recovery_evidence():
+    """#8040: a run that did not JUDGE the census cannot clear a census incident.
+
+    Both blind arms are the run's own admission, and both carry
+    `DR_RECOVERY_STREAK` (2), so counting one of them as "healthy" means ONE
+    blind hour plus ONE healthy run clears a live `<1/2`-of-peak alarm while most
+    of the fleet is still missing. The corrupt arm is the worse of the two:
+    that same run re-seeds the watermark from its own (collapsed) count, so the
+    collapse it could not report becomes permanently invisible.
+    """
+    from tortoise.backup_sweep import sweep_resolutions
+
+    healthy = {
+        "status": "backed_up",
+        "incidents": [],
+        "results": {"team_a": {"graphs": {"default": {"p0_checked": True}}}},
+    }
+    # Baseline: a run that DID judge the census is recovery evidence.
+    assert ("ENUM_DELTA", "") in sweep_resolutions(healthy)
+    # A corrupt roll-up: the guard ran blind this run.
+    blind = dict(healthy, census_baseline_unparsable=True)
+    assert ("ENUM_DELTA", "") not in sweep_resolutions(blind)
+    # …and the other blind arm: the watermark was re-seeded across definitions.
+    reseeded = dict(healthy, census_definition_reseeded=True)
+    assert ("ENUM_DELTA", "") not in sweep_resolutions(reseeded)
+    # The exclusion is scoped to the census kind — the other global guards were
+    # still judged by this run, so they must keep resolving.
+    assert ("NO_ELIGIBLE_TEAMS", "") in sweep_resolutions(blind)
+    assert ("GRAPH_NAME_RESOLUTION_FAIL", "") in sweep_resolutions(blind)
+
+
+def test_noop_ops_state_does_not_lower_a_concurrent_peak():
+    """#8040: the no-op write may only override the peak on an ACCEPTANCE.
+
+    `_noop_ops_state_write` re-reads the roll-up under the lock, so the value it
+    preserves can be NEWER than the caller's start-of-run `census_peak`. Passing
+    the start-of-run value on every no-op return makes the "monotone" high-water
+    mark last-writer-wins: a concurrent sweep that finished in the window gets
+    its higher peak silently lowered back, which is the one invariant the whole
+    guard rests on.
+    """
+    prev = {"last_team_count": 40, "census_peak": 112, "census_peak_source": "x:y"}
+    now = datetime.now(UTC)
+    # Ordinary no-op: nothing to override — the stored (newer) peak wins.
+    out = backup_sweep._noop_ops_state(prev, now)
+    assert out["census_peak"] == 112, out
+    assert out["census_peak_source"] == "x:y", out
+    # Acceptance: the operator's smaller population becomes the new reference.
+    accepted = backup_sweep._noop_ops_state(
+        prev, now, census_peak=0, census_source="x:y")
+    assert accepted["census_peak"] == 0, accepted
+
+
+def test_sweep_noop_run_reports_an_unparsable_rollup(shared_proj):
+    """#8040: the corrupt-roll-up report is carried on the NO-OP return too.
+
+    The flag's docstring claims "EVERY return path, because a corrupt roll-up is
+    exactly what makes a run a no-op", and the 0-org return is the one path where
+    that is literally true: the run writes no census, so the corruption is the
+    only thing an operator can act on.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    store = MemoryStorage()
+    store.upload(OPS_STATE_KEY, b'{"last_team_count": 112, "census_p')
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(),
+        org_ids=[],
+    )
+    assert res["status"] == "no_teams", res
+    assert res.get("census_baseline_unparsable") is True, res
+
+
+def test_sweep_noop_run_does_not_lower_a_peak_written_concurrently(shared_proj):
+    """#8040: the no-op write must not overwrite a NEWER, higher peak.
+
+    `_noop_ops_state_write` re-reads the roll-up under the lock and merge-preserves
+    it; the caller's `census_peak` is a START-OF-RUN value. If every no-op return
+    passed it, the write would be last-writer-wins for the peak — a concurrent
+    sweep that finished inside that window would have its HIGHER peak lowered
+    back, breaking the monotone invariant the guard rests on. The storage double
+    serves the older roll-up to the start-of-run read and the newer one to the
+    locked re-read, which is exactly that window.
+    """
+    proj = shared_proj
+    if proj is None:
+        return
+    wipe(proj)
+    reg = proj.db.select_graph(_REGISTRY_GRAPH)
+    older = json.dumps({
+        "last_team_count": 60, "census_peak": 60,
+        "census_peak_source": _stamp(reg),
+    }).encode()
+
+    class _RacingStorage(MemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            # The concurrent writer's roll-up, already on the object store.
+            self.upload(OPS_STATE_KEY, json.dumps({
+                "last_team_count": 60, "census_peak": 112,
+                "census_peak_source": _stamp(reg),
+            }).encode())
+            self._served = 0
+
+        def download(self, key):
+            if key == OPS_STATE_KEY:
+                self._served += 1
+                if self._served == 1:  # start-of-run: pre-race snapshot
+                    return older
+            return super().download(key)
+
+    store = _RacingStorage()
+    res = run_backup_sweep(
+        db=proj.db, registry=reg, storage=store, config=_config(), org_ids=[],
+    )
+    assert res["status"] == "no_teams", res
+    assert read_ops_state(store)["census_peak"] == 112, read_ops_state(store)
 
 
 def test_sweep_resolutions_clears_guards_a_conclusive_run_did_not_emit():
