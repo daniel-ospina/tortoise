@@ -5773,7 +5773,14 @@ def tortoise_entity_profile(entity_id: str, hops: int = 2,
                              confidenceMin: float | None = None) -> dict:
     """Entity-centric traversal — BFS from entity node, categorize connected nodes.
 
-    Returns {entity: {...}, connected: {points, documents, events, subjects, objects}}.
+    Returns {entity: {...}, connected: {points, operators, documents, events,
+    subjects, objects, sessions, other}} — every bucket always present, and each
+    neighbour filed under the ONE bucket its type declares (#15097; the mapping
+    is the ontology's, `docs/ONTOLOGY.md` §2). ⛔ A `:Source` is NEVER a `point`
+    (a document IS a Source — D10/§4.4) and an OPERATOR is filed under
+    `operators`, not presented as a peer belief: before #15097 every label the
+    walk did not recognise fell through to `points`, so a claim with provenance
+    read as "no connections" to a caller reading the typed buckets.
     Optional filters: pointKind, confidenceMin.
     """
     from tortoise.navigation import entityProfile
